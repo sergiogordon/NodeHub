@@ -111,7 +111,12 @@ async function pass(h, name, split, ids, extraPolicy = {}) {
   if (ids.length) await change(h, published.widget, "add-pool", { licenseIds: ids });
   return { widgetId: published.widget.widgetId, token: published.token };
 }
-const request = (h, p, key, feature = h.feature, origin = SITE) => feature.request({ ...p, requestKey: `synthetic-request-${key}` }, { origin, clientKey: key });
+const requestVisitorEmail = key => `visitor-${key}@example.test`;
+const request = (h, p, key, feature = h.feature, origin = SITE) => feature.request({
+  ...p,
+  requestKey: `synthetic-request-${key}`,
+  email: requestVisitorEmail(key),
+}, { origin, clientKey: key });
 async function walletPass(h, { name = "Wallet scoped dispenser", inventoryLimit = 1000, groupOverrides = [], allowedOrigins = [SITE] } = {}) {
   const created = (await h.feature.ownerPassUpdate(context, {
     action: "wallet-create",

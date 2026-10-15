@@ -38,6 +38,8 @@ const postPr83=JSON.parse(readFileSync(new URL('../docs/context72-production/lic
 const grokMassAudience=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-mass-audience-delta.json',import.meta.url)));
 const grokAudienceCheckFix=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-audience-check-fix-delta.json',import.meta.url)));
 const grokD1BoundParams=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-d1-bound-params-delta.json',import.meta.url)));
+const walletDispenser=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-wallet-dispenser-delta.json',import.meta.url)));
+assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
 assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
 assert.equal(postPr83.scope,'source-and-additive-index-unsealed');
@@ -129,6 +131,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(grokD1BoundParams.allowedPaths.includes(path) || grokD1BoundParams.addedRuntimeFiles.includes(path),'grok D1 bound params delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok D1 bound params delta binds the exact merged source graph');
    assert.equal(change.after,localGraph(root,entry)[path],'grok D1 bound params delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(walletDispenser.graphs[entry]??{})) {
+   assert.ok(walletDispenser.allowedPaths.includes(path),'wallet dispenser delta stays within the reviewed License Pass runtime');
+   assert.equal(expected[path]??null,change.before,'wallet dispenser delta binds the exact merged source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

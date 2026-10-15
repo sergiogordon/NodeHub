@@ -1,0 +1,54 @@
+{
+  "baselineSource": "88a956e81ed1387813adcee924a79851e6234bd3",
+  "baselineTree": "88a956e81ed1387813adcee924a79851e6234bd3",
+  "purpose": "Multi-tenant wallet-inventory License Pass dispenser: provider write gate, email-scoped public idempotency, session-bound owner wallet, cross-widget pool migration, and schema runner recognition helpers.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass-policy.mjs",
+    "server/license-pass-provider.mjs",
+    "server/license-pass.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass-policy.mjs": {
+        "before": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d",
+        "after": "1aa4bd2fb9abb491a7e84b5bf3d70686debfe005e25f9aabf8f4bc591a86ba26"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "20ceae35c6ed65650a9f0f3a9be6df82f157013f73f4d793cdd9088313407eed",
+        "after": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-policy.mjs": {
+        "before": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d",
+        "after": "1aa4bd2fb9abb491a7e84b5bf3d70686debfe005e25f9aabf8f4bc591a86ba26"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "20ceae35c6ed65650a9f0f3a9be6df82f157013f73f4d793cdd9088313407eed",
+        "after": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-policy.mjs": {
+        "before": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d",
+        "after": "1aa4bd2fb9abb491a7e84b5bf3d70686debfe005e25f9aabf8f4bc591a86ba26"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "20ceae35c6ed65650a9f0f3a9be6df82f157013f73f4d793cdd9088313407eed",
+        "after": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-policy.mjs": {
+        "before": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d",
+        "after": "1aa4bd2fb9abb491a7e84b5bf3d70686debfe005e25f9aabf8f4bc591a86ba26"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "20ceae35c6ed65650a9f0f3a9be6df82f157013f73f4d793cdd9088313407eed",
+        "after": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b"
+      }
+    }
+  }
+}

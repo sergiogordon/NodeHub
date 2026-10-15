@@ -212,6 +212,7 @@ async function assertInitialMembershipDriftIsSafe(store) {
     widgetId: created.widget.widgetId,
     token: publishedPass.token,
     requestKey: "request-key-initial-group-drift-aaa",
+    email: "visitor-initial-drift@example.test",
   }, { origin: ORIGIN });
 
   // Simulate membership changing after a visitor reserves the pass but before
@@ -556,6 +557,7 @@ describe("license pass module", () => {
         widgetId: created.widget.widgetId,
         token: published.token,
         requestKey: "request-key-group-recheck-aaaa",
+        email: "visitor-group-recheck@example.test",
       }, { origin: ORIGIN }),
       error => code(error) === "LICENSE_PASS_GENERATION_FAILED" && error.status === 502,
     );

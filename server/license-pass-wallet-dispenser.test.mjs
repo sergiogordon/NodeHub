@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED,
+  walletInventoryLicensePassWriteGate,
+} from "./license-pass-provider.mjs";
+import { createLicensePass, createInMemoryLicensePassStore, hashLicensePassClaim } from "./license-pass.mjs";
+import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from "./license-pass-provider.mjs";
+
+const TENANT_A = "acct_wallet_dispenser_a";
+const TENANT_B = "acct_wallet_dispenser_b";
+const SITE_A = "https://tenant-a.example";
+const SITE_B = "https://tenant-b.example";
+const WALLET_A = `0x${"c".repeat(40)}`;
+const WALLET_B = `0x${"d".repeat(40)}`;
+const START = Date.parse("2026-10-15T12:00:00.000Z");
+
+function featureFor(tenantId, walletAddress, origin, { licenseCount = 4 } = {}) {
+  const store = createInMemoryLicensePassStore();
+  const rows = new Map(Array.from({ length: licenseCount }, (_, index) => [
+    `license-${tenantId}-${index}`,
+    { id: `license-${tenantId}-${index}`, ownerWalletAddress: walletAddress, isLeased: false, isBound: false, flagged: false, inTransit: false },
+  ]));
+  return createLicensePass({
+    store,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    now: () => START,
+    sessions: { requireSession: async () => ({ tenantId, subjectId: `owner-${tenantId}`, walletAddress, accessToken: "token" }) },
+    resolveTenantOwner: async id => ({ tenantId: id, subjectId: `owner-${id}`, walletAddress: id === TENANT_A ? WALLET_A : WALLET_B }),
+    readWalletInventory: async (session) => {
+      const inventoryRows = [...rows.values()].filter(row => row.ownerWalletAddress === session.walletAddress);
+      return {
+        owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+        snapshot: {
+          state: "ready",
+          licenses: structuredClone(inventoryRows),
+          coverage: { state: "complete", indexedCount: inventoryRows.length, providerTotal: inventoryRows.length, indexedAt: new Date(START).toISOString() },
+        },
+        groups: [],
+        walletSettings: {
+          licenseLeaseDefaultSharePercentage: 40,
+          licenseLeaseDefaultDurationMonths: 6,
+          licenseLeaseDefaultMinUptimePercentage: 35,
+          licenseMarketplaceOn: false,
+        },
+      };
+    },
+    validateWalletSelection: async (session, { licenseId, ownerWalletAddress }) => ({
+      target: rows.get(licenseId)?.ownerWalletAddress === session.walletAddress ? structuredClone(rows.get(licenseId)) : null,
+      groups: [],
+      walletSettings: {
+        licenseLeaseDefaultSharePercentage: 40,
+        licenseLeaseDefaultDurationMonths: 6,
+        licenseLeaseDefaultMinUptimePercentage: 35,
+        licenseMarketplaceOn: false,
+      },
+      owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+    }),
+    providerSessionForTenant: async tenantId => ({ tenantId, subjectId: `owner-${tenantId}`, walletAddress: tenantId === TENANT_A ? WALLET_A : WALLET_B, accessToken: "provider" }),
+    request: async (path, request) => {
+      if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) {
+        const body = request.body;
+        rows.set(body.licenseId, { ...rows.get(body.licenseId), isLeased: true, isBound: false });
+      }
+    },
+    readLeaseCode: async (_session, licenseId) => ({
+      licenseId,
+      leaseCode: `CODE-${licenseId}`,
+      sharePercentage: 40,
+      minUptimePercentage: 35,
+      startAt: new Date(START).toISOString(),
+      endAt: new Date(START + 86400000).toISOString(),
+    }),
+    writeGate: () => ({ enabled: true, reason: "TEST" }),
+    settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
+    command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
+  });
+}
+
+async function openWalletDispenser(feature, tenantId, origin) {
+  const created = await feature.ownerPassUpdate({ tenantId }, {
+    action: "wallet-create",
+    name: "Public dispenser",
+    explicitOptIn: true,
+    inventoryLimit: 1000,
+    policy: { hardLimit: 0, allowedOrigins: [origin], passExpiresAt: null },
+  });
+  const widgetId = created.data.widget.widgetId;
+  const published = (await feature.ownerPassUpdate({ tenantId }, { widgetId, action: "publish", expectedRevision: created.data.widget.revision })).data.token;
+  await feature.ownerPassUpdate({ tenantId }, { widgetId, action: "open", expectedRevision: created.data.widget.revision + 1 });
+  const config = (await feature.ownerList({ tenantId }, widgetId)).data.passes.find(row => row.widgetId === widgetId);
+  return { widgetId, token: published, config };
+}
+
+test("wallet inventory provider gate remains off without reviewed approval even when env is armed", () => {
+  assert.equal(WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED, false);
+  assert.equal(walletInventoryLicensePassWriteGate({
+    env: { UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0" },
+  }).enabled, false);
+});
+
+test("two tenants requesting concurrently never share pool rows or wallets", async () => {
+  const featureA = featureFor(TENANT_A, WALLET_A, SITE_A);
+  const featureB = featureFor(TENANT_B, WALLET_B, SITE_B);
+  const passA = await openWalletDispenser(featureA, TENANT_A, SITE_A);
+  const passB = await openWalletDispenser(featureB, TENANT_B, SITE_B);
+  const bodyA = { widgetId: passA.widgetId, token: passA.token, requestKey: "request-key-tenant-a-aaaa", email: "visitor-a@example.test" };
+  const bodyB = { widgetId: passB.widgetId, token: passB.token, requestKey: "request-key-tenant-b-bbbb", email: "visitor-b@example.test" };
+  const [issuedA, issuedB] = await Promise.all([
+    featureA.request(bodyA, { origin: SITE_A, clientKey: "client-a" }),
+    featureB.request(bodyB, { origin: SITE_B, clientKey: "client-b" }),
+  ]);
+  assert.notEqual(issuedA.data.leaseCode, issuedB.data.leaseCode);
+  assert.match(issuedA.data.leaseCode, /^CODE-license-acct_wallet_dispenser_a-/);
+  assert.match(issuedB.data.leaseCode, /^CODE-license-acct_wallet_dispenser_b-/);
+});
+
+test("public scalable requests dedupe on request key plus email", async () => {
+  const feature = featureFor(TENANT_A, WALLET_A, SITE_A);
+  const pass = await openWalletDispenser(feature, TENANT_A, SITE_A);
+  const body = { widgetId: pass.widgetId, token: pass.token, requestKey: "request-key-email-dedupe-aa", email: "same-visitor@example.test" };
+  const first = await feature.request(body, { origin: SITE_A, clientKey: "dedupe-client" });
+  const second = await feature.request(body, { origin: SITE_A, clientKey: "dedupe-client-retry" });
+  assert.equal(second.data.leaseCode, first.data.leaseCode);
+  const otherEmail = await feature.request({ ...body, email: "other-visitor@example.test" }, { origin: SITE_A, clientKey: "other-email" });
+  assert.notEqual(otherEmail.data.leaseCode, first.data.leaseCode);
+  const claimHash = await hashLicensePassClaim({ requestKey: body.requestKey, email: body.email, emailScoped: true });
+  assert.equal(claimHash.length, 64);
+});
+
+test("owner wallet binding rejects client-supplied owner fields", async () => {
+  const feature = featureFor(TENANT_A, WALLET_A, SITE_A);
+  await assert.rejects(() => feature.ownerPassUpdate({ tenantId: TENANT_A }, {
+    action: "wallet-create",
+    name: "Forged owner",
+    explicitOptIn: true,
+    ownerWalletAddress: WALLET_B,
+    policy: { hardLimit: 0, allowedOrigins: [SITE_A], passExpiresAt: null },
+  }), error => error.code === "LICENSE_PASS_REQUEST_INVALID");
+});

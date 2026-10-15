@@ -571,7 +571,7 @@ const WALLET_POOL_SYNC = `INSERT INTO license_pass_pool
  ) ON CONFLICT(tenant_id,license_id) DO UPDATE SET alias=excluded.alias,lease_state=excluded.lease_state,
   widget_id=excluded.widget_id,owner_subject_id=excluded.owner_subject_id,owner_wallet_address=excluded.owner_wallet_address,
   selected_group_id=excluded.selected_group_id,state='available',reservation_id=NULL,reserved_until=NULL,updated_at=excluded.updated_at
- WHERE license_pass_pool.widget_id=excluded.widget_id AND license_pass_pool.state IN ('available','disabled')
+ WHERE license_pass_pool.state IN ('available','disabled')
   AND NOT EXISTS (SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a
    ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id
    WHERE r.tenant_id=license_pass_pool.tenant_id AND r.license_id=license_pass_pool.license_id AND a.state IN ('ambiguous','issued'))`;
@@ -1156,6 +1156,11 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     if (await legacyFrozenSchema()) return [];
     const result = await db.prepare("SELECT * FROM license_pass_definitions WHERE tenant_id = ? ORDER BY legacy DESC, created_at, widget_id").bind(assertPattern(tenantId, TENANT_ID)).all();
     return rowsOf(result).map(definitionRow);
+  }
+  async function listOpenScalableWidgetDefinitions() {
+    if (!(await walletSchemaAvailable())) return [];
+    const result = await db.prepare("SELECT tenant_id, widget_id FROM license_pass_definitions WHERE state = 'open' AND scalable_mode = 1 AND explicit_opt_in = 1 AND hard_limit = 0 ORDER BY tenant_id, widget_id").all();
+    return rowsOf(result).map(row => Object.freeze({ tenantId: row.tenant_id, widgetId: row.widget_id }));
   }
   async function writeDefinition(config, expectedRevision = 0) {
     const values = configValues(config);
@@ -1905,6 +1910,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
 
   return {
     listDefinitions,
+    listOpenScalableWidgetDefinitions,
     durable: true,
     writeDefinition,
     countAdmissions,
