@@ -16,6 +16,7 @@
 export const LICENSE_PASS_WIDGET_SCRIPT_PATH = "/api/public/license-pass/widget.js";
 export const LICENSE_PASS_WIDGET_ROOT_PATH = "/widget.js";
 export const LICENSE_PASS_EMBED_PATH = "/api/public/license-pass/embed";
+export const LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX = "/api/public/license-pass/hosted/";
 export const LICENSE_PASS_WIDGET_ATTRIBUTE = "data-nodehub-license-pass";
 export const LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE = "data-nodehub-license-pass-token";
 export const LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE = "data-nodehub-license-pass-target";
@@ -102,6 +103,26 @@ export function licensePassEmbedDocument() {
   const script = licensePassEmbedScript();
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Get a lease code</title><style>${EMBED_STYLE}</style></head><body><div id="nodehub-license-pass-embed"></div><script>${script}</script></body></html>`;
   return Object.freeze({ html, script });
+}
+
+/** Standalone NodeHub page: email-only public request form for one integration token. */
+export function licensePassHostedRequestScript() {
+  return LICENSE_PASS_HOSTED_REQUEST_SOURCE;
+}
+
+export function licensePassHostedRequestDocument() {
+  const script = licensePassHostedRequestScript();
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Request a license</title><style>${EMBED_STYLE}label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--muted)}input[type=email]{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text)}</style></head><body><div id="nodehub-license-pass-hosted"></div><script>${script}</script></body></html>`;
+  return Object.freeze({ html, script });
+}
+
+export async function licensePassHostedRequestContentSecurityPolicy(script) {
+  const source = typeof script === "string" ? script : licensePassHostedRequestScript();
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  const hash = btoa(binary);
+  return `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 
 /**
@@ -654,5 +675,123 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
 
   try { win.parent.postMessage({ type: READY }, "*"); } catch (error) { /* a direct visit has no host page */ }
   reportHeight();
+})();
+`;
+
+const LICENSE_PASS_HOSTED_REQUEST_SOURCE = `(function () {
+  "use strict";
+  var doc = document;
+  var win = window;
+  var REQUEST_ROUTE = "/api/public/license-pass/request";
+  var TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+  var EMAIL_PATTERN = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+  var IDLE_LABEL = "Request license";
+  var BUSY_LABEL = "Requesting...";
+  var RETRY_MESSAGE = "Something went wrong. Try again in a moment.";
+  var root = doc.getElementById("nodehub-license-pass-hosted");
+  if (!root) return;
+  var segments = (win.location.pathname || "").split("/").filter(Boolean);
+  var token = segments.length ? segments[segments.length - 1] : "";
+  if (!TOKEN_PATTERN.test(token)) {
+    root.appendChild(doc.createElement("p")).textContent = "This request link is invalid.";
+    return;
+  }
+  function opaqueId() {
+    var bytes = new Uint8Array(16);
+    try { if (win.crypto && win.crypto.getRandomValues) win.crypto.getRandomValues(bytes); } catch (e) { return ""; }
+    var out = "";
+    for (var i = 0; i < bytes.length; i++) out += (bytes[i] + 256).toString(16).slice(1);
+    return out.slice(0, 120);
+  }
+  var requestKey = opaqueId();
+  var emailInput = doc.createElement("input");
+  emailInput.type = "email";
+  emailInput.name = "email";
+  emailInput.autocomplete = "email";
+  emailInput.required = true;
+  emailInput.placeholder = "you@example.com";
+  var emailLabel = doc.createElement("label");
+  emailLabel.textContent = "Email";
+  emailLabel.appendChild(emailInput);
+  var button = doc.createElement("button");
+  button.type = "button";
+  button.textContent = IDLE_LABEL;
+  var status = doc.createElement("p");
+  status.setAttribute("role", "status");
+  var code = doc.createElement("code");
+  var copy = doc.createElement("button");
+  copy.type = "button";
+  copy.className = "copy";
+  copy.textContent = "Copy code";
+  copy.disabled = true;
+  root.appendChild(emailLabel);
+  root.appendChild(button);
+  root.appendChild(status);
+  root.appendChild(code);
+  root.appendChild(copy);
+  var busy = false;
+  var done = false;
+  function setStatus(message) { status.textContent = message || ""; }
+  function readBody(response) {
+    if (!response || typeof response.json !== "function") return Promise.resolve({ status: 0, body: null });
+    return response.json().then(function (body) { return { status: response.status, body: body }; }, function () { return { status: response.status, body: null }; });
+  }
+  function errorCode(body) {
+    var failure = body && body.error;
+    return failure && typeof failure.code === "string" ? failure.code : "";
+  }
+  button.addEventListener("click", function () {
+    if (busy || done || typeof win.fetch !== "function" || !requestKey) return;
+    var email = (emailInput.value || "").trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(email)) { setStatus("Enter a valid email address."); return; }
+    busy = true;
+    button.disabled = true;
+    emailInput.disabled = true;
+    button.textContent = BUSY_LABEL;
+    setStatus("");
+    win.fetch(REQUEST_ROUTE, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ token: token, requestKey: requestKey, email: email })
+    }).then(readBody).then(function (result) {
+      var data = result.status === 200 && result.body ? result.body.data : null;
+      if (data && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
+        done = true;
+        code.textContent = data.leaseCode.trim();
+        copy.disabled = false;
+        button.textContent = "License requested";
+        setStatus("Open the Unetwork app, choose License Operator, and enter this lease code.");
+        return;
+      }
+      var name = errorCode(result.body);
+      if (name === "LICENSE_PASS_RATE_LIMITED" || result.status === 429) {
+        busy = false;
+        button.disabled = false;
+        emailInput.disabled = false;
+        button.textContent = IDLE_LABEL;
+        setStatus("Too many requests. Wait a moment and try again.");
+        return;
+      }
+      if (name === "LICENSE_PASS_POOL_EMPTY") { setStatus("No licenses are available right now."); return; }
+      if (name === "LICENSE_PASS_WIDGET_CLOSED" || name === "LICENSE_PASS_GENERATION_DISABLED") { setStatus("This dispenser is not accepting requests right now."); return; }
+      busy = false;
+      button.disabled = false;
+      emailInput.disabled = false;
+      button.textContent = IDLE_LABEL;
+      setStatus(RETRY_MESSAGE);
+    }).catch(function () {
+      busy = false;
+      button.disabled = false;
+      emailInput.disabled = false;
+      button.textContent = IDLE_LABEL;
+      setStatus(RETRY_MESSAGE);
+    });
+  });
+  copy.addEventListener("click", function () {
+    var value = code.textContent || "";
+    if (!value || !win.navigator || !win.navigator.clipboard) return;
+    win.navigator.clipboard.writeText(value).catch(function () {});
+  });
 })();
 `;

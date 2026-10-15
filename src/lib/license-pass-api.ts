@@ -40,6 +40,7 @@ export type LicensePassConfigData = {
     hasToken: boolean;
     scriptUrl: string | null;
     claimUrl: string | null;
+    hostedRequestPathPrefix?: string;
     policyVersion?: number;
     revision?: number;
     hardLimit?: number;

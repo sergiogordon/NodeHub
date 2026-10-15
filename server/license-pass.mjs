@@ -56,7 +56,7 @@ import {
   walletInventoryLicensePassWriteGate,
   writeLicensePassLease,
 } from "./license-pass-provider.mjs";
-import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
+import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX, LICENSE_PASS_WIDGET_ROOT_PATH, LICENSE_PASS_WIDGET_SCRIPT_PATH, licensePassHostedRequestDocument, licensePassHostedRequestContentSecurityPolicy } from "./license-pass-widget.mjs";
 import {
   normalizeLicensePassRequestEmail,
   normalizePassPolicy,
@@ -98,6 +98,7 @@ export const LICENSE_PASS_REQUEST_ROUTE = "/api/public/license-pass/request";
 export const LICENSE_PASS_REPLAY_ROUTE = "/api/public/license-pass/replay";
 export const LICENSE_PASS_WIDGET_ROUTE_PREFIX = "/api/public/license-pass/widget/";
 export const LICENSE_PASS_PASS_ROUTE_PREFIX = "/api/public/license-pass/pass/";
+export { LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX } from "./license-pass-widget.mjs";
 
 /**
  * Every path this feature answers. `server/route-registry.mjs` re-exports this
@@ -115,6 +116,7 @@ export const LICENSE_PASS_ROUTE_INVENTORY = Object.freeze({
   [LICENSE_PASS_RECONCILE_ROUTE]: Object.freeze({ method: "POST", scope: "owner", readOnly: false }),
   [LICENSE_PASS_WIDGET_ROUTE_PREFIX]: Object.freeze({ method: "GET", scope: "public", readOnly: true, dynamic: true }),
   [LICENSE_PASS_PASS_ROUTE_PREFIX]: Object.freeze({ method: "GET", scope: "public", readOnly: true, dynamic: true }),
+  [LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX]: Object.freeze({ method: "GET", scope: "public", readOnly: true, dynamic: true, head: true }),
   [LICENSE_PASS_CLAIM_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: false }),
   [LICENSE_PASS_REQUEST_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: false }),
   [LICENSE_PASS_REPLAY_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: true }),
@@ -312,6 +314,7 @@ function configView(config, { origin, widgetScriptPath }) {
     hasToken: config.tokenHash !== null,
     scriptUrl: origin ? `${origin}${widgetScriptPath}` : null,
     claimUrl: origin ? `${origin}${LICENSE_PASS_CLAIM_ROUTE}` : null,
+    hostedRequestPathPrefix: LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX,
     ...(config.policyVersion === 2 ? {
       policyVersion: 2,
       revision: config.revision,
@@ -1196,7 +1199,7 @@ export function createLicensePass({
   function assertScalableConfig(config, reservation, requestOrigin = null) {
     if (!scalableModeEnabled()) throw invalid("LICENSE_PASS_SCALABLE_DISABLED", 503);
     if (!config || config.policyVersion !== 2 || config.scalableMode !== true || config.explicitOptIn !== true
-      || config.hardLimit !== 0 || config.state !== "open" || !Array.isArray(config.allowedOrigins) || !config.allowedOrigins.length
+      || config.hardLimit !== 0 || config.state !== "open" || !Array.isArray(config.allowedOrigins)
       || !Number.isSafeInteger(config.inventoryLimit) || config.inventoryLimit < 1 || config.inventoryLimit > 1000
       || !reservation.ownerSubjectId || !normalizedWallet(reservation.ownerWalletAddress)
       || config.ownerSubjectId !== reservation.ownerSubjectId
@@ -1671,17 +1674,18 @@ export function createLicensePass({
         const name = assertPattern(body?.name ?? "Wallet pass", NAME, "LICENSE_PASS_NAME_INVALID");
         const terms = assertPattern(body?.terms ?? LICENSE_PASS_DEFAULT_TERMS_TEXT, TERMS, "LICENSE_PASS_TERMS_INVALID");
         const policy = normalizePassPolicy(body?.policy ?? {}, { hardLimit: 0, allowedOrigins: [], passExpiresAt: null });
-        if (policy.hardLimit !== 0 || policy.allowedOrigins.length === 0) throw invalid("LICENSE_PASS_POLICY_REQUIRED", 403);
+        if (policy.hardLimit !== 0) throw invalid("LICENSE_PASS_POLICY_REQUIRED", 403);
         const walletPolicy = normalizeWalletInventoryPolicy({
           scalableMode: true,
           explicitOptIn: true,
-          inventoryLimit: body?.inventoryLimit,
-          groupOverrides: body?.groupOverrides,
+          inventoryLimit: body?.inventoryLimit ?? 1000,
+          groupOverrides: body?.groupOverrides ?? [],
           ownerSubjectId: owner.subjectId,
           ownerWalletAddress: owner.walletAddress,
         });
         const candidate = { tenantId, ...walletPolicy };
         const selected = await freshWalletInventory(session, tenantId, { forceRefresh: true, config: candidate });
+        widgetToken = createLicensePassToken();
         const next = {
           tenantId,
           widgetId: createId("lpw"),
@@ -1695,8 +1699,8 @@ export function createLicensePass({
           ...walletPolicy,
           inventoryRevision: 1,
           state: "closed",
-          tokenHash: null,
-          tokenIssuedAt: null,
+          tokenHash: await hashLicensePassToken(widgetToken),
+          tokenIssuedAt: at,
           createdAt: at,
           updatedAt: at,
           legacy: false,
@@ -1711,7 +1715,7 @@ export function createLicensePass({
         const name = assertPattern(body?.name ?? config.name, NAME, "LICENSE_PASS_NAME_INVALID");
         const terms = assertPattern(body?.terms ?? config.terms ?? "", TERMS, "LICENSE_PASS_TERMS_INVALID");
         const policy = normalizePassPolicy(body?.policy ?? {}, config);
-        if (policy.hardLimit !== 0 || policy.allowedOrigins.length === 0) throw invalid("LICENSE_PASS_POLICY_REQUIRED", 403);
+        if (policy.hardLimit !== 0) throw invalid("LICENSE_PASS_POLICY_REQUIRED", 403);
         const walletPolicy = normalizeWalletInventoryPolicy({
           scalableMode: true,
           explicitOptIn: body.explicitOptIn,

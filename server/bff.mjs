@@ -44,8 +44,8 @@ import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTO
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
-import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
+import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassHostedRequestContentSecurityPolicy, licensePassHostedRequestDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import {
   LICENSE_PASS_CREATE_LEASE_COMMAND,
   LICENSE_PASS_SETTINGS_COMMAND,
@@ -398,7 +398,8 @@ function isPublicLicensePassRequest(pathname) {
     || pathname === LICENSE_PASS_REQUEST_ROUTE
     || pathname === LICENSE_PASS_REPLAY_ROUTE
     || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
-    || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX);
+    || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX)
+    || pathname.startsWith(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX);
 }
 
 // The Node host's socket address is authoritative there. In the Worker bridge
@@ -3164,6 +3165,28 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       res.setHeader("content-security-policy", await licensePassEmbedContentSecurityPolicy(embedDocument.script));
       res.setHeader("x-request-id", requestId);
       res.end(req.method === "HEAD" ? undefined : embedDocument.html);
+      return;
+    }
+
+    if (url.pathname.startsWith(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX)) {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      const tokenSegment = url.pathname.slice(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX.length);
+      if (!tokenSegment || tokenSegment.includes("/") || !/^[A-Za-z0-9_-]{16,128}$/.test(tokenSegment)) {
+        json(res, 404, errorBody("LICENSE_PASS_WIDGET_NOT_FOUND"), requestId, allowedOrigin);
+        return;
+      }
+      const hostedDocument = licensePassHostedRequestDocument();
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.setHeader("cache-control", "no-store");
+      res.setHeader("x-content-type-options", "nosniff");
+      res.setHeader("referrer-policy", "no-referrer");
+      res.setHeader("content-security-policy", await licensePassHostedRequestContentSecurityPolicy(hostedDocument.script));
+      res.setHeader("x-request-id", requestId);
+      res.end(req.method === "HEAD" ? undefined : hostedDocument.html);
       return;
     }
 
