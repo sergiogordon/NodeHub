@@ -13,7 +13,9 @@ import {
   assertMigrationDigest, assertNoWalletPassWork,
   assertPostflight, assertPreflight, assertProductionStaging0025Receipt, assertProductionStagingReceipt,
   assertReleaseReceipt, assertStagingReceiptsConsistent, assertTarget, assertWorkUnchanged, digestPassRows, plan,
-  assertLiveStagingLedgerMatchesReceipt, buildWranglerCommand, parseReceiptBytes, readPinnedMigration,
+  assertLiveProductionLedgerMatchesStaging0025Receipt, assertLiveStagingLedgerMatchesReceipt,
+  assertPredecessorDigest, buildWranglerCommand, parseReceiptBytes, readPinnedMigration,
+  readPinnedPredecessorMigration,
 } from "./license-pass-schema-0026.mjs";
 
 const NOW = Date.parse("2026-10-15T12:00:00.000Z");
@@ -22,6 +24,7 @@ const TREE = "b".repeat(40);
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
 const migrationSql = readPinnedMigration();
+const predecessorSql = readPinnedPredecessorMigration();
 const hash = value => createHash("sha256").update(value).digest("hex");
 
 function makeBaseDb() {
@@ -29,60 +32,43 @@ function makeBaseDb() {
   db.exec(`
     CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, applied_at INTEGER NOT NULL);
     CREATE TABLE license_pass_definitions (
-      tenant_id TEXT, widget_id TEXT, state TEXT,
-      owner_subject_id TEXT, owner_wallet_address TEXT, scalable_mode INTEGER,
-      explicit_opt_in INTEGER, inventory_limit INTEGER, group_overrides_json TEXT, inventory_revision INTEGER
+      tenant_id TEXT NOT NULL, widget_id TEXT NOT NULL, state TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, widget_id)
     );
     CREATE TABLE license_pass_pool (
-      tenant_id TEXT, widget_id TEXT, license_id TEXT, state TEXT,
-      owner_subject_id TEXT, owner_wallet_address TEXT, selected_group_id TEXT
+      tenant_id TEXT NOT NULL, widget_id TEXT NOT NULL, license_id TEXT NOT NULL, state TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, widget_id, license_id)
     );
     CREATE TABLE license_pass_reservations (
-      tenant_id TEXT, reservation_id TEXT, license_id TEXT, state TEXT,
-      owner_subject_id TEXT, owner_wallet_address TEXT, selected_group_id TEXT,
-      scalable_mode INTEGER, config_revision INTEGER, inventory_revision INTEGER
+      tenant_id TEXT NOT NULL, widget_id TEXT NOT NULL, reservation_id TEXT NOT NULL,
+      license_id TEXT, state TEXT, PRIMARY KEY (tenant_id, reservation_id)
     );
     CREATE TABLE license_pass_jobs (
-      tenant_id TEXT, job_id TEXT, status TEXT, owner_subject_id TEXT, owner_wallet_address TEXT
+      tenant_id TEXT NOT NULL, job_id TEXT NOT NULL, reservation_id TEXT NOT NULL, status TEXT,
+      PRIMARY KEY (tenant_id, job_id)
     );
     CREATE TABLE license_pass_allocations (
-      tenant_id TEXT, reservation_id TEXT, state TEXT, owner_subject_id TEXT, owner_wallet_address TEXT
+      tenant_id TEXT NOT NULL, reservation_id TEXT NOT NULL, state TEXT,
+      PRIMARY KEY (tenant_id, reservation_id)
     );
-    CREATE TABLE license_pass_inventory_snapshots (tenant_id TEXT, widget_id TEXT);
-    CREATE TABLE license_pass_wallet_pool_facts (tenant_id TEXT, widget_id TEXT, license_id TEXT);
-    CREATE INDEX license_pass_wallet_pool_snapshot
-      ON license_pass_wallet_pool_facts(tenant_id, widget_id, license_id);
   `);
-  const triggers = [
-    "license_pass_definitions_owner_pair_insert", "license_pass_definitions_owner_immutable",
-    "license_pass_pool_owner_pair_insert", "license_pass_pool_owner_match_insert",
-    "license_pass_pool_owner_match_update", "license_pass_definitions_owner_pair_update",
-    "license_pass_reservation_owner_pair_insert", "license_pass_reservation_scalable_binding_insert",
-    "license_pass_reservation_scalable_binding_update", "license_pass_reservation_owner_match_insert",
-    "license_pass_job_owner_match_insert", "license_pass_allocation_owner_match_insert",
-  ];
-  for (const [index, name] of triggers.entries()) {
-    const table = index >= 10 ? "license_pass_jobs" : index >= 6 ? "license_pass_reservations" : "license_pass_definitions";
-    db.exec(`CREATE TRIGGER ${name} AFTER INSERT ON ${table} BEGIN SELECT 1; END;`);
-  }
   db.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)")
     .run("0001_init.sql", 1);
+  db.exec(predecessorSql);
   db.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)")
     .run(REQUIRED_PREDECESSOR, 25);
-  db.exec(`
-    INSERT INTO license_pass_definitions
-      (tenant_id,widget_id,state,owner_subject_id,owner_wallet_address,scalable_mode,explicit_opt_in,inventory_limit,group_overrides_json,inventory_revision)
-    VALUES ('tenant-a','widget-a','closed','subject-a','0x${"1".repeat(40)}',0,0,1000,'[]',1);
-    INSERT INTO license_pass_pool (tenant_id,widget_id,license_id,state,owner_subject_id,owner_wallet_address,selected_group_id)
-    VALUES ('tenant-a','widget-a','license-a','assigned','subject-a','0x${"1".repeat(40)}',NULL);
-    INSERT INTO license_pass_reservations
-      (tenant_id,reservation_id,license_id,state,owner_subject_id,owner_wallet_address,selected_group_id,scalable_mode,config_revision,inventory_revision)
-    VALUES ('tenant-a','reservation-a','license-a','issued','subject-a','0x${"1".repeat(40)}',NULL,1,1,1);
-    INSERT INTO license_pass_jobs (tenant_id,job_id,status,owner_subject_id,owner_wallet_address)
-    VALUES ('tenant-a','job-a','completed','subject-a','0x${"1".repeat(40)}');
-    INSERT INTO license_pass_allocations (tenant_id,reservation_id,state,owner_subject_id,owner_wallet_address)
-    VALUES ('tenant-a','reservation-a','issued','subject-a','0x${"1".repeat(40)}');
-  `);
+  db.exec(`INSERT INTO license_pass_definitions
+    (tenant_id,widget_id,state,owner_subject_id,owner_wallet_address,scalable_mode,explicit_opt_in,inventory_limit,group_overrides_json,inventory_revision)
+    VALUES ('tenant-a','widget-a','closed','subject-a','0x${"1".repeat(40)}',0,0,1000,'[]',1)`);
+  db.exec(`INSERT INTO license_pass_pool (tenant_id,widget_id,license_id,state,owner_subject_id,owner_wallet_address,selected_group_id)
+    VALUES ('tenant-a','widget-a','license-a','assigned','subject-a','0x${"1".repeat(40)}',NULL)`);
+  db.exec(`INSERT INTO license_pass_reservations
+    (tenant_id,widget_id,reservation_id,license_id,state,owner_subject_id,owner_wallet_address,selected_group_id,scalable_mode,config_revision,inventory_revision)
+    VALUES ('tenant-a','widget-a','reservation-a','license-a','issued','subject-a','0x${"1".repeat(40)}',NULL,1,1,1)`);
+  db.exec(`INSERT INTO license_pass_jobs (tenant_id,job_id,reservation_id,status,owner_subject_id,owner_wallet_address)
+    VALUES ('tenant-a','job-a','reservation-a','completed','subject-a','0x${"1".repeat(40)}')`);
+  db.exec(`INSERT INTO license_pass_allocations (tenant_id,reservation_id,state,owner_subject_id,owner_wallet_address)
+    VALUES ('tenant-a','reservation-a','issued','subject-a','0x${"1".repeat(40)}')`);
   return db;
 }
 
@@ -156,6 +142,10 @@ function createLedgerRowsThrough0025() {
   }));
 }
 
+function createFullLedgerRowsThrough0025() {
+  return createLedgerRowsThrough0025().map(row => ({ ...row, applied_at: row.id * 100 }));
+}
+
 function createStagingReceipt() {
   const ledgerMigrations = [...createLedgerRowsThrough0025(), { id: 26, name: MIGRATION_NAME }];
   return {
@@ -183,6 +173,7 @@ function createStagingReceipt() {
 
 function createStaging0025Receipt() {
   const ledgerMigrations = createLedgerRowsThrough0025();
+  const fullLedger = createFullLedgerRowsThrough0025();
   return {
     schema: 1, phase: "post-apply", result: "applied-postflight-pass-freeze-must-remain",
     target: "staging", accountId: TARGETS.staging.accountId, database: TARGETS.staging.database,
@@ -196,7 +187,8 @@ function createStaging0025Receipt() {
     freezeScope: "license-pass-only", unrelatedWritesPreserved: true,
     workerDeploymentWindow: "no-worker-deployments-until-postflight",
     releaseReceiptSha256: HASH_A, verifiedFreezeReceiptSha256: HASH_B,
-    ledgerRows: ledgerMigrations.length, ledgerSha256: HASH_A,
+    ledgerRows: ledgerMigrations.length,
+    ledgerSha256: hash(JSON.stringify(fullLedger.map(({ id, name, applied_at }) => ({ applied_at, id, name })))),
     ledgerMigrations, ledgerMigrationsSha256: hash(JSON.stringify(ledgerMigrations)), preReceiptSha256: HASH_B,
     workCounts: { openPasses: 0, queuedJobs: 0, reservedReservations: 0, reservedPoolRows: 0, reservedAllocations: 0, ambiguousAllocations: 0 },
     passTables: Object.fromEntries(PASS_TABLES.map(table => [table, { count: 1, digest: HASH_A }])),
@@ -210,6 +202,7 @@ test("offline plan pins exact SQL and target IDs without any remote command", ()
   assert.equal(result.migration, MIGRATION_NAME);
   assert.equal(result.sha256, "9498674f0da47a518ada10360ab0607ee3edcb5c9f5fad3939bafd697471bbce");
   assert.equal(result.predecessor, REQUIRED_PREDECESSOR);
+  assert.equal(result.predecessorSha256, PREDECESSOR_SHA256);
   assert.deepEqual(result.index.columns, ["tenant_id", "license_id", "reservation_id"]);
   assert.equal(result.targets.production.databaseId, "a271f28f-f14a-4ad4-996a-5da42b46418f");
   assert.equal(result.targets.staging.databaseId, "167f457a-fded-49a3-94ab-2d5b00b95869");
@@ -235,6 +228,8 @@ test("only an exact, hash-pinned one-index migration is accepted", () => {
   assert.equal(assertMigrationDigest(migrationSql), true);
   assert.throws(() => assertMigrationDigest(`${migrationSql}\n`), /DIGEST_MISMATCH/);
   assert.throws(() => assertMigrationDigest(migrationSql.replace("reservation_id", "widget_id")), /DIGEST_MISMATCH/);
+  assert.equal(assertPredecessorDigest(predecessorSql), true);
+  assert.throws(() => assertPredecessorDigest(predecessorSql.replace("inventory_limit BETWEEN 1 AND 1000", "inventory_limit BETWEEN 1 AND 900")), /0025_MIGRATION_DIGEST_MISMATCH/);
 });
 
 test("preflight requires the 0025 ledger row and required schema, and refuses already-applied 0026", t => {
@@ -257,6 +252,22 @@ test("preflight requires the 0025 ledger row and required schema, and refuses al
     ...before,
     schemaObjects: before.schemaObjects.filter(object => object.name !== "license_pass_reservation_owner_match_insert"),
   }), /PREDECESSOR_SCHEMA_MISSING/);
+  const driftedColumnCheck = before.schemaObjects.map(object => object.name === "license_pass_definitions"
+    ? { ...object, sql: object.sql.replace("CHECK (inventory_limit BETWEEN 1 AND 1000)", "CHECK (inventory_limit BETWEEN 1 AND 900)") }
+    : object);
+  assert.throws(() => assert0025PresentAnd0026Pending({ ...before, schemaObjects: driftedColumnCheck }), /PREDECESSOR_SCHEMA_MISSING/);
+  const driftedTriggerSql = before.schemaObjects.map(object => object.name === "license_pass_pool_owner_match_insert"
+    ? { ...object, sql: object.sql.replace("LICENSE_PASS_OWNER_BINDING_INVALID", "LICENSE_PASS_OWNER_BINDING_DRIFT") }
+    : object);
+  assert.throws(() => assert0025PresentAnd0026Pending({ ...before, schemaObjects: driftedTriggerSql }), /PREDECESSOR_SCHEMA_MISSING/);
+  const driftedTableSql = before.schemaObjects.map(object => object.name === "license_pass_wallet_pool_facts"
+    ? { ...object, sql: object.sql.replace("CHECK (config_revision > 0)", "CHECK (config_revision >= 0)") }
+    : object);
+  assert.throws(() => assert0025PresentAnd0026Pending({ ...before, schemaObjects: driftedTableSql }), /PREDECESSOR_SCHEMA_MISSING/);
+  const wrongTriggerBinding = before.schemaObjects.map(object => object.name === "license_pass_pool_owner_match_insert"
+    ? { ...object, tbl_name: "license_pass_reservations" }
+    : object);
+  assert.throws(() => assert0025PresentAnd0026Pending({ ...before, schemaObjects: wrongTriggerBinding }), /PREDECESSOR_SCHEMA_MISSING/);
   const alreadyApplied = [...before.ledger, { id: 3, name: MIGRATION_NAME, applied_at: 26 }];
   assert.throws(() => assert0025PresentAnd0026Pending({ ...before, ledger: alreadyApplied }), /ALREADY_APPLIED/);
 });
@@ -444,6 +455,21 @@ test("production staging live-ledger check binds the complete ordered ledger and
   assert.throws(() => assertLiveStagingLedgerMatchesReceipt(changedEarlierRow, receipt), /STAGING_LIVE_LEDGER_MISMATCH/);
   const changedAppliedAt = ledger.map((row, index) => index === 0 ? { ...row, applied_at: 101 } : row);
   assert.throws(() => assertLiveStagingLedgerMatchesReceipt(changedAppliedAt, receipt), /STAGING_LIVE_LEDGER_MISMATCH/);
+});
+
+test("production 0026 preflight ledger must equal the validated staging 0025 snapshot including applied_at", () => {
+  const receipt = createStaging0025Receipt();
+  const ledger = createFullLedgerRowsThrough0025();
+  assert.equal(assertLiveProductionLedgerMatchesStaging0025Receipt(ledger, receipt), true);
+  const missingRow = ledger.filter(row => row.id !== 7);
+  const extraRow = [...ledger, { id: 26, name: "0026_unexpected.sql", applied_at: 2600 }];
+  const changedName = ledger.map((row, index) => index === 4 ? { ...row, name: "0005_changed.sql" } : row);
+  const changedId = ledger.map((row, index) => index === 4 ? { ...row, id: 6 } : row);
+  const changedAppliedAt = ledger.map((row, index) => index === 4 ? { ...row, applied_at: row.applied_at + 1 } : row);
+  for (const drifted of [missingRow, extraRow, changedName, changedId, changedAppliedAt]) {
+    assert.throws(() => assertLiveProductionLedgerMatchesStaging0025Receipt(drifted, receipt));
+  }
+  assert.throws(() => assertLiveProductionLedgerMatchesStaging0025Receipt(ledger, null));
 });
 
 test("postflight rejects a wrong index definition, an extra ledger entry, and changed pass data", t => {

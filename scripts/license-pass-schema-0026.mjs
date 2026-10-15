@@ -43,7 +43,7 @@ export const PASS_TABLES = Object.freeze([
   "license_pass_jobs", "license_pass_allocations",
 ]);
 
-const REQUIRED_0025_COLUMNS = Object.freeze({
+const REQUIRED_0025_COLUMN_NAMES = Object.freeze({
   license_pass_definitions: [
     "owner_subject_id", "owner_wallet_address", "scalable_mode", "explicit_opt_in",
     "inventory_limit", "group_overrides_json", "inventory_revision",
@@ -58,21 +58,21 @@ const REQUIRED_0025_COLUMNS = Object.freeze({
 });
 
 const REQUIRED_0025_OBJECTS = Object.freeze({
-  license_pass_definitions_owner_pair_insert: "trigger",
-  license_pass_definitions_owner_immutable: "trigger",
-  license_pass_pool_owner_pair_insert: "trigger",
-  license_pass_pool_owner_match_insert: "trigger",
-  license_pass_pool_owner_match_update: "trigger",
-  license_pass_definitions_owner_pair_update: "trigger",
-  license_pass_reservation_owner_pair_insert: "trigger",
-  license_pass_reservation_scalable_binding_insert: "trigger",
-  license_pass_reservation_scalable_binding_update: "trigger",
-  license_pass_reservation_owner_match_insert: "trigger",
-  license_pass_job_owner_match_insert: "trigger",
-  license_pass_allocation_owner_match_insert: "trigger",
-  license_pass_inventory_snapshots: "table",
-  license_pass_wallet_pool_facts: "table",
-  license_pass_wallet_pool_snapshot: "index",
+  license_pass_definitions_owner_pair_insert: { type: "trigger", table: "license_pass_definitions" },
+  license_pass_definitions_owner_immutable: { type: "trigger", table: "license_pass_definitions" },
+  license_pass_pool_owner_pair_insert: { type: "trigger", table: "license_pass_pool" },
+  license_pass_pool_owner_match_insert: { type: "trigger", table: "license_pass_pool" },
+  license_pass_pool_owner_match_update: { type: "trigger", table: "license_pass_pool" },
+  license_pass_definitions_owner_pair_update: { type: "trigger", table: "license_pass_definitions" },
+  license_pass_reservation_owner_pair_insert: { type: "trigger", table: "license_pass_reservations" },
+  license_pass_reservation_scalable_binding_insert: { type: "trigger", table: "license_pass_reservations" },
+  license_pass_reservation_scalable_binding_update: { type: "trigger", table: "license_pass_reservations" },
+  license_pass_reservation_owner_match_insert: { type: "trigger", table: "license_pass_reservations" },
+  license_pass_job_owner_match_insert: { type: "trigger", table: "license_pass_jobs" },
+  license_pass_allocation_owner_match_insert: { type: "trigger", table: "license_pass_allocations" },
+  license_pass_inventory_snapshots: { type: "table", table: "license_pass_inventory_snapshots" },
+  license_pass_wallet_pool_facts: { type: "table", table: "license_pass_wallet_pool_facts" },
+  license_pass_wallet_pool_snapshot: { type: "index", table: "license_pass_wallet_pool_facts" },
 });
 
 const INDEX_NAME = "license_pass_reservations_license";
@@ -100,9 +100,147 @@ const normalizeSql = value => String(value ?? "")
   .replace(/;\s*$/, "")
   .trim()
   .toLowerCase();
+function normalizeDdl(value) {
+  const source = String(value ?? "");
+  let result = "", pendingSpace = false, quote = null;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (quote) {
+      result += char;
+      if (char === quote) {
+        if (source[i + 1] === quote && (quote === "'" || quote === '"')) result += source[++i];
+        else quote = null;
+      }
+      continue;
+    }
+    if (/\s/.test(char)) { pendingSpace = result.length > 0; continue; }
+    if (pendingSpace) result += " ";
+    pendingSpace = false;
+    result += char;
+    if (char === "'" || char === '"' || char === "`") quote = char;
+    else if (char === "[") quote = "]";
+  }
+  return result.replace(/;\s*$/, "").trim();
+}
 
 export function readPinnedMigration() {
   return readFileSync(new URL(`../migrations/${MIGRATION_NAME}`, import.meta.url), "utf8");
+}
+
+export function readPinnedPredecessorMigration() {
+  return readFileSync(new URL(`../migrations/${REQUIRED_PREDECESSOR}`, import.meta.url), "utf8");
+}
+
+export function assertPredecessorDigest(sql) {
+  if (sha256(sql) !== PREDECESSOR_SHA256) throw new Error("LICENSE_PASS_0025_MIGRATION_DIGEST_MISMATCH");
+  return true;
+}
+
+function findStatementEnd(sql, start, trigger = false) {
+  if (trigger) {
+    const match = /\bEND\s*;/ig;
+    match.lastIndex = start;
+    const found = match.exec(sql);
+    return found ? match.lastIndex : -1;
+  }
+  let depth = 0, quote = null;
+  for (let i = start; i < sql.length; i++) {
+    const char = sql[i];
+    if (quote) {
+      if (char === quote) {
+        if (sql[i + 1] === quote && (quote === "'" || quote === '"')) { i++; continue; }
+        quote = null;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") { quote = char; continue; }
+    if (char === "[") { quote = "]"; continue; }
+    if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (char === ";" && depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+function extractCreateStatement(sql, name, type) {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matcher = new RegExp(`\\bCREATE\\s+${type}\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?${escapedName}\\b`, "i");
+  const match = matcher.exec(sql);
+  if (!match) throw new Error("LICENSE_PASS_0026_PREDECESSOR_CONTRACT_INVALID");
+  const end = findStatementEnd(sql, match.index, type === "TRIGGER");
+  if (end < 0) throw new Error("LICENSE_PASS_0026_PREDECESSOR_CONTRACT_INVALID");
+  return sql.slice(match.index, end).trim();
+}
+
+function firstIdentifier(definition) {
+  const match = /^\s*(?:"((?:[^"]|"")+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*))/.exec(definition);
+  return match?.[1]?.replace(/""/g, '"') ?? match?.[2] ?? match?.[3] ?? match?.[4] ?? null;
+}
+
+function createTableColumnDefinitions(createSql) {
+  const open = createSql.indexOf("(");
+  if (open < 0) throw new Error("LICENSE_PASS_0026_TABLE_DDL_INVALID");
+  const definitions = [];
+  let start = open + 1, depth = 1, quote = null, closed = false;
+  for (let i = open + 1; i < createSql.length; i++) {
+    const char = createSql[i];
+    if (quote) {
+      if (char === quote) {
+        if (createSql[i + 1] === quote && (quote === "'" || quote === '"')) { i++; continue; }
+        quote = null;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") { quote = char; continue; }
+    if (char === "[") { quote = "]"; continue; }
+    if (char === "(") depth++;
+    else if (char === ")") {
+      depth--;
+      if (depth === 0) {
+        definitions.push(createSql.slice(start, i).trim());
+        closed = true;
+        break;
+      }
+    } else if (char === "," && depth === 1) {
+      definitions.push(createSql.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (!closed) throw new Error("LICENSE_PASS_0026_TABLE_DDL_INVALID");
+  const result = new Map();
+  for (const definition of definitions) {
+    const name = firstIdentifier(definition);
+    if (!name || /^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN)$/i.test(name)) continue;
+    if (result.has(name)) throw new Error("LICENSE_PASS_0026_TABLE_DDL_INVALID");
+    result.set(name, normalizeDdl(definition));
+  }
+  return result;
+}
+
+function pinned0025Contract() {
+  const sql = readPinnedPredecessorMigration();
+  assertPredecessorDigest(sql);
+  const columns = new Map(Object.keys(REQUIRED_0025_COLUMN_NAMES).map(table => [table, []]));
+  const alterColumn = /^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+COLUMN\s+([A-Za-z_][A-Za-z0-9_]*)\s+([^;]+);\s*$/gim;
+  for (const match of sql.matchAll(alterColumn)) {
+    const [, table, name, tail] = match;
+    if (!columns.has(table)) throw new Error("LICENSE_PASS_0026_PREDECESSOR_CONTRACT_INVALID");
+    columns.get(table).push({ name, definition: normalizeDdl(`${name} ${tail}`) });
+  }
+  for (const [table, expectedNames] of Object.entries(REQUIRED_0025_COLUMN_NAMES)) {
+    if (stableJson(columns.get(table).map(column => column.name)) !== stableJson(expectedNames)) {
+      throw new Error("LICENSE_PASS_0026_PREDECESSOR_CONTRACT_INVALID");
+    }
+  }
+  const objects = new Map();
+  for (const [name, spec] of Object.entries(REQUIRED_0025_OBJECTS)) {
+    const type = spec.type.toUpperCase();
+    const statement = extractCreateStatement(sql, name, type);
+    const binding = type === "TABLE" ? name : /\bON\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(statement)?.[1];
+    if (binding !== spec.table) throw new Error("LICENSE_PASS_0026_PREDECESSOR_CONTRACT_INVALID");
+    objects.set(name, { ...spec, sql: normalizeDdl(statement) });
+  }
+  return { columns, objects };
 }
 
 export function assertMigrationDigest(sql) {
@@ -114,11 +252,14 @@ export function assertMigrationDigest(sql) {
 export function plan() {
   const sql = readPinnedMigration();
   assertMigrationDigest(sql);
+  assertPredecessorDigest(readPinnedPredecessorMigration());
+  pinned0025Contract();
   return {
     mode: "offline-plan-only",
     migration: MIGRATION_NAME,
     sha256: MIGRATION_SHA256,
     predecessor: REQUIRED_PREDECESSOR,
+    predecessorSha256: PREDECESSOR_SHA256,
     index: { name: INDEX_NAME, table: INDEX_TABLE, columns: [...INDEX_COLUMNS] },
     targets: Object.fromEntries(Object.entries(TARGETS).map(([name, target]) => [name, { ...target }])),
     remoteCommandsRun: false,
@@ -137,16 +278,31 @@ export function assertTarget(targetName, confirmation = {}) {
 }
 
 function assert0025Schema(tableColumns, schemaObjects, errorCode) {
-  for (const [table, required] of Object.entries(REQUIRED_0025_COLUMNS)) {
-    const columns = tableColumns?.[table];
-    if (!Array.isArray(columns) || required.some(name => !columns.some(column => column?.name === name))) {
-      throw new Error(errorCode);
-    }
-  }
+  const contract = pinned0025Contract();
   const objectMap = new Map((schemaObjects ?? []).map(row => [row?.name, row]));
   if (objectMap.size !== (schemaObjects ?? []).length) throw new Error("LICENSE_PASS_0026_SCHEMA_OBJECTS_INVALID");
-  for (const [name, type] of Object.entries(REQUIRED_0025_OBJECTS)) {
-    if (objectMap.get(name)?.type !== type) throw new Error(errorCode);
+  for (const [table, expectedColumns] of contract.columns) {
+    const columns = tableColumns?.[table];
+    const expectedNames = expectedColumns.map(column => column.name);
+    if (!Array.isArray(columns) || columns.length < expectedNames.length
+      || stableJson(columns.slice(-expectedNames.length).map(column => column?.name)) !== stableJson(expectedNames)) {
+      throw new Error(errorCode);
+    }
+    const tableObject = objectMap.get(table);
+    if (tableObject?.type !== "table" || tableObject?.tbl_name !== table || typeof tableObject?.sql !== "string") {
+      throw new Error(errorCode);
+    }
+    const actualDefinitions = createTableColumnDefinitions(tableObject.sql);
+    for (const expected of expectedColumns) {
+      if (actualDefinitions.get(expected.name) !== expected.definition) throw new Error(errorCode);
+    }
+  }
+  for (const [name, expected] of contract.objects) {
+    const actual = objectMap.get(name);
+    if (actual?.type !== expected.type || actual?.tbl_name !== expected.table
+      || normalizeDdl(actual?.sql) !== expected.sql) {
+      throw new Error(errorCode);
+    }
   }
 }
 
@@ -185,7 +341,7 @@ export function assert0025And0026Applied({ ledger, tableColumns, schemaObjects, 
   return true;
 }
 
-export function assertLiveStagingLedgerMatchesReceipt(ledger, receipt) {
+function assertLiveLedgerMatchesReceipt(ledger, receipt, errorCode) {
   assertLedgerShape(ledger);
   const migrations = ledger.map(row => ({ id: row.id, name: row.name }));
   if (!receipt || receipt.ledgerRows !== ledger.length || receipt.ledgerRows !== receipt.ledgerMigrations?.length
@@ -193,9 +349,17 @@ export function assertLiveStagingLedgerMatchesReceipt(ledger, receipt) {
     || !validHex(receipt.ledgerSha256) || sha256(stableJson(ledger)) !== receipt.ledgerSha256
     || !validHex(receipt.ledgerMigrationsSha256)
     || sha256(stableJson(migrations)) !== receipt.ledgerMigrationsSha256) {
-    throw new Error("LICENSE_PASS_0026_STAGING_LIVE_LEDGER_MISMATCH");
+    throw new Error(errorCode);
   }
   return true;
+}
+
+export function assertLiveStagingLedgerMatchesReceipt(ledger, receipt) {
+  return assertLiveLedgerMatchesReceipt(ledger, receipt, "LICENSE_PASS_0026_STAGING_LIVE_LEDGER_MISMATCH");
+}
+
+export function assertLiveProductionLedgerMatchesStaging0025Receipt(ledger, staging0025Receipt) {
+  return assertLiveLedgerMatchesReceipt(ledger, staging0025Receipt, "LICENSE_PASS_0026_PRODUCTION_LEDGER_NOT_AT_STAGING_0025_SNAPSHOT");
 }
 
 export function assertIndexAbsent(schemaObjects) {
@@ -819,6 +983,9 @@ async function applyTarget({ root, targetName, target, head, tree, authorization
     }
 
     const ledgerBefore = readLedger(queryTarget);
+    if (targetName === "production") {
+      assertLiveProductionLedgerMatchesStaging0025Receipt(ledgerBefore, authorization.staging0025Receipt);
+    }
     const columnsBefore = readTableColumns(queryTarget);
     const objectsBefore = readSchemaObjects(queryTarget);
     const workBefore = readWorkCounts(queryTarget);
