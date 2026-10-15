@@ -78,13 +78,32 @@ function fixture({ store = createInMemoryLicensePassStore(), now = () => START, 
   return { feature, store, calls };
 }
 
-function scalableFixture({ groups, afterSettings } = {}) {
-  const store = createInMemoryLicensePassStore();
+function scalableFixture({ groups, afterSettings, walletLicenses } = {}) {
+  const backingStore = createInMemoryLicensePassStore();
   const tenantId = "acct_aaaa";
   const walletAddress = `0x${"a".repeat(40)}`;
   const owner = { tenantId, subjectId: "owner-a", walletAddress };
   const session = { ...owner, accessToken: "token-a" };
   const license = { id: "a-free-0", alias: "Free 0", ownerWalletAddress: walletAddress, isLeased: false, isBound: false, flagged: false, inTransit: false };
+  const providerLicenses = walletLicenses ?? [license];
+  const lockReadCandidates = [];
+  const store = {
+    ...backingStore,
+    async listLockedLicenseIds(id, options) {
+      const candidates = [];
+      const result = await backingStore.listLockedLicenseIds(id, {
+        ...options,
+        licenseIds: (function* captureCandidates() {
+          for (const licenseId of options.licenseIds) {
+            candidates.push(licenseId);
+            yield licenseId;
+          }
+        })(),
+      });
+      lockReadCandidates.push(candidates);
+      return result;
+    },
+  };
   let memberships = structuredClone(groups ?? []);
   const writes = [];
   const leases = new Map();
@@ -111,8 +130,8 @@ function scalableFixture({ groups, afterSettings } = {}) {
         owner,
         snapshot: {
           state: "ready",
-          licenses: [license],
-          coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt: new Date(START).toISOString() },
+          licenses: providerLicenses,
+          coverage: { state: "complete", indexedCount: providerLicenses.length, providerTotal: providerLicenses.length, indexedAt: new Date(START).toISOString() },
         },
         groups: structuredClone(memberships),
         walletSettings,
@@ -149,7 +168,7 @@ function scalableFixture({ groups, afterSettings } = {}) {
     settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
     command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
   });
-  return { feature, store, writes, setGroups, get selectionReads() { return selectionReads; } };
+  return { feature, store, writes, setGroups, lockReadCandidates, get selectionReads() { return selectionReads; } };
 }
 
 /** Publish, add every eligible license, and hand back the claim credentials. */
@@ -492,6 +511,24 @@ describe("license pass module", () => {
     assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path).length, 1);
     assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_CREATE_LEASE_COMMAND.path).length, 0,
       "the second applicable override makes the final pre-write snapshot ambiguous, so provider CREATE is never sent");
+  });
+
+  it("looks up durable locks only for eligible wallet candidates, before applying the refill ceiling", async () => {
+    const walletAddress = `0x${"a".repeat(40)}`;
+    const state = scalableFixture({ walletLicenses: [
+      { id: "a-free-0", alias: "Free 0", ownerWalletAddress: walletAddress, isLeased: false, isBound: false, flagged: false, inTransit: false },
+      { id: "z-leased", alias: "Leased", ownerWalletAddress: walletAddress, isLeased: true, isBound: false, flagged: false, inTransit: false },
+      { id: "z-bound", alias: "Bound", ownerWalletAddress: walletAddress, isLeased: false, isBound: true, flagged: false, inTransit: false },
+    ] });
+    await state.feature.ownerPassUpdate({ session: "a" }, {
+      action: "wallet-create",
+      name: "Candidate lock scope",
+      explicitOptIn: true,
+      inventoryLimit: 1,
+      groupOverrides: [],
+      policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+    });
+    assert.deepEqual(state.lockReadCandidates, [["a-free-0"]]);
   });
 
   it("leaves no path to a pass without the visitor's own key, and the token primitives hold", async () => {

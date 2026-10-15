@@ -75,10 +75,12 @@ const INVALID = "LICENSE_PASS_STORAGE_INVALID";
 
 /** The prior-state read keeps each `IN (...)` list to at most 100 placeholders. */
 const MAX_IN_CLAUSE = 100;
-/** json_each keeps the 250k-candidate lock lookup below 250 D1 statements. */
-const MAX_LOCKED_LICENSE_IDS_PER_QUERY = 1_000;
-/** Bound response and request size per batch while keeping 250k candidates to 250 statements. */
-const MAX_LOCKED_LOOKUP_STATEMENTS = 100;
+/** Keep one tenant's 1,000-license inventory to one indexed lock statement. */
+const MAX_LOCKED_LICENSE_IDS_PER_QUERY = 5_000;
+/** Leave headroom below D1's documented 2 MB maximum bound-string size. */
+const MAX_LOCKED_CANDIDATE_JSON_BYTES = 1_950_000;
+/** Keep each D1 batch bounded; every batch member still counts per invocation. */
+const MAX_LOCKED_LOOKUP_STATEMENTS = 20;
 /** How many expired reservations one sweep settles. */
 const SWEEP_LIMIT = 500;
 /** The owner's list reads are bounded the way the other adapters bound theirs. */
@@ -166,26 +168,29 @@ const POOL_SELECT = `SELECT ${POOL_COLUMNS} FROM license_pass_pool WHERE tenant_
 // membership identity.
 const POOL_PRIOR_STATES = "SELECT license_id, entry_id, state FROM license_pass_pool WHERE tenant_id = ? AND license_id IN (__LIST__)";
 const POOL_COUNT = "SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE tenant_id = ? GROUP BY state";
-// Use the candidate-keyed pool index for live/legacy reserved and issued rows,
-// then the allocation recovery index for durable reserved/issued/ambiguous
-// sidecars. The candidate CTE bounds both lookups without a migration or a
-// scan of every reservation for the tenant.
+// Drive both branches from the supplied candidates. CROSS JOIN preserves that
+// loop order, and the two license indexes make each candidate an indexed probe
+// rather than a tenant-wide scan. The reservation license index is additive in
+// migration 0026; allocation state is checked by a correlated primary-key read.
 const LOCKED_LICENSE_IDS = `WITH candidates(license_id) AS (
   SELECT value FROM json_each(?)
 )
 SELECT p.license_id
 FROM candidates c
-JOIN license_pass_pool p INDEXED BY license_pass_pool_license
-  ON p.tenant_id = ? AND p.license_id = c.license_id
-WHERE p.state IN ('reserved', 'assigned')
+  CROSS JOIN license_pass_pool p INDEXED BY license_pass_pool_license
+WHERE p.tenant_id = ? AND p.license_id = c.license_id
+  AND p.state IN ('reserved', 'assigned')
 UNION
 SELECT r.license_id
-FROM license_pass_allocations a INDEXED BY license_pass_allocations_recovery
-JOIN license_pass_reservations r
-  ON r.tenant_id = a.tenant_id AND r.reservation_id = a.reservation_id
-WHERE a.tenant_id = ? AND a.state IN ('reserved', 'issued', 'ambiguous')
-  AND r.license_id IN (SELECT license_id FROM candidates)
-ORDER BY license_id`;
+FROM candidates c
+  CROSS JOIN license_pass_reservations r INDEXED BY license_pass_reservations_license
+WHERE r.tenant_id = ? AND r.license_id = c.license_id
+  AND EXISTS (
+    SELECT 1 FROM license_pass_allocations a
+    WHERE a.tenant_id = r.tenant_id AND a.reservation_id = r.reservation_id
+      AND a.state IN ('reserved', 'issued', 'ambiguous')
+  )
+`;
 
 /**
  * The add. The conflict target is the `(tenant_id, license_id)` unique index -
@@ -639,6 +644,35 @@ function chunk(values, size) {
   const chunks = [];
   for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size));
   return chunks;
+}
+
+function* chunkLockedLicenseIds(candidates) {
+  const encoder = new TextEncoder();
+  let group = [];
+  let jsonBytes = 2; // The opening and closing brackets.
+  let candidateCount = 0;
+  for (const candidate of candidates) {
+    if (++candidateCount > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT) throw invalid();
+    const licenseId = assertPattern(candidate, LICENSE_ID);
+    const candidateBytes = encoder.encode(JSON.stringify(licenseId)).byteLength;
+    const separatorBytes = group.length ? 1 : 0;
+    if (group.length && (group.length >= MAX_LOCKED_LICENSE_IDS_PER_QUERY
+      || jsonBytes + separatorBytes + candidateBytes > MAX_LOCKED_CANDIDATE_JSON_BYTES)) {
+      yield group;
+      group = [];
+      jsonBytes = 2;
+    }
+    const nextBytes = jsonBytes + (group.length ? 1 : 0) + candidateBytes;
+    if (nextBytes > MAX_LOCKED_CANDIDATE_JSON_BYTES) throw invalid();
+    group.push(licenseId);
+    jsonBytes = nextBytes;
+    if (group.length === MAX_LOCKED_LICENSE_IDS_PER_QUERY) {
+      yield group;
+      group = [];
+      jsonBytes = 2;
+    }
+  }
+  if (group.length) yield group;
 }
 
 function rowsOf(result) {
@@ -1243,12 +1277,13 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
 
   /**
    * Return the durable locks that intersect a provider-eligible candidate set.
-   * The complete provider candidate set is bounded by the directory's 250k
-   * record ceiling. Each query expands up to 1,000 validated IDs from one JSON
-   * bind, so the full candidate set takes at most 250 D1 statements per Worker
-   * invocation (below D1's 1,000-query limit). IDs are at most 128 characters,
-   * keeping each JSON value below 400 KB; each query uses only three binds.
-   * Batches contain at most 100 statements to bound each request and response.
+   * Each statement expands up to 5,000 validated IDs from one JSON bind and
+   * uses candidate-keyed indexes on the pool and reservation tables. Candidate
+   * groups and prepared statements are consumed a batch at a time rather than
+   * retained for the full snapshot. JSON groups also have an explicit 1.95 MB
+   * UTF-8 bound. A 1,000-license target inventory therefore fits in one
+   * indexed lookup, while larger candidate sets are chunked and any failed
+   * batch rejects the full snapshot.
    * Multiple batches may observe different lock revisions; syncWalletInventory
    * and the atomic claim predicate independently preserve durable locks if one
    * is created while this read is in progress. Passing the full candidate set
@@ -1256,20 +1291,26 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
    */
   async function listLockedLicenseIds(tenantId, { licenseIds } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    if (!Array.isArray(licenseIds) || licenseIds.length > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT) throw invalid();
-    const candidates = [...new Set(licenseIds.map((licenseId) => assertPattern(licenseId, LICENSE_ID)))];
-    if (candidates.length === 0) return [];
-
-    const statements = chunk(candidates, MAX_LOCKED_LICENSE_IDS_PER_QUERY)
-      .map((group) => db.prepare(LOCKED_LICENSE_IDS).bind(JSON.stringify(group), tenant, tenant));
+    if (!licenseIds || typeof licenseIds === "string" || typeof licenseIds[Symbol.iterator] !== "function"
+      || (Array.isArray(licenseIds) && licenseIds.length > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT)) throw invalid();
     const locked = new Set();
-    for (const statementGroup of chunk(statements, MAX_LOCKED_LOOKUP_STATEMENTS)) {
+    let statements = [];
+    const readBatch = async (statementGroup) => {
       const results = await db.batch(statementGroup);
       if (!Array.isArray(results) || results.length !== statementGroup.length) throw invalid();
       for (const result of results) {
         for (const row of rowsOf(result)) locked.add(assertPattern(row.license_id, LICENSE_ID));
       }
+    };
+    for (const group of chunkLockedLicenseIds(licenseIds)) {
+      statements.push(db.prepare(LOCKED_LICENSE_IDS).bind(JSON.stringify(group), tenant, tenant));
+      if (statements.length === MAX_LOCKED_LOOKUP_STATEMENTS) {
+        const statementGroup = statements;
+        statements = [];
+        await readBatch(statementGroup);
+      }
     }
+    if (statements.length) await readBatch(statements);
     return [...locked].sort();
   }
 

@@ -14,7 +14,10 @@ export const LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT = 250_000;
  * dispenser. The caller supplies only server-read data; no client license IDs
  * or group membership is accepted by this function.
  */
-export function selectWalletInventory({ owner, snapshot, groups, walletSettings, groupOverrides = [], durableLockedLicenseIds, inventoryLimit = 1000, now = Date.now(), maxAgeMs = 30_000 } = {}) {
+const preparedWalletInventorySelections = new WeakSet();
+
+/** Validate one fresh provider snapshot and prepare the complete eligible set. */
+export function prepareWalletInventorySelection({ owner, snapshot, groups, walletSettings, groupOverrides = [], inventoryLimit = 1000, now = Date.now(), maxAgeMs = 30_000 } = {}) {
   const ownerWalletAddress = normalizedWalletAddress(owner?.walletAddress);
   if (!owner || typeof owner.subjectId !== "string" || !owner.subjectId || !ownerWalletAddress) fail("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE");
   if (!Number.isSafeInteger(inventoryLimit) || inventoryLimit < 1 || inventoryLimit > 1000) fail("LICENSE_PASS_INVENTORY_LIMIT_INVALID");
@@ -22,6 +25,7 @@ export function selectWalletInventory({ owner, snapshot, groups, walletSettings,
     || snapshot.coverage.indexing || snapshot.coverage.detailsComplete === false
     || !Number.isSafeInteger(snapshot.coverage.indexedCount)
     || !Number.isSafeInteger(snapshot.coverage.providerTotal)
+    || snapshot.coverage.providerTotal > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT
     || snapshot.coverage.indexedCount !== snapshot.coverage.providerTotal
     || !Array.isArray(snapshot.licenses) || snapshot.licenses.length !== snapshot.coverage.providerTotal
     || typeof snapshot.coverage.indexedAt !== "string"
@@ -79,6 +83,28 @@ export function selectWalletInventory({ owner, snapshot, groups, walletSettings,
       termsSnapshot,
     });
   }
+  const prepared = Object.freeze({
+    snapshotId: snapshot.coverage.indexedAt,
+    ownerSubjectId: owner.subjectId,
+    ownerWalletAddress,
+    walletDefaults,
+    ownedGroups: Object.freeze(groups.map(group => Object.freeze({
+      groupId: group.id,
+      name: typeof group.name === "string" && group.name.trim() ? group.name.trim().slice(0, 128) : group.id,
+      licenseCount: group.licenseIds.length,
+    })).sort((left, right) => left.name.localeCompare(right.name) || left.groupId.localeCompare(right.groupId))),
+    eligible: Object.freeze(eligible.map(row => Object.freeze(row))),
+  });
+  preparedWalletInventorySelections.add(prepared);
+  return prepared;
+}
+
+/** Apply durable locks after the store has checked every eligible candidate. */
+export function selectPreparedWalletInventory(prepared, { durableLockedLicenseIds, inventoryLimit = 1000 } = {}) {
+  if (!preparedWalletInventorySelections.has(prepared)) fail("LICENSE_PASS_INVENTORY_INVALID");
+  if (!Number.isSafeInteger(inventoryLimit) || inventoryLimit < 1 || inventoryLimit > 1000) fail("LICENSE_PASS_INVENTORY_LIMIT_INVALID");
+  if (!Array.isArray(durableLockedLicenseIds) && !(durableLockedLicenseIds instanceof Set)) fail("LICENSE_PASS_INVENTORY_INVALID");
+  const { eligible } = prepared;
   const selected = selectLicensePassInventory({
     providerEligibleLicenses: eligible,
     durableLockedLicenseIds,
@@ -89,24 +115,21 @@ export function selectWalletInventory({ owner, snapshot, groups, walletSettings,
   const lockedIds = new Set(durableLockedLicenseIds);
   const unlockedEligible = eligible.filter(row => !lockedIds.has(row.licenseId));
   return Object.freeze({
-    snapshotId: snapshot.coverage.indexedAt,
-    ownerSubjectId: owner.subjectId,
-    ownerWalletAddress,
-    walletDefaults,
-    // These are returned only on the owner configuration surface. Membership
-    // itself remains server-read; the browser can choose a group by its opaque
-    // owner-scoped ID but cannot submit members or wallet identity.
-    ownedGroups: Object.freeze(groups.map(group => Object.freeze({
-      groupId: group.id,
-      name: typeof group.name === "string" && group.name.trim() ? group.name.trim().slice(0, 128) : group.id,
-      licenseCount: group.licenseIds.length,
-    })).sort((left, right) => left.name.localeCompare(right.name) || left.groupId.localeCompare(right.groupId))),
+    snapshotId: prepared.snapshotId,
+    ownerSubjectId: prepared.ownerSubjectId,
+    ownerWalletAddress: prepared.ownerWalletAddress,
+    walletDefaults: prepared.walletDefaults,
+    ownedGroups: prepared.ownedGroups,
     inventoryLimit,
     eligibleCount: unlockedEligible.length,
     selectedCount: selected.length,
     excludedByCeiling: Math.max(0, unlockedEligible.length - selected.length),
     entries: Object.freeze(selected.map(row => Object.freeze(row))),
   });
+}
+
+export function selectWalletInventory({ durableLockedLicenseIds, inventoryLimit = 1000, ...input } = {}) {
+  return selectPreparedWalletInventory(prepareWalletInventorySelection({ ...input, inventoryLimit }), { durableLockedLicenseIds, inventoryLimit });
 }
 
 const INVALID = "LICENSE_PASS_INVENTORY_INVALID";

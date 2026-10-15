@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {localGraph} from './context72-production-preservation.mjs';
@@ -36,10 +37,15 @@ assert.deepEqual(scalable.allowedPaths,['server/bff.mjs','server/license-directo
 const postPr83=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-post-pr83-review-fixes-delta.json',import.meta.url)));
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
 assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
-assert.equal(postPr83.scope,'source-only-unsealed');
+assert.equal(postPr83.scope,'source-and-additive-index-unsealed');
 assert.equal(postPr83.productionPackageSeal,false);
-assert.deepEqual(postPr83.allowedPaths,['server/license-pass-group-overrides.mjs','server/license-pass-inventory.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(postPr83.allowedPaths,['migrations/0026_license_pass_reservation_license_lookup.sql','server/license-pass-group-overrides.mjs','server/license-pass-inventory.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.deepEqual(postPr83.addedRuntimeFiles,['server/license-pass-group-overrides.mjs']);
+assert.deepEqual(postPr83.addedMigrations,[{path:'migrations/0026_license_pass_reservation_license_lookup.sql',sha256:'9498674f0da47a518ada10360ab0607ee3edcb5c9f5fad3939bafd697471bbce'}]);
+for(const migration of postPr83.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the additive lookup index migration is pinned by exact bytes');
+}
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};

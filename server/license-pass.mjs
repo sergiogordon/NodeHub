@@ -56,7 +56,7 @@ import {
 } from "./license-pass-provider.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
 import { normalizePassPolicy, validatedPassTerms, assertPassPilot, assertPassPolicy, normalizeWalletInventoryPolicy, assertWalletInventoryPolicy, normalizedWalletAddress } from "./license-pass-policy.mjs";
-import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT, selectWalletInventory } from "./license-pass-inventory.mjs";
+import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT, prepareWalletInventorySelection, selectPreparedWalletInventory } from "./license-pass-inventory.mjs";
 import { LICENSE_PASS_GROUP_OVERRIDE_REVALIDATION, revalidateLicensePassGroupOverride } from "./license-pass-group-overrides.mjs";
 import { CAP1_PILOT_ORIGIN, cap1PilotProfile, assertCap1PilotOwner, assertCap1PilotPolicy, assertCap1PilotLicense } from "./license-pass-cap1-pilot.mjs";
 import { ProviderError } from "./provider-http.mjs";
@@ -504,10 +504,17 @@ export function createInMemoryLicensePassStore() {
       return true;
     },
     async listLockedLicenseIds(tenantId, { licenseIds } = {}) {
-      if (typeof tenantId !== "string" || !tenantId || !Array.isArray(licenseIds) || licenseIds.length > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT) {
+      if (typeof tenantId !== "string" || !tenantId || !licenseIds || typeof licenseIds === "string"
+        || typeof licenseIds[Symbol.iterator] !== "function"
+        || (Array.isArray(licenseIds) && licenseIds.length > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT)) {
         throw invalid("LICENSE_PASS_STORAGE_INVALID", 503);
       }
-      const candidates = new Set(licenseIds.map(id => assertPattern(id, LICENSE_ID, "LICENSE_PASS_STORAGE_INVALID", 503)));
+      const candidates = new Set();
+      let candidateCount = 0;
+      for (const id of licenseIds) {
+        if (++candidateCount > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT) throw invalid("LICENSE_PASS_STORAGE_INVALID", 503);
+        candidates.add(assertPattern(id, LICENSE_ID, "LICENSE_PASS_STORAGE_INVALID", 503));
+      }
       const locked = new Set();
       for (const entry of pool.values()) {
         if (entry.tenantId === tenantId && candidates.has(entry.licenseId)
@@ -969,28 +976,35 @@ export function createLicensePass({
     }
     if (!inventory || inventory.owner?.subjectId !== owner.subjectId
       || normalizedWallet(inventory.owner?.walletAddress) !== owner.walletAddress) throw invalid("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
-    const providerCandidateRows = inventory.snapshot?.licenses;
-    if (!Array.isArray(providerCandidateRows) || providerCandidateRows.some(row => typeof row?.id !== "string" || !row.id)) {
-      throw invalid("LICENSE_PASS_INVENTORY_SNAPSHOT_UNAVAILABLE", 503);
-    }
-    const fullProviderCandidateIds = providerCandidateRows.map(row => row.id);
-    let durableLockedLicenseIds;
-    try {
-      if (typeof store.listLockedLicenseIds !== "function") throw new Error("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE");
-      durableLockedLicenseIds = await store.listLockedLicenseIds(tenantId, { licenseIds: fullProviderCandidateIds });
-    } catch {
-      throw invalid("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE", 503);
-    }
-    if (!Array.isArray(durableLockedLicenseIds)) throw invalid("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE", 503);
-    const selected = selectWalletInventory({
+    const groupOverrides = config?.groupOverrides ?? [];
+    const inventoryLimit = config?.inventoryLimit ?? 1000;
+    const prepared = prepareWalletInventorySelection({
       owner,
       snapshot: inventory.snapshot,
       groups: inventory.groups,
       walletSettings: inventory.walletSettings,
-      durableLockedLicenseIds,
-      groupOverrides: config?.groupOverrides ?? [],
-      inventoryLimit: config?.inventoryLimit ?? 1000,
+      groupOverrides,
+      inventoryLimit,
       now: now(),
+    });
+    let durableLockedLicenseIds;
+    try {
+      if (typeof store.listLockedLicenseIds !== "function") throw new Error("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE");
+      // Only currently eligible provider candidates can be selected. Read locks
+      // for every such candidate before applying the 1,000-entry ceiling, so
+      // historical locks still cannot starve refill slots.
+      durableLockedLicenseIds = await store.listLockedLicenseIds(tenantId, {
+        licenseIds: (function* eligibleLicenseIds() {
+          for (const candidate of prepared.eligible) yield candidate.licenseId;
+        })(),
+      });
+    } catch {
+      throw invalid("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE", 503);
+    }
+    if (!Array.isArray(durableLockedLicenseIds)) throw invalid("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE", 503);
+    const selected = selectPreparedWalletInventory(prepared, {
+      durableLockedLicenseIds,
+      inventoryLimit,
     });
     return selected;
   }

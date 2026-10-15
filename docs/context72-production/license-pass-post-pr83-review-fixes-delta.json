@@ -1,10 +1,11 @@
 {
   "baselineSource": "0b3d4d7abed939052a016f2f2bb9a92cc03016a5",
   "baselineTree": "136a391426ffeab2419b88f065f40ac1f23606d1",
-  "scope": "source-only-unsealed",
+  "scope": "source-and-additive-index-unsealed",
   "productionPackageSeal": false,
-  "purpose": "Post-PR83 review fixes for tenant-wide durable inventory locks before the selection ceiling and fresh group-override validation before provider activation.",
+  "purpose": "Post-PR83 review fixes for candidate-indexed durable inventory locks before the selection ceiling and fresh group-override validation before provider activation.",
   "allowedPaths": [
+    "migrations/0026_license_pass_reservation_license_lookup.sql",
     "server/license-pass-group-overrides.mjs",
     "server/license-pass-inventory.mjs",
     "server/license-pass.mjs",
@@ -12,6 +13,12 @@
   ],
   "addedRuntimeFiles": [
     "server/license-pass-group-overrides.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0026_license_pass_reservation_license_lookup.sql",
+      "sha256": "9498674f0da47a518ada10360ab0607ee3edcb5c9f5fad3939bafd697471bbce"
+    }
   ],
   "graphs": {
     "server/cloudflare-worker.mjs": {
@@ -21,15 +28,15 @@
       },
       "server/license-pass-inventory.mjs": {
         "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
-        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+        "after": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602"
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
       },
       "server/storage/d1-license-pass-store.mjs": {
         "before": "77a0591dded3ca68fca0dcb230c8c6f2853c4f560769b0db6af6f1715af50ba1",
-        "after": "348653a6d1a3bf02237c23d024f9aac002c4f5aa8c787263de43926a1199a7f9"
+        "after": "9d401ccb8c5a051834419b3c7dc08dbf352b729af3d627d53dfd95817b37c911"
       }
     },
     "server/owner-manual-api.mjs": {
@@ -39,11 +46,11 @@
       },
       "server/license-pass-inventory.mjs": {
         "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
-        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+        "after": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602"
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
       }
     },
     "server/broadcast-community-production-api.mjs": {
@@ -53,11 +60,11 @@
       },
       "server/license-pass-inventory.mjs": {
         "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
-        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+        "after": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602"
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
       }
     },
     "server/owner-beta-ocr-worker.mjs": {
@@ -67,11 +74,11 @@
       },
       "server/license-pass-inventory.mjs": {
         "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
-        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+        "after": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602"
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
       }
     }
   }

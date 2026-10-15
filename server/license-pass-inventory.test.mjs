@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { LICENSE_INDEX_MAX_RECORDS } from "./license-directory.mjs";
-import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT, selectLicensePassInventory, selectWalletInventory } from "./license-pass-inventory.mjs";
+import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT, prepareWalletInventorySelection, selectLicensePassInventory, selectPreparedWalletInventory, selectWalletInventory } from "./license-pass-inventory.mjs";
 
 const WALLET = `0x${"a".repeat(40)}`;
 const OWNER = { subjectId: "owner-subject", walletAddress: WALLET };
@@ -54,6 +54,20 @@ describe("wallet-scoped scalable License Pass inventory", () => {
     assert.equal(result.selectedCount, 3);
     assert.equal(result.excludedByCeiling, 0);
     assert.deepEqual(result.entries.map(row => row.licenseId), ["license-2", "license-3", "license-4"]);
+  });
+
+  it("checks every eligible candidate before the 1,000-entry ceiling while skipping provider-ineligible IDs", () => {
+    const rows = [
+      eligible("historically-locked"),
+      { ...eligible("currently-leased"), isLeased: true },
+      { ...eligible("bound"), isBound: true },
+      eligible("refill-candidate"),
+    ];
+    const prepared = prepareWalletInventorySelection({ owner: OWNER, snapshot: snapshot(rows), groups: [], walletSettings: DEFAULTS, now: Date.parse("2026-10-14T12:00:01.000Z") });
+    assert.deepEqual(prepared.eligible.map(row => row.licenseId), ["historically-locked", "refill-candidate"]);
+    const result = selectPreparedWalletInventory(prepared, { durableLockedLicenseIds: ["historically-locked"], inventoryLimit: 1 });
+    assert.equal(result.eligibleCount, 1);
+    assert.deepEqual(result.entries.map(row => row.licenseId), ["refill-candidate"]);
   });
 
   it("fails closed when a durable lock snapshot is unavailable", () => {

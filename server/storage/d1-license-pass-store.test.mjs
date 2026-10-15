@@ -348,9 +348,9 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     });
     assert.equal(lock.inserted, true);
 
-    // The full directory can contain 250,000 records. This crosses the 100
-    // statement batch boundary while executing the JSON-expanded candidates in
-    // real SQLite. D1 sees one JSON bind and two tenant binds per query.
+    // This crosses the 20-statement request batch boundary while executing the
+    // JSON-expanded candidates in real SQLite. D1 sees one JSON bind and two
+    // tenant binds per query.
     const candidates = Array.from({ length: 100_000 }, (_, index) => licenseOf(index)).concat(licenseOf("revision-lock"));
     const batchSizes = [];
     const lockQueryBindingCounts = [];
@@ -374,12 +374,12 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       return originalBatch(statements);
     };
     assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), [licenseOf("revision-lock")]);
-    assert.deepEqual(batchSizes, [100, 1], "D1 batches stay bounded while the full call uses 101 statements");
-    assert.equal(lockQueryBindingCounts.length, 101);
+    assert.deepEqual(batchSizes, [20, 1], "D1 request batches stay bounded while the complete candidate set is queried");
+    assert.equal(lockQueryBindingCounts.length, 21);
     assert.ok(lockQueryBindingCounts.every(count => count === 3), "each query binds one JSON list and two tenant IDs");
     assert.equal(candidateCount, candidates.length);
-    assert.equal(maxCandidateGroup, 1_000);
-    assert.ok(maxJsonBytes < 2_000_000, "every candidate JSON value stays below D1's 2 MB string limit");
+    assert.equal(maxCandidateGroup, 5_000);
+    assert.ok(maxJsonBytes <= 1_950_000, "every candidate JSON value stays below D1's string limit with headroom");
 
     let failedBatchCount = 0;
     db.batch = async statements => {
@@ -418,38 +418,29 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       return originalBatch(statements);
     };
     assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), [], "the next lock snapshot exposes the freed inventory slot");
-    assert.deepEqual(batchSizes, [100, 1]);
+    assert.deepEqual(batchSizes, [20, 1]);
     assert.equal(candidateCount, candidates.length);
   });
 
-  it("keeps a full 250,000-record lock lookup under D1's per-invocation query ceiling", async () => {
+  it("prepares only the current D1 batch before the next candidate keys are requested", async () => {
     const { db, store } = freshStore();
-    const candidates = Array.from({ length: 250_000 }, (_, index) => licenseOf(index));
-    const batchSizes = [];
-    let statementCount = 0;
-    let candidateCount = 0;
-    let maxJsonBytes = 0;
-    const encoder = new TextEncoder();
-    db.batch = async statements => {
-      batchSizes.push(statements.length);
-      for (const statement of statements) {
-        if (!statement.__sql.includes("WITH candidates")) continue;
-        statementCount += 1;
-        const group = JSON.parse(statement.__params[0]);
-        candidateCount += group.length;
-        maxJsonBytes = Math.max(maxJsonBytes, encoder.encode(statement.__params[0]).byteLength);
-        assert.ok(group.length <= 1_000);
-        assert.equal(statement.__params.length, 3);
+    let generated = 0;
+    function* candidates() {
+      for (let index = 0; index < 101_001; index += 1) {
+        generated += 1;
+        yield licenseOf(index);
       }
-      return statements.map(() => ({ results: [] }));
+    }
+    const generatedAtBatch = [];
+    const originalBatch = db.batch.bind(db);
+    db.batch = async statements => {
+      generatedAtBatch.push(generated);
+      assert.ok(statements.length <= 20);
+      return originalBatch(statements);
     };
 
-    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), []);
-    assert.equal(candidateCount, 250_000);
-    assert.equal(statementCount, 250);
-    assert.ok(statementCount < 1_000, "the 250k directory ceiling remains below D1's 1,000-query invocation limit");
-    assert.deepEqual(batchSizes, [100, 100, 50]);
-    assert.ok(maxJsonBytes < 2_000_000, "each candidate JSON bind stays below D1's 2 MB string limit");
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates() }), []);
+    assert.deepEqual(generatedAtBatch, [100_000, 101_001]);
   });
 
   it("keeps maximum-length Unicode candidate lists below D1's string bind limit", async () => {
@@ -458,12 +449,38 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     let candidateJsonBytes = 0;
     db.batch = async statements => {
       assert.equal(statements.length, 1);
-      candidateJsonBytes = new TextEncoder().encode(statements[0].__params[0]).byteLength;
+      candidateJsonBytes = Math.max(...statements.map(statement => new TextEncoder().encode(statement.__params[0]).byteLength));
       return [{ results: [] }];
     };
 
     assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), []);
-    assert.ok(candidateJsonBytes < 400_000, "1,000 valid 128-character IDs encode to under 400 KB");
+    assert.ok(candidateJsonBytes <= 1_950_000, "every valid candidate JSON bind stays below the configured UTF-8 budget");
+  });
+
+  it("uses candidate-keyed indexes for a 1,000-license lookup with a populated tenant pool", async () => {
+    const { db, store } = freshStore();
+    const unrelated = Array.from({ length: 2_000 }, (_, index) => poolEntry(100_000 + index, {
+      licenseId: licenseOf(100_000 + index),
+    }));
+    await store.addPoolEntries(unrelated);
+    await db.prepare("ANALYZE").run();
+
+    const candidates = Array.from({ length: 1_000 }, (_, index) => licenseOf(200_000 + index));
+    const originalBatch = db.batch.bind(db);
+    let queryPlan = [];
+    db.batch = async statements => {
+      assert.equal(statements.length, 1, "the target 1,000-candidate inventory uses one lookup statement");
+      const statement = statements[0];
+      queryPlan = (await db.prepare(`EXPLAIN QUERY PLAN ${statement.__sql}`).bind(...statement.__params).all())
+        .results.map(row => row.detail);
+      return originalBatch(statements);
+    };
+
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), []);
+    assert.ok(queryPlan.some(detail => /SEARCH p USING INDEX license_pass_pool_license \(tenant_id=\? AND license_id=\?\)/.test(detail)), queryPlan.join("\n"));
+    assert.ok(queryPlan.some(detail => /SEARCH r USING COVERING INDEX license_pass_reservations_license \(tenant_id=\? AND license_id=\?\)/.test(detail)), queryPlan.join("\n"));
+    assert.ok(queryPlan.some(detail => /SEARCH a EXISTS USING INDEX .* \(tenant_id=\? AND reservation_id=\?\)/.test(detail)), queryPlan.join("\n"));
+    assert.equal(queryPlan.some(detail => /SCAN (?:license_pass_pool|license_pass_reservations|license_pass_allocations)/.test(detail)), false, queryPlan.join("\n"));
   });
 
   it("surfaces durable-lock query failures so inventory selection can fail closed", async () => {
