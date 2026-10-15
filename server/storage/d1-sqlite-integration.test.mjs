@@ -283,6 +283,28 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     assert.equal(stored.encrypted_access_token.includes("expired-access"), false);
   });
 
+  it("loads a tenant session whose access token expired but refresh is still valid", async () => {
+    const sessions = createD1WalletSessionStore({ db, storageKey: STORAGE_KEY });
+    await sessions.hydrate();
+    const loaded = await sessions.loadSessionByTenant(accountRow.id);
+    assert.ok(loaded);
+    const staleAccess = {
+      ...loaded.session,
+      accessToken: "stale-access-only",
+      accessExpires: Date.now() - 60_000,
+      refreshing: null,
+    };
+    sessions.sessions.set(loaded.id, staleAccess);
+    sessions.persist();
+    await sessions.flush();
+    const reloaded = await sessions.loadSessionByTenant(accountRow.id);
+    assert.ok(reloaded);
+    assert.equal(reloaded.id, loaded.id);
+    assert.equal(reloaded.session.accessToken, "stale-access-only");
+    assert.ok(reloaded.session.accessExpires < Date.now());
+    assert.equal(reloaded.session.refreshToken, loaded.session.refreshToken);
+  });
+
   it("keeps a second identity in its own tenant", async () => {
     const other = createBffRequestHandler({ env: env(), upstreamFetch: upstreamFor(secondAccount.address, "subject-two") });
     const verified = await signIn(other, secondAccount);

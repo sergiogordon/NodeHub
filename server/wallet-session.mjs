@@ -239,6 +239,45 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     }
   }
 
+  const ACCESS_REFRESH_LEAD_MS = 60_000;
+  const ACCESS_MIN_REMAINING_MS = 30_000;
+
+  /**
+   * Rotate provider credentials when the access token is near expiry. One
+   * in-flight refresh per session object; concurrent callers await the same
+   * promise. Durable stores compare the prior refresh ciphertext on flush.
+   */
+  async function refreshProviderSessionIfNeeded(id, s, origin, { revokeOnFailure = true } = {}) {
+    if (s.accessExpires > now() + ACCESS_REFRESH_LEAD_MS) return;
+    if (!s.refreshing) s.refreshing = (async () => {
+      let rotated;
+      try {
+        const p = await request("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: s.refreshToken } });
+        rotated = validTokens(p, now());
+        Object.assign(s, rotated);
+        const user = await request("/auth/v1/user", { accessToken: rotated.accessToken });
+        assertWalletIdentity(user, s.walletAddress, s.subjectId);
+        tenantDirectory.resolveSession(s);
+        await assertActive(id, s, origin);
+        persist();
+        auditLog?.record({
+          eventType: "session_refreshed",
+          accountId: s.tenantId ?? null,
+          metadata: { origin },
+        });
+      } catch (error) {
+        if (revokeOnFailure) {
+          sessions.delete(id);
+          if (rotated) await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: rotated.accessToken }).catch(() => {});
+          persist();
+        }
+        throw error;
+      }
+      finally { s.refreshing = null; }
+    })();
+    await s.refreshing;
+  }
+
 
   async function requireSession({ origin, cookieHeader }) {
     validateOrigin(origin);
@@ -258,43 +297,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     if (s.tenantId && typeof tenantDirectory.loadTenant === "function") await tenantDirectory.loadTenant(s.tenantId);
     await assertActive(id, s, origin);
     ensureTenant(s);
-    if (s.accessExpires <= now() + 60000) {
-      if (!s.refreshing) s.refreshing = (async () => {
-        let rotated;
-        try {
-          const p = await request("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: s.refreshToken } });
-          rotated = validTokens(p, now());
-          // Retain the rotated token for revocation even if logout is racing
-          // this refresh or identity verification subsequently fails.
-          Object.assign(s, rotated);
-          const user = await request("/auth/v1/user", { accessToken: rotated.accessToken });
-          assertWalletIdentity(user, s.walletAddress, s.subjectId);
-          tenantDirectory.resolveSession(s);
-          await assertActive(id, s, origin);
-          persist();
-          // Filed last, and only when the rotation is durable and this session
-          // is still the live one for the handle. The event records a provider
-          // token rotation, so a refresh a racing sign-out undid - or one whose token
-          // never landed in the store — is not recorded as one. The account is
-          // the tenant `resolveSession` just proved this subject and wallet are a
-          // member of, and the origin is the one this session was issued for;
-          // nothing else on this path is the trail's business. `record()` never
-          // throws, so a failed audit write cannot fail a refresh that succeeded.
-          auditLog?.record({
-            eventType: "session_refreshed",
-            accountId: s.tenantId ?? null,
-            metadata: { origin },
-          });
-        } catch (error) {
-          sessions.delete(id);
-          if (rotated) await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: rotated.accessToken }).catch(() => {});
-          persist();
-          throw error;
-        }
-        finally { s.refreshing = null; }
-      })();
-      await s.refreshing;
-    }
+    await refreshProviderSessionIfNeeded(id, s, origin);
     // A logout may have completed while an existing refresh was awaited.
     await assertActive(id, s, origin);
     assertCurrentSession({ origin, cookieHeader }, s);
@@ -322,20 +325,23 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     const candidateEntry = candidates[0];
     const candidateId = candidateEntry?.[0];
     const candidate = candidateEntry?.[1];
-    // Do not start a provider write with an expired or immediately expiring
-    // bearer token. The public route can safely fail before the provider
-    // boundary and the next request can try once a fresh operator session exists.
-    if (!candidate || !Number.isFinite(candidate.accessExpires) || candidate.accessExpires <= now() + 30_000) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+    if (!candidate || !candidateId || !Number.isFinite(candidate.expires) || candidate.expires <= now()) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
     if (typeof tenantDirectory.loadTenant === "function") await tenantDirectory.loadTenant(tenantId);
     // Tenant loading is asynchronous. A concurrent logout can revoke the
     // handle while it is in flight; never let the captured bearer cross the
     // provider boundary after that local revocation has completed.
-    if (!candidateId || sessions.get(candidateId) !== candidate || candidate.expires <= now() || candidate.accessExpires <= now() + 30_000) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+    if (sessions.get(candidateId) !== candidate || candidate.expires <= now()) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
     // A warm Worker may still cache a handle another Worker logged out.
     // Use the same direct durable revocation check as browser requireSession.
-    try { await assertActive(candidateId,candidate,candidate.origin); }
-    catch(error) { if(error.code==='SIGN_IN_REQUIRED')throw new ProviderError('PROVIDER_SESSION_UNAVAILABLE',503);throw error; }
-    if (candidate.accessExpires <= now()+30000) throw new ProviderError('PROVIDER_SESSION_UNAVAILABLE',503);
+    try { await assertActive(candidateId, candidate, candidate.origin); }
+    catch (error) { if (error.code === "SIGN_IN_REQUIRED") throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503); throw error; }
+    try { await refreshProviderSessionIfNeeded(candidateId, candidate, candidate.origin, { revokeOnFailure: false }); }
+    catch { throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503); }
+    await assertActive(candidateId, candidate, candidate.origin).catch(error => {
+      if (error.code === "SIGN_IN_REQUIRED") throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+      throw error;
+    });
+    if (!Number.isFinite(candidate.accessExpires) || candidate.accessExpires <= now() + ACCESS_MIN_REMAINING_MS) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
     ensureTenant(candidate);
     if (candidate.tenantId !== tenantId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     return candidate;

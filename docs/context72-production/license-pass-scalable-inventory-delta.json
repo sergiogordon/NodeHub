@@ -35,6 +35,8 @@
     "server/reward-review.mjs",
     "server/reward-review-store.mjs",
     "server/route-registry.mjs",
+    "server/wallet-session.mjs",
+    "server/storage/d1-session-store.mjs",
     "server/storage/d1-license-pass-store.mjs",
     "server/storage/d1-reward-review-store.mjs",
     "server/storage/d1-ulo-reply-store.mjs",
@@ -102,6 +104,14 @@
       "server/route-registry.mjs": {
         "before": "2d2f6fcdb14d4a112cf852ac25b74cb0c224916247e487ecb547060693e2bf60",
         "after": "49fe819e0007cc75dcca5fb89c1e5dba3ffdfc74286e3fbcbfc924c7afe42c00"
+      },
+      "server/wallet-session.mjs": {
+        "before": "1fac43897f5c5047d924e4be1701e6fe8022a37a5e1b3bbf617b15cc339b9a94",
+        "after": "2a2ab68cfa0e0fef1e95020de1ac4c4e0a8408de10d7fda4f5a06be581adb35f"
+      },
+      "server/storage/d1-session-store.mjs": {
+        "before": "6cb31a373f02d13f5582a5daa724bf91cb8ecc8fde7106ee5902157aadbe4d8c",
+        "after": "cc3e66b95e3911eb5e893b3c1dd8d24050a45470f1f0ac031ec6aaa64cfa839b"
       },
       "server/storage/d1-reward-review-store.mjs": {
         "before": "7eaacdadc0f524a1f19daa27156821c1a597b6c275c8191e4397e2098ca331cf",
