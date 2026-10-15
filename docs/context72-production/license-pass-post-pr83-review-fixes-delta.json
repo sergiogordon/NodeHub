@@ -3,13 +3,14 @@
   "baselineTree": "136a391426ffeab2419b88f065f40ac1f23606d1",
   "scope": "source-and-additive-index-unsealed",
   "productionPackageSeal": false,
-  "purpose": "Post-PR83 review fixes for candidate-indexed durable inventory locks before the selection ceiling and fresh group-override validation before provider activation.",
+  "purpose": "Post-PR83 source-only review fixes for candidate-indexed durable inventory locks before the selection ceiling, fresh group-override validation before provider activation, and wallet-session identity validation before accepting rotated credentials.",
   "allowedPaths": [
     "migrations/0026_license_pass_reservation_license_lookup.sql",
     "server/license-pass-group-overrides.mjs",
     "server/license-pass-inventory.mjs",
     "server/license-pass.mjs",
-    "server/storage/d1-license-pass-store.mjs"
+    "server/storage/d1-license-pass-store.mjs",
+    "server/wallet-session.mjs"
   ],
   "addedRuntimeFiles": [
     "server/license-pass-group-overrides.mjs"
@@ -37,6 +38,10 @@
       "server/storage/d1-license-pass-store.mjs": {
         "before": "77a0591dded3ca68fca0dcb230c8c6f2853c4f560769b0db6af6f1715af50ba1",
         "after": "9d401ccb8c5a051834419b3c7dc08dbf352b729af3d627d53dfd95817b37c911"
+      },
+      "server/wallet-session.mjs": {
+        "before": "769f9f79f79b6605a87427ff1d5cb8c5dd68c986eddd64bbd0663463d4431bc1",
+        "after": "fc6a31a635cba9690b52e90bbdc59679c68f670c42f37def895aa4e1d7630090"
       }
     },
     "server/owner-manual-api.mjs": {
