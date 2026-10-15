@@ -254,9 +254,14 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       try {
         const p = await request("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: s.refreshToken } });
         rotated = validTokens(p, now());
-        Object.assign(s, rotated);
         const user = await request("/auth/v1/user", { accessToken: rotated.accessToken });
         assertWalletIdentity(user, s.walletAddress, s.subjectId);
+        // Do not let a token response mutate the cached session until the
+        // provider confirms that the rotated bearer still represents the
+        // wallet identity already bound to this session. In particular,
+        // requireTenantSession opts out of revocation on refresh failure, so
+        // an identity mismatch must leave its cached credentials untouched.
+        Object.assign(s, rotated);
         tenantDirectory.resolveSession(s);
         await assertActive(id, s, origin);
         persist();

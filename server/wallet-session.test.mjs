@@ -530,6 +530,71 @@ test("requireTenantSession awaits durable session flush after a tenant refresh",
   assert.equal(flushed, 1);
 });
 
+test("requireTenantSession leaves cached credentials unchanged when rotated identity mismatches", async () => {
+  const tenantId = `acct_${"m".repeat(32)}`;
+  const handle = "m".repeat(HANDLE_WIDTH);
+  const time = Date.now();
+  const session = {
+    origin,
+    tenantId,
+    accessToken: "stale-access",
+    refreshToken: "tenant-refresh",
+    accessExpires: time - 1000,
+    subjectId: subject,
+    walletAddress: account.address,
+    chainId: 1,
+    expires: time + 3600000,
+    refreshing: null,
+  };
+  const before = {
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken,
+    accessExpires: session.accessExpires,
+  };
+  let persistCalls = 0;
+  let flushCalls = 0;
+  const store = {
+    challenges: new Map(),
+    sessions: new Map([[handle, session]]),
+    persist: () => { persistCalls += 1; },
+    flush: async () => { flushCalls += 1; },
+  };
+  const tenantDirectory = {
+    ensureSession: value => ({ changed: false, tenantId: value.tenantId, organizationId: null }),
+    provisionForIdentity: () => { throw new Error("not called"); },
+    resolveSession: value => value,
+    publicSession: () => ({}),
+    authorize: () => true,
+    loadTenant: async () => {},
+  };
+  const broker = createWalletSessions({
+    origins: [origin],
+    now: () => time,
+    store,
+    tenantDirectory,
+    request: async path => {
+      if (path.includes("refresh_token")) return {
+        access_token: "rotated-access",
+        refresh_token: "rotated-refresh",
+        expires_in: 3600,
+        token_type: "bearer",
+      };
+      if (path.includes("/user")) return { ...identity(), id: "different-subject" };
+      throw new Error(`unexpected request ${path}`);
+    },
+  });
+
+  await assert.rejects(broker.requireTenantSession(tenantId), { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
+  assert.equal(store.sessions.get(handle), session);
+  assert.deepEqual({
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken,
+    accessExpires: session.accessExpires,
+  }, before);
+  assert.equal(persistCalls, 0);
+  assert.equal(flushCalls, 0);
+});
+
 test("requireTenantSession refreshes an expired access token when the NodeHub session is still live", async () => {
   const tenantId = `acct_${"f".repeat(32)}`;
   const handle = "f".repeat(HANDLE_WIDTH);
