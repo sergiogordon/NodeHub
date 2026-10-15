@@ -276,17 +276,42 @@ export function buildLicensePassSettingsBody({ licenseId, sharePercentage, minUp
 }
 
 /**
- * Source-controlled approval. This constant stays false until a designated
- * target and the provider-side authorization/side-effect contract have been
- * accepted with controlled evidence; an environment flag alone can never reach
- * the provider.
+ * Legacy and cap-one provider approval. Wallet-inventory dispensers use the
+ * separate reviewed constant below; an environment flag alone can never reach
+ * the provider for either path.
  */
 export const LICENSE_PASS_WRITE_APPROVED = false;
+
+/**
+ * Reviewed source-controlled approval for wallet-inventory dispensers only
+ * (policy v2, scalable mode, explicit opt-in, hard limit zero, owner bound).
+ * Runtime env flags still gate every write at deployment time.
+ */
+export const WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED = false;
 
 export function licensePassWriteGate({ approved = LICENSE_PASS_WRITE_APPROVED, env = {} } = {}) {
   if (approved !== true) return Object.freeze({ enabled: false, reason: "WRITE_NOT_APPROVED" });
   if (env.UNETWORK_LIVE_MUTATIONS !== "1") return Object.freeze({ enabled: false, reason: "LIVE_MUTATIONS_NOT_OPTED_IN" });
   return Object.freeze({ enabled: true, reason: "ENABLED" });
+}
+
+/** Deployment gate for wallet-scoped scalable dispensers. Off by default. */
+export function walletInventoryLicensePassWriteGate({ env = {} } = {}) {
+  if (WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED !== true) return Object.freeze({ enabled: false, reason: "WRITE_NOT_APPROVED" });
+  if (env.NODEHUB_LICENSE_PASS_WRITES_FROZEN === "1") return Object.freeze({ enabled: false, reason: "WRITES_FROZEN" });
+  if (env.NODEHUB_LICENSE_PASS_ISSUING !== "1") return Object.freeze({ enabled: false, reason: "ISSUING_NOT_OPTED_IN" });
+  if (env.UNETWORK_LIVE_MUTATIONS !== "1") return Object.freeze({ enabled: false, reason: "LIVE_MUTATIONS_NOT_OPTED_IN" });
+  return Object.freeze({ enabled: true, reason: "ENABLED" });
+}
+
+export function walletInventoryLicensePassWriteCommands({ env = {} } = {}) {
+  const gate = walletInventoryLicensePassWriteGate({ env });
+  const liveAccepted = gate.enabled === true;
+  return Object.freeze({
+    gate,
+    settingsCommand: Object.freeze({ ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted }),
+    command: Object.freeze({ ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted }),
+  });
 }
 
 function assertLicensePassWriteEnabled({ enabled, commands }) {

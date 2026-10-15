@@ -31,8 +31,8 @@
         "after": "0e348fe797ca84ae8691b67927dcc4b268dd6a0da93b5a430d2bd4f05ffc36cf"
       },
       "server/bff.mjs": {
-        "before": "e76727c251abe5ce53f6749b6838ea9e2aa05b95ee2448f5786a30c7cc3e9ea2",
-        "after": "3176d0551e963e1a9d78f7b1886c3e47a6d9785104037e159a2f81c06d45e524"
+        "before": "297f3fc5cbb956ad5eab688f53a1bcb27359726436004b61cb075316c247377a",
+        "after": "297f3fc5cbb956ad5eab688f53a1bcb27359726436004b61cb075316c247377a"
       },
       "server/live-data.mjs": {
         "before": "ed7de051c3ac3db7ea3f7dec54e1bcf1a498f0c4a78c9a16011e914f0ab0afeb",

@@ -326,19 +326,87 @@ export function assert0025PresentAnd0026Pending({ ledger, tableColumns, schemaOb
   return true;
 }
 
-export function assert0025And0026Applied({ ledger, tableColumns, schemaObjects, indexColumns }) {
+export function assert0025And0026Applied({ ledger, tableColumns, schemaObjects, indexColumns, requireLatest = false }) {
   assertLedgerShape(ledger);
   const predecessorIndex = ledger.findIndex(row => row.name === REQUIRED_PREDECESSOR);
   const migrationIndex = ledger.findIndex(row => row.name === MIGRATION_NAME);
   if (ledger.filter(row => row.name === REQUIRED_PREDECESSOR).length !== 1
     || ledger.filter(row => row.name === MIGRATION_NAME).length !== 1
     || migrationIndex !== predecessorIndex + 1
-    || ledger.at(-1)?.name !== MIGRATION_NAME) {
+    || predecessorIndex < 0) {
+    throw new Error("LICENSE_PASS_0026_STAGING_LEDGER_INVALID");
+  }
+  if (requireLatest === true && ledger.at(-1)?.name !== MIGRATION_NAME) {
     throw new Error("LICENSE_PASS_0026_STAGING_LEDGER_INVALID");
   }
   assert0025Schema(tableColumns, schemaObjects, "LICENSE_PASS_0026_STAGING_SCHEMA_INVALID");
   assertExactIndex(schemaObjects, indexColumns);
   return true;
+}
+
+const OWNER_BETA_LEDGER_MARKERS = Object.freeze([
+  "0025_account_acceptance.sql",
+  "0026_beta_workflow_tests.sql",
+  "0027_account_acceptance_action.sql",
+  "0028_owner_beta_executor_cutover.sql",
+  "0029_owner_beta_schedules.sql",
+  "0030_owner_beta_testing.sql",
+]);
+
+/**
+ * Recognize a production-equivalent database that already applied wallet
+ * inventory migrations under non-sequential ledger ids (for example 27 and 28).
+ * Schema identity is authoritative; ledger tail position is not.
+ */
+export function recognizeProductionWalletInventoryMigrations({ ledger, tableColumns, schemaObjects, indexColumns }) {
+  assert0025And0026Applied({ ledger, tableColumns, schemaObjects, indexColumns, requireLatest: false });
+  const predecessor = ledger.find(row => row.name === REQUIRED_PREDECESSOR);
+  const migration = ledger.find(row => row.name === MIGRATION_NAME);
+  return Object.freeze({
+    status: "recognized",
+    predecessorId: predecessor?.id ?? null,
+    migrationId: migration?.id ?? null,
+    ledgerTail: ledger.at(-1)?.name ?? null,
+  });
+}
+
+/**
+ * Read-only diagnosis for staging databases whose private owner-beta history
+ * diverges from the canonical wallet-inventory migration filenames.
+ */
+export function diagnoseStagingWalletInventoryMigration({ ledger, tableColumns, schemaObjects } = {}) {
+  assertLedgerShape(ledger ?? []);
+  const names = ledger.map(row => row.name);
+  const hasWalletInventory = names.includes(REQUIRED_PREDECESSOR);
+  const hasLookup = names.includes(MIGRATION_NAME);
+  const betaHistory = OWNER_BETA_LEDGER_MARKERS.filter(name => names.includes(name));
+  if (betaHistory.length > 0 && !hasWalletInventory) {
+    return Object.freeze({
+      status: "owner_beta_divergent",
+      readOnly: true,
+      betaMigrationsPresent: Object.freeze([...betaHistory]),
+      walletInventoryMigration: REQUIRED_PREDECESSOR,
+      lookupMigration: MIGRATION_NAME,
+      message: "Staging ledger contains owner-beta private migrations without the canonical wallet-inventory migration; apply nothing from this runner until history is reconciled.",
+    });
+  }
+  if (hasWalletInventory && hasLookup) {
+    try {
+      assert0025Schema(tableColumns, schemaObjects, "LICENSE_PASS_0026_STAGING_SCHEMA_INVALID");
+      return Object.freeze({ status: "wallet_inventory_schema_present", readOnly: true, applyRecommended: false });
+    } catch {
+      return Object.freeze({ status: "wallet_inventory_ledger_without_schema", readOnly: true, applyRecommended: false });
+    }
+  }
+  if (hasWalletInventory && !hasLookup) {
+    try {
+      assert0025Schema(tableColumns, schemaObjects, "LICENSE_PASS_0026_PREDECESSOR_SCHEMA_MISSING");
+      return Object.freeze({ status: "wallet_inventory_pending_lookup", readOnly: false });
+    } catch {
+      return Object.freeze({ status: "wallet_inventory_ledger_schema_mismatch", readOnly: true, applyRecommended: false });
+    }
+  }
+  return Object.freeze({ status: "wallet_inventory_not_started", readOnly: false });
 }
 
 function assertLiveLedgerMatchesReceipt(ledger, receipt, errorCode) {

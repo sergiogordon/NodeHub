@@ -9,6 +9,7 @@ import {
   ACCOUNT_ID, FREEZE_RECEIPT_PURPOSE, MIGRATION_NAME, MIGRATION_SHA256, PREDECESSOR_SHA256,
   PASS_TABLES, REQUIRED_PREDECESSOR, TARGETS,
   assert0025And0026Applied, assert0025PresentAnd0026Pending, assertApplyAuthorization, assertDataUnchanged,
+  recognizeProductionWalletInventoryMigrations, diagnoseStagingWalletInventoryMigration,
   assertFreezeReceipt, assertIndexAbsent, assertIntegrity,
   assertMigrationDigest, assertNoWalletPassWork,
   assertPostflight, assertPreflight, assertProduction0025Receipt, assertProductionStaging0025Receipt, assertProductionStagingReceipt,
@@ -582,4 +583,32 @@ test("postflight delta rejects unrelated objects even when the required index ex
     beforePassTables: before.passTables, afterPassTables: after.passTables,
     quickCheck: after.quickCheck, foreignKeyCheck: after.foreignKeyCheck,
   }), /SCHEMA_DELTA_INVALID/);
+});
+
+test("recognizeProductionWalletInventoryMigrations accepts non-sequential ledger ids when schema matches", () => {
+  const db = makeBaseDb();
+  db.exec(migrationSql);
+  db.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)").run(MIGRATION_NAME, 28);
+  db.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)").run("0027_unrelated_followup.sql", 29);
+  const snapshot = capture(db);
+  const recognized = recognizeProductionWalletInventoryMigrations({
+    ledger: snapshot.ledger,
+    tableColumns: snapshot.tableColumns,
+    schemaObjects: snapshot.schemaObjects,
+    indexColumns: snapshot.indexColumns,
+  });
+  assert.equal(recognized.status, "recognized");
+  assert.equal(recognized.ledgerTail, "0027_unrelated_followup.sql");
+  db.close();
+});
+
+test("diagnoseStagingWalletInventoryMigration flags owner-beta divergence without wallet inventory", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, applied_at INTEGER NOT NULL)");
+  db.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)").run("0028_owner_beta_executor_cutover.sql", 28);
+  const ledger = query(db, "SELECT * FROM d1_migrations ORDER BY id");
+  const diagnosis = diagnoseStagingWalletInventoryMigration({ ledger, tableColumns: {}, schemaObjects: [] });
+  assert.equal(diagnosis.status, "owner_beta_divergent");
+  assert.equal(diagnosis.readOnly, true);
+  db.close();
 });

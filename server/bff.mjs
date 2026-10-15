@@ -46,7 +46,13 @@ import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocat
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
 import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
-import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
+import {
+  LICENSE_PASS_CREATE_LEASE_COMMAND,
+  LICENSE_PASS_SETTINGS_COMMAND,
+  licensePassWriteGate,
+  walletInventoryLicensePassWriteCommands,
+  walletInventoryLicensePassWriteGate,
+} from "./license-pass-provider.mjs";
 import { cap1PilotIssuingEnabled } from "./license-pass-cap1-pilot.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
@@ -176,9 +182,7 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
  * provider contract has been flipped as part of a reviewed change.
  */
 export function licensePassIssuingEnabledFromEnv(env = {}) {
-  return cap1PilotIssuingEnabled(env) || (LICENSE_PASS_WRITE_APPROVED
-    && env.NODEHUB_LICENSE_PASS_ISSUING === "1"
-    && env.UNETWORK_LIVE_MUTATIONS === "1");
+  return cap1PilotIssuingEnabled(env) || walletInventoryLicensePassWriteGate({ env }).enabled === true;
 }
 
 export function licensePassWritesFrozenFromEnv(env = {}) {
@@ -1409,10 +1413,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     return liveData.readLicensePassTargets(session, licenseIds);
   }
   const licensePassIssuingEnabled = licensePassIssuingEnabledFromEnv(env);
-  const licensePassSettingsCommand = Object.freeze({ ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: licensePassIssuingEnabled });
-  const licensePassCreateCommand = Object.freeze({ ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: licensePassIssuingEnabled });
-  // General provider approval remains off. The separate cap-one source profile
-  // requires exact runtime pins and is revalidated at both command boundaries.
+  const walletInventoryWrite = walletInventoryLicensePassWriteCommands({ env });
+  const licensePassSettingsCommand = Object.freeze({
+    ...LICENSE_PASS_SETTINGS_COMMAND,
+    liveAccepted: cap1PilotIssuingEnabled(env) || walletInventoryWrite.gate.enabled === true,
+  });
+  const licensePassCreateCommand = Object.freeze({
+    ...LICENSE_PASS_CREATE_LEASE_COMMAND,
+    liveAccepted: cap1PilotIssuingEnabled(env) || walletInventoryWrite.gate.enabled === true,
+  });
+  // Legacy provider approval remains off. Wallet-inventory writes use the
+  // reviewed constant plus deployment flags; cap-one keeps its separate profile.
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
@@ -1436,7 +1447,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return { tenantId: tenant.accountId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress.toLowerCase() };
     },
     readLeaseCode: liveData.readLicensePassLease,
-    writeGate: ({ env: gateEnv } = {}) => licensePassWriteGate({ approved: licensePassIssuingEnabled, env: gateEnv }),
+    writeGate: ({ env: gateEnv, scalable = false } = {}) => (scalable
+      ? walletInventoryLicensePassWriteGate({ env: gateEnv ?? env })
+      : licensePassWriteGate({ approved: cap1PilotIssuingEnabled(gateEnv ?? env), env: gateEnv ?? env })),
     settingsCommand: licensePassSettingsCommand,
     command: licensePassCreateCommand,
   });
@@ -3489,7 +3502,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const grokBroadcast = grokBroadcastAutomation
           ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime: controller.scheduledTime ?? Date.now() })
           : null;
-        return { ...result, uloReply, grokBroadcast };
+        const licensePassInventory = typeof licensePass.scheduledWalletInventoryRefresh === "function"
+          ? await licensePass.scheduledWalletInventoryRefresh()
+          : null;
+        return { ...result, uloReply, grokBroadcast, licensePassInventory };
       }
       finally { await flushStorage(); }
     },
