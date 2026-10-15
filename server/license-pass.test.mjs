@@ -31,6 +31,16 @@ import {
   timingSafeHexEqual,
 } from "./license-pass.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from "./license-pass-provider.mjs";
+import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
+
+let createSqliteD1 = null;
+try {
+  ({ createSqliteD1 } = await import("./storage/d1-sqlite-shim.mjs"));
+} catch (error) {
+  const missingSqlite = error?.code === "ERR_UNKNOWN_BUILTIN_MODULE" && /node:sqlite\b/.test(String(error?.message));
+  if (!missingSqlite) throw error;
+}
 
 const ORIGIN = "https://manage.unetworknodes.io";
 const START = Date.parse("2026-09-16T12:00:00.000Z");
@@ -78,8 +88,8 @@ function fixture({ store = createInMemoryLicensePassStore(), now = () => START, 
   return { feature, store, calls };
 }
 
-function scalableFixture({ groups, afterSettings, walletLicenses } = {}) {
-  const backingStore = createInMemoryLicensePassStore();
+function scalableFixture({ groups, afterSettings, walletLicenses, baseStore = createInMemoryLicensePassStore() } = {}) {
+  const backingStore = baseStore;
   const tenantId = "acct_aaaa";
   const walletAddress = `0x${"a".repeat(40)}`;
   const owner = { tenantId, subjectId: "owner-a", walletAddress };
@@ -178,6 +188,51 @@ async function published(fixtureState, { name = "Acme pass", licenseIds } = {}) 
   const token = publish.data.token;
   if (licenseIds) await fixtureState.feature.ownerUpdate({ session: "a" }, { action: "add-pool", licenseIds });
   return { widgetId, token, publish };
+}
+
+async function assertInitialMembershipDriftIsSafe(store) {
+  const group = { id: "group-one", name: "Group One", licenseIds: ["a-free-0"] };
+  const state = scalableFixture({ groups: [group], baseStore: store });
+  const context = { session: "a" };
+  const created = (await state.feature.ownerPassUpdate(context, {
+    action: "wallet-create",
+    name: "Group membership drift pass",
+    explicitOptIn: true,
+    inventoryLimit: 1,
+    groupOverrides: [{ groupId: "group-one", leaseTerms: { sharePercentage: 60 } }],
+    policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+  })).data;
+  const update = async (widgetId, action) => {
+    const widget = (await state.feature.ownerList(context, widgetId)).data.widget;
+    return (await state.feature.ownerPassUpdate(context, { widgetId, expectedRevision: widget.revision, action })).data;
+  };
+  const publishedPass = await update(created.widget.widgetId, "publish");
+  await update(created.widget.widgetId, "open");
+  const claim = await state.feature.claim({
+    widgetId: created.widget.widgetId,
+    token: publishedPass.token,
+    requestKey: "request-key-initial-group-drift-aaa",
+  }, { origin: ORIGIN });
+
+  // Simulate membership changing after a visitor reserves the pass but before
+  // activation's first provider-side target validation.
+  state.setGroups([{ ...group, licenseIds: [] }]);
+  await assert.rejects(
+    () => state.feature.ownerActivate(context, { reservationId: claim.data.passId }),
+    error => code(error) === "LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED" && error.status === 409,
+  );
+
+  const reservation = await state.store.readReservationById(claim.data.passId);
+  const allocation = await state.store.readAllocation(claim.data.passId);
+  const activity = await state.feature.ownerActivity(context, { limit: 10 });
+  assert.equal(reservation.state, "released");
+  assert.equal(reservation.leaseCode, null);
+  assert.equal(allocation.state, "failed_safe");
+  assert.equal(allocation.reason, "PREWRITE_REVALIDATION_FAILED");
+  assert.equal(activity.data.jobs[0].state, "refused");
+  assert.equal(activity.data.jobs[0].reason, "PREWRITE_REVALIDATION_FAILED");
+  assert.deepEqual((await state.feature.ownerConfig(context)).data.pool, { available: 1, reserved: 0, assigned: 0, disabled: 0, total: 1 });
+  assert.deepEqual(state.writes, [], "no settings or lease-create provider command is sent before initial validation succeeds");
 }
 
 const code = (error) => error?.code ?? String(error);
@@ -465,7 +520,7 @@ describe("license pass module", () => {
     assert.equal((await b.ownerActivity({ session: "b" }, { limit: 10 })).data.jobs.length, 1);
   });
 
-  it("refuses a newly ambiguous wallet group override before provider CREATE", async () => {
+  it("revalidates a changed wallet group before CREATE and releases without quarantining", async () => {
     const originalGroups = [
       { id: "group-one", name: "Group One", licenseIds: ["a-free-0"] },
       { id: "group-two", name: "Group Two", licenseIds: [] },
@@ -502,15 +557,34 @@ describe("license pass module", () => {
         token: published.token,
         requestKey: "request-key-group-recheck-aaaa",
       }, { origin: ORIGIN }),
-      error => code(error) === "LICENSE_PASS_GENERATION_UNCONFIRMED" && error.status === 502,
+      error => code(error) === "LICENSE_PASS_GENERATION_FAILED" && error.status === 502,
     );
     const [reservation] = await state.store.listReservations("acct_aaaa", { widgetId: created.widget.widgetId, limit: 10 });
     assert.equal(reservation.selectedGroupId, "group-one");
     assert.equal(reservation.termsSnapshot.sharePercentage, 60);
+    assert.equal(reservation.state, "released");
+    const allocation = await state.store.readAllocation(reservation.reservationId);
+    assert.equal(allocation.state, "failed_safe");
+    assert.equal(allocation.reason, "CREATE_NOT_DISPATCHED");
     assert.equal(state.selectionReads, 3, "activation rereads membership for target, settings, and the final CREATE guard");
     assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path).length, 1);
     assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_CREATE_LEASE_COMMAND.path).length, 0,
-      "the second applicable override makes the final pre-write snapshot ambiguous, so provider CREATE is never sent");
+      "the second applicable override invalidates the final pre-write snapshot, so provider CREATE is never sent");
+    assert.deepEqual((await state.feature.ownerConfig({ session: "a" })).data.pool, { available: 1, reserved: 0, assigned: 0, disabled: 0, total: 1 });
+  });
+
+  it("releases a scalable reservation when the initial membership revalidation rejects before any provider write", async () => {
+    await assertInitialMembershipDriftIsSafe(createInMemoryLicensePassStore());
+  });
+
+  it("releases a scalable reservation after initial membership drift in the D1 SQLite shim", { skip: createSqliteD1 ? false : "node:sqlite unavailable" }, async () => {
+    const db = createSqliteD1();
+    try {
+      db.exec(readMigrationSql());
+      await assertInitialMembershipDriftIsSafe(createD1LicensePassStore({ db, storageKey: "5b".repeat(32) }));
+    } finally {
+      db.close();
+    }
   });
 
   it("looks up durable locks only for eligible wallet candidates, before applying the refill ceiling", async () => {
