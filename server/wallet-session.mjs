@@ -434,7 +434,16 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     // in a community job. The active session is proven again by SQL at claim.
     return {id:entry[0]};
   }
-  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, assertCurrentTenantSession, tenantSessionProof, confirmationSessionKey, requireTenantSession, session, logout });
+  function tenantConfirmationSessionKey(tenantId, expected) {
+    assertCurrentTenantSession(tenantId, expected);
+    const entry = [...sessions.entries()].find(([, value]) => value === expected);
+    if (!entry) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+    // Internal automations have no browser cookie context. Bind their durable
+    // confirmations to the actual server-side session handle rather than to a
+    // tenant/subject pair that could survive sign-out and a later sign-in.
+    return createHash("sha256").update(JSON.stringify(["tenant-session-confirmation:v1", tenantId, entry[0]])).digest("hex");
+  }
+  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, assertCurrentTenantSession, tenantSessionProof, tenantConfirmationSessionKey, confirmationSessionKey, requireTenantSession, session, logout });
 }
 
 // The per-isolate creation bound, exported alongside the file store's

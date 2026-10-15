@@ -46,6 +46,19 @@ for(const migration of postPr83.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the additive lookup index migration is pinned by exact bytes');
 }
+const broadcastFixes=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-pr90-review-fixes-delta.json',import.meta.url)));
+assert.equal(broadcastFixes.baselineSource,'b59b184c847f4dc72d5920dbb819ca85e8ed21de');
+assert.equal(broadcastFixes.baselineTree,'9c18f00c9fb2b8b14170918e6feb060afbe8d02c');
+assert.equal(broadcastFixes.integrationBaseSource,'cf9e4b4ca8d4afad219f8da6044800f9304c9b4c');
+assert.equal(broadcastFixes.integrationBaseTree,'55af3f8e62c6b927e52f8d02c704247f7658c296');
+assert.equal(broadcastFixes.scope,'source-only-candidate-unsealed');
+assert.equal(broadcastFixes.productionPackageSeal,false);
+assert.equal(broadcastFixes.productionDeploymentVerified,false);
+assert.deepEqual(broadcastFixes.allowedPaths,['migrations/0028_grok_broadcast_delivery_recovery.sql','server/bff.mjs','server/grok-broadcast-automation.mjs','server/license-broadcast.mjs','server/reward-review-store.mjs','server/storage/d1-grok-broadcast-store.mjs','server/storage/d1-reward-review-store.mjs','server/wallet-session.mjs']);
+for(const migration of broadcastFixes.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the broadcast recovery migration is pinned by exact bytes');
+}
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
@@ -99,8 +112,16 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(postPr83.graphs[entry]??{})) {
    assert.ok(postPr83.allowedPaths.includes(path),'post-PR83 follow-up delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'post-PR83 delta binds the exact merged source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'post-PR83 delta binds the exact local source-only candidate bytes');
+   const nextChange=broadcastFixes.graphs[entry]?.[path];
+   if(nextChange) assert.equal(change.after,nextChange.before,'the next reviewed delta starts from the post-PR83 source bytes');
+   else assert.equal(change.after,localGraph(root,entry)[path],'post-PR83 delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(broadcastFixes.graphs[entry]??{})) {
+   assert.ok(broadcastFixes.allowedPaths.includes(path),'PR 90 recovery changes stay within the reviewed runtime files');
+   assert.equal(expected[path]??null,change.before,'PR 90 recovery delta starts from the current main source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'PR 90 recovery delta binds the exact local source-only candidate bytes');
+   expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });

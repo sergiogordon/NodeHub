@@ -40,7 +40,9 @@ test("reconstructed ledgers isolate 0016 and report 0025 wallet inventory as a s
     const privatePending = !betaSource ? [] : ledger.length === productionLedger.length
       ? ["0025_account_acceptance.sql", "0026_beta_workflow_tests.sql", "0027_account_acceptance_action.sql", "0028_owner_beta_executor_cutover.sql", "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql", "0033_owner_beta_ocr_receipts.sql"]
       : ["0028_owner_beta_executor_cutover.sql"];
-    const expectedUnrelated = [...privatePending, "0025_wallet_scoped_license_pass_inventory.sql", "0026_license_pass_reservation_license_lookup.sql", "0026_ulo_reply_automation.sql", "0027_grok_broadcast_automation.sql"];
+    const expectedUnrelated = [...privatePending,
+      "0025_wallet_scoped_license_pass_inventory.sql", "0026_license_pass_reservation_license_lookup.sql",
+      "0026_ulo_reply_automation.sql", "0027_grok_broadcast_automation.sql", "0028_grok_broadcast_delivery_recovery.sql"];
     assert.deepEqual(inventory.unrelatedPending, expectedUnrelated, "private pending SQL is reported but never enters the isolated 0016 directory");
     const applied = assertPassMigrationInventory([...ledger, PASS_MIGRATION].map(name => ({ name })), migrations);
     assert.equal(applied.applied, true);
@@ -50,6 +52,18 @@ test("reconstructed ledgers isolate 0016 and report 0025 wallet inventory as a s
   assert.deepEqual(unexpected.unrelatedPending, [...assertPassMigrationInventory(productionLedger.map(name => ({ name })), migrations).unrelatedPending, "0035_unreviewed.sql"]);
   assert.throws(() => assertPassMigrationInventory(productionLedger.slice(1).map(name => ({ name })), migrations), /PREREQUISITE/);
   assert.throws(() => assertPassMigrationInventory([...productionLedger, { name: "0016_other.sql" }].map(name => typeof name === "string" ? { name } : name), migrations), /PREREQUISITE/);
+});
+test("Grok broadcast schema follows the shared 0025/0026 migrations", () => {
+  const names = migrations.map(row => row.name);
+  const sequence = [
+    "0025_wallet_scoped_license_pass_inventory.sql",
+    "0026_license_pass_reservation_license_lookup.sql",
+    "0026_ulo_reply_automation.sql",
+    "0027_grok_broadcast_automation.sql",
+    "0028_grok_broadcast_delivery_recovery.sql",
+  ].map(name => names.indexOf(name));
+  assert.ok(sequence.every(index => index >= 0));
+  assert.deepEqual(sequence, [...sequence].sort((left, right) => left - right));
 });
 test("SQL changes, missing drain receipts and missing recovery bookmarks refuse apply", () => {
   const sql = readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"); assertPassMigrationDigest(sql);

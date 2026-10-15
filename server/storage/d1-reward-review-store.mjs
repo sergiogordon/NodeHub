@@ -147,7 +147,13 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
       return preferencesOf(row);
     },
     async updatePreferences({ tenantId, value } = {}) {
-      const normalized = validateAutomationPreferences(value);
+      const current = await this.getPreferences({ tenantId });
+      const normalized = validateAutomationPreferences({
+        ...current,
+        ...value,
+        grokBroadcastEnabled: value?.grokBroadcastEnabled === undefined ? current.grokBroadcastEnabled : value.grokBroadcastEnabled,
+        grokBroadcastPaused: value?.grokBroadcastPaused === undefined ? current.grokBroadcastPaused : value.grokBroadcastPaused,
+      });
       const updatedAt = stamp();
       await run(`INSERT INTO automation_preferences (
         tenant_id, reward_review_enabled, message_triage_enabled,

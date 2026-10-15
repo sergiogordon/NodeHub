@@ -484,6 +484,43 @@ test("tenant session resolution rechecks a handle revoked during tenant loading"
   await assert.rejects(pending, { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
 });
 
+test("tenant confirmation keys bind to the active durable session handle", () => {
+  const tenantId = `acct_${"q".repeat(32)}`;
+  const sessionFor = () => ({
+    origin,
+    tenantId,
+    accessToken: "tenant-access",
+    refreshToken: "tenant-refresh",
+    subjectId: subject,
+    walletAddress: account.address,
+    chainId: 1,
+    expires: Date.now() + 3600000,
+    accessExpires: Date.now() + 3600000,
+    refreshing: null,
+  });
+  const directory = {
+    ensureSession: value => ({ changed: false, tenantId: value.tenantId, organizationId: null }),
+    provisionForIdentity: () => { throw new Error("not called"); },
+    resolveSession: value => value,
+    publicSession: () => ({}),
+    authorize: () => true,
+  };
+  const brokerFor = (handle, session) => createWalletSessions({
+    origins: [origin], request: async () => null,
+    store: { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} },
+    tenantDirectory: directory,
+  });
+  const firstSession = sessionFor();
+  const first = brokerFor("f".repeat(HANDLE_WIDTH), firstSession);
+  const firstKey = first.tenantConfirmationSessionKey(tenantId, firstSession);
+  assert.match(firstKey, /^[a-f0-9]{64}$/);
+  assert.equal(first.tenantConfirmationSessionKey(tenantId, firstSession), firstKey);
+  const secondSession = sessionFor();
+  const second = brokerFor("g".repeat(HANDLE_WIDTH), secondSession);
+  assert.notEqual(second.tenantConfirmationSessionKey(tenantId, secondSession), firstKey);
+  assert.throws(() => first.tenantConfirmationSessionKey("acct_foreign", firstSession), { code: "PROVIDER_SESSION_UNAVAILABLE" });
+});
+
 test("requireTenantSession awaits durable session flush after a tenant refresh", async () => {
   const tenantId = `acct_${"j".repeat(32)}`;
   const handle = "j".repeat(HANDLE_WIDTH);

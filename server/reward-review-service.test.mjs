@@ -72,6 +72,19 @@ async function enableRewardReview(service) {
   } });
 }
 
+test("unrelated preference updates preserve the saved broadcast flags", async () => {
+  const { service } = makeService();
+  await service.updatePreferences({ tenantId: TENANT, value: {
+    rewardReviewEnabled: false, messageTriageEnabled: false,
+    grokBroadcastEnabled: true, grokBroadcastPaused: true,
+  } });
+  const updated = await service.updatePreferences({ tenantId: TENANT, value: {
+    rewardReviewEnabled: true, messageTriageEnabled: false,
+  } });
+  assert.equal(updated.grokBroadcastEnabled, true);
+  assert.equal(updated.grokBroadcastPaused, true);
+});
+
 test("completed scans persist exact cases, draft edits, corrections, and marked-sent snapshots", async () => {
   const ids = ["license_qualifies", "license_exact_uptime", "license_exact_reward", "license_sparse"].map((id, index) => ({ id, alias: "License " + index }));
   const rows = new Map();

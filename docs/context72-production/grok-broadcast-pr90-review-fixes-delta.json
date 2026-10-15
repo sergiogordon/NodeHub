@@ -1,0 +1,59 @@
+{
+  "baselineSource": "b59b184c847f4dc72d5920dbb819ca85e8ed21de",
+  "baselineTree": "9c18f00c9fb2b8b14170918e6feb060afbe8d02c",
+  "scope": "source-only-candidate-unsealed",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "purpose": "Follow-up to PR 90: durable tenant-session confirmation binding, recipient claims and uncertain-send reconciliation, atomic broadcast counters, internal audience pagination, ordered schema recovery, and preservation of broadcast preferences.",
+  "allowedPaths": [
+    "migrations/0028_grok_broadcast_delivery_recovery.sql",
+    "server/bff.mjs",
+    "server/grok-broadcast-automation.mjs",
+    "server/license-broadcast.mjs",
+    "server/reward-review-store.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs",
+    "server/storage/d1-reward-review-store.mjs",
+    "server/wallet-session.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [
+    {
+      "path": "migrations/0028_grok_broadcast_delivery_recovery.sql",
+      "sha256": "1320d2a425384eca327a5c11b48d0cc351d03d22091ffa1cbddec9b89e30cace"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "293ad607f36dd70f3a1f163f2887fd1c6bd1ed9ba95963733f98ea1846fff330",
+        "after": "605b56fa714edf8df512ab025f9339e4cfce371a811c762372fa24edf74384c0"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "8160a3589789260ecc6da92ded75d1d82739b8ba3899e1a60d0f4c2f25336bd8",
+        "after": "e7985f356d6cb691c7cab8df438c0df8c8f383c9df43a1a90f9bc301fde955bc"
+      },
+      "server/license-broadcast.mjs": {
+        "before": "96b9cd07652dfe610c956ed4c0089bdc31097dbc805db455d3285f58cd93babd",
+        "after": "b0bbc71939626c1a3cb7fb95163250af42c762436c9f3697706739ecfb3e04d3"
+      },
+      "server/reward-review-store.mjs": {
+        "before": "5640833ed2c8dc9df3de142ab30ca4180540bd9610568b1a4d0b92ea71449e5e",
+        "after": "fc4ce15972aa7bc9f8f99a4ce519b4e21884f87d33db46233fd204d7a7addf78"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "9eaa1dc7c6c80d4cda2cc3314a92a7fe7454a76a4f3a20ed96c5cd1ff01f702f",
+        "after": "ffef39065583befad58d7da26186935f2dd4957a9e2fe34cea580de9a54fc673"
+      },
+      "server/storage/d1-reward-review-store.mjs": {
+        "before": "23d42fe4f506cb49cbbd848f296b2648763a73b06498babdd6f11cd5f29d2fa8",
+        "after": "0dc85ba2ed1de3bee307e0c8755e70038b90f1902ff84ec4b544a44d697a7e9b"
+      },
+      "server/wallet-session.mjs": {
+        "before": "fc6a31a635cba9690b52e90bbdc59679c68f670c42f37def895aa4e1d7630090",
+        "after": "65f6bbeb622ff544cbf08eebb3e87948cd7a540f8d87d95860192fdfb6f7142a"
+      }
+    }
+  },
+  "integrationBaseSource": "cf9e4b4ca8d4afad219f8da6044800f9304c9b4c",
+  "integrationBaseTree": "55af3f8e62c6b927e52f8d02c704247f7658c296"
+}
