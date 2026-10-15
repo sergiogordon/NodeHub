@@ -1,0 +1,31 @@
+{
+  "baselineSource": "adf493ee813c5b7a34c838035676fe3b96561881",
+  "baselineTree": "76cd92c3ed10a5b8dbc2530426038ed1b5b4c868",
+  "scope": "source-only-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "ULO reply poller: bind conversationId when loading threads, latest unanswered inbound preview and brain IDs, skip/supersede when operator already replied; decide-time outbound guard.",
+  "allowedPaths": [
+    "server/ulo-reply-automation.mjs",
+    "server/ulo-reply-brain.mjs",
+    "server/ulo-reply-thread.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/ulo-reply-thread.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/ulo-reply-automation.mjs": {
+        "before": "c11cb42ce65e1191f23771414b3b22fe39683a8ea2a59907e3cd417c902e6f3b",
+        "after": "19ef9af3edf78f20644adeab34f9c9c17d54c52d5c08052708c95d471336865d"
+      },
+      "server/ulo-reply-brain.mjs": {
+        "before": "c4e83c039cf26a45299d9a8b7035e4ff46e6886c0c2619cd9de70b70ae99c0f0",
+        "after": "a9436d6be517935c1bd0b23b0c2a2843ec381fb58e134e1f84032a2b52e122e2"
+      },
+      "server/ulo-reply-thread.mjs": {
+        "before": null,
+        "after": "1495412b8d34ad67a44d7ae74f5186b1ff6fa40dc67944fb286397c10a8bc5b2"
+      }
+    }
+  }
+}
