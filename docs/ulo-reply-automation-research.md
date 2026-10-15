@@ -12,8 +12,9 @@
 | **Public download** | `curl` of `https://manage.unetwork.io/` and `/assets/index-GQeSp9_f.js` (no login). |
 | **This repository** | Wallet session broker, live-data messaging adapters, message scan, support brain, durable outbox, automation queue, and existing API evidence in `docs/unetwork-api/*`. |
 | **Public legal pages** | `https://unitynodes.io/terms` (HTML text extraction; no account). |
+| **Operator HAR (2026-10-15)** | Redacted `manage.unetwork.io` session: read thread + one `messaging_send_message` reply. **No sign-in or refresh** in capture. Not committed to the repo (tokens redacted). |
 
-We did **not** sign in, capture HARs, or call authenticated Unetwork APIs from this environment.
+Initial research did not sign in. The HAR supplements messaging/send shapes only.
 
 ---
 
@@ -22,7 +23,8 @@ We did **not** sign in, capture HARs, or call authenticated Unetwork APIs from t
 | Question | Short answer |
 | --- | --- |
 | **Can NodeHub already talk to Unetwork messaging?** | **Yes, read path and draft/triage are largely built.** Sends are implemented behind strict human confirmation and a durable outbox; production send requires `NODEHUB_REVIEWED_MESSAGING=1` and accepted provider idempotency semantics. |
-| **Can a bot run fully headless without ever touching a wallet?** | **Not with public evidence.** Auth is Supabase GoTrue **Web3 / SIWE-style** (`personal_sign` → bearer + refresh). NodeHub stores **encrypted** provider tokens server-side after one wallet approval; refresh extends life but still depends on a valid refresh token and operator session policy. |
+| **Can a bot run fully headless without ever touching a wallet?** | **Not with public evidence.** Auth is Supabase GoTrue **Web3 / SIWE-style** (`personal_sign` → bearer + refresh). NodeHub stores **encrypted** provider tokens server-side after one wallet approval; refresh extends life but still depends on a valid refresh token and operator session policy. **2026-10-15 HAR did not include sign-in/refresh.** |
+| **Will the provider dedupe sends?** | **No** — live HAR shows `{ leaseId, body }` with **no idempotency key**; response `{ success, message }`. Bot must use NodeHub-style **outbox + readback** (§2.6). |
 | **Delegation / API keys for a second actor?** | **No observed Unetwork delegation** (no team/API-key paths in the portal bundle; NodeHub `organization_members` is owner-only today). |
 | **Feasibility verdict** | **Feasible as an operator-controlled automation layer on NodeHub** (poll/queue → classify → auto-send only for safe categories → approval queue otherwise), **not** as an unsanctioned scraper of `manage.unetwork.io`. Legal/ToS risk exists for unattended infrastructure; product risk exists for duplicate sends and account binding. |
 | **Recommended auth model for automation** | **Rank 1:** Server-held **refreshable Unetwork session** established via normal NodeHub sign-in (wallet signs once per re-auth), tokens encrypted in D1, automation uses `requireTenantSession` — **never** place the operator’s seed phrase or private key on the server. **Rank 2:** **Re-auth via external secure signer** (hardware wallet, browser extension on an operator machine) when refresh fails. **Rank 3:** Separate wallet only if the business accepts **split identity/inventory** (not a drop-in for an existing UNO fleet). |
@@ -133,16 +135,21 @@ NodeHub does **not** reuse the portal’s message verbatim. It issues its **own*
 
 | Operation | Method & path | Request shape (observed) | Response / notes |
 | --- | --- | --- | --- |
-| List conversations | `POST /rest/v1/rpc/messaging_conversations_list` | Portal: optional `{ p_role: "uno" \| "ulo" }` or empty body; NodeHub inbox/scan may use **PostgREST query** on same RPC URL | Array of summaries: `id`, `licenseId`, `licenseAlias`, `leaseId`, `lastMessageAt`, `lastMessageBody`, `lastMessageSenderUserId`, `unreadCount`, `isArchived`, … (`assertMessagingConversations` in `server/schemas.mjs`) |
+| List conversations | `POST /rest/v1/rpc/messaging_conversations_list` | Portal (**HAR**): `{ "p_role": "uno" }`. Also empty body or PostgREST query filters (NodeHub scan path; **not in this HAR**). | `200` + JSON array (conversation list redacted in HAR). |
 | Conversation for lease | `POST /rest/v1/rpc/messaging_conversation_get_for_lease` | `{ p_lease_id }` | Composite or all-null “no conversation” |
-| Eligibility | `POST /rest/v1/rpc/messaging_contact_eligibility_get` | `{ p_license_id, p_role: "uno" }` | `OK`, `MY_OPT_IN_REQUIRED`, `THEIR_OPT_IN_REQUIRED`, blocks, etc. |
-| Get thread | `POST /rest/v1/rpc/messaging_conversation_get` | `{ p_conversation_id, p_take?, p_cursor_sent_at?, p_cursor_id? }` | `{ conversation, messages[], userRole, myOptIn, theirOptIn, isArchived, hasMore }` (≤100 messages validated) |
-| Send reply | `POST /functions/v1/messaging_send_message` | `{ leaseId, body }` — body trimmed, max **5000** chars | `{ message: { id, sentAt, senderUserId, body, … } }` |
-| Mark read | `POST /rest/v1/rpc/messaging_conversation_mark_read` | (portal bundle) | — |
+| Eligibility | `POST /rest/v1/rpc/messaging_contact_eligibility_get` | `{ p_license_id, p_role: "uno" }` | **HAR:** one-element array, e.g. `{ isEligible: true, reason: "OK", activeLeaseId, conversationId, unoUserId, uloUserId, unoOptedIn, uloOptedIn }`. |
+| Get thread | `POST /rest/v1/rpc/messaging_conversation_get` | **HAR:** `{ p_conversation_id, p_take: 20 }` (cursor fields optional). | `200` + thread payload (redacted in HAR). NodeHub validates ≤100 messages. |
+| Send reply | `POST /functions/v1/messaging_send_message` | **HAR:** `{ leaseId, body }` (JSON keys in that order in capture). Max **5000** chars (portal/NodeHub). | **HAR `200`:** `{ success: true, message: { id, body, readAt, sentAt, senderUserId, conversationId } }`. **No idempotency key** header or body field. |
+| Mark read | `POST /rest/v1/rpc/messaging_conversation_mark_read` | **HAR:** `{ p_conversation_id }` | **HAR:** `204` No Content |
 | Block | `POST /rest/v1/rpc/messaging_conversation_block` | `{ p_conversation_id, p_block }` | — |
-| Opt-in | `messaging_opt_in_get` / `messaging_opt_in_set` | | |
+| Opt-in (account) | `POST /rest/v1/rpc/messaging_opt_in_get` | **HAR:** `{}` | **HAR:** JSON boolean `true` |
+| Opt-in (set) | `messaging_opt_in_set` | | Not in HAR |
 | Unread total | `POST /rest/v1/rpc/messaging_total_unread_count` | empty body | scalar |
-| Mass messaging | `messaging_mass_message_recipients_get`, `messaging_mass_message_send` | in bundle | **High risk** for automation policy; separate from 1:1 ULO lease chat |
+| Mass messaging | `messaging_mass_message_recipients_get`, `messaging_mass_message_send` | in bundle | **High risk** for automation policy; **not called** in HAR |
+
+**Portal session flow (HAR order, ~2026-10-15 UTC):** `messaging_conversations_list` → `messaging_opt_in_get` → (user opens thread) → `messaging_conversation_get` → `messaging_contact_eligibility_get` → `messaging_conversation_mark_read` → (compose) → `messaging_send_message`. Incidental: `GET https://unityedge.io/api/v1/bridge/requests?owner=<wallet>` (empty `[]`).
+
+**Transport:** Supabase JS `2.87.1` — `apikey` + bearer session (values redacted in HAR). **No** `x-turnstile-token` or `gotrue_meta_security` on any messaging call in this capture.
 
 **Portal client (bundle):** `sendMessage` → `functions.invoke("messaging_send_message", { body })`; `getConversations` → `rpc("messaging_conversations_list", …)`.
 
@@ -186,7 +193,37 @@ NodeHub does **not** reuse the portal’s message verbatim. It issues its **own*
 | Messaging preview | 15 / minute / session (`license-messaging.mjs`) |
 | Messaging outbox | 15 previews/min tenant, 2048 rows (`server/storage/d1-messaging-outbox.mjs`) |
 | Message scan | Concurrency 4, 5000 candidates, 256 runs (`server/message-scan.mjs`) |
-| Upstream | **Unknown** — not in public bundle; may return HTTP 429 (handled in send path, no retry) |
+| Upstream (HAR) | **No** `Retry-After`, `X-RateLimit-*`, or `429` on the 14-entry trace (one send + RPC reads). High-volume / burst behavior **not** characterized. |
+| Upstream (general) | NodeHub send path treats `429` as terminal (no transport retry). |
+
+### 2.5 Live HAR validation (operator capture, 2026-10-15)
+
+Authenticated portal traffic to `api.unityedge.io` only; **sign-in and token refresh not present.**
+
+| Finding | Detail |
+| --- | --- |
+| Captcha on messaging | **None** observed (`x-turnstile-token`, captcha query params absent). Does **not** answer web3 sign-in (OQ-1). |
+| Send contract | Confirms `{ leaseId, body }` and response wrapper `{ success, message }`. |
+| Provider idempotency | **None** — no `Idempotency-Key` or request UUID; bot must assume **duplicate POST can create duplicate messages**. |
+| Mark read | Portal marks thread read **before** send in this session (may affect unread-based pollers). |
+| Post-send readback in HAR | Send response already includes full `message` object; capture has **no** follow-up `messaging_conversation_get` after send. |
+
+NodeHub’s `assertMessagingSendResponse` validates `message` only; implementers should accept optional top-level `success: true` from the edge function.
+
+### 2.6 Duplicate-send guard (required for any reply bot)
+
+Unetwork does not expose a send idempotency key (HAR + bundle). A bot **must not** rely on “retry the POST until 200.” NodeHub’s reviewed path is the reference design:
+
+1. **Preview / intent record** — Bind exact `body`, `leaseId`, conversation scope, and transcript fingerprint (`messagingInputHash` over observed message ids/bodies) to tenant + session (`server/durable-license-messaging.mjs`, `server/storage/d1-messaging-outbox.mjs`).
+2. **Durable claim before POST** — Transition outbox `preview` → `dispatching` in D1 with CAS so only one isolate performs the provider call (`createD1MessagingOutbox`).
+3. **At-most-one per transcript** — Unique index `messaging_outbox_once_per_input` on `(tenant_id, scope_hash, input_hash)` for states `dispatching` \| `verified` \| `unconfirmed` prevents a second send for the same thread snapshot.
+4. **Unresolved thread barrier** — Unique index `messaging_outbox_unresolved_thread` blocks a new send while any row for `(tenant_id, scope_hash)` is `dispatching` or `unconfirmed`.
+5. **No transport retry** — On timeout or ambiguous HTTP, **one** POST only; reconcile via `messaging_conversation_get` readback (`sentMessageFromConversation` / `readback` in `durable-license-messaging.mjs`). Return `unconfirmed` to the operator rather than resend.
+6. **Re-confirm after inbound change** — If `messagingInputHash` changes (new ULO message), prior preview is invalid (`MESSAGING_INPUT_CHANGED`).
+7. **Automation dedupe** — Message scan already dedupes by provider message id + conversation (`message-scan.mjs`); auto-reply should record **last processed inbound message id** per thread and skip if unchanged.
+8. **Human/auto policy** — Auto-send only when eligibility `OK`, opt-ins true, and outbox not blocking; kill switch disables dispatch without deleting unresolved rows (`docs/reviewed-messaging.md`).
+
+**Gap for a minimal portal scraper:** repeating the HAR’s bare `functions.invoke` without the outbox stack can double-send on retries, cron overlap, or worker restarts. **Use NodeHub confirm path or replicate the same indexes and state machine.**
 
 ---
 
@@ -297,7 +334,7 @@ flowchart LR
 ### 5.2 Phased plan
 
 **Phase 0 — Close evidence gaps (operator-assisted)**  
-See [Open questions](#open-questions). No code required for research sign-off.
+See [Open questions](#open-questions). Messaging/send shapes partially closed by 2026-10-15 HAR; sign-in/refresh still need a logged-out capture.
 
 **Phase 1 — Observability and kill switches**  
 - Tenant flags: `auto_reply_enabled`, `auto_reply_kill_switch`, category allowlist.  
@@ -343,22 +380,39 @@ See [Open questions](#open-questions). No code required for research sign-off.
 
 ---
 
-## Open questions (require logged-in capture)
+## Open questions
 
 Provide redacted **HAR** or structured notes from an authorized session (wallet you control). Do **not** share seeds, refresh tokens, or raw bearer tokens in git.
 
-| # | Question | Capture needed |
-| --- | --- | --- |
-| OQ-1 | Does production `grant_type=web3` require Turnstile/captcha today? | HAR: `POST /auth/v1/token?grant_type=web3` request/response headers + body shape (redact tokens). |
-| OQ-2 | Exact PostgREST filter support on `messaging_conversations_list` for your account size | HAR: scan pagination calls matching NodeHub `readUnreadMessagingConversationPage` (confirm 5-row sentinel behavior). |
-| OQ-3 | Upstream rate limits on send and RPC | HAR: multiple rapid sends + response headers (`retry-after`, 429 bodies). |
-| OQ-4 | Realtime: channel name, payload for new inbound message | Browser network WS frames or Supabase realtime logs from opening Messages. |
-| OQ-5 | Refresh rotation: is refresh token one-time use? | Two consecutive `grant_type=refresh_token` exchanges in HAR. |
-| OQ-6 | Confirm send idempotency | Duplicate `messaging_send_message` with same `leaseId` + body (test thread only). |
-| OQ-7 | Mass-message RPCs: are they enabled for UNO accounts? | UI + HAR if visible; otherwise N/A. |
-| OQ-8 | Provider message for `unconfirmed` readback delay | Send one reply + timing until thread shows message. |
+| # | Question | Status | Notes |
+| --- | --- | --- | --- |
+| OQ-1 | Does production `grant_type=web3` require Turnstile/captcha? | **Open** | 2026-10-15 HAR has **no** sign-in. Messaging calls had **no** captcha headers. |
+| OQ-2 | PostgREST filter pagination on `messaging_conversations_list` (NodeHub scan path) | **Open** | HAR used RPC body `{ p_role: "uno" }` only, not `?unreadCount=gt.0&limit=5` style queries. |
+| OQ-3 | Upstream rate limits on send and RPC | **Partially closed** | HAR: **no** `Retry-After` / `X-RateLimit-*` on 14 requests. Burst/429 behavior still unknown. |
+| OQ-4 | Realtime channel + payload for new inbound messages | **Open** | No WebSocket traffic in HAR. |
+| OQ-5 | Refresh token rotation / one-time use | **Open** | No `grant_type=refresh_token` in HAR. **Needs logged-out or session-expiry capture.** |
+| OQ-6 | Send idempotency | **Closed** (negative) | HAR: no idempotency key; `{ leaseId, body }` only. Duplicate POST outcome **not** exercised—assume duplicates possible. |
+| OQ-7 | Mass-message RPCs enabled for UNO? | **Open** | Not invoked in HAR or this UI path. |
+| OQ-8 | Readback delay after send | **Partially closed** | HAR: synchronous `200` with full `message` (ids/timestamps). No post-send `conversation_get` in trace; delayed-indexing edge case untested. |
+
+### Still needed: sign-in and refresh capture
+
+Start **logged out**, record through wallet connect → `POST /auth/v1/token?grant_type=web3` → dashboard, then optionally two refresh exchanges. Redact tokens; retain header names, captcha fields, `expires_in`, and error shapes.
 
 ---
+
+## Appendix: Operator HAR (2026-10-15)
+
+Redacted capture from live `manage.unetwork.io` (read + one reply). Stored outside the repo by the operator; summarized in §2.5.
+
+| # | Time (UTC) | Request | Status |
+| --- | --- | --- | --- |
+| 1 | 01:27:44 | `POST …/messaging_conversations_list` `{"p_role":"uno"}` | 200 |
+| 2 | 01:27:44 | `POST …/messaging_opt_in_get` `{}` | 200 → `true` |
+| 3 | 01:27:52 | `POST …/messaging_conversation_get` `p_take: 20` | 200 |
+| 4 | 01:27:53 | `POST …/messaging_contact_eligibility_get` | 200 → `OK` |
+| 5 | 01:27:53 | `POST …/messaging_conversation_mark_read` | 204 |
+| 6 | 01:28:41 | `POST …/messaging_send_message` `{ leaseId, body }` | 200 → `success` + `message` |
 
 ## Appendix: REA artifact
 
