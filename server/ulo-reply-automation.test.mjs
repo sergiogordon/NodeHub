@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createHash, createHmac } from "node:crypto";
+import { createUloReplyAutomation, uloReplyAutomationAllowed, uloReplyGlobalConfig } from "./ulo-reply-automation.mjs";
+import { signGrokBotRequest, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
+import { ProviderError } from "./provider-http.mjs";
+
+const TENANT = "acct_" + "a".repeat(32);
+const NOW = Date.parse("2026-10-15T12:00:00.000Z");
+
+function memoryStore() {
+  const cursor = new Map();
+  const seen = new Set();
+  const queue = new Map();
+  const key = (tenantId, queueId) => `${tenantId}:${queueId}`;
+  return {
+    async getCursor({ tenantId }) { return cursor.get(tenantId) ?? null; },
+    async setCursor({ tenantId, messageCursor }) { cursor.set(tenantId, messageCursor); },
+    async hasSeen({ tenantId, conversationId, inboundMessageId }) {
+      return seen.has(`${tenantId}:${conversationId}:${inboundMessageId}`);
+    },
+    async markSeen({ tenantId, conversationId, inboundMessageId }) {
+      seen.add(`${tenantId}:${conversationId}:${inboundMessageId}`);
+    },
+    async insertQueue(item) {
+      const dup = [...queue.values()].some(row => row.tenantId === item.tenantId
+        && row.conversationId === item.conversationId && row.inboundMessageId === item.inboundMessageId);
+      if (dup) throw Object.assign(new Error("dup"), { code: "ULO_REPLY_QUEUE_DUPLICATE" });
+      const row = { ...item, state: "pending", previewConfirmationId: null, sentMessageId: null, rejectReason: null, createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() };
+      queue.set(key(item.tenantId, item.queueId), row);
+      return row;
+    },
+    async listPending({ tenantId }) {
+      return [...queue.values()].filter(row => row.tenantId === tenantId && row.state === "pending");
+    },
+    async getQueue({ tenantId, queueId }) { return queue.get(key(tenantId, queueId)) ?? null; },
+    async updateQueue({ tenantId, queueId, patch }) {
+      const row = queue.get(key(tenantId, queueId));
+      if (!row) return null;
+      Object.assign(row, patch);
+      return row;
+    },
+    _queue: queue,
+  };
+}
+
+function harness(overrides = {}) {
+  const audits = [];
+  const store = memoryStore();
+  const session = { tenantId: TENANT, subjectId: "subject-1", origin: "https://manage.unetworknodes.io", accessToken: "token" };
+  const preferences = { uloReplyEnabled: true, uloReplyPaused: false };
+  let sendCount = 0;
+  const previewCalls = [];
+  const service = createUloReplyAutomation({
+    store,
+    getPreferences: async () => preferences,
+    listPollTenants: async () => (preferences.uloReplyEnabled && !preferences.uloReplyPaused ? [TENANT] : []),
+    liveData: {
+      readUnreadMessagingConversationPage: async () => ({
+        candidates: [{
+          conversationId: "conv-1", licenseId: "lic-1", unreadCount: 1,
+        }],
+        nextCursor: null,
+      }),
+      readOwnedMessagingTarget: async () => ({
+        licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-1", eligibility: { isEligible: true },
+      }),
+      readMessagingConversation: async () => ({
+        conversation: { id: "conv-1", leaseId: "lease-1", unoUserId: session.subjectId, uloUserId: "ulo-1" },
+        messages: [{ id: "msg-in-1", senderUserId: "ulo-1", body: "Help?", sentAt: new Date(NOW).toISOString() }],
+      }),
+    },
+    supportBrain: {
+      prepare: async () => ({ draft: { body: "Draft reply" }, summary: "summary", decision: { route: "ready" } }),
+    },
+    supportBrainThreadInput: () => ({}),
+    requireTenantSession: async tenantId => {
+      if (tenantId !== TENANT || overrides.sessionExpired) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+      return session;
+    },
+    authorizeAccount: () => {},
+    messagingForTenantSession: () => ({
+      preview: async (_ctx, body) => {
+        previewCalls.push(body);
+        return { confirmationId: "conf-1234567890123456789012345678901234567890123" };
+      },
+      confirm: async () => {
+        sendCount += 1;
+        return { state: "verified", messageId: "sent-1" };
+      },
+    }),
+    auditLog: { record: event => audits.push(event) },
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40) }),
+    now: () => NOW,
+    ...overrides.deps,
+  });
+  return { service, store, audits, session, preferences, sendCount: () => sendCount, previewCalls };
+}
+
+test("kill switch and defaults block automation", () => {
+  assert.equal(uloReplyAutomationAllowed(uloReplyGlobalConfig({}), { uloReplyEnabled: true }), false);
+  assert.equal(uloReplyAutomationAllowed(uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1" }), { uloReplyEnabled: false }), false);
+  assert.equal(uloReplyAutomationAllowed(uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_ULO_REPLY_KILL_SWITCH: "1" }), { uloReplyEnabled: true }), false);
+  assert.equal(uloReplyAutomationAllowed(uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1" }), { uloReplyEnabled: true, uloReplyPaused: true }), false);
+  assert.equal(uloReplyAutomationAllowed(uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1" }), { uloReplyEnabled: true, uloReplyPaused: false }), true);
+});
+
+test("poll queues draft and dedupes inbound message id", async () => {
+  const h = harness();
+  const first = await h.service.pollTenant(TENANT);
+  assert.equal(first.drafted, 1);
+  const second = await h.service.pollTenant(TENANT);
+  assert.equal(second.skipped, 1);
+  assert.equal(h.audits.some(event => event.eventType === "ulo_reply_draft_queued"), true);
+});
+
+test("session expiry skips poll without send", async () => {
+  const h = harness({ sessionExpired: true });
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal(result.state, "skipped");
+  assert.equal(h.sendCount(), 0);
+});
+
+test("approve uses preview then confirm once", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  const pending = await h.service.listPendingPublic({ tenantId: TENANT });
+  assert.equal(pending.length, 1);
+  const result = await h.service.decide({ tenantId: TENANT, queueId: pending[0].queueId, decision: "approve" });
+  assert.equal(result.state, "sent");
+  assert.equal(h.sendCount(), 1);
+  await assert.rejects(
+    () => h.service.decide({ tenantId: TENANT, queueId: pending[0].queueId, decision: "approve" }),
+    (error) => error?.code === "ULO_REPLY_QUEUE_NOT_FOUND",
+  );
+  assert.equal(h.sendCount(), 1);
+});
+
+test("reject does not send", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  const result = await h.service.decide({ tenantId: TENANT, queueId: pending.queueId, decision: "reject" });
+  assert.equal(result.state, "rejected");
+  assert.equal(h.sendCount(), 0);
+});
+
+test("grok hmac verification", () => {
+  const secret = "secret-" + "y".repeat(40);
+  const timestamp = NOW;
+  const rawBody = JSON.stringify({ tenantId: TENANT });
+  const signature = signGrokBotRequest({ secret, timestamp, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody });
+  verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW });
+  assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody: "{}", now: () => NOW }), { code: "ULO_REPLY_GROK_AUTH_INVALID" });
+});

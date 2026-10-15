@@ -73,6 +73,15 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   license_pass_generation_refused: Object.freeze(["reason"]),
   license_pass_generation_completed: Object.freeze(["state"]),
   license_pass_claimed: Object.freeze(["state"]),
+  ulo_reply_poll_started: Object.freeze(["state"]),
+  ulo_reply_poll_completed: Object.freeze(["state", "quantity", "reason"]),
+  ulo_reply_poll_skipped: Object.freeze(["reason"]),
+  ulo_reply_message_skipped: Object.freeze(["reason"]),
+  ulo_reply_draft_queued: Object.freeze(["state", "quantity"]),
+  ulo_reply_draft_approved: Object.freeze(["state"]),
+  ulo_reply_draft_rejected: Object.freeze(["state"]),
+  ulo_reply_send_verified: Object.freeze(["state"]),
+  ulo_reply_send_failed: Object.freeze(["reason"]),
 });
 
 export const AUDIT_EVENT_TYPES = Object.freeze(Object.keys(AUDIT_METADATA_FIELDS));

@@ -104,6 +104,8 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   "/api/licenses/evaluate": Object.freeze({ method: "POST", readOnly: true, scope: "account" }),
   "/api/licenses/groups/list": Object.freeze({ method: "POST", readOnly: true, scope: "account" }),
   "/api/licenses/groups/membership": Object.freeze({ method: "POST", readOnly: false, scope: "account", humanApprovalRequired: true, writeAccepted: false }),
+  "/api/automation/ulo-reply/pending": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
+  "/api/automation/ulo-reply/decide": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: true }),
 });
 
 export const APP_READ_ROUTES = Object.freeze({

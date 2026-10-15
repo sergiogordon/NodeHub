@@ -3,6 +3,8 @@ import { validateAutomationPreferences } from "./reward-review.mjs";
 const DEFAULT_PREFERENCES = Object.freeze({
   rewardReviewEnabled: false,
   messageTriageEnabled: false,
+  uloReplyEnabled: false,
+  uloReplyPaused: false,
   uptimeThresholdBasisPoints: 9000,
   rewardThresholdMicros: "10000",
 });
@@ -57,6 +59,9 @@ export function createRewardReviewStore({ now = Date.now } = {}) {
       return safeCopy(next);
     },
     async listEnabledTenants({ kind } = {}) {
+      if (kind === "ulo_reply") {
+        return [...preferences.values()].filter(row => row.uloReplyEnabled && !row.uloReplyPaused).map(row => row.tenantId);
+      }
       const key = kind === "reward_review" ? "rewardReviewEnabled" : "messageTriageEnabled";
       return [...preferences.values()].filter(row => row[key]).map(row => row.tenantId);
     },
