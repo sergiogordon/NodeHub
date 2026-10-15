@@ -260,7 +260,7 @@ export function createMessagingBroadcast({
     const recipients = [];
     const excluded = [];
     const exclusionCounts = new Map();
-    const selectedUlos = new Set();
+    const selectedUlos = options.selectedUlos ?? new Set();
     let unresolved = 0;
     let uloCountComplete = true;
     const exclude = (candidate, reason) => {
@@ -491,5 +491,29 @@ export function createMessagingBroadcast({
     return audienceBundle(null, { session });
   }
 
-  return Object.freeze({ audience, preview, confirm, communityAudience, communityAudienceForSession, audienceBundle, audienceBundleForSession });
+  /** One broadcast read: page bound/leased licenses for Grok-scale audience scans. */
+  async function grokAudiencePageForSession(session, audienceId, afterLicenseId = null, selectedUloIds = []) {
+    if (!MESSAGING_BROADCAST_AUDIENCES.includes(audienceId)) throw new ProviderError("GROK_BROADCAST_AUDIENCE_INVALID", 400);
+    if (afterLicenseId !== null && (typeof afterLicenseId !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(afterLicenseId))) {
+      throw new ProviderError("COMMUNITY_CURSOR_INVALID", 400);
+    }
+    const selectedUlos = new Set(Array.isArray(selectedUloIds) ? selectedUloIds : []);
+    limit(session);
+    const resolved = await resolveAudience(null, audienceId, { afterLicenseId, session }, { session, skipLimit: true, selectedUlos });
+    return {
+      audienceId,
+      recipients: resolved.recipients,
+      nextCursor: resolved.nextCursor ?? null,
+      boundLeasedLicenses: resolved.audience.boundLeasedLicenses,
+      checkedThisPage: resolved.audience.checkedLicenses,
+      eligibleUlos: selectedUlos.size,
+      selectedUloIds: [...selectedUlos],
+      complete: !resolved.nextCursor,
+    };
+  }
+
+  return Object.freeze({
+    audience, preview, confirm, communityAudience, communityAudienceForSession,
+    audienceBundle, audienceBundleForSession, grokAudiencePageForSession,
+  });
 }

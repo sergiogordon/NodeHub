@@ -3439,7 +3439,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const uloReply = uloReplyAutomation
           ? await uloReplyAutomation.dispatchScheduledPoll({ scheduledTime: controller.scheduledTime ?? Date.now() })
           : null;
-        return { ...result, uloReply };
+        const grokBroadcast = grokBroadcastAutomation
+          ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime: controller.scheduledTime ?? Date.now() })
+          : null;
+        return { ...result, uloReply, grokBroadcast };
       }
       finally { await flushStorage(); }
     },
