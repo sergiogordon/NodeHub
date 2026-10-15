@@ -91,7 +91,7 @@
       },
       "server/license-broadcast.mjs": {
         "before": "84891ba9b3657697f06abfaad777b85714a1fed56314a1700cc33064c5a127ed",
-        "after": "5b3032c335ee350f05d8b26892311010842fee79cc7ac4067ba855433ebbd9bb"
+        "after": "96b9cd07652dfe610c956ed4c0089bdc31097dbc805db455d3285f58cd93babd"
       },
       "server/live-data.mjs": {
         "before": "5afd35fc23df2afdea2de23d696255b62c5814ca887a12b59deef6259b4daef6",

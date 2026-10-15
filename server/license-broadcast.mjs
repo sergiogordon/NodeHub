@@ -466,13 +466,13 @@ export function createMessagingBroadcast({
   }
 
   /** One broadcast rate-limit slot resolves every Grok-facing audience segment. */
-  async function audienceBundle(context) {
-    const session = await currentSession(context);
-    limit(session);
+  async function audienceBundle(context, { session } = {}) {
+    const s = session ?? await currentSession(context);
+    limit(s);
     const segments = [];
     const snapshots = [];
     for (const audienceId of MESSAGING_BROADCAST_AUDIENCES) {
-      const resolved = await resolveAudience(context, audienceId, null, { session, skipLimit: true });
+      const resolved = await resolveAudience(context, audienceId, null, { session: s, skipLimit: true });
       const snapshot = segmentFromResolved(resolved, audienceId);
       snapshots.push(snapshot);
       segments.push({
@@ -488,11 +488,7 @@ export function createMessagingBroadcast({
   }
 
   async function audienceBundleForSession(session) {
-    return audienceBundle({
-      origin: session.origin,
-      cookieHeader: "",
-      sessions: { requireSession: async () => session },
-    });
+    return audienceBundle(null, { session });
   }
 
   return Object.freeze({ audience, preview, confirm, communityAudience, communityAudienceForSession, audienceBundle, audienceBundleForSession });

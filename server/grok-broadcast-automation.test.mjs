@@ -9,6 +9,7 @@ import {
   GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE,
 } from "./grok-broadcast-automation.mjs";
 import {
+  createMessagingBroadcast,
   MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS,
   MESSAGING_BROADCAST_AUDIENCE_BOUND_COMMUNICATIONS_ENABLED,
 } from "./license-broadcast.mjs";
@@ -210,6 +211,62 @@ test("rate limited preview leaves recipient pending", async () => {
   assert.equal(result.pending, 2);
   assert.equal(result.failed, 0);
   assert.equal(store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`).state, "pending");
+});
+
+test("listAudiences and createDraft use tenant session without cookie context", async () => {
+  const tenantSession = { tenantId: TENANT, subjectId: "subject-1", origin: "https://manage.unetworknodes.io" };
+  const identities = [
+    { id: "lic-1", alias: "alpha", isBound: true, isLeased: true },
+    { id: "lic-2", alias: "beta", isBound: true, isLeased: true },
+  ];
+  const eligibleRow = uloUserId => ({
+    isEligible: true,
+    reason: "OK",
+    activeLeaseId: `lease-${uloUserId}`,
+    conversationId: null,
+    unoUserId: tenantSession.subjectId,
+    uloUserId,
+    unoOptedIn: true,
+    uloOptedIn: true,
+  });
+  const messagingBroadcast = createMessagingBroadcast({
+    sessions: {
+      requireSession: async () => { throw new ProviderError("SIGN_IN_REQUIRED", 401); },
+    },
+    readMessagingOptIn: async () => true,
+    readLicenseIdentities: async () => identities,
+    readMessagingEligibility: async (_session, licenseId) => {
+      if (licenseId === "lic-1") return [eligibleRow("ulo-1")];
+      if (licenseId === "lic-2") return [eligibleRow("ulo-2")];
+      return [];
+    },
+    now: () => NOW,
+  });
+  const service = createGrokBroadcastAutomation({
+    store: memoryStore(),
+    getPreferences: async () => ({ grokBroadcastEnabled: true, grokBroadcastPaused: false }),
+    messagingBroadcast,
+    messagingForTenantSession: () => ({
+      preview: async () => ({ confirmationId: "conf-" + "z".repeat(39) }),
+      confirm: async () => ({ state: "verified", messageId: "msg-1" }),
+    }),
+    requireTenantSession: async tenantId => {
+      if (tenantId !== TENANT) throw new ProviderError("GROK_BROADCAST_TENANT_FORBIDDEN", 403);
+      return tenantSession;
+    },
+    authorizeAccount: () => {},
+    config: grokBroadcastGlobalConfig({
+      NODEHUB_GROK_BROADCASTS: "1",
+      NODEHUB_GROK_BROADCAST_TENANT_ID: TENANT,
+      NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40),
+    }),
+    audienceCache: createGrokBroadcastAudienceCache({ now: () => NOW }),
+    now: () => NOW,
+  });
+  const audiences = await service.listAudiences({ tenantId: TENANT });
+  assert.equal(audiences.segments.length, 2);
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  assert.equal(draft.recipientCount, 2);
 });
 
 test("wrong tenant is forbidden", async () => {
