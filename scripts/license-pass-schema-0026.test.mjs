@@ -11,9 +11,9 @@ import {
   assert0025And0026Applied, assert0025PresentAnd0026Pending, assertApplyAuthorization, assertDataUnchanged,
   assertFreezeReceipt, assertIndexAbsent, assertIntegrity,
   assertMigrationDigest, assertNoWalletPassWork,
-  assertPostflight, assertPreflight, assertProductionStaging0025Receipt, assertProductionStagingReceipt,
+  assertPostflight, assertPreflight, assertProduction0025Receipt, assertProductionStaging0025Receipt, assertProductionStagingReceipt,
   assertReleaseReceipt, assertStagingReceiptsConsistent, assertTarget, assertWorkUnchanged, digestPassRows, plan,
-  assertLiveProductionLedgerMatchesStaging0025Receipt, assertLiveStagingLedgerMatchesReceipt,
+  assert0025LedgerIdentitiesMatch, assertLiveProductionLedgerMatchesProduction0025Receipt, assertLiveStagingLedgerMatchesReceipt,
   assertPredecessorDigest, buildWranglerCommand, parseReceiptBytes, readPinnedMigration,
   readPinnedPredecessorMigration,
 } from "./license-pass-schema-0026.mjs";
@@ -196,6 +196,20 @@ function createStaging0025Receipt() {
   };
 }
 
+function createProduction0025Receipt() {
+  const receipt = createStaging0025Receipt();
+  const productionLedger = createFullLedgerRowsThrough0025().map(row => ({
+    ...row, applied_at: row.applied_at + 9000,
+  }));
+  return {
+    ...receipt,
+    target: "production", accountId: TARGETS.production.accountId,
+    database: TARGETS.production.database, databaseId: TARGETS.production.databaseId,
+    worker: TARGETS.production.worker,
+    ledgerSha256: hash(JSON.stringify(productionLedger.map(({ id, name, applied_at }) => ({ applied_at, id, name })))),
+  };
+}
+
 test("offline plan pins exact SQL and target IDs without any remote command", () => {
   const result = plan();
   assert.equal(result.mode, "offline-plan-only");
@@ -333,6 +347,10 @@ test("production authorization requires a hash-pinned, successful 0026 staging p
   const staging0025Bytes = Buffer.from(`${JSON.stringify(staging0025)}\n`);
   const staging0025Path = join(outDir, "staging-0025-post.json"); writeFileSync(staging0025Path, staging0025Bytes);
   const staging0025Sha = hash(staging0025Bytes);
+  const production0025 = createProduction0025Receipt();
+  const production0025Bytes = Buffer.from(`${JSON.stringify(production0025)}\n`);
+  const production0025Path = join(outDir, "production-0025-post.json"); writeFileSync(production0025Path, production0025Bytes);
+  const production0025Sha = hash(production0025Bytes);
 
   const prefix = "LICENSE_PASS_WALLET_SCHEMA_0026_";
   const env = {
@@ -344,11 +362,16 @@ test("production authorization requires a hash-pinned, successful 0026 staging p
     [`${prefix}FREEZE_RECEIPT_SHA256`]: freezeSha, [`${prefix}FREEZE_RECEIPT_SHA256_CONFIRM`]: freezeSha,
     [`${prefix}STAGING_0025_RECEIPT`]: staging0025Path, [`${prefix}STAGING_0025_RECEIPT_CONFIRM`]: staging0025Path,
     [`${prefix}STAGING_0025_RECEIPT_SHA256`]: staging0025Sha, [`${prefix}STAGING_0025_RECEIPT_SHA256_CONFIRM`]: staging0025Sha,
+    [`${prefix}PRODUCTION_0025_RECEIPT`]: production0025Path, [`${prefix}PRODUCTION_0025_RECEIPT_CONFIRM`]: production0025Path,
+    [`${prefix}PRODUCTION_0025_RECEIPT_SHA256`]: production0025Sha, [`${prefix}PRODUCTION_0025_RECEIPT_SHA256_CONFIRM`]: production0025Sha,
     [`${prefix}STAGING_0026_RECEIPT`]: stagingPath, [`${prefix}STAGING_0026_RECEIPT_CONFIRM`]: stagingPath,
     [`${prefix}STAGING_0026_RECEIPT_SHA256`]: stagingSha, [`${prefix}STAGING_0026_RECEIPT_SHA256_CONFIRM`]: stagingSha,
     [`${prefix}RECEIPT_DIR`]: outDir,
   };
-  assert.equal(assertApplyAuthorization({ env, targetName: "production", head: HEAD, tree: TREE, repoRoot, nowMs: NOW }).stagingReceiptSha256, stagingSha);
+  const authorization = assertApplyAuthorization({ env, targetName: "production", head: HEAD, tree: TREE, repoRoot, nowMs: NOW });
+  assert.equal(authorization.stagingReceiptSha256, stagingSha);
+  assert.equal(authorization.production0025ReceiptSha256, production0025Sha);
+  assert.equal(authorization.production0025Receipt.target, "production");
   assert.equal(assertStagingReceiptsConsistent(staging0025, staging), true);
   assert.throws(() => assertStagingReceiptsConsistent(staging0025, { ...staging, serviceSettingsSha256: HASH_B }), /STAGING_RECEIPTS_INCONSISTENT/);
   assert.throws(() => assertStagingReceiptsConsistent({ ...staging0025, observedAt: new Date(NOW).toISOString() }, staging), /STAGING_RECEIPTS_INCONSISTENT/);
@@ -364,6 +387,14 @@ test("production authorization requires a hash-pinned, successful 0026 staging p
   delete missingStage0025[`${prefix}STAGING_0025_RECEIPT`];
   delete missingStage0025[`${prefix}STAGING_0025_RECEIPT_CONFIRM`];
   assert.throws(() => assertApplyAuthorization({ env: missingStage0025, targetName: "production", head: HEAD, tree: TREE, repoRoot, nowMs: NOW }), /RECEIPT_PATH_UNSAFE|STAGING_RECEIPT_REQUIRED/);
+  const missingProduction0025 = { ...env };
+  delete missingProduction0025[`${prefix}PRODUCTION_0025_RECEIPT`];
+  delete missingProduction0025[`${prefix}PRODUCTION_0025_RECEIPT_CONFIRM`];
+  assert.throws(() => assertApplyAuthorization({ env: missingProduction0025, targetName: "production", head: HEAD, tree: TREE, repoRoot, nowMs: NOW }), /PRODUCTION_RECEIPT_REQUIRED/);
+  const changedProduction0025Bytes = Buffer.from(`${JSON.stringify({ ...production0025, ledgerSha256: HASH_B })}\n`);
+  writeFileSync(production0025Path, changedProduction0025Bytes);
+  assert.throws(() => assertApplyAuthorization({ env, targetName: "production", head: HEAD, tree: TREE, repoRoot, nowMs: NOW }), /PRODUCTION_RECEIPT_HASH_MISMATCH/);
+  writeFileSync(production0025Path, production0025Bytes);
   const missingStage0026 = { ...env };
   delete missingStage0026[`${prefix}STAGING_0026_RECEIPT`];
   delete missingStage0026[`${prefix}STAGING_0026_RECEIPT_CONFIRM`];
@@ -381,6 +412,12 @@ test("production authorization requires a hash-pinned, successful 0026 staging p
   assert.equal(assertProductionStaging0025Receipt(staging0025, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }).databaseId, TARGETS.staging.databaseId);
   assert.throws(() => assertProductionStaging0025Receipt({ ...staging0025, migrationSha256: HASH_B }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /STAGING_RECEIPT_INVALID/);
   assert.throws(() => assertProductionStaging0025Receipt({ ...staging0025, ledgerMigrations: staging0025.ledgerMigrations.slice(0, -1) }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /STAGING_RECEIPT_INVALID/);
+  assert.equal(assertProduction0025Receipt(production0025, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }).databaseId, TARGETS.production.databaseId);
+  assert.throws(() => assertProduction0025Receipt({ ...production0025, target: "staging" }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /PRODUCTION_RECEIPT_INVALID/);
+  assert.throws(() => assertProduction0025Receipt({ ...production0025, migrationSha256: HASH_B }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /PRODUCTION_RECEIPT_INVALID/);
+  assert.throws(() => assertProduction0025Receipt({ ...production0025, result: "blocked" }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /PRODUCTION_RECEIPT_INVALID/);
+  assert.throws(() => assertProduction0025Receipt({ ...production0025, licensePassWritesFrozen: false }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /PRODUCTION_RECEIPT_INVALID/);
+  assert.throws(() => assertProduction0025Receipt({ ...production0025, observedAt: new Date(NOW - 25 * 60 * 60_000).toISOString() }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /PRODUCTION_RECEIPT_INVALID/);
   assert.throws(() => assertProductionStagingReceipt({ ...staging, migrationSha256: HASH_B }, { reviewedHead: HEAD, reviewedTree: TREE, sourceSha: HEAD, sourceTree: TREE, nowMs: NOW }), /STAGING_RECEIPT_INVALID/);
   const staleLedgerEvidence = { ...staging, ledgerMigrations: [{ id: 1, name: "0001_init.sql" }, { id: 26, name: MIGRATION_NAME }] };
   staleLedgerEvidence.ledgerRows = staleLedgerEvidence.ledgerMigrations.length;
@@ -457,19 +494,35 @@ test("production staging live-ledger check binds the complete ordered ledger and
   assert.throws(() => assertLiveStagingLedgerMatchesReceipt(changedAppliedAt, receipt), /STAGING_LIVE_LEDGER_MISMATCH/);
 });
 
-test("production 0026 preflight ledger must equal the validated staging 0025 snapshot including applied_at", () => {
-  const receipt = createStaging0025Receipt();
-  const ledger = createFullLedgerRowsThrough0025();
-  assert.equal(assertLiveProductionLedgerMatchesStaging0025Receipt(ledger, receipt), true);
-  const missingRow = ledger.filter(row => row.id !== 7);
-  const extraRow = [...ledger, { id: 26, name: "0026_unexpected.sql", applied_at: 2600 }];
-  const changedName = ledger.map((row, index) => index === 4 ? { ...row, name: "0005_changed.sql" } : row);
-  const changedId = ledger.map((row, index) => index === 4 ? { ...row, id: 6 } : row);
-  const changedAppliedAt = ledger.map((row, index) => index === 4 ? { ...row, applied_at: row.applied_at + 1 } : row);
+test("production 0026 preflight ledger binds to local 0025 receipt while cross-target parity ignores target timestamps", () => {
+  const stagingReceipt = createStaging0025Receipt();
+  const productionReceipt = createProduction0025Receipt();
+  const stagingLedger = createFullLedgerRowsThrough0025();
+  const productionLedger = stagingLedger.map(row => ({ ...row, applied_at: row.applied_at + 9000 }));
+  assert.notEqual(stagingReceipt.ledgerSha256, productionReceipt.ledgerSha256);
+  assert.equal(assert0025LedgerIdentitiesMatch(stagingReceipt, productionReceipt), true);
+  assert.equal(assertLiveProductionLedgerMatchesProduction0025Receipt(productionLedger, productionReceipt), true);
+  const changedCrossTargetId = {
+    ...productionReceipt,
+    ledgerMigrations: productionReceipt.ledgerMigrations.map((row, index) => index === 4 ? { ...row, id: row.id + 1 } : row),
+  };
+  changedCrossTargetId.ledgerMigrationsSha256 = hash(JSON.stringify(changedCrossTargetId.ledgerMigrations));
+  assert.throws(() => assert0025LedgerIdentitiesMatch(stagingReceipt, changedCrossTargetId), /CROSS_TARGET_LEDGER_IDENTITIES_MISMATCH/);
+  const changedCrossTargetName = {
+    ...productionReceipt,
+    ledgerMigrations: productionReceipt.ledgerMigrations.map((row, index) => index === 4 ? { ...row, name: "0099_changed.sql" } : row),
+  };
+  changedCrossTargetName.ledgerMigrationsSha256 = hash(JSON.stringify(changedCrossTargetName.ledgerMigrations));
+  assert.throws(() => assert0025LedgerIdentitiesMatch(stagingReceipt, changedCrossTargetName), /CROSS_TARGET_LEDGER_IDENTITIES_MISMATCH/);
+  const extraRow = [...productionLedger, { id: 26, name: "0026_unexpected.sql", applied_at: 11600 }];
+  const changedName = productionLedger.map((row, index) => index === 4 ? { ...row, name: "0005_changed.sql" } : row);
+  const changedId = productionLedger.map((row, index) => index === 4 ? { ...row, id: 6 } : row);
+  const changedAppliedAt = productionLedger.map((row, index) => index === 4 ? { ...row, applied_at: row.applied_at + 1 } : row);
+  const missingRow = productionLedger.filter(row => row.id !== 7);
   for (const drifted of [missingRow, extraRow, changedName, changedId, changedAppliedAt]) {
-    assert.throws(() => assertLiveProductionLedgerMatchesStaging0025Receipt(drifted, receipt));
+    assert.throws(() => assertLiveProductionLedgerMatchesProduction0025Receipt(drifted, productionReceipt), /PRODUCTION_0025_SNAPSHOT|LEDGER_INVALID/);
   }
-  assert.throws(() => assertLiveProductionLedgerMatchesStaging0025Receipt(ledger, null));
+  assert.throws(() => assertLiveProductionLedgerMatchesProduction0025Receipt(productionLedger, null), /PRODUCTION_0025_SNAPSHOT/);
 });
 
 test("postflight rejects a wrong index definition, an extra ledger entry, and changed pass data", t => {

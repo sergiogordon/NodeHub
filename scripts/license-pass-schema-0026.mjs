@@ -358,8 +358,8 @@ export function assertLiveStagingLedgerMatchesReceipt(ledger, receipt) {
   return assertLiveLedgerMatchesReceipt(ledger, receipt, "LICENSE_PASS_0026_STAGING_LIVE_LEDGER_MISMATCH");
 }
 
-export function assertLiveProductionLedgerMatchesStaging0025Receipt(ledger, staging0025Receipt) {
-  return assertLiveLedgerMatchesReceipt(ledger, staging0025Receipt, "LICENSE_PASS_0026_PRODUCTION_LEDGER_NOT_AT_STAGING_0025_SNAPSHOT");
+export function assertLiveProductionLedgerMatchesProduction0025Receipt(ledger, production0025Receipt) {
+  return assertLiveLedgerMatchesReceipt(ledger, production0025Receipt, "LICENSE_PASS_0026_PRODUCTION_LEDGER_NOT_AT_PRODUCTION_0025_SNAPSHOT");
 }
 
 export function assertIndexAbsent(schemaObjects) {
@@ -546,13 +546,14 @@ export function assertProductionStagingReceipt(receipt, {
   return target;
 }
 
-export function assertProductionStaging0025Receipt(receipt, {
-  reviewedHead, reviewedTree, sourceSha, sourceTree, nowMs = Date.now(),
+function assert0025PostflightReceipt(receipt, {
+  targetName, reviewedHead, reviewedTree, sourceSha, sourceTree,
+  nowMs = Date.now(), errorCode,
 }) {
-  const target = TARGETS.staging;
+  const target = TARGETS[targetName];
   if (receipt?.schema !== 1 || receipt?.phase !== "post-apply"
     || receipt?.result !== "applied-postflight-pass-freeze-must-remain"
-    || receipt?.target !== "staging" || receipt?.accountId !== target.accountId
+    || receipt?.target !== targetName || receipt?.accountId !== target.accountId
     || receipt?.database !== target.database || receipt?.databaseId !== target.databaseId
     || receipt?.worker !== target.worker || receipt?.migration !== REQUIRED_PREDECESSOR
     || receipt?.migrationSha256 !== PREDECESSOR_SHA256 || receipt?.reviewedHead !== reviewedHead
@@ -571,16 +572,44 @@ export function assertProductionStaging0025Receipt(receipt, {
     || receipt?.workerDeploymentWindow !== "no-worker-deployments-until-postflight"
     || !Number.isSafeInteger(receipt?.ledgerRows) || receipt.ledgerRows < 1
     || !freshTimestamp(receipt?.observedAt, nowMs, 24 * 60 * 60_000)) {
-    throw new Error("LICENSE_PASS_0025_STAGING_RECEIPT_INVALID");
+    throw new Error(errorCode);
   }
-  assertLedgerEvidence(receipt, [REQUIRED_PREDECESSOR], "LICENSE_PASS_0025_STAGING_RECEIPT_INVALID");
-  assertNoWalletPassWork(receipt.workCounts);
+  assertLedgerEvidence(receipt, [REQUIRED_PREDECESSOR], errorCode);
+  try { assertNoWalletPassWork(receipt.workCounts); } catch { throw new Error(errorCode); }
   const passTables = receipt.passTables;
   if (!passTables || PASS_TABLES.some(table => !Number.isSafeInteger(passTables[table]?.count)
     || passTables[table].count < 0 || !validHex(passTables[table]?.digest))) {
-    throw new Error("LICENSE_PASS_0025_STAGING_RECEIPT_INVALID");
+    throw new Error(errorCode);
   }
   return target;
+}
+
+export function assertProductionStaging0025Receipt(receipt, {
+  reviewedHead, reviewedTree, sourceSha, sourceTree, nowMs = Date.now(),
+}) {
+  return assert0025PostflightReceipt(receipt, {
+    targetName: "staging", reviewedHead, reviewedTree, sourceSha, sourceTree,
+    nowMs, errorCode: "LICENSE_PASS_0025_STAGING_RECEIPT_INVALID",
+  });
+}
+
+export function assertProduction0025Receipt(receipt, {
+  reviewedHead, reviewedTree, sourceSha, sourceTree, nowMs = Date.now(),
+}) {
+  return assert0025PostflightReceipt(receipt, {
+    targetName: "production", reviewedHead, reviewedTree, sourceSha, sourceTree,
+    nowMs, errorCode: "LICENSE_PASS_0025_PRODUCTION_RECEIPT_INVALID",
+  });
+}
+
+export function assert0025LedgerIdentitiesMatch(staging0025Receipt, production0025Receipt) {
+  const errorCode = "LICENSE_PASS_0025_CROSS_TARGET_LEDGER_IDENTITIES_MISMATCH";
+  assertLedgerEvidence(staging0025Receipt, [REQUIRED_PREDECESSOR], errorCode);
+  assertLedgerEvidence(production0025Receipt, [REQUIRED_PREDECESSOR], errorCode);
+  if (stableJson(staging0025Receipt.ledgerMigrations) !== stableJson(production0025Receipt.ledgerMigrations)) {
+    throw new Error(errorCode);
+  }
+  return true;
 }
 
 export function assertStagingReceiptsConsistent(staging0025Receipt, staging0026Receipt) {
@@ -698,6 +727,8 @@ export function assertApplyAuthorization({ env, targetName, head, tree, repoRoot
   let stagingReceiptSha256 = null;
   let staging0025Receipt = null;
   let staging0025ReceiptSha256 = null;
+  let production0025Receipt = null;
+  let production0025ReceiptSha256 = null;
   if (targetName === "production") {
     const stagePath = env?.[`${prefix}STAGING_0025_RECEIPT`];
     assertExternalConfirmedPath(stagePath, env?.[`${prefix}STAGING_0025_RECEIPT_CONFIRM`], repoRoot);
@@ -713,6 +744,27 @@ export function assertApplyAuthorization({ env, targetName, head, tree, repoRoot
       reviewedHead: head, reviewedTree: tree,
       sourceSha: releaseReceipt.sourceSha, sourceTree: releaseReceipt.sourceTree, nowMs,
     });
+
+    const production0025Path = env?.[`${prefix}PRODUCTION_0025_RECEIPT`];
+    if (typeof production0025Path !== "string" || !production0025Path) {
+      throw new Error("LICENSE_PASS_0025_PRODUCTION_RECEIPT_REQUIRED");
+    }
+    assertExternalConfirmedPath(production0025Path, env?.[`${prefix}PRODUCTION_0025_RECEIPT_CONFIRM`], repoRoot);
+    production0025ReceiptSha256 = env?.[`${prefix}PRODUCTION_0025_RECEIPT_SHA256`];
+    if (!validHex(production0025ReceiptSha256)
+      || production0025ReceiptSha256 !== env?.[`${prefix}PRODUCTION_0025_RECEIPT_SHA256_CONFIRM`]) {
+      throw new Error("LICENSE_PASS_0025_PRODUCTION_RECEIPT_REQUIRED");
+    }
+    const production0025Bytes = readFileSync(production0025Path);
+    if (sha256(production0025Bytes) !== production0025ReceiptSha256) {
+      throw new Error("LICENSE_PASS_0025_PRODUCTION_RECEIPT_HASH_MISMATCH");
+    }
+    production0025Receipt = parseReceiptBytes(production0025Bytes);
+    assertProduction0025Receipt(production0025Receipt, {
+      reviewedHead: head, reviewedTree: tree,
+      sourceSha: releaseReceipt.sourceSha, sourceTree: releaseReceipt.sourceTree, nowMs,
+    });
+    assert0025LedgerIdentitiesMatch(staging0025Receipt, production0025Receipt);
 
     const stagingPath = env?.[`${prefix}STAGING_0026_RECEIPT`];
     assertExternalConfirmedPath(stagingPath, env?.[`${prefix}STAGING_0026_RECEIPT_CONFIRM`], repoRoot);
@@ -739,6 +791,7 @@ export function assertApplyAuthorization({ env, targetName, head, tree, repoRoot
     target, releaseReceipt, releaseReceiptSha256: releaseSha,
     freezeReceipt, freezeReceiptSha256: freezeSha,
     staging0025Receipt, staging0025ReceiptSha256,
+    production0025Receipt, production0025ReceiptSha256,
     stagingReceipt, stagingReceiptSha256, receiptDir,
   };
 }
@@ -984,7 +1037,7 @@ async function applyTarget({ root, targetName, target, head, tree, authorization
 
     const ledgerBefore = readLedger(queryTarget);
     if (targetName === "production") {
-      assertLiveProductionLedgerMatchesStaging0025Receipt(ledgerBefore, authorization.staging0025Receipt);
+      assertLiveProductionLedgerMatchesProduction0025Receipt(ledgerBefore, authorization.production0025Receipt);
     }
     const columnsBefore = readTableColumns(queryTarget);
     const objectsBefore = readSchemaObjects(queryTarget);
