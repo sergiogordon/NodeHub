@@ -271,15 +271,20 @@ export function trimUloReplyToMaxSentences(text, max = ULO_REPLY_MAX_SENTENCES) 
   return sentences.slice(0, max).join(" ").trim();
 }
 
-export function polishUloReplyDraft(text) {
+export function polishUloReplyTypographyOnly(text) {
   if (typeof text !== "string") return text;
   let out = normalizeUloReplyTypography(text);
   out = replaceEmEnDashes(out);
   out = replaceSemicolons(out);
   out = applyContractions(out);
+  return out.replace(/\s{2,}/g, " ").replace(/ ,/g, ",").replace(/ \./g, ".").trim();
+}
+
+export function polishUloReplyDraft(text) {
+  if (typeof text !== "string") return text;
+  let out = polishUloReplyTypographyOnly(text);
   out = trimUloReplyToMaxSentences(out, ULO_REPLY_MAX_SENTENCES);
-  out = out.replace(/\s{2,}/g, " ").replace(/ ,/g, ",").replace(/ \./g, ".").trim();
-  return out;
+  return out.trim();
 }
 
 function openingText(text, sentenceLimit = 2) {

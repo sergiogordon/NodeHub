@@ -10,6 +10,7 @@ import {
   normalizeUloReplyTypography,
   operatorQuotedPercentsInThread,
   polishUloReplyDraft,
+  polishUloReplyTypographyOnly,
   replaceEmEnDashes,
   sentenceCount,
   trimUloReplyToMaxSentences,
@@ -55,6 +56,11 @@ test("polish trims to max sentences and normalizes curly apostrophes", () => {
   const six = "One. Two. Three. Four. Five. Six.";
   assert.equal(sentenceCount(polishUloReplyDraft(six)), ULO_REPLY_MAX_SENTENCES);
   assert.equal(sentenceCount(trimUloReplyToMaxSentences(six)), ULO_REPLY_MAX_SENTENCES);
+});
+
+test("typography-only polish keeps long deterministic drafts intact", () => {
+  const six = "One. Two. Three. Four. Five. Six.";
+  assert.equal(sentenceCount(polishUloReplyTypographyOnly(six)), 6);
 });
 
 test("normalizeUloReplyTypography maps curly apostrophes to straight", () => {

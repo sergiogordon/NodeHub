@@ -30,6 +30,7 @@
     "server/license-pass-inventory.mjs",
     "server/license-pass-policy.mjs",
     "server/license-pass.mjs",
+    "server/message-assist.mjs",
     "server/live-data.mjs",
     "server/reward-review.mjs",
     "server/reward-review-store.mjs",
@@ -60,7 +61,11 @@
       },
       "server/bff.mjs": {
         "before": "73cd3f3e7fba573d8eb2a62c6cef1048c45136ec7fe735d9bf4e4b0ec9900bbb",
-        "after": "64adf112650abf2bfcd866bdd6471ebbb5a8d199a0a9918c34913794cf2238a9"
+        "after": "308f96fe94c4ee8a8237b7bcfa4c6b8aefd710f50f0c863738eebfaf757d1f1a"
+      },
+      "server/message-assist.mjs": {
+        "before": "a66690e29c5832650dbcf35a804d02f3ab6d2a956491860a0280509e991f7ecb",
+        "after": "987d51d6bb986cd161ad9a9a62c0349a76c1a73721dfa4cfeaad16445893d2f1"
       },
       "server/license-directory.mjs": {
         "before": "4f806aa627824f7fdbf50ca7433d95e5e30ba27c9a434ad89e83a752d6b6a6a4",
@@ -124,11 +129,11 @@
       },
       "server/ulo-reply-style.mjs": {
         "before": null,
-        "after": "04b3e07b1c816550d777afd7198caf3b19ffc2ed01eda138fb36729b0f858df6"
+        "after": "f6d8948b0b0d84b8871b742e9b35a03925efa5b61ca381bd73dfecfc5fc071ed"
       },
       "server/support-reply-draft.mjs": {
         "before": null,
-        "after": "ac7b290c102dc3438da0c1ccce6d55f05372668d99302aa773f1c169188bc5fd"
+        "after": "63629dc26eff09a2d85882b19fc93325fd737fb082ec926ffcda7150ca722e10"
       },
       "server/support-reply-policy.mjs": {
         "before": null,
@@ -136,7 +141,7 @@
       },
       "server/support-reply-style.mjs": {
         "before": null,
-        "after": "f8640fa9a1709f4c7adbf75a831f9b75d778cd9a44f2a0b971b568a9942897d8"
+        "after": "634994f8be729c9ab185c38d0d6c7d79a327bce46587fdca9a37b67595756b3f"
       },
       "server/ulo-reply-license-metrics.mjs": {
         "before": null,
@@ -164,6 +169,22 @@
       }
     },
     "server/owner-manual-api.mjs": {
+      "server/message-assist.mjs": {
+        "before": "a66690e29c5832650dbcf35a804d02f3ab6d2a956491860a0280509e991f7ecb",
+        "after": "987d51d6bb986cd161ad9a9a62c0349a76c1a73721dfa4cfeaad16445893d2f1"
+      },
+      "server/support-reply-style.mjs": {
+        "before": null,
+        "after": "634994f8be729c9ab185c38d0d6c7d79a327bce46587fdca9a37b67595756b3f"
+      },
+      "server/ulo-reply-style.mjs": {
+        "before": null,
+        "after": "f6d8948b0b0d84b8871b742e9b35a03925efa5b61ca381bd73dfecfc5fc071ed"
+      },
+      "server/ulo-reply-license-metrics.mjs": {
+        "before": null,
+        "after": "be80e0a96ca97c516a548540e899fd2e9d56b502a57fd2dd33379d7d1897c13b"
+      },
       "server/license-directory.mjs": {
         "before": "4f806aa627824f7fdbf50ca7433d95e5e30ba27c9a434ad89e83a752d6b6a6a4",
         "after": "49f9d15797a2f4a03e4c5a24b78797579b8b4d7ab866bcfa2e3278205acc407f"
@@ -190,6 +211,26 @@
       }
     },
     "server/broadcast-community-production-api.mjs": {
+      "server/message-assist.mjs": {
+        "before": "a66690e29c5832650dbcf35a804d02f3ab6d2a956491860a0280509e991f7ecb",
+        "after": "987d51d6bb986cd161ad9a9a62c0349a76c1a73721dfa4cfeaad16445893d2f1"
+      },
+      "server/support-reply-style.mjs": {
+        "before": null,
+        "after": "634994f8be729c9ab185c38d0d6c7d79a327bce46587fdca9a37b67595756b3f"
+      },
+      "server/ulo-reply-style.mjs": {
+        "before": null,
+        "after": "f6d8948b0b0d84b8871b742e9b35a03925efa5b61ca381bd73dfecfc5fc071ed"
+      },
+      "server/ulo-reply-license-metrics.mjs": {
+        "before": null,
+        "after": "be80e0a96ca97c516a548540e899fd2e9d56b502a57fd2dd33379d7d1897c13b"
+      },
+      "server/support-target-evidence.mjs": {
+        "before": null,
+        "after": "2b7f490056ce7cf3eed1e155c3980a1cc88ff5168bf721b9074c1d003badb937"
+      },
       "server/license-pass-inventory.mjs": {
         "before": null,
         "after": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90"

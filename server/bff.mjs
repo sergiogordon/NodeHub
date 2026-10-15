@@ -588,7 +588,7 @@ function supportBrainThreadInput(session, target, conversation, { threadId = nul
 
 function polishMessageAssistData(data) {
   if (!data || typeof data.draft !== "string" || !data.draft.trim()) return data;
-  const draft = polishSupportReplyDraftText(data.draft);
+  const draft = polishSupportReplyDraftText(data.draft, { trimSentences: false });
   return draft === data.draft ? data : { ...data, draft };
 }
 

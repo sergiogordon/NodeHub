@@ -9,6 +9,7 @@ import {
   lintSupportReplyDraft,
   operatorQuotedPercentsInThread,
   polishSupportReplyDraft,
+  polishSupportReplyTypographyOnly,
   SUPPORT_REPLY_TONE_REVIEW_EXTRA,
   supportReplyThreadStructureGuidance,
 } from "./support-reply-style.mjs";
@@ -99,8 +100,9 @@ export function applySupportReplyStyleToResult(result, styleContext) {
   };
 }
 
-export function polishSupportReplyDraftText(text) {
-  return typeof text === "string" && text.trim() ? polishSupportReplyDraft(text) : text;
+export function polishSupportReplyDraftText(text, { trimSentences = true } = {}) {
+  if (typeof text !== "string" || !text.trim()) return text;
+  return trimSentences ? polishSupportReplyDraft(text) : polishSupportReplyTypographyOnly(text);
 }
 
 export function createSupportReplyOpenAIProvider({ apiKey, fetchImpl = globalThis.fetch }) {

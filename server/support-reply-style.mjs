@@ -16,6 +16,7 @@ export {
   normalizeUloReplyTypography,
   operatorQuotedPercentsInThread,
   polishUloReplyDraft as polishSupportReplyDraft,
+  polishUloReplyTypographyOnly as polishSupportReplyTypographyOnly,
   replaceEmEnDashes,
   replaceSemicolons,
   sentenceCount,
