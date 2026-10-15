@@ -3,7 +3,7 @@
   "baselineTree": "136a391426ffeab2419b88f065f40ac1f23606d1",
   "scope": "source-and-additive-index-unsealed",
   "productionPackageSeal": false,
-  "purpose": "Post-PR83 review fixes for candidate-indexed durable inventory locks before the selection ceiling and fresh group-override validation before provider activation.",
+  "purpose": "Post-PR83 and post-PR86 review fixes for candidate-indexed durable inventory locks, fresh group-override validation, and safe provider cleanup before CREATE dispatch.",
   "allowedPaths": [
     "migrations/0026_license_pass_reservation_license_lookup.sql",
     "server/license-pass-group-overrides.mjs",
@@ -32,7 +32,7 @@
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
+        "after": "e70d9cba4a681ea6cb65540a0cace98effd56a692353827606360ce79d9bd2f6"
       },
       "server/storage/d1-license-pass-store.mjs": {
         "before": "77a0591dded3ca68fca0dcb230c8c6f2853c4f560769b0db6af6f1715af50ba1",
@@ -50,7 +50,7 @@
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
+        "after": "e70d9cba4a681ea6cb65540a0cace98effd56a692353827606360ce79d9bd2f6"
       }
     },
     "server/broadcast-community-production-api.mjs": {
@@ -64,7 +64,7 @@
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
+        "after": "e70d9cba4a681ea6cb65540a0cace98effd56a692353827606360ce79d9bd2f6"
       }
     },
     "server/owner-beta-ocr-worker.mjs": {
@@ -78,7 +78,7 @@
       },
       "server/license-pass.mjs": {
         "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
-        "after": "6a79ffff7a8bded152c41b509671501f23dda6fbdfee91f5590724561313ca22"
+        "after": "e70d9cba4a681ea6cb65540a0cace98effd56a692353827606360ce79d9bd2f6"
       }
     }
   }
