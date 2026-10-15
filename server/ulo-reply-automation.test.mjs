@@ -133,6 +133,39 @@ test("approve uses preview then confirm once", async () => {
   assert.equal(h.sendCount(), 1);
 });
 
+test("approve returns queue to pending when messaging fence rejects authorization", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  const service = createUloReplyAutomation({
+    store: h.store,
+    getPreferences: async () => h.preferences,
+    listPollTenants: async () => [TENANT],
+    liveData: {
+      readUnreadMessagingConversationPage: async () => ({ candidates: [], nextCursor: null }),
+      readOwnedMessagingTarget: async () => null,
+      readMessagingConversation: async () => null,
+    },
+    prepareDraft: async () => ({ draft: "Draft reply", summary: "summary", decision: { route: "ready" }, state: "ready" }),
+    requireTenantSession: async () => h.session,
+    authorizeAccount: () => {},
+    messagingForTenantSession: () => ({
+      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123" }),
+      confirm: async () => { throw new ProviderError("MESSAGING_AUTHORIZATION_CHANGED", 409); },
+    }),
+    auditLog: { record: () => {} },
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40) }),
+    now: () => NOW,
+  });
+  await assert.rejects(
+    () => service.decide({ tenantId: TENANT, queueId: pending.queueId, decision: "approve" }),
+    { code: "MESSAGING_AUTHORIZATION_CHANGED", status: 409 },
+  );
+  const row = await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId });
+  assert.equal(row.state, "pending");
+  assert.equal(row.sentMessageId, null);
+});
+
 test("reject does not send", async () => {
   const h = harness();
   await h.service.pollTenant(TENANT);
