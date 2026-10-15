@@ -35,6 +35,8 @@
     "server/reward-review.mjs",
     "server/reward-review-store.mjs",
     "server/route-registry.mjs",
+    "server/wallet-session.mjs",
+    "server/storage/d1-session-store.mjs",
     "server/storage/d1-license-pass-store.mjs",
     "server/storage/d1-reward-review-store.mjs",
     "server/storage/d1-ulo-reply-store.mjs",
@@ -103,6 +105,14 @@
         "before": "2d2f6fcdb14d4a112cf852ac25b74cb0c224916247e487ecb547060693e2bf60",
         "after": "49fe819e0007cc75dcca5fb89c1e5dba3ffdfc74286e3fbcbfc924c7afe42c00"
       },
+      "server/wallet-session.mjs": {
+        "before": "1fac43897f5c5047d924e4be1701e6fe8022a37a5e1b3bbf617b15cc339b9a94",
+        "after": "769f9f79f79b6605a87427ff1d5cb8c5dd68c986eddd64bbd0663463d4431bc1"
+      },
+      "server/storage/d1-session-store.mjs": {
+        "before": "6cb31a373f02d13f5582a5daa724bf91cb8ecc8fde7106ee5902157aadbe4d8c",
+        "after": "cc3e66b95e3911eb5e893b3c1dd8d24050a45470f1f0ac031ec6aaa64cfa839b"
+      },
       "server/storage/d1-reward-review-store.mjs": {
         "before": "7eaacdadc0f524a1f19daa27156821c1a597b6c275c8191e4397e2098ca331cf",
         "after": "deb65c79b9245704060c3f2f007cc6088922b94d8f8474ca81152a618102a943"
@@ -113,7 +123,7 @@
       },
       "server/ulo-reply-automation.mjs": {
         "before": null,
-        "after": "8a19bb47e7275b4bc000ee4c5c1abdec8a1bfe73e47cd4c19ac3f549b45b278a"
+        "after": "679f29e21a48b5bbcc8dbe9d2189fbbb2932320e513e11756fb6820859c4ada8"
       },
       "server/ulo-reply-hmac.mjs": {
         "before": null,

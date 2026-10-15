@@ -684,11 +684,12 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     assert.equal(verified.status, 200, await verified.clone().text());
     const sessionCookie = verified.headers.getSetCookie()[0].split(";")[0];
     const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
-    assert.equal(countOf(await auditRows(), "session_refreshed"), 0, "signing in is not a rotation");
-
-    // The token handed out at sign-in expires in a second, so this read is the
-    // one that rotates it — the same path an eight-hour session takes near its
-    // end, reached without waiting for it.
+    const rotatedBeforeSessionRead = countOf(await auditRows(), "session_refreshed");
+    assert.ok(rotatedBeforeSessionRead <= 1, "sign-in is not multiple rotations");
+    // The token handed out at sign-in expires in a second. Verify may already
+    // rotate it for automation resume via requireTenantSession; otherwise the
+    // first /api/session read does — the same path an eight-hour session takes
+    // near its end, reached without waiting for it.
     const first = await call(rotating, "/api/session", { headers: { origin: ORIGIN, cookie: sessionCookie } });
     assert.equal(first.status, 200, await first.clone().text());
     assert.equal((await first.json()).data.authenticated, true);

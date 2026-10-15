@@ -226,8 +226,21 @@ export function createUloReplyAutomation({
     await store.updateQueue({ tenantId, queueId, patch: { state: "sending", draftBody: outbound.trim() } });
     audit(auditLog, "ulo_reply_draft_approved", tenantId, { state: "sending" });
 
-    const preview = await messaging.preview(ctx, { licenseId: item.licenseId, page: item.page, body: outbound.trim() });
-    const confirmed = await messaging.confirm(ctx, { confirmationId: preview.confirmationId });
+    let preview;
+    let confirmed;
+    try {
+      preview = await messaging.preview(ctx, { licenseId: item.licenseId, page: item.page, body: outbound.trim() });
+      confirmed = await messaging.confirm(ctx, { confirmationId: preview.confirmationId });
+    } catch (error) {
+      if (error?.code === "MESSAGING_AUTHORIZATION_CHANGED" && error?.status === 409) {
+        const current = await store.getQueue({ tenantId, queueId });
+        if (current?.state === "sending" && (current.sentMessageId == null || current.sentMessageId === "")) {
+          await store.updateQueue({ tenantId, queueId, patch: { state: "pending" } });
+        }
+        audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error.code });
+      }
+      throw error;
+    }
     if (confirmed.state !== "verified") {
       await store.updateQueue({ tenantId, queueId, patch: { state: "failed", rejectReason: confirmed.state } });
       audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: confirmed.state });
