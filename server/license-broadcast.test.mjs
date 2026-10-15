@@ -498,3 +498,16 @@ test("audienceBundle spends one broadcast rate slot for every segment", async ()
   for (let index = 0; index < 11; index++) await service.audienceBundle({});
   await assert.rejects(() => service.audienceBundle({}), { code: "MESSAGING_BROADCAST_RATE_LIMITED" });
 });
+
+test("audienceBundleForSession does not read cookies from context", async () => {
+  const identities = [identity("lic-1", "alpha")];
+  const eligibility = { "lic-1": [eligible("ulo-1")] };
+  const { service } = harness({
+    identities,
+    eligibility,
+    sessions: { requireSession: async () => { throw new ProviderError("SIGN_IN_REQUIRED", 401); } },
+  });
+  const bundle = await service.audienceBundleForSession(session);
+  assert.equal(bundle.segments.length, 2);
+  assert.equal(bundle.snapshots[0].recipients.length, 1);
+});
