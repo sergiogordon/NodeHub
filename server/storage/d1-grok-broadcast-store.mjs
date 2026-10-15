@@ -1,9 +1,24 @@
 import { createHash } from "node:crypto";
+import { clampGrokAudienceScanCounts } from "../messaging-mass-recipients.mjs";
 
 const DRAFT_ID = /^[A-Za-z0-9_-]{43}$/;
 const AUDIENCE = /^[a-z0-9_]{1,80}$/;
 const LICENSE = /^[^\u0000-\u001F\u007F]{1,128}$/;
 export const GROK_BROADCAST_STORE_MAX_PENDING_BATCH = 5000;
+/** Multi-row INSERT chunk size so ~3.5k members stay under D1's per-request statement budget. */
+export const GROK_AUDIENCE_MEMBER_INSERT_CHUNK = 80;
+export const GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT = 50;
+
+function chunkRows(rows, size) {
+  const groups = [];
+  for (let index = 0; index < rows.length; index += size) groups.push(rows.slice(index, index + size));
+  return groups;
+}
+
+export function grokAudienceSegmentBatchStatementCount(memberCount, chunkSize = GROK_AUDIENCE_MEMBER_INSERT_CHUNK) {
+  const inserts = memberCount > 0 ? Math.ceil(memberCount / chunkSize) : 0;
+  return 2 + inserts;
+}
 
 function invalid(code = "GROK_BROADCAST_STORAGE_INVALID") {
   return Object.assign(new Error(code), { code });
@@ -73,7 +88,7 @@ function scanOf(row) {
 }
 
 export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
-  if (!db?.prepare) throw invalid();
+  if (!db?.prepare || typeof db.batch !== "function") throw invalid();
 
   const first = async (sql, ...params) => db.prepare(sql).bind(...params).first();
   const all = async (sql, ...params) => {
@@ -139,35 +154,51 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
 
     async replaceAudienceBundle({ tenantId, segments, members }) {
       const at = stamp(now);
-      for (const audience of Object.keys(members ?? {})) {
-        await run("DELETE FROM grok_broadcast_audience_members WHERE tenant_id = ? AND audience = ?", tenantId, audience);
-      }
       for (const [audience, segment] of Object.entries(segments ?? {})) {
-        await run(
-          `INSERT INTO grok_broadcast_audience_scans
-            (tenant_id, audience, state, cursor_license_id, bound_leased_total, checked_licenses, eligible_recipients, eligible_ulos, selected_ulo_ids, updated_at)
-           VALUES (?, ?, 'complete', NULL, ?, ?, ?, ?, '[]', ?)
-           ON CONFLICT(tenant_id, audience) DO UPDATE SET
-            state = 'complete', cursor_license_id = NULL, bound_leased_total = excluded.bound_leased_total,
-            checked_licenses = excluded.checked_licenses, eligible_recipients = excluded.eligible_recipients,
-            eligible_ulos = excluded.eligible_ulos, selected_ulo_ids = '[]', updated_at = excluded.updated_at`,
-          tenantId,
-          audience,
-          segment.boundLeasedLicenses ?? segment.boundLeasedTotal ?? 0,
-          segment.checkedLicenses ?? 0,
-          segment.eligibleRecipients ?? (members[audience]?.length ?? 0),
-          segment.eligibleUlos ?? 0,
-          at,
-        );
-        const rows = members[audience] ?? [];
-        for (const member of rows) {
-          if (!LICENSE.test(member.licenseId)) throw invalid();
-          await run(
+        const rows = members?.[audience] ?? [];
+        const counts = clampGrokAudienceScanCounts({
+          boundLeasedTotal: segment.boundLeasedLicenses ?? segment.boundLeasedTotal ?? 0,
+          checkedLicenses: segment.checkedLicenses ?? 0,
+          eligibleRecipients: segment.eligibleRecipients ?? rows.length,
+          eligibleUlos: segment.eligibleUlos ?? 0,
+        });
+        const statements = [
+          db.prepare("DELETE FROM grok_broadcast_audience_members WHERE tenant_id = ? AND audience = ?").bind(tenantId, audience),
+          db.prepare(
+            `INSERT INTO grok_broadcast_audience_scans
+              (tenant_id, audience, state, cursor_license_id, bound_leased_total, checked_licenses, eligible_recipients, eligible_ulos, selected_ulo_ids, updated_at)
+             VALUES (?, ?, 'complete', NULL, ?, ?, ?, ?, '[]', ?)
+             ON CONFLICT(tenant_id, audience) DO UPDATE SET
+              state = 'complete', cursor_license_id = NULL, bound_leased_total = excluded.bound_leased_total,
+              checked_licenses = excluded.checked_licenses, eligible_recipients = excluded.eligible_recipients,
+              eligible_ulos = excluded.eligible_ulos, selected_ulo_ids = '[]', updated_at = excluded.updated_at`,
+          ).bind(
+            tenantId,
+            audience,
+            counts.boundLeasedTotal,
+            counts.checkedLicenses,
+            counts.eligibleRecipients,
+            counts.eligibleUlos,
+            at,
+          ),
+        ];
+        for (const group of chunkRows(rows, GROK_AUDIENCE_MEMBER_INSERT_CHUNK)) {
+          if (group.length === 0) continue;
+          const placeholders = group.map(() => "(?, ?, ?, ?, ?)").join(", ");
+          const params = [];
+          for (const member of group) {
+            if (!LICENSE.test(member.licenseId)) throw invalid();
+            params.push(tenantId, audience, member.licenseId, member.alias ?? null, at);
+          }
+          statements.push(db.prepare(
             `INSERT OR REPLACE INTO grok_broadcast_audience_members (tenant_id, audience, license_id, alias, updated_at)
-             VALUES (?, ?, ?, ?, ?)`,
-            tenantId, audience, member.licenseId, member.alias ?? null, at,
-          );
+             VALUES ${placeholders}`,
+          ).bind(...params));
         }
+        if (statements.length > GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT) {
+          throw invalid("GROK_BROADCAST_AUDIENCE_BATCH_TOO_LARGE");
+        }
+        await db.batch(statements);
       }
     },
 

@@ -36,6 +36,7 @@ assert.equal(scalable.baselineTree,'76cd92c3ed10a5b8dbc2530426038ed1b5b4c868');
 assert.deepEqual(scalable.allowedPaths,['server/audit-log.mjs','server/bff.mjs','server/license-directory.mjs','server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/message-assist.mjs','server/license-broadcast.mjs','server/live-data.mjs','server/reward-review.mjs','server/reward-review-store.mjs','server/route-registry.mjs','server/wallet-session.mjs','server/storage/d1-session-store.mjs','server/storage/d1-license-pass-store.mjs','server/storage/d1-reward-review-store.mjs','server/storage/d1-ulo-reply-store.mjs','server/support-reply-draft.mjs','server/support-reply-policy.mjs','server/support-reply-style.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-brain.mjs','server/ulo-reply-hmac.mjs','server/ulo-reply-policy.mjs','server/ulo-reply-style.mjs','server/ulo-reply-license-metrics.mjs','server/grok-broadcast-automation.mjs','server/grok-broadcast-style.mjs','server/storage/d1-grok-broadcast-store.mjs','server/support-target-evidence.mjs','server/support-providers/openai-responses.mjs','server/support-knowledge.mjs','support/knowledge/ccv-2026-09-29.json','support/knowledge/runtime-skill.json']);
 const postPr83=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-post-pr83-review-fixes-delta.json',import.meta.url)));
 const grokMassAudience=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-mass-audience-delta.json',import.meta.url)));
+const grokAudienceCheckFix=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-audience-check-fix-delta.json',import.meta.url)));
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
 assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
 assert.equal(postPr83.scope,'source-and-additive-index-unsealed');
@@ -110,7 +111,15 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokMassAudience.graphs[entry]??{})) {
    assert.ok(grokMassAudience.allowedPaths.includes(path) || grokMassAudience.addedRuntimeFiles.includes(path),'grok mass audience delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok mass audience delta binds the exact merged source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'grok mass audience delta binds the exact local source-only candidate bytes');
+   if (!grokAudienceCheckFix.graphs[entry]?.[path]) {
+    assert.equal(change.after,localGraph(root,entry)[path],'grok mass audience delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokAudienceCheckFix.graphs[entry]??{})) {
+   assert.ok(grokAudienceCheckFix.allowedPaths.includes(path) || grokAudienceCheckFix.addedRuntimeFiles.includes(path),'grok audience check fix delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'grok audience check fix delta binds the exact merged source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'grok audience check fix delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
