@@ -1,198 +1,80 @@
-# Wallet-scoped License Pass schema 0025
+# NodeHub License Pass wallet schema: 0025 and 0026
 
-This is an offline-prepared application procedure. It does not deploy Workers or
-change routes, queues, cron, beta network/consent, License Pass settings, tokens,
-passes, licenses, or provider records. Do not apply it until a fresh, reviewed
-source/package release and the action-time D1 permissions are available.
+**Status:** Offline-prepared, source-only migration procedures. This document and the two runners do not apply D1 migrations, read live D1, deploy Workers, change settings, or call License Pass providers. Each remote action needs its own fresh receipts and action-time authorization. A reviewed merge does not authorize migration, deployment, or issuance.
 
-## Pinned migration and targets
+The product target remains a long-term wallet dispenser: at most 1,000 currently eligible licenses from the owner’s connected wallet; refill from fresh eligible inventory; no lifetime issuance counter or automatic pass expiry; wallet-sourced split defaults; optional groups limited to that same owner; strict tenant and wallet isolation. Source approval, scalable mode, and issuing remain gated separately.
 
-`migrations/0025_wallet_scoped_license_pass_inventory.sql` is pinned to SHA-256
-`e281fe10a9b79d53309f2a08682155e89530d06a34686688ce8b86ae9cde753a`.
-The migration is additive: it adds **20 columns** to the five existing License
-Pass tables, two `STRICT` tables, twelve owner-binding triggers, and one index.
-It performs no data backfill. The 20-column count is the exact count in the
-reviewed SQL; earlier notes calling it 18 were a counting error.
+## Pinned migrations and targets
 
-The procedure pins both targets to the existing Cloudflare account
-`02f254b7029867c10f7bd62a56ec8ecc` and the configured D1 resources:
+Migration 0025, migrations/0025_wallet_scoped_license_pass_inventory.sql, is pinned to SHA-256 e281fe10a9b79d53309f2a08682155e89530d06a34686688ce8b86ae9cde753a. It adds 20 columns to the five License Pass tables, two STRICT tables, twelve owner-binding triggers, and one index. It performs no data backfill.
 
-| Target | Worker | D1 database | Configured database ID |
+Migration 0026, migrations/0026_license_pass_reservation_license_lookup.sql, is pinned to SHA-256 9498674f0da47a518ada10360ab0607ee3edcb5c9f5fad3939bafd697471bbce. It adds only the license_pass_reservations_license index on (tenant_id, license_id, reservation_id). The reviewed runtime uses INDEXED BY for this index and refuses the indexed query if the index is absent.
+
+The runners pin account 02f254b7029867c10f7bd62a56ec8ecc and these D1 targets:
+
+| Target | Worker | Database | Database ID |
 | --- | --- | --- | --- |
-| Staging | `nodehub-staging` | `nodehub-staging` | `167f457a-fded-49a3-94ab-2d5b00b95869` |
-| Production | `nodehub` | `nodehub-production` | `a271f28f-f14a-4ad4-996a-5da42b46418f` |
+| Staging | nodehub-staging | nodehub-staging | 167f457a-fded-49a3-94ab-2d5b00b95869 |
+| Production | nodehub | nodehub-production | a271f28f-f14a-4ad4-996a-5da42b46418f |
 
-No D1 command is run by the offline plan. Check it with:
+The 0025 preflight compares the full ordered ledger against the checked-in migration filenames before 0025. The source has two distinct 0011 SQL files, so there are 25 pre-0025 filenames even though the last numeric prefix is 0024. The exact filename list and ordered D1 ledger are authoritative; do not infer the row count from numeric prefixes or accept a missing ledger row.
+
+## Offline checks
+
+Run both plan commands and both SQLite-only test suites from the reviewed, clean source tree:
 
 ```sh
 node scripts/license-pass-wallet-schema.mjs plan
+node scripts/license-pass-schema-0026.mjs plan
+node --test scripts/license-pass-wallet-schema.test.mjs
+node --test scripts/license-pass-schema-0026.test.mjs
 ```
 
-The plan verifies the migration digest and shape and prints `remoteCommandsRun:
-false`. The `apply` mode is separately gated and was not run for this preparation.
+The plan commands pin the migration SQL and targets and report that no remote command or Worker/provider write ran. The tests use local SQLite fixtures only. They cover data/history preservation, exact schema/index and ledger deltas, receipt validation, zero unresolved work, target mismatch, unrelated schema changes, and cross-step ledger/snapshot disagreement.
 
-## Apply gates and sequence
+## Action gates
 
-When separately authorized, apply **staging first**, then production. Each apply
-requires a clean, exact reviewed source commit/tree, a release receipt no older
-than five minutes, and a distinct, independently reviewed freeze-verification
-receipt. The release receipt binds the exact account, database, Worker,
-source/tree, package manifest, active version at 100%, and digests for version
-metadata, secret-binding names (names only), and the complete service-settings
-snapshot. Secret values are never read. The separate freeze receipt must bind
-the release-receipt digest and independently confirm issuance off,
-`NODEHUB_LICENSE_PASS_WRITES_FROZEN=1`,
-`freezeScope: "license-pass-only"`, and
-`unrelatedWritesPreserved: true`. Its evidence fields also include the
-independent review status and report digest, target/account/database/Worker,
-reviewed source and tree, active version and traffic, package/version/config
-digests, and `observedAt`. Both the release and freeze receipts must be no more
-than five minutes old when apply starts, and both files and their SHA-256 values
-must be explicitly confirmed at action time. A missing, changed, unreviewed, or
-stale field stops before D1 access. The freeze receipt must also state
-`workerDeploymentWindow: "no-worker-deployments-until-postflight"`. No Worker
-deployment may occur from the freeze read through postflight receipt creation;
-this procedure does not re-read Worker metadata after the D1 migration, so the
-operator must enforce that deployment hold. If that hold cannot be guaranteed,
-stop before applying. For production, the procedure additionally requires the
-hash-pinned successful staging postflight receipt, verifies that it records the
-same License-Pass-only freeze and no-deployment window, and separately reads
-the staging D1 ledger to confirm 0025 is present. That receipt is the recorded
-staging state; the procedure does not call a Worker deployment endpoint while
-processing the production migration.
+Do not dispatch the License Pass schema workflow or call either runner in apply mode until all external gates are verified and the action is separately authorized.
 
-The procedure then obtains a Cloudflare recovery bookmark using the
-independently verified freeze receipt's `observedAt` timestamp (not the
-release receipt timestamp), and checks, before applying:
+Each individual apply requires a clean checkout at the exact reviewed HEAD and tree, target/account/database/Worker agreement, a release receipt and a distinct independently reviewed License-Pass-only freeze receipt no older than five minutes, explicit external paths and SHA-256 confirmations, and a recovery bookmark. Receipts contain version and service-setting digests, binding names only, traffic/version facts, source/tree pins, issuance-off state, and freeze scope. Secret values and License Pass row contents are not included. The freeze must state that no Worker deployment will occur through postflight; hold that window until the postflight receipt is written.
 
-* The account, database name, database ID, and Worker all match the target pin.
-* The 0025 SQL digest is exact and 0025 is not already in the target ledger.
-* No open pass, queued job, reserved reservation, reserved pool row, reserved
-  allocation, or ambiguous allocation exists. The reserved pool check is
-  independent of the reservation count because the pool schema has no
-  reservation foreign key; it also blocks an orphan `state='reserved'` row
-  left if a process stopped between the pool claim and reservation write.
-  Closed/paused passes and issued history are allowed and retained.
-* `PRAGMA quick_check` returns `ok`, and `PRAGMA foreign_key_check` is empty.
-* It captures the complete prior migration ledger and counts plus a SHA-256
-  digest of every pre-existing row in all five pass tables. Row contents,
-  encrypted codes, token hashes, and settings values are never logged.
-* It stages an exclusive, mode-0600 preflight/recovery receipt outside the
-  repository before applying anything.
+Each target must be freshly verified as issuing off and License-Pass-only frozen, with a complete service baseline that preserves all unrelated routes, variables, secrets, services, bindings, assets, queues, cron, network/consent settings, and traffic. Production’s last known freeze was off; obtain fresh evidence before any apply. Do not change a general write switch to satisfy this requirement.
 
-The generated Wrangler config contains only the pinned account and one D1
-binding. Its temporary migration directory contains exactly
-`0025_wallet_scoped_license_pass_inventory.sql`; it never points at the
-repository's full migration directory. Wrangler therefore cannot apply unrelated
-pending migrations in the same command. The command does not edit the D1 ledger
-manually.
+The 0025 apply gate requires the exact pre-0025 ledger, no open passes, queued jobs, reserved reservations, reserved pool rows, reserved allocations, or ambiguous allocations; valid SQLite quick-check and foreign-key check; and count plus digest snapshots of all five pass tables. The 0026 apply gate additionally requires 0025 at the ledger tail, the exact 0025 schema and objects, absence of the index, the same zero-work and integrity gates, and pass-table snapshots. Each isolated Wrangler migration directory contains only its one pinned SQL file. Postflight permits only the expected migration/index/schema delta and requires unchanged prior ledger/history, pass-table rows, work state, and integrity.
 
-After the single isolated migration, the script requires all of the following
-before writing the postflight receipt:
+## Required apply order
 
-* Every old ledger row is byte-equivalent after canonicalization, with exactly
-  one new ledger row for 0025 and no other ledger additions or edits.
-* The only new named schema objects are the 12 expected triggers, two expected
-  tables, and one expected index. Existing schema objects remain; only the
-  pinned 20 columns may be appended to the five pass tables.
-* All previous pass-table row counts and old-column digests match exactly.
-* SQLite quick-check and foreign-key check pass, and the unresolved-work counts
-  remain zero.
-* The postflight receipt carries the no-Worker-deployment window requirement;
-  it is an operator-enforced release hold, not a readback from Cloudflare.
+The runners enforce this order because the Production 0025 step must verify that Staging is still exactly at the 0025 boundary:
 
-Both receipts are exclusive-create files outside the repository. Receipt paths
-are canonicalized through their nearest existing parent before use, so a
-symlinked external-looking parent that resolves into the checkout is rejected.
-If the process
-fails after the migration command, keep the Worker License Pass freeze in place,
-retain the preflight receipt and bookmark, and reconcile the D1 ledger/schema
-read-only before deciding whether a recovery is needed. There is no down
-migration. Recovery is additive: keep 0025 and all lease history, keep the
-License Pass-only write freeze, and roll back only to a reviewed compatible
-Worker version if needed. Never drop 0025 or delete old rows to simulate rollback.
+1. Apply 0025 to Staging and retain its hash-pinned postflight receipt.
+2. Apply 0025 to Production. Supply the Staging 0025 receipt; the runner rereads the full ordered Staging D1 ledger and requires it to match the receipt exactly, with 0026 absent. Do not advance Staging to 0026 yet.
+3. Apply 0026 to Staging and retain its hash-pinned postflight receipt. Keep the Staging freeze and no-deployment window active through postflight.
+4. Apply 0026 to Production. Supply both Staging receipts. The runner requires the full ordered 0026 ledger to extend the full 0025 ledger by exactly one final row, matching receipt identity, freeze state, work counts, and pass-table counts/digests. It also rereads the current Staging ledger, schema, and exact index before Production preflight.
 
-`LICENSE_PASS_WALLET_SCHEMA_APPLY_APPROVED=1` is required at action time along
-with exact target, account, reviewed HEAD/tree, absolute external release and
-freeze receipt paths, repeated path confirmation, and repeated SHA-256
-confirmation. Production additionally requires an absolute external staging
-receipt path and SHA-256. This explicit gate is not enabled in the current
-environment; neither migration nor Worker/Provider action is authorized here.
+Each apply has a fresh release and freeze receipt. Keep each environment’s License Pass-only freeze and deployment hold in place through all of its required postflights. If any migration, digest, ledger, schema, count, row hash, or integrity result differs, stop. Preserve preflight receipts and recovery bookmarks; there is no down migration. Do not drop migrations, edit D1 ledger rows manually, delete history, or blindly retry a command whose outcome is uncertain.
 
-## Freeze scope and beta preservation
+The index-dependent Worker must not receive traffic on an environment until that environment has passing 0025 and 0026 postflight receipts. A schema merge alone does not deploy a Worker or enable issuance.
 
-Source inspection of `server/bff.mjs` confirms
-`NODEHUB_LICENSE_PASS_WRITES_FROZEN` is consumed by the License Pass store and
-License Pass routes only. Those routes keep their reads available while
-blocking License Pass writes; the setting is not a generic production write
-switch. The existing freeze acceptance suite exercises the License Pass read
-and mutation routes. The 0025 procedure does not set or change that Worker
-variable itself.
+## Current release gates
 
-The migration config contains no Worker variables, routes, services, assets,
-queues, cron, tags, beta network policy, or consent settings. It cannot change
-those settings. Beta network access and consent remain as read; do not alter
-them to satisfy packaging.
+The read-only Cloudflare D1 ledger read returned error 7403. The configured Cloudflare account and D1 binding IDs match the pins above, but the exact token principal and live staging/Production ledgers are unidentified. Treat migration presence as unknown. Do not retry through alternate paths, create a credential, or request a new grant.
 
-## Current read boundary
+The GitHub audit found main unprotected with no required checks, and the license-pass-schema environment does not exist. The workflow references that environment and is restricted to main, but the environment reviewer and branch restriction are not configured. Verified repository-level Action secret names are CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and OPENCODE_GO_API_KEY; values were not read. The first two are used by three manual schema workflows: license-pass-schema, luna-schema, and messaging-schema. Do not remove repository-level copies until all three jobs are verified to use protected environment-scoped copies. No settings or secrets were changed.
 
-The latest authorized Wrangler version/deployment metadata reads on
-2026-10-15 (Production version view 00:22:58.728–00:22:59.460 UTC, Beta
-deployment/version reads 00:23:16.194–00:23:17.654 UTC, identity metadata
-00:24:11.499–00:24:13.453 UTC) confirmed the account and D1 binding IDs match
-the configured targets above, so an account/database-ID mismatch is ruled out for those bound
-resources. The account is
-`02f254b7029867c10f7bd62a56ec8ecc`. Production is active at deployment
-`4fc4c8eb-d97d-4ae9-84ab-d564838dd408`, version
-`1f5eea28-7e75-4523-9c72-c4bd302284a0`, source `6285ba484d6b716e986da00e7474574dfb9b9f29`,
-100% traffic, and 38 version bindings. Beta is active at deployment
-`2f76c8ab-ccbc-45e1-836a-4b8218d3fb27`, version
-`693a4bda-d9be-457e-8f6b-448ca94c7ba0`, source
-`7bc7f0da73887a76b6a1a8b818db7421ed99d912`, 100% traffic, and 32 version
-bindings. Both versions have License Pass issuing off; the production
-License-Pass write freeze is **off**, while the beta freeze is **on**. The
-source constant `LICENSE_PASS_WRITE_APPROVED` is false. Beta's current network
-mode is `public`, and the old beta IP allowlist binding is absent. These are
-version-level readbacks only; no setting was changed.
+The existing Cloudflare operator should provide only the metadata for the already-existing token stored as CLOUDFLARE_API_TOKEN: token display name/ID, associated principal, account, scopes, expiry, and status; attest that CLOUDFLARE_ACCOUNT_ID matches. Do not provide the token value. The operator must separately approve the required account-scoped D1 Read action and later any D1 Edit action for migration. No alternate access path or new grant is proposed.
 
-Wrangler did not return an authenticated principal identifier. Its identity
-output says user details are unavailable without separate User Details Read;
-the JSON identity response has account, auth type, logged-in state, and
-permissions, but no user/principal identifier. The visible scope metadata lists
-`account:read`, `workers_scripts:write`, and `queues:write`; it lists no D1
-permission and warns that D1 Write is missing. No token material was read.
-Since account and D1 binding IDs match, the earlier 7403 error is consistent
-with missing D1 authorization, though the scope output does not separately
-name D1 Read. Do not retry D1. The minimum read permission needed to resolve
-the ledger/schema state is account-scoped **D1 Read** on this account; D1
-Edit/Write is not needed for this offline preparation. A future application
-would require a separately authorized D1 Edit/Write action. This metadata
-readback does not establish a named individual principal; only the Cloudflare
-account and its visible scopes are established.
+Fresh, complete Staging and Production service baselines, current active-version/traffic receipts, action-time License-Pass-only freeze receipts, and the general provider-write gate disposition are still required. Main’s general LICENSE_PASS_WRITE_APPROVED gate remains false; the one-license pilot exception does not authorize scalable, non-expiring issuance. Keep scalable mode and issuing off until a separately reviewed general provider-write approval and exact runtime checks are in place. Do not toggle UNETWORK_LIVE_MUTATIONS solely for License Pass.
 
-Version-level binding metadata is not a complete service-level snapshot. The
-release-package helper still pins older versions/configuration: its Production
-baseline is source `7048cff…` / version `17d2d5d8…`, and its Beta baseline is
-source `e437ddee…` / version `854e4d5e…`. These do not match the active versions
-above. Routes, tags, cron, queue consumers, workers.dev/preview settings, and
-the complete service-settings digest have not been freshly captured here. Do
-not seal a paired release package or apply 0025 until a fresh authorized
-service-level snapshot and the independent, current freeze receipt are
-available. In particular, production's current License-Pass write freeze is
-off, so production is not presently migration-ready.
+Last known runtime evidence had Beta issuing off and frozen, and Production issuing off but not frozen; refresh both. The production service baseline and freeze receipt are absent or stale. CCV replay has already succeeded; do not repeat owner tests, create leases, or send emails to validate this release. Use synthetic provider transports and local SQLite/D1-shim tests for acceptance.
 
-## Offline tests and release blockers
+## After both schema postflights
 
-`scripts/license-pass-wallet-schema.test.mjs` exercises the real migration on a
-local SQLite fixture with pre-existing assigned and ambiguous history, verifies
-the old-column digests/counts and exact schema delta, rejects unresolved work,
-checks single-row ledger advancement, and proves an unrelated pending migration
-is not copied into the isolated directory. No live D1 action is part of those
-tests.
+Treat Worker deployment and provider activation as separate authorized changes. Deploy only the exact reviewed runtime after both environments have passing schema receipts, keeping scalable mode and issuing off during deploy and non-writing acceptance. Verify the active source/tree/version, traffic, complete service graph, bindings, and unchanged unrelated settings. Only after that should a separate action-time decision enable the general License Pass provider-write gate and runtime flags; confirm the shared live-mutation gate is already authorized, then remove only the License-Pass-only freeze. Do not use a pilot lifetime cap or expiry as a substitute for the requested long-term product.
 
-The paired-release package helper still has historical source/version/config
-pins. It must not seal or publish from those pins until fresh, complete
-production and beta version **and service-level** settings receipts replace the
-historical baselines. Version reads alone do not expose routes, tags, cron,
-queue consumers, workers.dev, or preview settings. A D1 read denial is not
-evidence that the migration is absent or applied.
+If a provider CREATE was dispatched and its result is ambiguous, keep that allocation quarantined for owner-only authoritative read-only reconciliation. If eligibility or terms drift is detected before CREATE is dispatched, release the reservation safely and do not mark it ambiguous; the regression is covered by the reviewed activation tests.
+
+## Source-only workflow behavior
+
+The License Pass schema workflow is workflow_dispatch-only, checks out main, and is a separate action gate. The current deploy.yml is Beta source validation, also workflow_dispatch-only; merging this PR does not deploy a Worker. Do not manually dispatch either workflow until the security environment, credentials, current service baseline, D1 authorization, freeze receipts, and action approval are verified.
+
+Migration source, runner tests, and this procedure do not read secret values or live pass rows. No remote D1 command, Worker deployment, setting change, provider request, owner test, lease creation, or email is part of this source PR.

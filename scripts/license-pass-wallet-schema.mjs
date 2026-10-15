@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 export const WALLET_SCHEMA_MIGRATION = "0025_wallet_scoped_license_pass_inventory.sql";
 export const WALLET_SCHEMA_MIGRATION_SHA256 = "e281fe10a9b79d53309f2a08682155e89530d06a34686688ce8b86ae9cde753a";
+export const WALLET_SCHEMA_NEXT_MIGRATION = "0026_license_pass_reservation_license_lookup.sql";
 export const WALLET_SCHEMA_FREEZE_RECEIPT_PURPOSE = "independent-license-pass-freeze-verification";
 export const WALLET_SCHEMA_ACCOUNT_ID = "02f254b7029867c10f7bd62a56ec8ecc";
 export const WALLET_SCHEMA_TARGETS = Object.freeze({
@@ -137,9 +138,66 @@ export function assertWalletLedgerAdvanced(before, after) {
     || after.some(row => typeof row?.name !== "string") || before.length === 0
     || new Set(before.map(row => row.name)).size !== before.length || new Set(after.map(row => row.name)).size !== after.length
     || before.some(row => row.name === WALLET_SCHEMA_MIGRATION) || after.length !== before.length + 1
-    || after.filter(row => row.name === WALLET_SCHEMA_MIGRATION).length !== 1) throw new Error("WALLET_SCHEMA_LEDGER_DELTA_INVALID");
+    || after.filter(row => row.name === WALLET_SCHEMA_MIGRATION).length !== 1
+    || after.at(-1)?.name !== WALLET_SCHEMA_MIGRATION || after.some(row => row.name === WALLET_SCHEMA_NEXT_MIGRATION)) throw new Error("WALLET_SCHEMA_LEDGER_DELTA_INVALID");
   const afterByName = new Map(after.map(row => [row.name, row]));
   for (const row of before) if (stableJson(afterByName.get(row.name)) !== stableJson(row)) throw new Error("WALLET_SCHEMA_PRIOR_LEDGER_CHANGED");
+}
+
+export function walletSchemaLedgerMigrations(rows) {
+  if (!Array.isArray(rows) || rows.length === 0
+    || rows.some((row, index) => !Number.isSafeInteger(row?.id) || row.id < 1
+      || typeof row?.name !== "string" || !row.name.endsWith(".sql")
+      || (index > 0 && row.id <= rows[index - 1].id))
+    || new Set(rows.map(row => row.name)).size !== rows.length
+    || new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("WALLET_SCHEMA_LEDGER_INVALID");
+  return rows.map(({ id, name }) => ({ id, name }));
+}
+
+export function walletSchemaLedgerMigrationsSha256(rows) {
+  return hash(stableJson(walletSchemaLedgerMigrations(rows)));
+}
+
+function sourceWalletMigrationNamesBefore0025() {
+  const directory = fileURLToPath(new URL("../migrations/", import.meta.url));
+  const names = readdirSync(directory).filter(name => name.endsWith(".sql")).sort();
+  if (names.some(name => !/^\d{4}_.+\.sql$/.test(name))) throw new Error("WALLET_SCHEMA_MIGRATION_SEQUENCE_INVALID");
+  // Two distinct checked-in migrations share the 0011 prefix, so migration
+  // chronology must compare the exact filename sequence, not count prefixes.
+  const prior = names.filter(name => Number(name.slice(0, 4)) < 25);
+  if (!prior.length || Number(prior.at(-1).slice(0, 4)) !== 24) throw new Error("WALLET_SCHEMA_MIGRATION_SEQUENCE_INVALID");
+  return prior;
+}
+
+export function assertWalletSchema0025PreflightLedger(rows) {
+  const migrations = walletSchemaLedgerMigrations(rows);
+  if (migrations.some(row => row.name === WALLET_SCHEMA_MIGRATION)) throw new Error("WALLET_SCHEMA_ALREADY_APPLIED_REQUIRES_READBACK");
+  const expected = sourceWalletMigrationNamesBefore0025();
+  if (JSON.stringify(migrations.map(row => row.name)) !== JSON.stringify(expected)) throw new Error("WALLET_SCHEMA_LEDGER_NOT_AT_0025_BOUNDARY");
+  return migrations;
+}
+
+export function assertWalletSchema0025PostflightLedger(rows) {
+  const migrations = walletSchemaLedgerMigrations(rows);
+  if (migrations.at(-1)?.name !== WALLET_SCHEMA_MIGRATION || migrations.some(row => row.name === WALLET_SCHEMA_NEXT_MIGRATION)) {
+    throw new Error("WALLET_SCHEMA_LEDGER_0025_POSTFLIGHT_INVALID");
+  }
+  const expected = [...sourceWalletMigrationNamesBefore0025(), WALLET_SCHEMA_MIGRATION];
+  if (JSON.stringify(migrations.map(row => row.name)) !== JSON.stringify(expected)) throw new Error("WALLET_SCHEMA_LEDGER_0025_POSTFLIGHT_INVALID");
+  return migrations;
+}
+
+export function assertWalletSchemaStagingLedgerMatchesReceipt(rows, receipt) {
+  let liveLedger, receiptLedger;
+  try {
+    liveLedger = assertWalletSchema0025PostflightLedger(rows);
+    receiptLedger = assertWalletSchemaReceiptLedgerEvidence(receipt);
+  } catch {
+    throw new Error("WALLET_SCHEMA_STAGING_DATABASE_NOT_READY");
+  }
+  if (stableJson(liveLedger) !== stableJson(receiptLedger)
+    || hash(stableJson(liveLedger)) !== receipt.ledgerMigrationsSha256) throw new Error("WALLET_SCHEMA_STAGING_DATABASE_NOT_READY");
+  return true;
 }
 
 export function assertNoWalletPassWork(counts) {
@@ -397,6 +455,9 @@ export function assertWalletSchemaApplyAuthorization({ env, targetName, head, tr
 export function assertWalletSchemaStagingReceipt(receipt, { reviewedHead, reviewedTree, sourceSha, sourceTree, nowMs = Date.now() }) {
   const target = assertWalletSchemaTarget("staging", receipt ?? {});
   const observedAt = Date.parse(receipt?.observedAt);
+  let ledgerMigrations;
+  try { ledgerMigrations = assertWalletSchemaReceiptLedgerEvidence(receipt); }
+  catch { throw new Error("WALLET_SCHEMA_STAGING_RECEIPT_INVALID"); }
   if (receipt.target !== "staging" || !Number.isFinite(observedAt) || observedAt > nowMs || nowMs - observedAt > 24 * 60 * 60_000
     || receipt.schema !== 1 || receipt.phase !== "post-apply" || receipt.result !== "applied-postflight-pass-freeze-must-remain"
     || receipt.migration !== WALLET_SCHEMA_MIGRATION || receipt.migrationSha256 !== WALLET_SCHEMA_MIGRATION_SHA256
@@ -412,8 +473,19 @@ export function assertWalletSchemaStagingReceipt(receipt, { reviewedHead, review
     || !/^[0-9a-f-]{36}$/.test(receipt.activeVersionId ?? "") || receipt.activeTrafficPercent !== 100
     || receipt.licensePassIssuingOff !== true || receipt.licensePassWritesFrozen !== true
     || receipt.freezeScope !== "license-pass-only" || receipt.unrelatedWritesPreserved !== true
+    || !ledgerMigrations
     || receipt.workerDeploymentWindow !== "no-worker-deployments-until-postflight") throw new Error("WALLET_SCHEMA_STAGING_RECEIPT_INVALID");
   return target;
+}
+
+function assertWalletSchemaReceiptLedgerEvidence(receipt) {
+  const rows = receipt?.ledgerMigrations;
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object"
+    || JSON.stringify(Object.keys(row).sort()) !== JSON.stringify(["id", "name"]))) throw new Error("WALLET_SCHEMA_LEDGER_RECEIPT_INVALID");
+  const migrations = assertWalletSchema0025PostflightLedger(rows);
+  if (receipt.ledgerRows !== migrations.length
+    || receipt.ledgerMigrationsSha256 !== hash(stableJson(migrations))) throw new Error("WALLET_SCHEMA_LEDGER_RECEIPT_INVALID");
+  return migrations;
 }
 
 function assertGitSnapshot(head, tree) {
@@ -474,13 +546,14 @@ async function applyTarget(targetName, { env, head, tree }) {
     if (stagingReceipt) {
       const stagingTarget = WALLET_SCHEMA_TARGETS.staging;
       const stagingConfigPath = createD1OnlyConfig(join(temp, "wrangler-staging.json"), stagingTarget, migrationDir);
-      const stagedLedger = queryD1(stagingConfigPath, stagingTarget, "SELECT name FROM d1_migrations WHERE name = '0025_wallet_scoped_license_pass_inventory.sql'");
-      if (stagedLedger.length !== 1 || stagedLedger[0]?.name !== WALLET_SCHEMA_MIGRATION) throw new Error("WALLET_SCHEMA_STAGING_DATABASE_NOT_READY");
+      const stagedLedgerRows = queryD1(stagingConfigPath, stagingTarget, "SELECT id, name FROM d1_migrations ORDER BY id");
+      assertWalletSchemaStagingLedgerMatchesReceipt(stagedLedgerRows, stagingReceipt);
     }
     const freezeObservedAt = walletSchemaRecoveryFreezeTimestamp(freezeReceipt);
     const bookmark = readRecoveryBookmark(configPath, target, freezeObservedAt);
     const beforeLedger = ledger(query);
     if (beforeLedger.some(row => row.name === WALLET_SCHEMA_MIGRATION)) throw new Error("WALLET_SCHEMA_ALREADY_APPLIED_REQUIRES_READBACK");
+    const beforeLedgerMigrations = assertWalletSchema0025PreflightLedger(beforeLedger);
     const beforeCounts = walletSchemaWorkCounts(query);
     checkIntegrity(query);
     const beforeData = passTablesSnapshot(query);
@@ -499,13 +572,16 @@ async function applyTarget(targetName, { env, head, tree }) {
       migration: WALLET_SCHEMA_MIGRATION, migrationSha256: WALLET_SCHEMA_MIGRATION_SHA256,
       observedAt: new Date().toISOString(), recoveryBookmark: bookmark, releaseReceiptSha256: receiptSha256,
       verifiedFreezeReceiptSha256: freezeReceiptSha256,
-      ledgerRows: beforeLedger.length, ledgerSha256: hash(stableJson(beforeLedger)), passTables: Object.fromEntries(Object.entries(beforeData).map(([name, value]) => [name, { count: value.count, digest: value.digest }])),
+      ledgerRows: beforeLedger.length, ledgerSha256: hash(stableJson(beforeLedger)),
+      ledgerMigrations: beforeLedgerMigrations, ledgerMigrationsSha256: hash(stableJson(beforeLedgerMigrations)),
+      passTables: Object.fromEntries(Object.entries(beforeData).map(([name, value]) => [name, { count: value.count, digest: value.digest }])),
       workCounts: beforeCounts, objectCount: beforeObjects.length, result: "preflight-complete-do-not-remove-freeze",
     };
     writeWalletSchemaReceiptExclusive(preReceiptPath, preReceipt);
     wrangler(configPath, ["d1", "migrations", "apply", target.database, "--remote"]);
     const afterLedger = ledger(query);
     assertWalletLedgerAdvanced(beforeLedger, afterLedger);
+    const afterLedgerMigrations = assertWalletSchema0025PostflightLedger(afterLedger);
     const afterCounts = walletSchemaWorkCounts(query);
     if (stableJson(afterCounts) !== stableJson(beforeCounts)) throw new Error("WALLET_SCHEMA_WORK_STATE_CHANGED");
     const afterData = passTablesSnapshot(query);
@@ -517,6 +593,7 @@ async function applyTarget(targetName, { env, head, tree }) {
     const postReceipt = {
       ...preReceipt, phase: "post-apply", observedAt: new Date().toISOString(),
       ledgerRows: afterLedger.length, ledgerSha256: hash(stableJson(afterLedger)),
+      ledgerMigrations: afterLedgerMigrations, ledgerMigrationsSha256: hash(stableJson(afterLedgerMigrations)),
       passTables: Object.fromEntries(Object.entries(afterData).map(([name, value]) => [name, { count: value.count, digest: value.digest }])),
       objectCount: afterObjects.length, result: "applied-postflight-pass-freeze-must-remain",
       preReceiptSha256: hash(readFileSync(preReceiptPath)),

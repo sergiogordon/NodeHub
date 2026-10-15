@@ -10,9 +10,11 @@ import { readMigrations } from "../server/storage/migration-fixtures.mjs";
 import {
   WALLET_SCHEMA_ACCOUNT_ID, WALLET_SCHEMA_MIGRATION, WALLET_SCHEMA_MIGRATION_SHA256, WALLET_SCHEMA_TARGETS,
   assertNoWalletPassWork, assertWalletLedgerAdvanced, assertWalletPassReleaseReceipt, assertWalletSchemaApplyAuthorization,
-  assertWalletSchemaDelta, assertWalletSchemaFreezeVerificationReceipt, assertWalletSchemaStagingReceipt, assertWalletSchemaTarget,
+  assertWalletSchema0025PostflightLedger, assertWalletSchema0025PreflightLedger,
+  assertWalletSchemaDelta, assertWalletSchemaFreezeVerificationReceipt, assertWalletSchemaStagingLedgerMatchesReceipt,
+  assertWalletSchemaStagingReceipt, assertWalletSchemaTarget,
   createIsolatedWalletMigrationDirectory, migrationContract, walletPassRowsDigest,
-  walletSchemaWorkCounts,
+  walletSchemaLedgerMigrations, walletSchemaLedgerMigrationsSha256, walletSchemaWorkCounts,
   walletSchemaRecoveryFreezeTimestamp,
   WALLET_SCHEMA_FREEZE_RECEIPT_PURPOSE, writeWalletSchemaReceiptExclusive,
 } from "./license-pass-wallet-schema.mjs";
@@ -156,6 +158,40 @@ test("migration ledger can gain only one new 0025 row and preserves every old ro
   assert.throws(() => assertWalletLedgerAdvanced(before, [...before, { id: 3, name: "0028_unrelated.sql", applied_at: 300 }]), /LEDGER_DELTA/);
 });
 
+test("0025 chronology requires the exact ordered 0001-0024 ledger and blocks any later migration", () => {
+  const before = baselineMigrations.map(({ name }, index) => ({ id: index + 1, name, applied_at: index + 100 }));
+  const duplicate0011 = before.filter(row => row.name.slice(0, 4) === "0011");
+  assert.equal(before.length, 25, "the two checked-in 0011 migrations make prefix count differ from ordinal count");
+  assert.deepEqual(duplicate0011.map(row => row.name), ["0011_dashboard_layouts.sql", "0011_license_index_coordination.sql"]);
+  assert.deepEqual(assertWalletSchema0025PreflightLedger(before), before.map(({ id, name }) => ({ id, name })));
+  const after0025 = [...before, { id: before.length + 1, name: WALLET_SCHEMA_MIGRATION }];
+  assert.throws(() => assertWalletSchema0025PreflightLedger(after0025), /ALREADY_APPLIED/);
+  assert.throws(() => assertWalletSchema0025PreflightLedger([...before, { id: before.length + 1, name: "0026_license_pass_reservation_license_lookup.sql" }]), /LEDGER_NOT_AT_0025_BOUNDARY/);
+  assert.throws(() => assertWalletSchema0025PreflightLedger(before.slice(0, -1)), /LEDGER_NOT_AT_0025_BOUNDARY/);
+  const missingEarlierRow = before.filter(row => row.name !== "0011_license_index_coordination.sql");
+  assert.equal(missingEarlierRow.at(-1).name, "0024_community_delivery_reservations.sql");
+  assert.throws(() => assertWalletSchema0025PreflightLedger(missingEarlierRow), /LEDGER_NOT_AT_0025_BOUNDARY/);
+  assert.throws(() => assertWalletSchema0025PreflightLedger([...before, { id: before.length + 1, name: "0024_unexpected.sql" }]), /LEDGER_NOT_AT_0025_BOUNDARY/);
+  assert.throws(() => assertWalletSchema0025PreflightLedger(before.map((row, index) => index === 1 ? { ...row, id: 1 } : row)), /LEDGER_INVALID/);
+});
+
+test("0025 receipt ledger evidence is a digest-pinned ordered list of exact {id,name} rows", () => {
+  const after = [
+    ...baselineMigrations.map(({ name }, index) => ({ id: index + 1, name })),
+    { id: baselineMigrations.length + 1, name: WALLET_SCHEMA_MIGRATION },
+  ];
+  const entries = walletSchemaLedgerMigrations(after);
+  assert.equal(entries.at(-1).name, WALLET_SCHEMA_MIGRATION);
+  assert.equal(walletSchemaLedgerMigrationsSha256(after), createHash("sha256").update(JSON.stringify(entries)).digest("hex"));
+  assert.deepEqual(assertWalletSchema0025PostflightLedger(entries), entries);
+  assert.throws(() => assertWalletSchema0025PostflightLedger([...entries, { id: entries.length + 1, name: "0026_license_pass_reservation_license_lookup.sql" }]), /POSTFLIGHT_INVALID/);
+  assert.throws(() => walletSchemaLedgerMigrations([...entries.slice(0, -1), { id: entries.length, name: entries.at(-1).name }, { id: entries.length, name: "0028_duplicate_id.sql" }]), /LEDGER_INVALID/);
+  const receipt = { ledgerRows: entries.length, ledgerMigrations: entries, ledgerMigrationsSha256: walletSchemaLedgerMigrationsSha256(entries) };
+  assert.equal(assertWalletSchemaStagingLedgerMatchesReceipt(entries, receipt), true);
+  assert.throws(() => assertWalletSchemaStagingLedgerMatchesReceipt([...entries, { id: entries.length + 1, name: "0026_license_pass_reservation_license_lookup.sql" }], receipt), /STAGING_DATABASE_NOT_READY/);
+  assert.throws(() => assertWalletSchemaStagingLedgerMatchesReceipt(entries.map((row, index) => index === entries.length - 1 ? { ...row, id: row.id + 1 } : row), receipt), /STAGING_DATABASE_NOT_READY/);
+});
+
 test("target and source receipts are account/database/version pinned, fresh, frozen, and License-Pass-only", () => {
   const target = WALLET_SCHEMA_TARGETS.production;
   assert.equal(assertWalletSchemaTarget("production", { ...target }), target);
@@ -224,6 +260,10 @@ test("target and source receipts are account/database/version pinned, fresh, fro
 
 test("production migration requires a hash-pinned successful staging postflight receipt", () => {
   const target = WALLET_SCHEMA_TARGETS.staging, nowMs = Date.parse("2026-10-15T12:00:00.000Z");
+  const ledgerMigrations = [
+    ...baselineMigrations.map(({ name }, index) => ({ id: index + 1, name })),
+    { id: baselineMigrations.length + 1, name: WALLET_SCHEMA_MIGRATION },
+  ];
   const receipt = {
     schema: 1, phase: "post-apply", result: "applied-postflight-pass-freeze-must-remain", target: "staging",
     accountId: target.accountId, database: target.database, databaseId: target.databaseId, worker: target.worker,
@@ -234,6 +274,8 @@ test("production migration requires a hash-pinned successful staging postflight 
     serviceSettingsSha256: "e".repeat(64), licensePassIssuingOff: true, licensePassWritesFrozen: true,
     freezeScope: "license-pass-only", unrelatedWritesPreserved: true,
     workerDeploymentWindow: "no-worker-deployments-until-postflight",
+    ledgerRows: ledgerMigrations.length, ledgerMigrations,
+    ledgerMigrationsSha256: createHash("sha256").update(JSON.stringify(ledgerMigrations)).digest("hex"),
     observedAt: "2026-10-15T11:59:00.000Z",
   };
   const expected = { reviewedHead: receipt.reviewedHead, reviewedTree: receipt.reviewedTree, sourceSha: receipt.sourceSha, sourceTree: receipt.sourceTree, nowMs };
@@ -243,6 +285,18 @@ test("production migration requires a hash-pinned successful staging postflight 
   assert.throws(() => assertWalletSchemaStagingReceipt({ ...receipt, result: "blocked" }, expected), /STAGING_RECEIPT/);
   assert.throws(() => assertWalletSchemaStagingReceipt({ ...receipt, workerDeploymentWindow: undefined }, expected), /STAGING_RECEIPT/);
   assert.throws(() => assertWalletSchemaStagingReceipt(receipt, { ...expected, sourceSha: "0".repeat(40) }), /STAGING_RECEIPT/);
+  const badTail = { ...receipt, ledgerMigrations: [...ledgerMigrations, { id: ledgerMigrations.length + 1, name: "0026_license_pass_reservation_license_lookup.sql" }] };
+  badTail.ledgerRows = badTail.ledgerMigrations.length;
+  badTail.ledgerMigrationsSha256 = createHash("sha256").update(JSON.stringify(badTail.ledgerMigrations)).digest("hex");
+  assert.throws(() => assertWalletSchemaStagingReceipt(badTail, expected), /STAGING_RECEIPT/);
+  const missing0025 = { ...receipt, ledgerMigrations: ledgerMigrations.slice(0, -1) };
+  missing0025.ledgerRows = missing0025.ledgerMigrations.length;
+  missing0025.ledgerMigrationsSha256 = createHash("sha256").update(JSON.stringify(missing0025.ledgerMigrations)).digest("hex");
+  assert.throws(() => assertWalletSchemaStagingReceipt(missing0025, expected), /STAGING_RECEIPT/);
+  assert.throws(() => assertWalletSchemaStagingReceipt({ ...receipt, ledgerMigrationsSha256: "0".repeat(64) }, expected), /STAGING_RECEIPT/);
+  const extraField = { ...receipt, ledgerMigrations: ledgerMigrations.map((row, index) => index === 0 ? { ...row, applied_at: 1 } : row) };
+  extraField.ledgerMigrationsSha256 = createHash("sha256").update(JSON.stringify(extraField.ledgerMigrations)).digest("hex");
+  assert.throws(() => assertWalletSchemaStagingReceipt(extraField, expected), /STAGING_RECEIPT/);
 });
 
 test("receipt writes are exclusive and expose only a digest, not row or secret fields", t => {
