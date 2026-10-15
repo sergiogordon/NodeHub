@@ -1365,15 +1365,43 @@ export function createLicensePass({
     reservation = await readReservation(tenantId, reservationId);
     if (!reservation || reservation.state !== "reserved" || reservation.updatedAt !== activationStartedAt) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
 
-    const targetSession = publicResponse ? await getProviderSession(tenantId) : session;
-    if (!publicResponse) await assertProviderOwner(targetSession, tenantId);
+    let createCommandDispatched = false;
+    const settleActivationFailure = async (error, { prewrite = false } = {}) => {
+      // The first scalable validation happens before the first provider write.
+      // A create is ambiguous only after the guarded path actually dispatches
+      // its request. A matching error code alone is not enough: a final guard
+      // can reject locally after settings were written but before CREATE.
+      const ambiguous = createCommandDispatched && ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code);
+      const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE";
+      const reason = targetIneligible ? "TARGET_NOT_ELIGIBLE" : prewrite ? "PREWRITE_REVALIDATION_FAILED" : ambiguous
+        ? (!publicResponse && error?.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" ? "READBACK_NOT_CONFIRMED" : "PROVIDER_OUTCOME_AMBIGUOUS")
+        : (error?.code === "LEASE_CODE_SETTINGS_WRITE_FAILED" ? "SETTINGS_WRITE_FAILED" : createCommandDispatched ? "PROVIDER_CREATE_REFUSED" : "CREATE_NOT_DISPATCHED");
+      if (ambiguous || targetIneligible) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
+      else await store.releasePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
+      await store.updateReservation({ reservationId, state: "released", leaseCode: null, updatedAt: activationStartedAt });
+      await updateAllocation({ tenantId, reservationId, state: ambiguous ? "ambiguous" : "failed_safe", reason, updatedAt: activationStartedAt });
+      if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason, updatedAt: activationStartedAt });
+      record({ eventType: "license_pass_generation_refused", accountId: tenantId, metadata: { reason } });
+      if (prewrite) throw error;
+      throw invalid(ambiguous ? "LICENSE_PASS_GENERATION_UNCONFIRMED" : "LICENSE_PASS_GENERATION_FAILED", 502);
+    };
+
+    let targetSession;
     let targetRows;
     let target;
     if (scalable) {
-      const verified = await validateWalletTarget(targetSession, tenantId, reservation, config);
-      target = verified.target;
-      terms = verified.terms;
+      try {
+        targetSession = publicResponse ? await getProviderSession(tenantId) : session;
+        if (!publicResponse) await assertProviderOwner(targetSession, tenantId);
+        const verified = await validateWalletTarget(targetSession, tenantId, reservation, config);
+        target = verified.target;
+        terms = verified.terms;
+      } catch (error) {
+        await settleActivationFailure(error, { prewrite: true });
+      }
     } else {
+      targetSession = publicResponse ? await getProviderSession(tenantId) : session;
+      if (!publicResponse) await assertProviderOwner(targetSession, tenantId);
       try {
         targetRows = await readOwnedLicenses(targetSession, [reservation.licenseId]);
       } catch {
@@ -1422,6 +1450,7 @@ export function createLicensePass({
         // never creates and keeps an unconfirmed readback quarantined.
         const active = await readReservation(tenantId, reservationId);
         if (active?.state !== "reserved" || active.updatedAt !== activationStartedAt) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+        if (path === command.path) createCommandDispatched = true;
         return request(path, { ...options, accessToken: latestProviderSession.accessToken });
       };
       const guardedReadback = async ({ licenseId }) => {
@@ -1468,18 +1497,7 @@ export function createLicensePass({
         });
       }
     } catch (error) {
-      const ambiguous = ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code);
-      const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE";
-      const reason = targetIneligible ? "TARGET_NOT_ELIGIBLE" : ambiguous
-        ? (!publicResponse && error?.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" ? "READBACK_NOT_CONFIRMED" : "PROVIDER_OUTCOME_AMBIGUOUS")
-        : (error?.code === "LEASE_CODE_SETTINGS_WRITE_FAILED" ? "SETTINGS_WRITE_FAILED" : "PROVIDER_CREATE_REFUSED");
-      if (ambiguous || targetIneligible) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
-      else await store.releasePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
-      await store.updateReservation({ reservationId, state: "released", leaseCode: null, updatedAt: activationStartedAt });
-      await updateAllocation({ tenantId, reservationId, state: ambiguous ? "ambiguous" : "failed_safe", reason, updatedAt: activationStartedAt });
-      if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason, updatedAt: activationStartedAt });
-      record({ eventType: "license_pass_generation_refused", accountId: tenantId, metadata: { reason } });
-      throw invalid(ambiguous ? "LICENSE_PASS_GENERATION_UNCONFIRMED" : "LICENSE_PASS_GENERATION_FAILED", 502);
+      await settleActivationFailure(error);
     }
 
     let settled = false;
