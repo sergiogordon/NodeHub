@@ -38,7 +38,13 @@
     "server/storage/d1-reward-review-store.mjs",
     "server/storage/d1-ulo-reply-store.mjs",
     "server/ulo-reply-automation.mjs",
-    "server/ulo-reply-hmac.mjs"
+    "server/ulo-reply-brain.mjs",
+    "server/ulo-reply-hmac.mjs",
+    "server/ulo-reply-policy.mjs",
+    "server/ulo-reply-style.mjs",
+    "server/support-knowledge.mjs",
+    "support/knowledge/ccv-2026-09-29.json",
+    "support/knowledge/runtime-skill.json"
   ],
   "graphs": {
     "server/cloudflare-worker.mjs": {
@@ -48,7 +54,7 @@
       },
       "server/bff.mjs": {
         "before": "73cd3f3e7fba573d8eb2a62c6cef1048c45136ec7fe735d9bf4e4b0ec9900bbb",
-        "after": "758db2c5a8f5d4a3ddfe4dd71a29af957eb650afaaefd4196349b44b288ea1b3"
+        "after": "d1459644a379af4f924e1592d1af75ebfa835e175fe41de2f02305e7f1058bd9"
       },
       "server/license-directory.mjs": {
         "before": "4f806aa627824f7fdbf50ca7433d95e5e30ba27c9a434ad89e83a752d6b6a6a4",
@@ -96,11 +102,35 @@
       },
       "server/ulo-reply-automation.mjs": {
         "before": null,
-        "after": "bb03e45c203e0b4a64030345418bcfd26f34127947072edbff11aa1530481b18"
+        "after": "8a19bb47e7275b4bc000ee4c5c1abdec8a1bfe73e47cd4c19ac3f549b45b278a"
       },
       "server/ulo-reply-hmac.mjs": {
         "before": null,
         "after": "084cb1b09c870432a403f59f0d4971b0e44b19dfe2ef875f6dce6ee5f8136c48"
+      },
+      "server/ulo-reply-brain.mjs": {
+        "before": null,
+        "after": "f4400f5d43f236cae0aeb7b76d662bdbbe9c5b8be9bf3aa556e2059aac041090"
+      },
+      "server/ulo-reply-policy.mjs": {
+        "before": null,
+        "after": "71ff32c97b4301e3b18212462f117fe3a8fc2b23f1f0f1302c020d487a6958bb"
+      },
+      "server/ulo-reply-style.mjs": {
+        "before": null,
+        "after": "5c433770487da57caa2313ef48fbb230b129d5212b07238628d98f95b52d9284"
+      },
+      "server/support-knowledge.mjs": {
+        "before": null,
+        "after": "a1858aecb599fd7204e5d05f0d5c9e9f2d46331b995a09012a342eee3a4941f2"
+      },
+      "support/knowledge/ccv-2026-09-29.json": {
+        "before": null,
+        "after": "39d472dec623dd4219f80ea250c56c712404eb5303594abde9e7697dcc8cf6c4"
+      },
+      "support/knowledge/runtime-skill.json": {
+        "before": null,
+        "after": "4028549089cbdd91a0a063d6aaf9d299755c75249db765b8c2092cb45e7fb35b"
       }
     },
     "server/owner-manual-api.mjs": {

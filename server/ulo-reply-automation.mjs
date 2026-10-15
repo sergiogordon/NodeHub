@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
 import { dueCentralScheduleSlot } from "./reward-review.mjs";
+import { polishUloReplyDraft } from "./ulo-reply-style.mjs";
+import { extractUloReplyDraftBody } from "./ulo-reply-brain.mjs";
 
 export const ULO_REPLY_PENDING_ROUTE = "/api/automation/ulo-reply/pending";
 export const ULO_REPLY_DECIDE_ROUTE = "/api/automation/ulo-reply/decide";
@@ -57,8 +59,7 @@ export function createUloReplyAutomation({
   getPreferences,
   listPollTenants,
   liveData,
-  supportBrain,
-  supportBrainThreadInput,
+  prepareDraft,
   messagingForTenantSession,
   requireTenantSession,
   authorizeAccount,
@@ -69,7 +70,7 @@ export function createUloReplyAutomation({
   if (!store || typeof store.insertQueue !== "function") throw new Error("ULO_REPLY_STORE_INVALID");
   if (typeof getPreferences !== "function" || typeof listPollTenants !== "function") throw new Error("ULO_REPLY_PREFERENCES_INVALID");
   if (!liveData || typeof liveData.readUnreadMessagingConversationPage !== "function") throw new Error("ULO_REPLY_LIVE_DATA_INVALID");
-  if (!supportBrain || typeof supportBrain.prepare !== "function") throw new Error("ULO_REPLY_SUPPORT_BRAIN_INVALID");
+  if (typeof prepareDraft !== "function") throw new Error("ULO_REPLY_PREPARE_DRAFT_INVALID");
   if (typeof requireTenantSession !== "function") throw new Error("ULO_REPLY_SESSION_INVALID");
 
   const at = () => new Date(now()).toISOString();
@@ -127,9 +128,15 @@ export function createUloReplyAutomation({
         audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate" });
         continue;
       }
-      const prepared = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: candidate.conversationId }));
+      const prepared = await prepareDraft({
+        session,
+        target,
+        conversation,
+        threadId: candidate.conversationId,
+      });
       await store.markSeen({ tenantId, conversationId: candidate.conversationId, inboundMessageId: inbound.id });
-      if (!prepared?.draft?.body) {
+      const draftBody = extractUloReplyDraftBody(prepared);
+      if (!draftBody) {
         skipped += 1;
         audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: prepared?.decision?.route ?? "no_draft" });
         continue;
@@ -144,7 +151,7 @@ export function createUloReplyAutomation({
           page: 1,
           inboundMessageId: inbound.id,
           inboundPreview: typeof inbound.body === "string" ? inbound.body.slice(0, 240) : null,
-          draftBody: prepared.draft.body,
+          draftBody,
           draftSummary: prepared.summary ?? null,
         });
         drafted += 1;
@@ -201,8 +208,9 @@ export function createUloReplyAutomation({
       return { state: "rejected", queueId };
     }
 
-    const outbound = decision === "edit" ? body : item.draftBody;
-    if (typeof outbound !== "string" || !outbound.trim()) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+    const outboundRaw = decision === "edit" ? body : item.draftBody;
+    if (typeof outboundRaw !== "string" || !outboundRaw.trim()) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+    const outbound = polishUloReplyDraft(outboundRaw.trim());
 
     let session;
     try {

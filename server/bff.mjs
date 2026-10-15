@@ -54,6 +54,7 @@ import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery } from "
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createD1UloReplyStore } from "./storage/d1-ulo-reply-store.mjs";
+import { createUloReplyDraftPreparer } from "./ulo-reply-brain.mjs";
 import { createUloReplyAutomation, ULO_REPLY_DECIDE_ROUTE, ULO_REPLY_PENDING_ROUTE, ULO_REPLY_ROUTES, uloReplyGlobalConfig } from "./ulo-reply-automation.mjs";
 import { assertGrokTenantId, GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
@@ -1739,14 +1740,28 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     persistMessageScan: flushStorage,
   });
   const uloReplyConfig = uloReplyGlobalConfig(env);
-  const uloReplyAutomation = uloReplyStore
+  const prepareUloReplyDraft = uloReplyStore
+    ? createUloReplyDraftPreparer({
+      store: supportBrainStore,
+      supportBrainThreadInput,
+      lunaSettings: selfServiceLuna ? lunaSettings : null,
+      lunaKnowledge: knowledgeStore ? lunaKnowledge : null,
+      retrieveKnowledge,
+      upstreamFetch,
+      selfServiceLuna,
+      supportConsent,
+      supportBudgetApproved,
+      openAiApiKey: env.OPENAI_API_KEY,
+      decisionLayer: supportDecisionLayer,
+    })
+    : null;
+  const uloReplyAutomation = uloReplyStore && prepareUloReplyDraft
     ? createUloReplyAutomation({
       store: uloReplyStore,
       getPreferences: ({ tenantId }) => rewardReviewStore.getPreferences({ tenantId }),
       listPollTenants: () => rewardReviewStore.listEnabledTenants({ kind: "ulo_reply" }),
       liveData,
-      supportBrain,
-      supportBrainThreadInput,
+      prepareDraft: prepareUloReplyDraft,
       messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
       requireTenantSession: walletSessions.requireTenantSession,
       authorizeAccount,

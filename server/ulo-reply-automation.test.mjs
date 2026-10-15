@@ -70,10 +70,7 @@ function harness(overrides = {}) {
         messages: [{ id: "msg-in-1", senderUserId: "ulo-1", body: "Help?", sentAt: new Date(NOW).toISOString() }],
       }),
     },
-    supportBrain: {
-      prepare: async () => ({ draft: { body: "Draft reply" }, summary: "summary", decision: { route: "ready" } }),
-    },
-    supportBrainThreadInput: () => ({}),
+    prepareDraft: async () => ({ draft: "Draft reply", summary: "summary", decision: { route: "ready" }, state: "ready" }),
     requireTenantSession: async tenantId => {
       if (tenantId !== TENANT || overrides.sessionExpired) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
       return session;
