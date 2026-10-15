@@ -6,6 +6,7 @@ import { extractUloReplyDraftBody } from "./ulo-reply-brain.mjs";
 import { createGrokPreviewPacing, GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE } from "./grok-broadcast-automation.mjs";
 import { assertMessagingEligible, normalizeMessageBody } from "./license-messaging.mjs";
 import { matchMessagingConversationQuery, parseComposeTarget } from "./ulo-reply-resolve.mjs";
+import { outboundAfterInbound, uloReplyThreadState } from "./ulo-reply-thread.mjs";
 
 export const ULO_REPLY_PENDING_ROUTE = "/api/automation/ulo-reply/pending";
 export const ULO_REPLY_DECIDE_ROUTE = "/api/automation/ulo-reply/decide";
@@ -79,15 +80,6 @@ function uloReplyQueuePayload(prepared) {
   return null;
 }
 
-function latestInboundMessage(conversation, ownerSubjectId) {
-  const messages = conversation?.messages ?? [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.senderUserId && message.senderUserId !== ownerSubjectId) return message;
-  }
-  return null;
-}
-
 function tenantMessagingSessions(session) {
   const sessionHash = createHash("sha256").update(`ulo-reply:v1:${session.tenantId}:${session.subjectId}`).digest("hex");
   const origin = session.origin;
@@ -140,6 +132,58 @@ export function createUloReplyAutomation({
     return target;
   }
 
+  async function loadBoundConversation(session, { licenseId, conversationId }) {
+    const target = await liveData.readOwnedMessagingTarget(session, {
+      licenseId,
+      conversationId,
+      page: 1,
+    });
+    if (!target?.leaseId || !target.licenseId) throw new ProviderError("ULO_REPLY_TARGET_INVALID", 400);
+    if (conversationId && target.conversationId !== conversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+    const conversation = target.conversationId
+      ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId })
+      : null;
+    return { target, conversation };
+  }
+
+  async function closeSupersededPending(tenantId, session) {
+    const pending = await store.listPending({ tenantId, limit: 100 });
+    for (const item of pending) {
+      try {
+        const { conversation } = await loadBoundConversation(session, {
+          licenseId: item.licenseId,
+          conversationId: item.conversationId,
+        });
+        const outbound = outboundAfterInbound(conversation?.messages ?? [], session.subjectId, item.inboundMessageId);
+        if (!outbound) continue;
+        await store.updateQueue({
+          tenantId,
+          queueId: item.queueId,
+          patch: { state: "skipped", rejectReason: "superseded_by_outbound" },
+        });
+        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "superseded_by_outbound" });
+      } catch {
+        /* per-item reconciliation must not block the poll */
+      }
+    }
+  }
+
+  async function assertQueueStillAnswerable(tenantId, session, item) {
+    const { conversation } = await loadBoundConversation(session, {
+      licenseId: item.licenseId,
+      conversationId: item.conversationId,
+    });
+    const outbound = outboundAfterInbound(conversation?.messages ?? [], session.subjectId, item.inboundMessageId);
+    if (!outbound) return;
+    await store.updateQueue({
+      tenantId,
+      queueId: item.queueId,
+      patch: { state: "skipped", rejectReason: "superseded_by_outbound" },
+    });
+    audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: "superseded_by_outbound" });
+    throw new ProviderError("ULO_REPLY_SUPERSEDED", 409);
+  }
+
   async function resolveComposeBinding(session, target) {
     if (target.conversationId) {
       const rows = await liveData.readMessagingConversationDirectory(session);
@@ -169,6 +213,7 @@ export function createUloReplyAutomation({
     }
 
     audit(auditLog, "ulo_reply_poll_started", tenantId, { state: "running" });
+    await closeSupersededPending(tenantId, session);
     let page;
     try {
       page = await liveData.readUnreadMessagingConversationPage(session);
@@ -185,21 +230,23 @@ export function createUloReplyAutomation({
       let target;
       let conversation;
       try {
-        target = await liveData.readOwnedMessagingTarget(session, { licenseId: candidate.licenseId, page: 1 });
-        conversation = target.conversationId
-          ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId })
-          : null;
-      } catch {
+        ({ target, conversation } = await loadBoundConversation(session, {
+          licenseId: candidate.licenseId,
+          conversationId: candidate.conversationId,
+        }));
+        assertMessagingEligible(target);
+      } catch (error) {
         skipped += 1;
-        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "context_unavailable" });
+        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: error?.code ?? "context_unavailable" });
         continue;
       }
-      const inbound = latestInboundMessage(conversation, session.subjectId);
-      if (!inbound?.id) {
+      const thread = uloReplyThreadState(conversation?.messages ?? [], session.subjectId);
+      if (thread.kind === "skip") {
         skipped += 1;
-        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "no_inbound" });
+        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: thread.reason ?? "no_inbound" });
         continue;
       }
+      const inbound = thread.inbound;
       if (await store.hasSeen({ tenantId, conversationId: candidate.conversationId, inboundMessageId: inbound.id })) {
         skipped += 1;
         audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate" });
@@ -210,6 +257,7 @@ export function createUloReplyAutomation({
         target,
         conversation,
         threadId: candidate.conversationId,
+        unansweredMessageIds: thread.unansweredMessageIds,
       });
       const queuePayload = uloReplyQueuePayload(prepared);
       if (!queuePayload) {
@@ -217,7 +265,7 @@ export function createUloReplyAutomation({
         audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: prepared?.decision?.route ?? "no_draft" });
         continue;
       }
-      const inboundPreview = typeof inbound.body === "string" ? inbound.body.slice(0, 240) : null;
+      const inboundPreview = thread.inboundPreview;
       const queueId = randomBytes(QUEUE_ID_BYTES).toString("base64url");
       try {
         await store.insertQueue({
@@ -334,6 +382,8 @@ export function createUloReplyAutomation({
       audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error?.code ?? "session" });
       throw error;
     }
+
+    await assertQueueStillAnswerable(tenantId, session, item);
 
     const ctx = tenantMessagingSessions(session);
     const messaging = messagingForTenantSession(session, ctx.sessions);

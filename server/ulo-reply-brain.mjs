@@ -8,6 +8,7 @@ import {
   supportReplyPolicyPackWithExtra,
 } from "./support-reply-draft.mjs";
 import { retrieveKnowledge } from "./luna-knowledge.mjs";
+import { annotateOperatorMessages } from "./ulo-reply-thread.mjs";
 
 function draftBodyFromPrepare(result) {
   if (!result?.draft) return null;
@@ -73,8 +74,10 @@ export function createUloReplyDraftPreparer({
     };
   }
 
-  return async function prepareUloReplyDraft({ session, target, conversation, threadId }) {
+  return async function prepareUloReplyDraft({ session, target, conversation, threadId, unansweredMessageIds = null }) {
+    const operatorSubjectId = session?.subjectId;
     const baseInput = supportBrainThreadInput(session, target, conversation, { threadId });
+    const messages = annotateOperatorMessages(baseInput.messages ?? [], operatorSubjectId);
     const { input, styleContext } = await enrichSupportReplyBrainInput({
       session,
       target,
@@ -91,7 +94,11 @@ export function createUloReplyDraftPreparer({
       groundedModelContext: draftProvider.provider === "openai-responses",
       now,
     });
-    const result = await brain.prepare(input);
+    const result = await brain.prepare({
+      ...input,
+      messages: annotateOperatorMessages(input.messages ?? baseInput.messages ?? [], operatorSubjectId),
+      unansweredMessageIds: Array.isArray(unansweredMessageIds) ? unansweredMessageIds : [],
+    });
     if (!result.draft && result.provenance?.draftId) {
       const saved = await store.getDraft(input.tenantId, result.provenance.draftId);
       if (typeof saved?.originalDraft === "string" && saved.originalDraft.trim()) {
