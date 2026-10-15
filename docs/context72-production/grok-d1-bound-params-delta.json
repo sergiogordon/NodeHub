@@ -1,0 +1,31 @@
+{
+  "baselineSource": "4e9b5a7398530cf6810621c8e35911f4650782e4",
+  "baselineTree": "76cd92c3ed10a5b8dbc2530426038ed1b5b4c868",
+  "scope": "source-only-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "Cap multi-row D1 INSERT chunks at 100 bound parameters (Grok audience members chunk 20); shared helper; reward-review store alignment; tests.",
+  "allowedPaths": [
+    "server/storage/d1-bound-params.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs",
+    "server/storage/d1-reward-review-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/storage/d1-bound-params.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/storage/d1-bound-params.mjs": {
+        "before": null,
+        "after": "c74f31a8161c69b6f8e5c00481b809b459c8ee70c8bed2059f9aabd2849f25e9"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "2c5c73e5e22d1d79f1785405a9ebfdc535976ceb1b5afdf10fff7fbef4a3db9b",
+        "after": "c37b9a7b0d9234a3b7c2896709a74f591bd63ba943557e8cf9b500defd40c7f4"
+      },
+      "server/storage/d1-reward-review-store.mjs": {
+        "before": "23d42fe4f506cb49cbbd848f296b2648763a73b06498babdd6f11cd5f29d2fa8",
+        "after": "6e76e470cec972be7649531bf725378c6097e496f14f87b18748c2841fb62a8f"
+      }
+    }
+  }
+}
