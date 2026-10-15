@@ -85,6 +85,8 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   grok_broadcast_draft_created: Object.freeze(["state", "quantity"]),
   grok_broadcast_send_progress: Object.freeze(["state", "quantity"]),
   grok_broadcast_send_completed: Object.freeze(["state", "quantity"]),
+  grok_broadcast_mass_audience_verified: Object.freeze(["state", "quantity"]),
+  grok_broadcast_mass_audience_mismatch: Object.freeze(["state", "quantity"]),
 });
 
 export const AUDIT_EVENT_TYPES = Object.freeze(Object.keys(AUDIT_METADATA_FIELDS));

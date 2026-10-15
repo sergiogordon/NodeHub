@@ -1522,6 +1522,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readMessagingOptIn: liveData.readMessagingOptIn,
     readLicenseIdentities: liveData.readLicenseIdentities,
     readMessagingEligibility: liveData.readMessagingEligibility,
+    readMassMessageRecipients: liveData.readMassMessageRecipients,
   });
   const communityStore = communityReviewEnabled ? createD1BroadcastCommunityStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const assertCommunityOwner = session => {
@@ -1844,6 +1845,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       store: grokBroadcastStore,
       getPreferences: ({ tenantId }) => rewardReviewStore.getPreferences({ tenantId }),
       messagingBroadcast,
+      readMessagingEligibility: liveData.readMessagingEligibility,
       messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
       requireTenantSession: walletSessions.requireTenantSession,
       authorizeAccount,

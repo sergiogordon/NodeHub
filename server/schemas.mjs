@@ -345,6 +345,19 @@ export function assertMessagingEligibility(body) {
   return body;
 }
 
+export function assertMessagingMassMessageRecipients(body) {
+  assertObjectArray(body, "messaging_mass_message_recipients");
+  if (body.length > 10_000) throw new Error("INVALID_SCHEMA_MESSAGING_MASS_MESSAGE_RECIPIENTS");
+  for (const row of body) {
+    assertString(row.licenseId, "mass_message_license_id");
+    if (row.licenseAlias !== undefined && row.licenseAlias !== null) assertString(row.licenseAlias, "mass_message_license_alias");
+    assertString(row.leaseId, "mass_message_lease_id");
+    if (row.conversationId !== undefined && row.conversationId !== null) assertString(row.conversationId, "mass_message_conversation_id");
+    assertString(row.uloUserId, "mass_message_ulo_user_id");
+  }
+  return body;
+}
+
 export function assertMessagingConversationForLease(body) {
   if (body === null) return body;
   if (!isObject(body)) throw new Error("INVALID_SCHEMA_MESSAGING_CONVERSATION_FOR_LEASE");
@@ -517,6 +530,7 @@ export const OBSERVED_ROUTE_VALIDATORS = Object.freeze({
   "messaging.conversation": assertMessagingConversation,
   "messaging.conversation-for-lease": assertMessagingConversationForLease,
   "messaging.eligibility": assertMessagingEligibility,
+  "messaging.massMessageRecipients": assertMessagingMassMessageRecipients,
   "messaging.opt-in": assertMessagingOptIn,
   "bridge.transit-assets": assertBridgeTransitAssets,
   "bridge.quote": assertBridgeQuote,

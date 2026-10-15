@@ -1,6 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
 import { normalizeMessageBody } from "./license-messaging.mjs";
+import {
+  boundLeasedLicenseIdSet,
+  buildBroadcastAudiencesFromMassRows,
+  massAudienceToBroadcastEnvelope,
+  MESSAGING_MASS_AUDIENCE_MAX_RECIPIENTS,
+} from "./messaging-mass-recipients.mjs";
 
 export const MESSAGING_BROADCAST_AUDIENCE_ROUTE = "/api/licenses/messaging/broadcast/audience";
 export const MESSAGING_BROADCAST_PREVIEW_ROUTE = "/api/licenses/messaging/broadcast/preview";
@@ -180,15 +186,20 @@ export function createMessagingBroadcast({
   readMessagingOptIn,
   readLicenseIdentities,
   readMessagingEligibility,
+  readMassMessageRecipients = null,
   now = Date.now,
   liveAccepted = MESSAGING_BROADCAST_CONTRACT.liveAccepted,
   maxRecipients = MESSAGING_BROADCAST_MAX_RECIPIENTS,
+  massMaxRecipients = MESSAGING_MASS_AUDIENCE_MAX_RECIPIENTS,
   sampleSize = MESSAGING_BROADCAST_CONTRACT.sampleSize,
   concurrency = MESSAGING_BROADCAST_CONTRACT.concurrency,
   rateLimitPerMinute = MESSAGING_BROADCAST_CONTRACT.rateLimitPerMinute,
 } = {}) {
   if (!sessions || typeof sessions.requireSession !== "function" || typeof readMessagingOptIn !== "function" || typeof readLicenseIdentities !== "function" || typeof readMessagingEligibility !== "function") {
     throw new Error("MESSAGING_BROADCAST_DEPENDENCY_INVALID");
+  }
+  if (readMassMessageRecipients !== null && typeof readMassMessageRecipients !== "function") {
+    throw new Error("MESSAGING_BROADCAST_MASS_RECIPIENTS_INVALID");
   }
   if (!Number.isInteger(maxRecipients) || maxRecipients < 1 || maxRecipients > MESSAGING_BROADCAST_MAX_RECIPIENTS) throw new Error("MESSAGING_BROADCAST_MAX_RECIPIENTS_INVALID");
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MESSAGING_BROADCAST_CONTRACT.concurrency) throw new Error("MESSAGING_BROADCAST_CONCURRENCY_INVALID");
@@ -220,6 +231,40 @@ export function createMessagingBroadcast({
    * Every checked license lands in exactly one bucket, so
    * `eligible + excluded + unresolved === checked` always holds.
    */
+  async function resolveAudienceFromMass(session, audienceId, options = {}) {
+    if (typeof readMassMessageRecipients !== "function") throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 503);
+    const recipientCap = options.maxRecipients ?? massMaxRecipients;
+    if (!options.skipLimit) limit(session);
+    const optedIn = await readMessagingOptIn(session);
+    if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
+    const [rows, identities] = await Promise.all([
+      readMassMessageRecipients(session),
+      readLicenseIdentities(session),
+    ]);
+    if (!Array.isArray(identities)) throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 502);
+    const bound = boundLeasedLicenseIdSet(identities);
+    const bundle = buildBroadcastAudiencesFromMassRows(rows, { boundLicenseIds: bound, maxRecipients: recipientCap });
+    const segment = bundle.segments[audienceId];
+    if (!segment) throw new ProviderError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400);
+    const envelope = massAudienceToBroadcastEnvelope(audienceId, segment, new Date(now()).toISOString());
+    return {
+      session,
+      audience: envelope.audience,
+      recipients: envelope.recipients,
+      excluded: envelope.excluded,
+      coverage: envelope.coverage,
+      counts: envelope.counts,
+      exclusions: envelope.exclusions,
+      partial: envelope.partial,
+      sources: [
+        source("messaging.opt-in"),
+        source("licenses.ids"),
+        source("messaging.massMessageRecipients"),
+      ],
+      massRows: rows,
+    };
+  }
+
   async function resolveAudience(context, audienceId, communityPage = null, options = {}) {
     const session = communityPage?.session ?? options.session ?? await currentSession(context);
     if (!options.skipLimit) limit(session);
@@ -355,7 +400,9 @@ export function createMessagingBroadcast({
 
   async function audience(context, params) {
     const audienceId = parseMessagingBroadcastAudienceQuery(params);
-    const resolved = await resolveAudience(context, audienceId);
+    const resolved = typeof readMassMessageRecipients === "function"
+      ? await resolveAudienceFromMass(await currentSession(context), audienceId, { maxRecipients: massMaxRecipients })
+      : await resolveAudience(context, audienceId);
     return {
       version: 1,
       route: MESSAGING_BROADCAST_AUDIENCE_ROUTE,
@@ -385,7 +432,9 @@ export function createMessagingBroadcast({
     const audienceId = resolveAudienceId(body.audience);
     if (audienceId === null) throw new ProviderError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400);
     const messageBody = normalizeMessageBody(body.body);
-    const resolved = await resolveAudience(context, audienceId);
+    const resolved = typeof readMassMessageRecipients === "function"
+      ? await resolveAudienceFromMass(await currentSession(context), audienceId, { maxRecipients: massMaxRecipients })
+      : await resolveAudience(context, audienceId);
     // A partial audience is never previewed as if it were the whole audience:
     // the client blocks on partial coverage and so does the server.
     if (resolved.partial) throw new ProviderError("MESSAGING_BROADCAST_PARTIAL_AUDIENCE", 409);
@@ -465,6 +514,43 @@ export function createMessagingBroadcast({
     };
   }
 
+  /** Portal mass RPC: one rate-limit slot, complete coverage for every segment. */
+  async function massAudienceBundleForSession(session) {
+    if (typeof readMassMessageRecipients !== "function") throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 503);
+    limit(session);
+    const optedIn = await readMessagingOptIn(session);
+    if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
+    const [rows, identities] = await Promise.all([
+      readMassMessageRecipients(session),
+      readLicenseIdentities(session),
+    ]);
+    if (!Array.isArray(identities)) throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 502);
+    const bound = boundLeasedLicenseIdSet(identities);
+    const bundle = buildBroadcastAudiencesFromMassRows(rows, { boundLicenseIds: bound, maxRecipients: massMaxRecipients });
+    const segments = [];
+    for (const audienceId of MESSAGING_BROADCAST_AUDIENCES) {
+      const segment = bundle.segments[audienceId];
+      segments.push({
+        audienceId,
+        boundLeasedLicenses: segment.boundLeasedLicenses,
+        checkedLicenses: segment.checkedLicenses,
+        eligibleRecipients: segment.eligibleRecipients,
+        eligibleUlos: segment.eligibleUlos,
+        maxRecipients: segment.maxRecipients,
+        coverage: segment.coverage,
+      });
+    }
+    return {
+      segments,
+      members: bundle.members,
+      sourceRowCount: bundle.sourceRowCount,
+      boundLeasedTotal: bundle.boundLeasedTotal,
+      checkedLicenses: bundle.checkedLicenses,
+      massRows: rows,
+      fetchedAt: new Date(now()).toISOString(),
+    };
+  }
+
   /** One broadcast rate-limit slot resolves every Grok-facing audience segment. */
   async function audienceBundle(context, { session } = {}) {
     const s = session ?? await currentSession(context);
@@ -514,6 +600,6 @@ export function createMessagingBroadcast({
 
   return Object.freeze({
     audience, preview, confirm, communityAudience, communityAudienceForSession,
-    audienceBundle, audienceBundleForSession, grokAudiencePageForSession,
+    audienceBundle, audienceBundleForSession, grokAudiencePageForSession, massAudienceBundleForSession,
   });
 }
