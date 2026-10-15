@@ -44,6 +44,7 @@
     "server/ulo-reply-style.mjs",
     "server/ulo-reply-license-metrics.mjs",
     "server/support-target-evidence.mjs",
+    "server/support-providers/openai-responses.mjs",
     "server/support-knowledge.mjs",
     "support/knowledge/ccv-2026-09-29.json",
     "support/knowledge/runtime-skill.json"
@@ -112,7 +113,7 @@
       },
       "server/ulo-reply-brain.mjs": {
         "before": null,
-        "after": "0876df0c1fabe45ecdacba932c68772dca9527a7465adbcfa9580625553988ee"
+        "after": "89a0808ab2c07b1f4c6ba247211c1cf17b7346aadc919509887819cd053596cc"
       },
       "server/ulo-reply-policy.mjs": {
         "before": null,
@@ -120,7 +121,7 @@
       },
       "server/ulo-reply-style.mjs": {
         "before": null,
-        "after": "d074e0bc95b8cba208f2bfd9d8190223758beb3031249af45808d7f5b56d02e3"
+        "after": "a2cf3d10e6a4afcdabfad700402e0f4f8cbd513f5859825f22d6e2962d0f6fee"
       },
       "server/ulo-reply-license-metrics.mjs": {
         "before": null,
@@ -129,6 +130,10 @@
       "server/support-target-evidence.mjs": {
         "before": null,
         "after": "2b7f490056ce7cf3eed1e155c3980a1cc88ff5168bf721b9074c1d003badb937"
+      },
+      "server/support-providers/openai-responses.mjs": {
+        "before": "ed0c93fe7e2a8794d4cffad30e20af3b096d8d83df3899fae05f90fc5ea67568",
+        "after": "307447f690f7e8c1980478f8cf2f671aee39d26eb7ec0610d44a8be43c4c9535"
       },
       "server/support-knowledge.mjs": {
         "before": null,

@@ -93,9 +93,11 @@ function customerTextIsSourceSafe(draft, packet) {
   return true;
 }
 
-export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fetchImpl = globalThis.fetch, timeoutMs = 30_000 } = {}) {
+export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fetchImpl = globalThis.fetch, timeoutMs = 30_000, toneReviewExtraInstructions = "" } = {}) {
   if (typeof apiKey !== "string" || !apiKey.trim()) throw new Error("SUPPORT_MODEL_KEY_REQUIRED");
   if (typeof fetchImpl !== "function" || model !== "gpt-6-luna" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) throw new Error("SUPPORT_MODEL_CONFIG_INVALID");
+  if (typeof toneReviewExtraInstructions !== "string" || toneReviewExtraInstructions.length > 4_000) throw new Error("SUPPORT_MODEL_CONFIG_INVALID");
+  const toneReviewTail = toneReviewExtraInstructions.trim() ? ` ${toneReviewExtraInstructions.trim()}` : "";
   return Object.freeze({
     provider: "openai-responses", modelVersion: model,
     async generate(packet) {
@@ -132,7 +134,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
               "claimSupport must cover every substantive sentence, question, instruction and uncertainty statement with exact verbatim spans from customerDraft and nonempty supplied sourceIds. Cite transcript message IDs only for customer-reported facts/questions, policies for general guidance, and verified evidence for current state. Include every cited policy in usedPolicyIds. Questions such as How can I help you today? need a claimSupport span citing the relevant customer message. Examples cannot establish facts. Missing ULO account evidence never supports a current account/withdrawal/KYC/earnings status.",
               SUPPORT_COURTESY_INSTRUCTIONS,
               PROTECTED_KNOWLEDGE_RULES,
-              phase === "tone_review" ? "Separate post-draft review: check enthusiasm appropriate to this situation, sympathy/understanding, natural spoken English and personable care. Improve any unmet tone criterion in this revision without changing supported facts or safety. Assess the final revised reply in toneCheck, not the initial draft. Whenever customerDraft changes, regenerate claimSupport with exact spans from the final customerDraft and the correct supplied source IDs; never copy stale claim spans from the initial draft. Courtesy additions must follow the shared courtesy definition above. Do not force cheerful language on frustrated customers. Return the final reply and honest toneCheck booleans; revised records whether you changed the draft." : "Draft the reply, then record an initial toneCheck. A separate review phase will follow.",
+              phase === "tone_review" ? `Separate post-draft review: check enthusiasm appropriate to this situation, sympathy/understanding, natural spoken English and personable care. Improve any unmet tone criterion in this revision without changing supported facts or safety. Assess the final revised reply in toneCheck, not the initial draft. Whenever customerDraft changes, regenerate claimSupport with exact spans from the final customerDraft and the correct supplied source IDs; never copy stale claim spans from the initial draft. Courtesy additions must follow the shared courtesy definition above. Do not force cheerful language on frustrated customers. Return the final reply and honest toneCheck booleans; revised records whether you changed the draft.${toneReviewTail}` : "Draft the reply, then record an initial toneCheck. A separate review phase will follow.",
             ].join("\n"),
             input,
             text: { format: { type: "json_schema", name: "ulo_support_draft", strict: true, schema } },

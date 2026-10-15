@@ -2,7 +2,13 @@ import { createSupportBrain } from "./support-brain.mjs";
 import { createOpenAIResponsesProvider } from "./support-providers/openai-responses.mjs";
 import { createDeterministicDraftProvider } from "./support-brain.mjs";
 import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
-import { lintUloReplyDraft, polishUloReplyDraft } from "./ulo-reply-style.mjs";
+import {
+  isFirstUloOperatorReply,
+  lintUloReplyDraft,
+  polishUloReplyDraft,
+  uloReplyThreadStructureGuidance,
+  ULO_REPLY_TONE_REVIEW_EXTRA,
+} from "./ulo-reply-style.mjs";
 import { uloReplySupportPolicyPack } from "./ulo-reply-policy.mjs";
 import { buildUloReplyEvidenceFromTarget, uloReplyMetricsOperatorGuidance } from "./ulo-reply-license-metrics.mjs";
 
@@ -13,12 +19,12 @@ function draftBodyFromPrepare(result) {
   return null;
 }
 
-function withPolishedDraft(result) {
+function withPolishedDraft(result, { isFirstReply = true } = {}) {
   const body = draftBodyFromPrepare(result);
   if (!body) return result;
   const draft = polishUloReplyDraft(body);
-  const lint = lintUloReplyDraft(draft);
-  return { ...result, draft, uloReplyStyleLint: lint };
+  const lint = lintUloReplyDraft(draft, { isFirstReply });
+  return { ...result, draft, uloReplyStyleLint: lint, uloReplyThreadPosition: isFirstReply ? "first" : "follow_up" };
 }
 
 export function extractUloReplyDraftBody(prepared) {
@@ -58,7 +64,11 @@ export function createUloReplyDraftPreparer({
         extra = retrieveKnowledge(snapshot, messages ?? []);
         if (settings?.apiKey) {
           return {
-            draftProvider: createOpenAIResponsesProvider({ apiKey: settings.apiKey, fetchImpl: upstreamFetch }),
+            draftProvider: createOpenAIResponsesProvider({
+              apiKey: settings.apiKey,
+              fetchImpl: upstreamFetch,
+              toneReviewExtraInstructions: ULO_REPLY_TONE_REVIEW_EXTRA,
+            }),
             policyPack: uloReplySupportPolicyPack(extra),
           };
         }
@@ -68,7 +78,11 @@ export function createUloReplyDraftPreparer({
     }
     if (supportConsent && supportBudgetApproved && typeof openAiApiKey === "string" && openAiApiKey.length > 0) {
       return {
-        draftProvider: createOpenAIResponsesProvider({ apiKey: openAiApiKey, fetchImpl: upstreamFetch }),
+        draftProvider: createOpenAIResponsesProvider({
+          apiKey: openAiApiKey,
+          fetchImpl: upstreamFetch,
+          toneReviewExtraInstructions: ULO_REPLY_TONE_REVIEW_EXTRA,
+        }),
         policyPack: uloReplySupportPolicyPack(extra),
       };
     }
@@ -87,10 +101,13 @@ export function createUloReplyDraftPreparer({
         metrics = null;
       }
     }
+    const threadMessages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+    const isFirstReply = isFirstUloOperatorReply(threadMessages, session?.subjectId);
     const evidence = buildUloReplyEvidenceFromTarget(target, metrics);
     const metricsGuidance = uloReplyMetricsOperatorGuidance(metrics);
+    const structureGuidance = uloReplyThreadStructureGuidance({ isFirstReply });
     const input = supportBrainThreadInput(session, target, conversation, { threadId, evidence });
-    input.guidance = metricsGuidance ? metricsGuidance.slice(0, 1200) : null;
+    input.guidance = [metricsGuidance, structureGuidance].filter(Boolean).join(" ").slice(0, 2000) || null;
     const { draftProvider, policyPack } = await resolveDraftProvider(session, input.messages);
     const brain = createSupportBrain({
       store,
@@ -105,9 +122,9 @@ export function createUloReplyDraftPreparer({
     if (!result.draft && result.provenance?.draftId) {
       const saved = await store.getDraft(input.tenantId, result.provenance.draftId);
       if (typeof saved?.originalDraft === "string" && saved.originalDraft.trim()) {
-        return withPolishedDraft({ ...result, draft: saved.originalDraft });
+        return withPolishedDraft({ ...result, draft: saved.originalDraft }, { isFirstReply });
       }
     }
-    return withPolishedDraft(result);
+    return withPolishedDraft(result, { isFirstReply });
   };
 }

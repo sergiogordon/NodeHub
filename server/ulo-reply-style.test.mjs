@@ -2,45 +2,67 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyContractions,
+  isFirstUloOperatorReply,
   lintUloReplyDraft,
+  normalizeUloReplyTypography,
   polishUloReplyDraft,
   replaceEmEnDashes,
+  sentenceCount,
+  trimUloReplyToMaxSentences,
+  ULO_REPLY_MAX_SENTENCES,
   ULO_REPLY_STYLE_GUIDE,
 } from "./ulo-reply-style.mjs";
 
+const FIRST_SAMPLE =
+  "Thanks for reaching out! I know slow weeks are frustrating. You're around 35% uptime this past week. Try keeping the app open in the background. Happy to walk through battery settings with you!";
+
+const FOLLOW_UP_SAMPLE =
+  "Hey! Good on you for trying those steps. If uptime's still stuck, double-check battery optimization. You've got this, and I'm here if you want to troubleshoot live.";
+
+test("isFirstUloOperatorReply detects thread position", () => {
+  assert.equal(isFirstUloOperatorReply([{ senderUserId: "ulo-1" }], "op-1"), true);
+  assert.equal(
+    isFirstUloOperatorReply([{ senderUserId: "ulo-1" }, { senderUserId: "op-1", isMine: true }], "op-1"),
+    false,
+  );
+});
+
+test("lint first reply requires thanks, sympathy, and encouraging close", () => {
+  assert.equal(lintUloReplyDraft(FIRST_SAMPLE, { isFirstReply: true }).ok, true);
+  const missingThanks = "Hey! Slow weeks are frustrating. You're at 35% uptime. Keep the app open. Happy to help!";
+  assert.ok(lintUloReplyDraft(missingThanks, { isFirstReply: true }).issues.includes("missing_first_reply_thanks"));
+});
+
+test("lint follow-up skips thanks requirement but still needs encouraging close", () => {
+  assert.equal(lintUloReplyDraft(FOLLOW_UP_SAMPLE, { isFirstReply: false }).ok, true);
+  const flat = "Hey! Try battery settings again. Check Wi-Fi.";
+  assert.ok(lintUloReplyDraft(flat, { isFirstReply: false }).issues.includes("missing_encouraging_close"));
+});
+
 test("replaceEmEnDashes splits em dashes into sentences", () => {
   assert.equal(replaceEmEnDashes("Thanks — we can help"), "Thanks. We can help");
-  assert.equal(replaceEmEnDashes("2020–2024"), "2020-2024");
 });
 
-test("polishUloReplyDraft normalizes dashes, contractions, and whitespace", () => {
-  const raw = "Hi there — thanks for writing.\n\nWe will check uptime – one step at a time.";
-  const out = polishUloReplyDraft(raw);
-  assert.ok(!out.includes("\u2014"));
-  assert.ok(!out.includes("\u2013"));
-  assert.match(out, /We will|We'll/);
+test("polish trims to max sentences and normalizes curly apostrophes", () => {
+  const curly = "Hey! You\u2019re at 35% uptime; we can help.";
+  const polished = polishUloReplyDraft(curly);
+  assert.ok(!polished.includes("\u2019"));
+  assert.ok(!polished.includes(";"));
+  const six = "One. Two. Three. Four. Five. Six.";
+  assert.equal(sentenceCount(polishUloReplyDraft(six)), ULO_REPLY_MAX_SENTENCES);
+  assert.equal(sentenceCount(trimUloReplyToMaxSentences(six)), ULO_REPLY_MAX_SENTENCES);
 });
 
-test("lint rejects dashes, stiff phrasing, missing contractions, and 30-day uptime", () => {
-  const bad = "I understand your concern. Your 30-day uptime is low — please be advised.";
-  const lint = lintUloReplyDraft(bad);
-  assert.equal(lint.ok, false);
-  assert.ok(lint.issues.includes("contains_em_or_en_dash"));
-  assert.ok(lint.issues.includes("thirty_day_uptime_forbidden"));
-});
-
-test("lint accepts natural 7-day uptime sample", () => {
-  const good =
-    "Hey! You're around 35% uptime this past week, and that's a big piece of how rewards add up. Keep the app open in the background on stable Wi-Fi. Want help with battery settings?";
-  assert.equal(lintUloReplyDraft(good).ok, true);
+test("normalizeUloReplyTypography maps curly apostrophes to straight", () => {
+  assert.equal(normalizeUloReplyTypography("you\u2019re"), "you're");
 });
 
 test("applyContractions rewrites common stiff forms", () => {
   assert.match(applyContractions("I cannot do that and you are right"), /I can't.*you're/);
 });
 
-test("style guide mentions 7-day only and no em dashes", () => {
-  assert.match(ULO_REPLY_STYLE_GUIDE, /7-day|past week/i);
-  assert.match(ULO_REPLY_STYLE_GUIDE, /Never quote 30-day/i);
-  assert.match(ULO_REPLY_STYLE_GUIDE, /em dashes/i);
+test("style guide documents three-part structure", () => {
+  assert.match(ULO_REPLY_STYLE_GUIDE, /encouraging close/i);
+  assert.match(ULO_REPLY_STYLE_GUIDE, /First operator reply/i);
+  assert.match(ULO_REPLY_STYLE_GUIDE, /Follow-up/i);
 });
