@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { clampGrokAudienceScanCounts } from "../messaging-mass-recipients.mjs";
+import { assertD1BoundParamCount, d1MultiRowChunkSize } from "./d1-bound-params.mjs";
 
 const DRAFT_ID = /^[A-Za-z0-9_-]{43}$/;
 const AUDIENCE = /^[a-z0-9_]{1,80}$/;
 const LICENSE = /^[^\u0000-\u001F\u007F]{1,128}$/;
 export const GROK_BROADCAST_STORE_MAX_PENDING_BATCH = 5000;
-/** Multi-row INSERT chunk size so ~3.5k members stay under D1's per-request statement budget. */
-export const GROK_AUDIENCE_MEMBER_INSERT_CHUNK = 80;
+const GROK_AUDIENCE_MEMBER_PARAMS_PER_ROW = 5;
+/** Multi-row INSERT chunk size (5 columns × 20 rows = 100 D1 bound params). */
+export const GROK_AUDIENCE_MEMBER_INSERT_CHUNK = d1MultiRowChunkSize(GROK_AUDIENCE_MEMBER_PARAMS_PER_ROW);
 export const GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT = 50;
 
 function chunkRows(rows, size) {
@@ -18,6 +20,18 @@ function chunkRows(rows, size) {
 export function grokAudienceSegmentBatchStatementCount(memberCount, chunkSize = GROK_AUDIENCE_MEMBER_INSERT_CHUNK) {
   const inserts = memberCount > 0 ? Math.ceil(memberCount / chunkSize) : 0;
   return 2 + inserts;
+}
+
+export function grokAudienceSegmentBatchCallCount(memberCount, chunkSize = GROK_AUDIENCE_MEMBER_INSERT_CHUNK) {
+  const statements = grokAudienceSegmentBatchStatementCount(memberCount, chunkSize);
+  return Math.ceil(statements / GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT);
+}
+
+async function runStatementBatches(db, statements) {
+  for (let offset = 0; offset < statements.length; offset += GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT) {
+    const slice = statements.slice(offset, offset + GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT);
+    await db.batch(slice);
+  }
 }
 
 function invalid(code = "GROK_BROADCAST_STORAGE_INVALID") {
@@ -190,15 +204,13 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
             if (!LICENSE.test(member.licenseId)) throw invalid();
             params.push(tenantId, audience, member.licenseId, member.alias ?? null, at);
           }
+          assertD1BoundParamCount(params.length, { context: "grok_broadcast_audience_members" });
           statements.push(db.prepare(
             `INSERT OR REPLACE INTO grok_broadcast_audience_members (tenant_id, audience, license_id, alias, updated_at)
              VALUES ${placeholders}`,
           ).bind(...params));
         }
-        if (statements.length > GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT) {
-          throw invalid("GROK_BROADCAST_AUDIENCE_BATCH_TOO_LARGE");
-        }
-        await db.batch(statements);
+        await runStatementBatches(db, statements);
       }
     },
 

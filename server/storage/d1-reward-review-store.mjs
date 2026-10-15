@@ -1,4 +1,12 @@
 import { validateAutomationPreferences } from "../reward-review.mjs";
+import { assertD1BoundParamCount, d1MultiRowChunkSize } from "./d1-bound-params.mjs";
+
+const RUN_LICENSE_PARAMS_PER_ROW = 5;
+const DRAFT_CASE_PARAMS_PER_ROW = 3;
+const DRAFT_EVIDENCE_PARAMS_PER_ROW = 15;
+const RUN_LICENSE_INSERT_CHUNK = d1MultiRowChunkSize(RUN_LICENSE_PARAMS_PER_ROW);
+const DRAFT_CASE_INSERT_CHUNK = d1MultiRowChunkSize(DRAFT_CASE_PARAMS_PER_ROW);
+const DRAFT_EVIDENCE_INSERT_CHUNK = d1MultiRowChunkSize(DRAFT_EVIDENCE_PARAMS_PER_ROW);
 
 const DEFAULTS = Object.freeze({
   rewardReviewEnabled: false,
@@ -246,11 +254,12 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
     async seedRunLicenses({ tenantId, runId, licenses = [], updatedAt = now() } = {}) {
       const at = stamp(updatedAt);
       let inserted = 0;
-      for (let offset = 0; offset < licenses.length; offset += 250) {
-        const chunk = licenses.slice(offset, offset + 250).filter(item => typeof item?.id === "string" && item.id.length > 0);
+      for (let offset = 0; offset < licenses.length; offset += RUN_LICENSE_INSERT_CHUNK) {
+        const chunk = licenses.slice(offset, offset + RUN_LICENSE_INSERT_CHUNK).filter(item => typeof item?.id === "string" && item.id.length > 0);
         if (!chunk.length) continue;
         const values = chunk.map(() => "(?, ?, ?, ?, 'pending', ?, NULL)").join(",");
         const params = chunk.flatMap(item => [tenantId, runId, item.id, typeof item.alias === "string" ? item.alias.slice(0, 160) : null, at]);
+        assertD1BoundParamCount(params.length, { context: "reward_review_run_licenses" });
         const result = await run(`INSERT OR IGNORE INTO reward_review_run_licenses (tenant_id, run_id, license_id, alias, state, updated_at, failure_code) VALUES ${values}`, ...params);
         inserted += Number(result?.meta?.changes ?? 0);
       }
@@ -333,14 +342,17 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
       const createdAt = value.createdAt ?? stamp();
       const statements = [db.prepare(`INSERT INTO reward_review_drafts (tenant_id, draft_id, reporting_date, uptime_threshold_basis_pts, reward_threshold_micros, kind, version, recipient, subject, body, case_count, evidence_count, state, evidence_stale, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 0, ?, ?)`).bind(value.tenantId, draftId, value.reportingDate, value.uptimeThresholdBasisPoints, value.rewardThresholdMicros, value.kind, version, value.recipient, value.subject, value.body, caseIds.length, evidence.length, createdAt, value.updatedAt ?? createdAt)];
-      for (let offset = 0; offset < caseIds.length; offset += 250) {
-        const chunk = caseIds.slice(offset, offset + 250);
-        statements.push(db.prepare(`INSERT INTO reward_review_draft_cases (tenant_id, draft_id, case_id) VALUES ${chunk.map(() => "(?, ?, ?)").join(",")}`).bind(...chunk.flatMap(caseId => [value.tenantId, draftId, caseId])));
+      for (let offset = 0; offset < caseIds.length; offset += DRAFT_CASE_INSERT_CHUNK) {
+        const chunk = caseIds.slice(offset, offset + DRAFT_CASE_INSERT_CHUNK);
+        const params = chunk.flatMap(caseId => [value.tenantId, draftId, caseId]);
+        assertD1BoundParamCount(params.length, { context: "reward_review_draft_cases" });
+        statements.push(db.prepare(`INSERT INTO reward_review_draft_cases (tenant_id, draft_id, case_id) VALUES ${chunk.map(() => "(?, ?, ?)").join(",")}`).bind(...params));
       }
-      for (let offset = 0; offset < evidence.length; offset += 80) {
-        const chunk = evidence.slice(offset, offset + 80);
+      for (let offset = 0; offset < evidence.length; offset += DRAFT_EVIDENCE_INSERT_CHUNK) {
+        const chunk = evidence.slice(offset, offset + DRAFT_EVIDENCE_INSERT_CHUNK);
         const valuesSql = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(",");
         const params = chunk.flatMap((row, index) => [value.tenantId, draftId, offset + index, row.caseId, row.licenseId, row.alias ?? null, row.reportingDate, row.state, row.uptimeThresholdBasisPoints ?? value.uptimeThresholdBasisPoints, row.rewardThresholdMicros ?? value.rewardThresholdMicros, row.uptime ?? null, row.ownerRewardMicros ?? null, row.observedAt, row.firstOccurrence, row.latestOccurrence]);
+        assertD1BoundParamCount(params.length, { context: "reward_review_draft_evidence" });
         statements.push(db.prepare(`INSERT INTO reward_review_draft_evidence (tenant_id, draft_id, row_index, case_id, license_id, alias, reporting_date, state, uptime_threshold_basis_pts, reward_threshold_micros, uptime, owner_reward_micros, observed_at, first_occurrence, latest_occurrence) VALUES ${valuesSql}`).bind(...params));
       }
       await db.batch(statements);
