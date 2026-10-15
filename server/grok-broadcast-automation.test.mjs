@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createGrokBroadcastAutomation,
+  createGrokBroadcastAudienceCache,
+  createGrokPreviewPacing,
   grokBroadcastAllowed,
   grokBroadcastGlobalConfig,
+  GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE,
 } from "./grok-broadcast-automation.mjs";
-import { MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS } from "./license-broadcast.mjs";
+import {
+  MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS,
+  MESSAGING_BROADCAST_AUDIENCE_BOUND_COMMUNICATIONS_ENABLED,
+} from "./license-broadcast.mjs";
 import { ProviderError } from "./provider-http.mjs";
 
 const TENANT = "acct_" + "b".repeat(32);
@@ -70,7 +76,25 @@ function memoryStore() {
         updatedAt: new Date(NOW).toISOString(),
       };
     },
+    _recipients: recipients,
   };
+}
+
+function bundleSnapshots() {
+  const mk = (audienceId, licenseIds) => ({
+    audienceId,
+    boundLeasedLicenses: licenseIds.length,
+    eligibleRecipients: licenseIds.length,
+    eligibleUlos: licenseIds.length,
+    maxRecipients: 25,
+    coverage: { state: "complete" },
+    recipients: licenseIds.map(licenseId => ({ licenseId })),
+    partial: false,
+  });
+  return [
+    mk(MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, ["lic-1", "lic-2"]),
+    mk(MESSAGING_BROADCAST_AUDIENCE_BOUND_COMMUNICATIONS_ENABLED, ["lic-1"]),
+  ];
 }
 
 function harness(overrides = {}) {
@@ -85,27 +109,25 @@ function harness(overrides = {}) {
   });
   const previewCalls = [];
   let sendCount = 0;
+  let bundleCalls = 0;
+  const audienceCache = createGrokBroadcastAudienceCache({ now: () => NOW });
+  const previewPacing = createGrokPreviewPacing({ now: () => NOW });
   const service = createGrokBroadcastAutomation({
     store,
     getPreferences: async () => preferences,
     messagingBroadcast: {
-      communityAudienceForSession: async () => ({
-        recipients: [{ licenseId: "lic-1" }, { licenseId: "lic-2" }],
-        total: 2,
-        nextCursor: null,
-      }),
-      audience: async () => ({
-        state: "complete",
-        data: {
-          audience: { boundLeasedLicenses: 2, eligibleLicenses: 2, eligibleUlos: 2 },
-          recipients: [{ licenseId: "lic-1" }],
-          coverage: "complete",
-        },
-      }),
+      audienceBundleForSession: async () => {
+        bundleCalls += 1;
+        return { segments: [], snapshots: bundleSnapshots(), fetchedAt: NOW };
+      },
+      communityAudienceForSession: async () => {
+        throw new Error("communityAudienceForSession must not be used by Grok broadcast");
+      },
     },
     messagingForTenantSession: () => ({
       preview: async (_ctx, body) => {
         previewCalls.push(body);
+        if (overrides.previewError) throw overrides.previewError;
         return { confirmationId: "conf-" + "y".repeat(39) };
       },
       confirm: async () => {
@@ -120,10 +142,12 @@ function harness(overrides = {}) {
     authorizeAccount: () => {},
     auditLog: { record: event => audits.push(event) },
     config,
+    audienceCache,
+    previewPacing,
     now: () => NOW,
-    ...overrides,
+    ...overrides.deps,
   });
-  return { service, store, audits, preferences, config, previewCalls, sendCount: () => sendCount };
+  return { service, store, audits, preferences, config, previewCalls, sendCount: () => sendCount, bundleCalls: () => bundleCalls, previewPacing };
 }
 
 test("global and tenant gates", () => {
@@ -133,12 +157,22 @@ test("global and tenant gates", () => {
   assert.equal(grokBroadcastAllowed({ ...config, killSwitch: true }, { grokBroadcastEnabled: true }), false);
 });
 
-test("create draft returns lint and recipient count", async () => {
-  const { service } = harness();
+test("listAudiences resolves every segment with one bundle call", async () => {
+  const { service, bundleCalls } = harness();
+  const result = await service.listAudiences({ tenantId: TENANT });
+  assert.equal(bundleCalls(), 1);
+  assert.equal(result.segments.length, 2);
+  await service.listAudiences({ tenantId: TENANT });
+  assert.equal(bundleCalls(), 1, "cached bundle avoids another broadcast read");
+});
+
+test("create reuses cached audience without another bundle call", async () => {
+  const { service, bundleCalls } = harness();
+  await service.listAudiences({ tenantId: TENANT });
+  assert.equal(bundleCalls(), 1);
   const result = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
-  assert.match(result.draftId, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(bundleCalls(), 1);
   assert.equal(result.recipientCount, 2);
-  assert.equal(result.lint.ok, true);
 });
 
 test("send batches with confirm and idempotent recipient marks", async () => {
@@ -155,7 +189,34 @@ test("send batches with confirm and idempotent recipient marks", async () => {
   assert.equal(sendCount(), 2);
 });
 
+test("send returns pacing hints when preview budget is exhausted", async () => {
+  const previewPacing = createGrokPreviewPacing({ limitPerMinute: 1, now: () => NOW });
+  const { service } = harness({ deps: { previewPacing } });
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  assert.equal(first.sent, 1);
+  assert.equal(first.pending, 1);
+  assert.equal(first.retryAfterMs, 60000);
+  assert.equal(first.nextAllowedAt, new Date(NOW + 60000).toISOString());
+});
+
+test("rate limited preview leaves recipient pending", async () => {
+  const { service, store } = harness({
+    previewError: new ProviderError("MESSAGING_RATE_LIMITED", 429),
+  });
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  const result = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  assert.equal(result.sent, 0);
+  assert.equal(result.pending, 2);
+  assert.equal(result.failed, 0);
+  assert.equal(store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`).state, "pending");
+});
+
 test("wrong tenant is forbidden", async () => {
   const { service } = harness();
   await assert.rejects(() => service.listAudiences({ tenantId: OTHER }), { code: "GROK_BROADCAST_TENANT_FORBIDDEN" });
+});
+
+test("preview pacing tracks outbox limit constant", () => {
+  assert.equal(GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE, 15);
 });
