@@ -103,6 +103,15 @@ describe("audit boundary", () => {
       "license_pass_generation_refused",
       "license_pass_generation_completed",
       "license_pass_claimed",
+      "ulo_reply_poll_started",
+      "ulo_reply_poll_completed",
+      "ulo_reply_poll_skipped",
+      "ulo_reply_message_skipped",
+      "ulo_reply_draft_queued",
+      "ulo_reply_draft_approved",
+      "ulo_reply_draft_rejected",
+      "ulo_reply_send_verified",
+      "ulo_reply_send_failed",
     ]);
     // A name nobody writes is still refused, so the list above is a boundary and
     // not just a description.

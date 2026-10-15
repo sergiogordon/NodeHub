@@ -19,6 +19,7 @@ import { assertEarningHistoryStore } from "./storage/contract.mjs";
 import { LICENSE_OWNER_REWARDS_ROUTE, OWNER_REWARDS_PAGE_SIZE, parseOwnerRewardsQuery, projectOwnerRewardsPage } from "./license-owner-rewards.mjs";
 import { projectSupportKyc, projectSupportWithdrawals, unknownSupportFact } from "./support-data.mjs";
 import { normalizedWalletAddress } from "./license-pass-policy.mjs";
+import { MAX_LICENSES } from "./license-paging.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -607,6 +608,37 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
   }
 
   /**
+   * Verified 7-day uptime and 7-day reward micros for one owned license.
+   * Source: statistics.license-performance (uptime7d, ups7dMicros, ups24hMicros).
+   * readAt is when NodeHub finished the provider read, not device last-seen.
+   */
+  async function readOwnedLicenseUloMetrics(session, { licenseId }) {
+    const { row } = await readOwnedLicenseRow(session, licenseId);
+    if (row.id !== licenseId) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    const readAt = new Date().toISOString();
+    const identities = await readSource("licenses.ids", session);
+    const ownedCount = identities.length;
+    if (ownedCount > MAX_LICENSES) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);
+
+    let performanceRow = null;
+    for (let offset = 0; offset < ownedCount; offset += 25) {
+      const page = await readSource("statistics.license-performance", session, { skip: offset, take: 25 });
+      if (!Array.isArray(page)) break;
+      performanceRow = page.find(candidate => candidate.licenseId === licenseId) ?? performanceRow;
+      if (performanceRow || page.length < 25) break;
+    }
+
+    return {
+      licenseId,
+      readAt,
+      performanceFound: performanceRow != null,
+      uptime7d: typeof performanceRow?.uptime7d === "number" && Number.isFinite(performanceRow.uptime7d) ? performanceRow.uptime7d : null,
+      ups24hMicros: Number.isSafeInteger(performanceRow?.ups24hMicros) ? performanceRow.ups24hMicros : null,
+      ups7dMicros: Number.isSafeInteger(performanceRow?.ups7dMicros) ? performanceRow.ups7dMicros : null,
+    };
+  }
+
+  /**
    * The bound/leased facts a license action is gated on live on the validated
    * identity row, not on the list row, so they are joined by exact license ID
    * here. A null means the provider did not report the fact, which a caller
@@ -962,5 +994,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

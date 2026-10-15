@@ -96,8 +96,8 @@ describe("message assist policy", () => {
       assert.equal(result.state, "ready", detail);
       assert.equal(result.intent, "troubleshooting", detail);
       assert.doesNotMatch(result.draft, /Thanks for confirming/, detail);
-      assert.match(result.draft, /Check whether the Unetwork app is open now/, detail);
-      assert.match(result.draft, /Check whether the device is connected to the network now/, detail);
+      assert.match(result.draft, /check whether the Unetwork app is open now/i, detail);
+      assert.match(result.draft, /check whether the device is connected to the network now/i, detail);
     }
   });
 
@@ -113,15 +113,15 @@ describe("message assist policy", () => {
     ]) {
       const result = buildMessageAssist({ target, conversation: conversation(`My node is offline. ${detail}`), subjectId: "uno-1" });
       assert.doesNotMatch(result.draft, /Thanks for confirming/, detail);
-      assert.match(result.draft, /Check whether the Unetwork app is open now/, detail);
-      assert.match(result.draft, /Check whether the device is connected to the network now/, detail);
+      assert.match(result.draft, /check whether the Unetwork app is open now/i, detail);
+      assert.match(result.draft, /check whether the device is connected to the network now/i, detail);
     }
     for (const detail of ["Is the app open and connected to Wi-Fi?", "The app cannot remain open and connected to Wi-Fi."]) {
       const thread = conversation(index => index === 0 ? "My node is offline. The app is open and on Wi-Fi." : detail, { count: 2 });
       const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
       assert.doesNotMatch(result.draft, /Thanks for confirming/, detail);
-      assert.match(result.draft, /Check whether the Unetwork app is open/, detail);
-      assert.match(result.draft, /Check whether the device is connected/, detail);
+      assert.match(result.draft, /check whether the Unetwork app is open/i, detail);
+      assert.match(result.draft, /check whether the device is connected/i, detail);
     }
   });
 
@@ -133,8 +133,8 @@ describe("message assist policy", () => {
     ]) {
       const result = buildMessageAssist({ target, conversation: conversation(body), subjectId: "uno-1" });
       assert.doesNotMatch(result.draft, /Thanks for confirming/);
-      assert.match(result.draft, /Check whether the Unetwork app is open/);
-      assert.match(result.draft, /Check whether the device is connected/);
+      assert.match(result.draft, /check whether the Unetwork app is open/i);
+      assert.match(result.draft, /check whether the device is connected/i);
     }
   });
 
@@ -240,7 +240,7 @@ describe("message assist policy", () => {
     for (const body of ["My node went offline after restarting my router; app open and on Wi-Fi", "Hi, my node went offline after I restarted my router. The app is open and connected to Wi-Fi now. What should I check next?", "Still offline after yesterday's scheduled maintenance", "Unexpected outage, stopped reporting"]) {
       const result = buildMessageAssist({ target, conversation: conversation(body), subjectId: "uno-1" });
       assert.equal(result.intent, "troubleshooting", body);
-      assert.match(result.draft, /cause is not verified/);
+      assert.match(result.draft, /cause isn't verified/i);
       assert.doesNotMatch(result.draft, /expected start and end|maintenance update/);
     }
     for (const body of ["Scheduled maintenance tomorrow", "I will restart the router tomorrow; planned downtime", "There is a maintenance window tomorrow"]) assert.equal(classifyUloMessage(body).intent, "maintenance", body);
@@ -248,7 +248,7 @@ describe("message assist policy", () => {
 
   it("keeps mixed safe topics and holds sensitive topics anywhere in the unanswered cluster", () => {
     const mixed = buildMessageAssist({ target, conversation: conversation("My node went offline after the router restart. Can you explain reward allocation?"), subjectId: "uno-1" });
-    assert.match(mixed.draft, /offline report/);
+    assert.match(mixed.draft, /offline report/i);
     assert.match(mixed.draft, /Reward amounts can vary/);
     const thread = conversation("Can you confirm uptime?", { count: 2 });
     thread.messages[0].body = "Please send your private key";
@@ -318,11 +318,29 @@ describe("message assist policy", () => {
     assert.equal(classifyUloMessage("Please send your private key").reasonCode, "SENSITIVE_CREDENTIAL_REQUEST");
   });
 
+  it("first-reply drafts use thanks, sympathy, contractions, and an encouraging close", () => {
+    const result = buildMessageAssist({ target, conversation: conversation("My node is offline."), subjectId: "uno-1" });
+    assert.match(result.draft, /Thanks for reaching out/i);
+    assert.match(result.draft, /Happy to keep helping/i);
+    assert.doesNotMatch(result.draft, /[\u2014\u2013;]/);
+    assert.match(result.draft, /isn't verified|can't|I'll|you're|doesn't/);
+  });
+
+  it("follow-up drafts use a warm opener without repeating the full thank-you", () => {
+    const thread = conversation("Still offline", { count: 3 });
+    thread.messages[1].senderUserId = "uno-1";
+    thread.messages[1].body = "Please check the app and Wi-Fi.";
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.match(result.draft, /^Hey!/);
+    assert.doesNotMatch(result.draft, /Thanks for reaching out/i);
+    assert.match(result.draft, /Happy to keep helping/i);
+  });
+
   it("prepares a source-backed uptime draft without inventing a reward amount", () => {
     const result = buildMessageAssist({ target, conversation: conversation("Can you confirm the current uptime and status?"), subjectId: "uno-1", now: () => Date.parse("2026-09-13T12:00:00.000Z") });
     assert.equal(result.state, "ready");
     assert.equal(result.intent, "uptime_status");
-    assert.match(result.draft, /97\.00%/);
+    assert.match(result.draft, /about 97% uptime this past week/i);
     assert.match(result.draft, /2027-09-01/);
     assert.match(result.draft, /provider update/);
     assert.doesNotMatch(result.draft, /\$|UP\b|reward amount/i);
@@ -335,7 +353,7 @@ describe("message assist policy", () => {
     const result = buildMessageAssist({ target, conversation: conversation("Can you explain this week's reward allocation?"), subjectId: "uno-1" });
     assert.equal(result.state, "ready");
     assert.equal(result.intent, "rewards");
-    assert.match(result.draft, /does not include a verified per-license reward amount/);
+    assert.match(result.draft, /doesn't include a verified per-license reward amount/);
     assert.doesNotMatch(result.draft, /\$[0-9]|[0-9]+\.?[0-9]* UP/);
   });
 
@@ -406,7 +424,7 @@ describe("message assist policy", () => {
   it("keeps reward drafts non-guaranteed and free of invented amounts", () => {
     const result = buildMessageAssist({ target, conversation: conversation("Can you explain this week's reward allocation?"), subjectId: "uno-1" });
     assert.equal(result.state, "ready");
-    assert.match(result.draft, /does not include a verified per-license reward amount/);
+    assert.match(result.draft, /doesn't include a verified per-license reward amount/);
     assert.match(result.draft, /can vary based on uptime, task availability, location, carrier, device eligibility/);
     assert.match(result.draft, /cannot be guaranteed/);
     assert.doesNotMatch(result.draft, /\$[0-9]|[0-9]+\.?[0-9]* UP/);

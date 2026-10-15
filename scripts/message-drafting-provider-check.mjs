@@ -38,7 +38,7 @@ async function run(name, options, expected) {
       assert.equal(result.state, expected.state);
       assert.equal(result.reasonCode, expected.reason);
       if (expected.draft) {
-        assert.match(result.draft, /97\.00%/);
+        assert.match(result.draft, /97% uptime this past week/);
         assert.match(result.draft, /2027-09-01/);
         for (const liveAccepted of [false, true]) for (const idempotencyAccepted of [false, true]) {
           const messaging = createLicenseMessaging({ sessions, readOwnedMessagingTarget: live.readOwnedMessagingTarget, readMessagingConversation: live.readMessagingConversation, liveAccepted, idempotencyAccepted });

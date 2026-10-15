@@ -53,6 +53,18 @@ import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings
 import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery } from "./support-ai-settings.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
+import { createD1UloReplyStore } from "./storage/d1-ulo-reply-store.mjs";
+import { createUloReplyDraftPreparer } from "./ulo-reply-brain.mjs";
+import {
+  applySupportReplyStyleToResult,
+  createSupportReplyOpenAIProvider,
+  enrichSupportReplyBrainInput,
+  polishSupportReplyDraftText,
+  supportReplyPolicyPackWithExtra,
+  wrapBrainWithSupportReplyStyle,
+} from "./support-reply-draft.mjs";
+import { createUloReplyAutomation, ULO_REPLY_DECIDE_ROUTE, ULO_REPLY_PENDING_ROUTE, ULO_REPLY_ROUTES, uloReplyGlobalConfig } from "./ulo-reply-automation.mjs";
+import { assertGrokTenantId, GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
@@ -63,7 +75,7 @@ import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeSer
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
 import { createGuideService } from './luna-guides.mjs';
-import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
+import { createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
 import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
@@ -120,6 +132,7 @@ const LOCAL_AUTH_ROUTES = Object.freeze({
   "/api/dev-auth/logout": Object.freeze({ method: "POST", originRequired: true }),
 });
 const LOCAL_AUTH_MAX_BODY_BYTES = 16 * 1024;
+const ULO_REPLY_MAX_BODY_BYTES = 16 * 1024;
 // A claim is three short strings and an owner action is a name, a terms line,
 // and at most a bounded list of license or entry ids. 16 KiB is far above every
 // one of those bodies and far below the point where the boundary has to hold a
@@ -257,6 +270,12 @@ function messageScanStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1MessageScanStore({ db, storageKey: requireStorageKey(env) });
   return createMessageScanStore();
+}
+
+function uloReplyStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1UloReplyStore({ db });
+  return null;
 }
 
 function rewardReviewStoreFromEnv(env) {
@@ -565,6 +584,37 @@ function supportBrainThreadInput(session, target, conversation, { threadId = nul
     messages,
     evidence: evidence ?? supportBrainEvidenceForTarget(target),
   };
+}
+
+function polishMessageAssistData(data) {
+  if (!data || typeof data.draft !== "string" || !data.draft.trim()) return data;
+  const draft = polishSupportReplyDraftText(data.draft, { trimSentences: false });
+  return draft === data.draft ? data : { ...data, draft };
+}
+
+function polishMessageAssistEnvelope(envelope) {
+  if (!envelope?.data) return envelope;
+  if (Array.isArray(envelope.data.items)) {
+    const items = envelope.data.items.map(item => polishMessageAssistData(item));
+    const changed = items.some((item, index) => item !== envelope.data.items[index]);
+    if (!changed) return envelope;
+    return { ...envelope, data: { ...envelope.data, items } };
+  }
+  const data = polishMessageAssistData(envelope.data);
+  if (data === envelope.data) return envelope;
+  return { ...envelope, data };
+}
+
+async function prepareInAppSupportReplyDraft(brain, session, target, conversation, { threadId, loadLicenseMetrics }) {
+  const baseInput = supportBrainThreadInput(session, target, conversation, { threadId });
+  const { input, styleContext } = await enrichSupportReplyBrainInput({
+    session,
+    target,
+    baseInput,
+    loadLicenseMetrics,
+  });
+  const result = await brain.prepare(input);
+  return applySupportReplyStyleToResult(result, styleContext);
 }
 
 function fixtureWithdrawals(fixture = authenticatedFixture) {
@@ -1231,6 +1281,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const supportBrainStore = supportBrainStoreFromEnv(env);
   const messageScanStore = messageScanStoreFromEnv(env);
   const rewardReviewStore = rewardReviewStoreFromEnv(env);
+  const uloReplyStore = uloReplyStoreFromEnv(env);
   const dashboardLayoutStore = d1DatabaseFromEnv(env) ? createD1DashboardLayoutStore({ db: d1DatabaseFromEnv(env) }) : createDashboardLayoutStore();
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
@@ -1238,7 +1289,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, dashboardLayoutStore]);
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, uloReplyStore, dashboardLayoutStore].filter(Boolean));
   // Billing stays disabled unless the deployment supplies the Stripe endpoint
   // secret. Without it the boundary answers 503 rather than accepting an
   // unverified event, so a missing secret can never widen access.
@@ -1434,6 +1485,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
     readMessagingConversation: liveData.readMessagingConversation,
   });
+  const tenantMessagingFactory = (sessionsAdapter) => (runtimeConfig.hostedMessagingEnabled ? createDurableLicenseMessaging : createLicenseMessaging)({
+    ...(runtimeConfig.hostedMessagingEnabled ? { outbox: createD1MessagingOutbox({ db: d1DatabaseFromEnv(env), storageKey: requireStorageKey(env) }), sessionProof: session => walletSessions.tenantSessionProof(session.tenantId, session) } : {}),
+    authorizeDraftDelivery: input => authorizeSupportDelivery(input),
+    ...(communityReviewEnabled ? { onContactClaim: (session, target) => communityAccess.allows(session) ? broadcastCommunity.recordContact(session, target) : undefined } : {}),
+    sessions: sessionsAdapter,
+    request: providerRequest,
+    liveAccepted: runtimeConfig.messagingLiveAccepted,
+    idempotencyAccepted: runtimeConfig.messagingIdempotencyAccepted,
+    readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
+    readMessagingConversation: liveData.readMessagingConversation,
+  });
   // The broadcast adapter owns audience selection, the preview binding and the
   // fail-closed confirm. It is given no request function at all: until a provider
   // broadcast command is captured there is nothing here that could write, so the
@@ -1469,7 +1531,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     maxRetries: boundedInteger(env.TYPESAFE_JEV_MAX_RETRIES, { fallback: 1, min: 0, max: 2, errorCode: "JEV_RETRIES_INVALID" }),
   });
   const supportDecisionLayer = createSupportDecisionLayer({ jev: jevClient });
-  const supportBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: supportDecisionLayer });
+  const supportBrain = createSupportBrain({
+    store: supportBrainStore,
+    decisionLayer: supportDecisionLayer,
+    policyPack: supportReplyPolicyPackWithExtra(),
+  });
   // External judges are a separate data destination. Luna's approval gates
   // authorize only its selected provider, so retain deterministic checks and
   // human review without forwarding customer context to a configured Jev.
@@ -1562,18 +1628,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     };
     const guardedFetch = async (...args) => { await current(); return upstreamFetch(...args); };
     const relevantPolicies=retrieveKnowledge(knowledgeSnapshot,input.messages);
-    const brain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
-      draftProvider: settings ? createOpenAIResponsesProvider({ apiKey: settings.apiKey, fetchImpl: guardedFetch })
+    const modelBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
+      draftProvider: settings ? createSupportReplyOpenAIProvider({ apiKey: settings.apiKey, fetchImpl: guardedFetch })
         : supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
-          ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: guardedFetch })
+          ? createSupportReplyOpenAIProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: guardedFetch })
           : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
-      policyPack: relevantPolicies });
-    const result = await brain.prepare(input);
+      policyPack: supportReplyPolicyPackWithExtra(relevantPolicies) });
+    const brain = wrapBrainWithSupportReplyStyle(modelBrain, { loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics });
+    const result = await brain.prepare(input, { session, assertSession });
     await current();
     return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, policySources:(result.provenance?.policySources??[]).map(source=>{const p=relevantPolicies.find(p=>p.policyId===source.policyId);return p?.fileId?{...source,fileId:p.fileId,page:p.page,pageRevision:p.pageRevision,evidenceSourceIds:p.evidenceSourceIds,extractionProvider:p.extractionProvider,extractionTermsVersion:p.extractionTermsVersion}:p?.extractionProviders?{...source,extractionProviders:p.extractionProviders}:source;}), knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
   } };
   const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
-    draftProvider: createSyntheticSupportProvider(), policyPack: SHARED_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
+    draftProvider: createSyntheticSupportProvider(), policyPack: supportReplyPolicyPackWithExtra(), exampleRetrievalEnabled: false, groundedModelContext: true });
   const runDependencies = {
     store: supportBrainStore, manualSendEnabled: runtimeConfig.hostedMessagingEnabled || runtimeConfig.messagingLiveAccepted,
     maxDailyRuns: boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, { fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID" }),
@@ -1603,7 +1670,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const knowledgeGuard = await lunaKnowledge.assertSnapshot(input.session, run.provenance?.knowledgeSnapshot);
     return { ...run, knowledgeGuard };
   };
-  const fixtureSupportRuns = createSupportRuns({ ...runDependencies, brain: fixtureRunBrain, manualSendEnabled: false });
+  const fixtureSupportRuns = createSupportRuns({
+    ...runDependencies,
+    brain: wrapBrainWithSupportReplyStyle(fixtureRunBrain, { loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics }),
+    manualSendEnabled: false,
+  });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
@@ -1676,7 +1747,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         target = await liveData.readOwnedMessagingTarget(session, { licenseId: candidate.licenseId, page: 1 });
         conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
       }
-      const result = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: candidate.conversationId }));
+      const result = await prepareInAppSupportReplyDraft(supportBrain, session, target, conversation, {
+        threadId: candidate.conversationId,
+        loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics,
+      });
       const decision = result.decision;
       const state = decision?.route === "no_action" || result.state === "unavailable" && !result.draft
         ? "waiting"
@@ -1716,6 +1790,37 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       : null,
     persistMessageScan: flushStorage,
   });
+  const uloReplyConfig = uloReplyGlobalConfig(env);
+  const prepareUloReplyDraft = uloReplyStore
+    ? createUloReplyDraftPreparer({
+      store: supportBrainStore,
+      supportBrainThreadInput,
+      loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics,
+      lunaSettings: selfServiceLuna ? lunaSettings : null,
+      lunaKnowledge: knowledgeStore ? lunaKnowledge : null,
+      retrieveKnowledge,
+      upstreamFetch,
+      selfServiceLuna,
+      supportConsent,
+      supportBudgetApproved,
+      openAiApiKey: env.OPENAI_API_KEY,
+      decisionLayer: supportDecisionLayer,
+    })
+    : null;
+  const uloReplyAutomation = uloReplyStore && prepareUloReplyDraft
+    ? createUloReplyAutomation({
+      store: uloReplyStore,
+      getPreferences: ({ tenantId }) => rewardReviewStore.getPreferences({ tenantId }),
+      listPollTenants: () => rewardReviewStore.listEnabledTenants({ kind: "ulo_reply" }),
+      liveData,
+      prepareDraft: prepareUloReplyDraft,
+      messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
+      requireTenantSession: walletSessions.requireTenantSession,
+      authorizeAccount,
+      auditLog,
+      config: uloReplyConfig,
+    })
+    : null;
   const communityPlanner = createBroadcastCommunityPlanner({
     store: communityStore, community: broadcastCommunity,
     accepted: communityReviewEnabled && (COMMUNITY_BACKGROUND_ACCEPTED || communityExecutor.enabled) && env.NODEHUB_COMMUNITY_BACKGROUND === '1',
@@ -1999,6 +2104,70 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, route: BILLING_WEBHOOK_ROUTE, state: "ok", data: { state: result.state, eventId: result.eventId } }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_WEBHOOK_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (ULO_REPLY_ROUTES.has(url.pathname)) {
+      if (!uloReplyAutomation) {
+        json(res, 503, errorBody("ULO_REPLY_UNAVAILABLE"), requestId, allowedOrigin);
+        return;
+      }
+      const secret = uloReplyConfig.grokSecret;
+      const signPath = `${url.pathname}${url.search}`;
+      try {
+        if (url.pathname === ULO_REPLY_PENDING_ROUTE) {
+          if (req.method !== "GET") {
+            json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+            return;
+          }
+          verifyGrokBotRequest({
+            secret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "GET",
+            path: signPath,
+            rawBody: "",
+          });
+          const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
+          const data = await uloReplyAutomation.listPendingPublic({ tenantId });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+          return;
+        }
+        if (url.pathname === ULO_REPLY_DECIDE_ROUTE) {
+          if (req.method !== "POST") {
+            json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+            return;
+          }
+          const rawBody = await readRawBody(req, ULO_REPLY_MAX_BODY_BYTES);
+          verifyGrokBotRequest({
+            secret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "POST",
+            path: signPath,
+            rawBody,
+          });
+          let body;
+          try {
+            body = JSON.parse(rawBody);
+          } catch {
+            throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+          }
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+          const tenantId = assertGrokTenantId(body.tenantId);
+          if (typeof body.queueId !== "string" || !body.queueId) throw new ProviderError("ULO_REPLY_QUEUE_INVALID", 400);
+          const result = await uloReplyAutomation.decide({
+            tenantId,
+            queueId: body.queueId,
+            decision: body.decision,
+            body: body.body ?? null,
+          });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
+          return;
+        }
+      } catch (error) {
+        json(res, error.status ?? 500, errorBody(error.code ?? "ULO_REPLY_FAILED"), requestId, allowedOrigin);
       }
       return;
     }
@@ -2548,7 +2717,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             const selection = parseSupportBrainDraftQuery(url.searchParams);
             const target = fixtureMessagingTarget(new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) }));
             const conversation = normalizeMessagingConversation(authenticatedFixture.messagingDetail.conversation, { licenseId: target.licenseId, leaseId: target.leaseId, subjectId: fixtureSession.subjectId });
-            const result = await supportBrain.prepare(supportBrainThreadInput(fixtureSession, target, conversation, { threadId: selection.threadId }));
+            const result = await prepareInAppSupportReplyDraft(supportBrain, fixtureSession, target, conversation, {
+              threadId: selection.threadId,
+              loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics,
+            });
             json(res, 200, { version: 1, route: SUPPORT_BRAIN_DRAFT_ROUTE, state: "ok", data: result, sources: [{ id: "support.policy", state: "ok" }, { id: "support.context", state: "ok" }, { id: "support.live-evidence", state: "ok" }] }, requestId, allowedOrigin);
           }
         } else {
@@ -2574,7 +2746,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             const selection = parseSupportBrainDraftQuery(url.searchParams);
             const target = await liveData.readOwnedMessagingTarget(session, { licenseId: selection.licenseId, page: selection.page });
             const conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
-            const result = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: selection.threadId }));
+            const result = await prepareInAppSupportReplyDraft(supportBrain, session, target, conversation, {
+              threadId: selection.threadId,
+              loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics,
+            });
             json(res, 200, { version: 1, route: SUPPORT_BRAIN_DRAFT_ROUTE, state: "ok", data: result, sources: [{ id: "support.policy", state: "ok" }, { id: "support.context", state: "ok" }, { id: "support.live-evidence", state: "ok" }] }, requestId, allowedOrigin);
           }
         }
@@ -2598,7 +2773,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const result = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
             ? await messageAssist.one(sessionContext, url.searchParams)
             : await messageAssist.batch(sessionContext, url.searchParams);
-          json(res, 200, result, requestId, allowedOrigin);
+          json(res, 200, polishMessageAssistEnvelope(result), requestId, allowedOrigin);
       } else {
           if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
           if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
@@ -2643,7 +2818,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           return () => {
             try {
               walletSessions.assertCurrentSession(sessionContext, session);
-              json(res, 200, result, requestId, allowedOrigin);
+              json(res, 200, polishMessageAssistEnvelope(result), requestId, allowedOrigin);
             } catch (error) {
               json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);
             }
@@ -3138,7 +3313,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });
         await communityPlanner.scheduled();
-        return result;
+        const uloReply = uloReplyAutomation
+          ? await uloReplyAutomation.dispatchScheduledPoll({ scheduledTime: controller.scheduledTime ?? Date.now() })
+          : null;
+        return { ...result, uloReply };
       }
       finally { await flushStorage(); }
     },

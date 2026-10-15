@@ -396,7 +396,7 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     assert.equal(envelope.state, "ok");
     assert.equal(envelope.data.state, "ready");
     assert.equal(envelope.data.intent, "uptime_status");
-    assert.match(envelope.data.draft, /97\.00%/);
+    assert.match(envelope.data.draft, /about 97% uptime this past week/i);
     assert.equal(envelope.data.engine, "nodehub-policy-v1");
     // Raw counterpart message text never leaves the server projection.
     assert.equal(JSON.stringify(envelope).includes(INBOUND_MESSAGE), false);
