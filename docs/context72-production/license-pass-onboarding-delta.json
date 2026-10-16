@@ -9,25 +9,25 @@
     "server/cloudflare-worker.mjs": {
       "server/license-pass-widget.mjs": {
         "before": "6dcfaa08fe49c92205bed45c1aa701bdcb7f7db1c3fb7bb3829e22709e7ce72a",
-        "after": "631a6d5a7677ee23b2e03ed812921606f2893cd290d4da7575336691a90ed7d6"
+        "after": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374"
       }
     },
     "server/owner-manual-api.mjs": {
       "server/license-pass-widget.mjs": {
         "before": "6dcfaa08fe49c92205bed45c1aa701bdcb7f7db1c3fb7bb3829e22709e7ce72a",
-        "after": "631a6d5a7677ee23b2e03ed812921606f2893cd290d4da7575336691a90ed7d6"
+        "after": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374"
       }
     },
     "server/broadcast-community-production-api.mjs": {
       "server/license-pass-widget.mjs": {
         "before": "6dcfaa08fe49c92205bed45c1aa701bdcb7f7db1c3fb7bb3829e22709e7ce72a",
-        "after": "631a6d5a7677ee23b2e03ed812921606f2893cd290d4da7575336691a90ed7d6"
+        "after": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374"
       }
     },
     "server/owner-beta-ocr-worker.mjs": {
       "server/license-pass-widget.mjs": {
         "before": "6dcfaa08fe49c92205bed45c1aa701bdcb7f7db1c3fb7bb3829e22709e7ce72a",
-        "after": "631a6d5a7677ee23b2e03ed812921606f2893cd290d4da7575336691a90ed7d6"
+        "after": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374"
       }
     }
   }

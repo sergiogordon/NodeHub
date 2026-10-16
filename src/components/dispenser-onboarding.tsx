@@ -62,7 +62,7 @@ export function DispenserOnboardingStepCreate({ signedIn, working, mutationBlock
   </CardContent></Card>;
 }
 
-export function DispenserOnboardingStepLive({ config, token, mutationBlocked, working, onGoLive }: DispenserOnboardingProps) {
+export function DispenserOnboardingStepLive({ config, token, mutationBlocked, working, onGoLive, issuingPaused = false }: DispenserOnboardingProps & { issuingPaused?: boolean }) {
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const widget = config?.widget;
   const prefix = widget?.hostedRequestPathPrefix ?? "/api/public/license-pass/hosted/";
@@ -74,7 +74,8 @@ export function DispenserOnboardingStepLive({ config, token, mutationBlocked, wo
     if (!origin || !token) return "";
     return `NODEHUB_API_URL=${origin}\nNODEHUB_LICENSE_PASS_TOKEN=${token}`;
   }, [origin, token]);
-  const liveBlocked = mutationBlocked || working || !widget || widget.scalableMode !== true || widget.explicitOptIn !== true || config?.walletModeEnabled !== true;
+  const liveBlocked = mutationBlocked || working || !widget || widget.scalableMode !== true || widget.explicitOptIn !== true || config?.walletModeEnabled !== true
+    || (issuingPaused && widget.state !== "open");
   const gateNote = config?.writeGate && !config.writeGate.enabled
     ? "Issuing stays disabled until provider write gates and deployment switches are reviewed. You can still copy integration details and pause or resume the pass."
     : null;

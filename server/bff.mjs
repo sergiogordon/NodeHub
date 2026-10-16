@@ -44,6 +44,7 @@ import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTO
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
+import { licensePassOwnerActivateBlockedDuringIssuingFreeze } from "./license-pass-issuing-freeze.mjs";
 import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassHostedRequestContentSecurityPolicy, licensePassHostedRequestDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import {
@@ -3260,20 +3261,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if ([...url.searchParams.keys()].some(key => ![LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE].includes(url.pathname) || req.method !== "GET" || key !== "widgetId") || url.searchParams.getAll("widgetId").length > 1) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
         if (url.pathname === LICENSE_PASS_LIST_ROUTE && req.method === "GET") {
           const result = await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen } } }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen, issuingPaused: licensePassWritesFrozen } } }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await feature.ownerActivity(sessionContext, url.searchParams);
           json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_CONFIG_ROUTE && req.method === "GET") {
           const result = await feature.ownerConfig(sessionContext);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, maintenance: { passWritesFrozen: licensePassWritesFrozen } }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, maintenance: { passWritesFrozen: licensePassWritesFrozen, issuingPaused: licensePassWritesFrozen } }, requestId, allowedOrigin);
         } else {
           // One body read for the two commands. Both are same-origin POSTs from
           // the tenant's own dashboard, so the origin equality is required here
           // rather than merely checked.
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          if (licensePassWritesFrozen) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+          if (licensePassOwnerActivateBlockedDuringIssuingFreeze(env) && url.pathname === LICENSE_PASS_ACTIVATE_ROUTE) {
+            throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+          }
           if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);

@@ -586,10 +586,12 @@ it("frozen full-source BFF reads the real pre0016 schema and refuses all pass wr
       const response = await call(handler, path, { headers: { cookie, origin: ORIGIN } });
       assert.equal(response.status, 200, path + ": " + await response.text());
     }
-    for (const path of ["/api/license-pass/config", "/api/license-pass/passes", "/api/license-pass/activate", "/api/license-pass/reconcile", "/api/public/license-pass/claim", "/api/public/license-pass/request"]) {
+    for (const path of ["/api/license-pass/activate", "/api/public/license-pass/claim", "/api/public/license-pass/request"]) {
       const response = await call(handler, path, { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: "{}" });
       assert.equal(response.status, 503, path); assert.equal((await response.json()).error.code, "LICENSE_PASS_WRITES_FROZEN");
     }
+    const legacyPublish = await call(handler, "/api/license-pass/config", { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ action: "publish", name: "Frozen legacy" }) });
+    assert.equal(legacyPublish.status, 503); assert.equal((await legacyPublish.json()).error.code, "LICENSE_PASS_WRITES_FROZEN");
     assert.equal((await db.prepare("SELECT name FROM sqlite_master WHERE name='license_pass_definitions'").all()).results.length, 0);
   } finally { db.close(); }
 });

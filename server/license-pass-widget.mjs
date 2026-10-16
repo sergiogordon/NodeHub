@@ -595,7 +595,7 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
       // one code instead of asking U Network for another.
       var name = errorCode(result.body);
       if (name === "LICENSE_PASS_WRITES_FROZEN") {
-        stop("Pass requests are temporarily paused for maintenance. Try again after maintenance finishes.");
+        stop("License issuance is temporarily paused. Try again after maintenance finishes.");
         return;
       }
       if (name === "LICENSE_PASS_GENERATION_DISABLED" || (result.status === 503 && !name)) {

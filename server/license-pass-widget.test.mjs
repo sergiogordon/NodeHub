@@ -507,7 +507,7 @@ test("maintenance stops token-only and widget-bound embeds without repeated requ
     const button = page.root.children[0]; button.click();
     await flush();
     assert.equal(button.disabled, true); assert.equal(button.textContent, "Lease code unavailable");
-    assert.match(page.root.children[1].textContent, /temporarily paused for maintenance/);
+    assert.match(page.root.children[1].textContent, /License issuance is temporarily paused/);
     assert.equal(page.root.children[2].textContent, "");
     button.click(); button.click(); await flush();
     assert.equal(page.requests.length, 1);
@@ -522,7 +522,7 @@ test("maintenance stops partner-relay embeds without repeated requests", async (
   receive({ source: page.parent, origin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID, relay: true } });
   const button = page.root.children[0]; button.click();
   receive({ source: page.parent, origin, data: { type: "nodehub-license-pass-result", requestKey: EXPECTED_REQUEST_ID, result: { status: 503, body: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } } } });
-  await flush(); assert.equal(button.disabled, true); assert.match(page.root.children[1].textContent, /temporarily paused for maintenance/);
+  await flush(); assert.equal(button.disabled, true); assert.match(page.root.children[1].textContent, /License issuance is temporarily paused/);
   button.click(); button.click(); await flush();
   assert.equal(page.requests.length, 0); assert.equal(page.parentMessages.filter(row => row.type === "nodehub-license-pass-request").length, 1);
 });

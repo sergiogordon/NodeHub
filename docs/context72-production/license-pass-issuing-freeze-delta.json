@@ -1,0 +1,59 @@
+{
+  "baselineSource": "b87f0f1f5d11bacc55b9c520a63be1ba8083c970",
+  "baselineTree": "b87f0f1f5d11bacc55b9c520a63be1ba8083c970",
+  "purpose": "Scope NODEHUB_LICENSE_PASS_WRITES_FROZEN to issuance and Unetwork inventory writes while paused-pass setup, token binding, and pause remain available.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass.mjs",
+    "server/license-pass-issuing-freeze.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/license-pass-issuing-freeze.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "66b07b9389dad228f33a23e08311893e0b4e081ee53dafb44bb827a3ce0a8501",
+        "after": "f3d6003e7f318c2f90471e6f1d3b8a75eb848c7e61f5399b4264d95d62406c9c"
+      },
+      "server/license-pass.mjs": {
+        "before": "6fa07c344bcd6ee8a994c94483960b9a6e232f6aaf9d7d984f9e2957063cc7db",
+        "after": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838"
+      },
+      "server/license-pass-issuing-freeze.mjs": {
+        "before": null,
+        "after": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "6fa07c344bcd6ee8a994c94483960b9a6e232f6aaf9d7d984f9e2957063cc7db",
+        "after": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838"
+      },
+      "server/license-pass-issuing-freeze.mjs": {
+        "before": null,
+        "after": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "6fa07c344bcd6ee8a994c94483960b9a6e232f6aaf9d7d984f9e2957063cc7db",
+        "after": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838"
+      },
+      "server/license-pass-issuing-freeze.mjs": {
+        "before": null,
+        "after": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "6fa07c344bcd6ee8a994c94483960b9a6e232f6aaf9d7d984f9e2957063cc7db",
+        "after": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838"
+      },
+      "server/license-pass-issuing-freeze.mjs": {
+        "before": null,
+        "after": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438"
+      }
+    }
+  }
+}

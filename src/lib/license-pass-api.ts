@@ -30,7 +30,7 @@ export type LicensePassPoolEntry = {
 };
 
 export type LicensePassConfigData = {
-  maintenance?: { passWritesFrozen: boolean };
+  maintenance?: { passWritesFrozen: boolean; issuingPaused?: boolean };
   widget: {
     widgetId: string;
     name: string;
