@@ -31,6 +31,7 @@ export type LeaseActionPreview = {
   confirmationRequired: true;
   readbackRequired: true;
   liveAccepted: boolean;
+  providerFinancials?: { price: "not-reported"; sideEffects: "unverified" };
 };
 
 export type LeaseActionResult = {
@@ -53,10 +54,14 @@ export function leaseActionErrorMessage(code: string) {
     LEASE_ACTION_DATA_UNAVAILABLE: "NodeHub could not recheck the current license facts. No action was prepared.",
     LEASE_NOT_ACTIVE_OR_UNREPORTED: "This license is not currently reported as actively leased, so an extension or end-lease preview is unavailable.",
     LEASE_SETTINGS_UNAVAILABLE: "Current lease settings were not returned, so NodeHub cannot prepare a settings preview.",
-    LIVE_MUTATION_NOT_ACCEPTED: "Live lease changes are not enabled until the provider write contract is verified. No change was sent.",
+    LIVE_MUTATION_NOT_ACCEPTED: "This provider action is disabled on the current deployment. No change was sent.",
     LEASE_ACTION_CHANGED_SINCE_PREVIEW: "The license changed after the review was prepared. No action was sent; create a fresh review.",
     LEASE_ACTION_CONFIRMATION_INVALID: "This review expired or was already used. Create a fresh review.",
     LEASE_ACTION_IN_PROGRESS: "Another change is already being checked for this license.",
+    LEASE_ACTION_IDEMPOTENCY_UNAVAILABLE: "NodeHub’s durable extension protection is unavailable. No provider request was sent.",
+    LEASE_EXTENSION_ALREADY_PENDING: "An extension request for this lease may already have reached Unetwork. Do not retry. Check the lease in Unetwork; if its end is unchanged or unclear, contact Unetwork support before trying again.",
+    LEASE_EXPIRED: "This lease is expired. NodeHub will not submit an extension for an expired lease.",
+    LEASE_ACTION_RESULT_UNAVAILABLE: "An extension request may have reached Unetwork, but NodeHub could not save its result. Do not retry; refresh the provider lease state first.",
     SIGN_IN_REQUIRED: "Your session ended. Sign in again to continue.",
   };
   return messages[code] ?? "NodeHub could not prepare this license action. Check the current license state and try again.";
@@ -76,7 +81,7 @@ export async function previewLeaseAction(body: LeaseActionRequest, signal?: Abor
     let result: any;
     try { result = await response.json(); } catch { throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", response.status || 502); }
     if (!response.ok || result?.version !== 1 || result?.ok !== true) throw new LeaseActionError(result?.error?.code ?? "LEASE_ACTION_PREVIEW_FAILED", response.status || 502);
-    if (result.state !== "preview" || !validId(result.licenseId) || result.licenseId !== body.licenseId || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !validTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || typeof result.liveAccepted !== "boolean" || !result.before || !result.proposed) throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", 502);
+    if (result.state !== "preview" || result.action !== body.action || !validId(result.licenseId) || result.licenseId !== body.licenseId || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !validTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || typeof result.liveAccepted !== "boolean" || !result.before || !result.proposed || body.action === "extend" && (result.providerFinancials?.price !== "not-reported" || result.providerFinancials?.sideEffects !== "unverified")) throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", 502);
     return result as LeaseActionPreview;
   } catch (error) {
     if (signal?.aborted) throw error;

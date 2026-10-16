@@ -23,6 +23,7 @@ import { LICENSE_PASS_WRITE_COMMANDS } from "./license-pass-provider.mjs";
 // flipping a flag next to the command.
 const APPROVED_LIVE_WRITE_COMMANDS = Object.freeze(new Set([
   "licenses.update-alias",
+  "lease.extension.extend",
   "licenses.save-settings",
   "wallet.settings-save",
 ]));

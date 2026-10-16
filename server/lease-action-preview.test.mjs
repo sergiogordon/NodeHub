@@ -14,11 +14,63 @@ const baseData = {
   observedAt: "2026-09-13T00:00:00.000Z",
 };
 
+function memoryExtensionStore({ now = () => 0 } = {}) {
+  const rows = new Map();
+  const baselines = new Map();
+  const ownerKey = identity => `${identity.subjectId}:${identity.walletAddress.toLowerCase()}`;
+  return {
+    async createPreview({ confirmationId, session: identity, selection, before, proposed, expiresAt }) {
+      const key = `${ownerKey(identity)}:${selection.licenseId}:${Date.parse(before.leaseEndAt)}`;
+      const existing = baselines.get(key);
+      if (existing && existing.state !== "rejected" && !(["preview", "preflight"].includes(existing.state) && existing.expiresAt <= now())) {
+        throw Object.assign(new Error("LEASE_EXTENSION_ALREADY_PENDING"), { code: "LEASE_EXTENSION_ALREADY_PENDING", status: 409 });
+      }
+      const row = { identity: ownerKey(identity), key, selection, before, proposed, expiresAt, state: "preview", result: null };
+      rows.set(confirmationId, row); baselines.set(key, row);
+    },
+    async claim({ confirmationId, session: identity, now: at }) {
+      const row = rows.get(confirmationId);
+      if (!row || row.identity !== ownerKey(identity)) return { state: "missing" };
+      if (["verified", "unconfirmed"].includes(row.state)) return { state: "replay", result: row.result };
+      if (row.state === "rejected") return { state: "rejected" };
+      if (row.expiresAt <= at) return { state: "expired" };
+      if (row.state === "preflight" || row.state === "submitting") return { state: "in-progress" };
+      row.state = "preflight";
+      row.attemptNonce = "a".repeat(32);
+      return { state: "claimed", attemptNonce: row.attemptNonce, selection: row.selection, before: row.before, proposed: row.proposed };
+    },
+    async beginSubmit({ confirmationId, session: identity, attemptNonce, now: at }) {
+      const row = rows.get(confirmationId);
+      if (!row || row.identity !== ownerKey(identity) || row.state !== "preflight" || row.attemptNonce !== attemptNonce
+        || row.expiresAt <= at || Date.parse(row.before.leaseEndAt) <= at || baselines.get(row.key) !== row) return false;
+      row.state = "submitting";
+      return true;
+    },
+    async finish({ confirmationId, session: identity, status, result }) {
+      const row = rows.get(confirmationId);
+      if (!row || row.identity !== ownerKey(identity) || row.state !== "submitting") throw new Error("LEASE_EXTENSION_STORE_INVALID");
+      row.state = status; row.result = result;
+    },
+    async reject({ confirmationId, session: identity }) {
+      const row = rows.get(confirmationId);
+      if (!row || row.identity !== ownerKey(identity) || row.state !== "preflight") throw new Error("LEASE_EXTENSION_STORE_INVALID");
+      row.state = "rejected";
+    },
+    async cancelBeforeRequest({ confirmationId, session: identity, attemptNonce }) {
+      const row = rows.get(confirmationId);
+      if (!row || row.identity !== ownerKey(identity) || row.state !== "submitting" || row.attemptNonce !== attemptNonce) return false;
+      row.state = "rejected";
+      return true;
+    },
+  };
+}
+
 function harness(data = baseData) {
   const state = { session, now: 0, reads: 0 };
   const commands = createLeaseActionPreviews({
     now: () => state.now,
     sessions: { requireSession: async () => state.session },
+    extensionStore: memoryExtensionStore({ now: () => state.now }),
     readManagement: async () => { state.reads++; return { state: "ok", data }; },
   });
   return { state, run: body => commands.run({}, body) };
@@ -29,6 +81,7 @@ function executionHarness({ liveAccepted = true, data = structuredClone(baseData
   const commands = createLeaseActionPreviews({
     now: () => state.now,
     liveAccepted,
+    extensionStore: memoryExtensionStore({ now: () => state.now }),
     sessions: { requireSession: async () => state.session },
     readManagement: async () => { state.reads++; return { state: "ok", data: state.data }; },
     request: async (path, options) => {
@@ -36,7 +89,7 @@ function executionHarness({ liveAccepted = true, data = structuredClone(baseData
       state.bodies.push({ path, options });
       if (writeMode !== "no-change") {
         if (Object.hasOwn(options.body, "marketplaceOn")) state.data = { ...state.data, settings: { leaseDefaultDurationMonths: options.body.leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage: options.body.leaseDefaultMinUptimePercentage, leaseDefaultSharePercentage: options.body.leaseDefaultSharePercentage, marketplaceOn: options.body.marketplaceOn } };
-        else if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: "2028-09-09T00:00:00.000Z" } };
+        else if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: writeMode === "wrong-extension-date" ? "2027-10-09T00:00:00.000Z" : "2027-11-09T00:00:00.000Z" } };
         else state.data = { ...state.data, isLeased: false };
       }
       if (writeMode === "lost-response") throw new Error("response lost after commit");
@@ -67,11 +120,18 @@ test("lease previews re-read current management data and never expose credential
   assert.equal(result.liveAccepted, false);
   assert.equal(result.confirmationRequired, true);
   assert.equal(result.readbackRequired, true);
+  assert.deepEqual(result.providerFinancials, { price: "not-reported", sideEffects: "unverified" });
   assert.equal(result.before.leaseEndAt, baseData.lease.endAt);
   assert.equal(result.proposed.additionalDurationMonths, 2);
   assert.equal(result.proposed.tentativeLeaseEndAt, "2027-11-09T00:00:00.000Z");
   assert.equal(h.state.reads, 1);
   assert.doesNotMatch(JSON.stringify(result), /secret-token|0x[a-f0-9]{40}|ownerWalletAddress/);
+});
+
+test("extension expiry preview follows the provider modal's month-end rollover", async () => {
+  const data = { ...baseData, lease: { ...baseData.lease, endAt: "2027-01-31T00:00:00.000Z" } };
+  const result = await harness(data).run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 });
+  assert.equal(result.proposed.tentativeLeaseEndAt, "2027-03-03T00:00:00.000Z");
 });
 
 test("end and settings previews preserve the distinction between active terms and future defaults", async () => {
@@ -97,6 +157,34 @@ test("lease previews fail closed when required current facts are unavailable", a
   await assert.rejects(harness({ ...baseData }).run({ action: "end", licenseId: "other-license", page: 1 }), { code: "LEASE_ACTION_DATA_UNAVAILABLE" });
 });
 
+test("direct extension requires durable idempotency state and a future lease expiry", async () => {
+  const noStore = createLeaseActionPreviews({ sessions: { requireSession: async () => session }, readManagement: async () => ({ state: "ok", data: baseData }) });
+  await assert.rejects(noStore.run({}, { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 }), { code: "LEASE_ACTION_IDEMPOTENCY_UNAVAILABLE", status: 503 });
+  const expired = harness({ ...baseData, lease: { ...baseData.lease, endAt: "2026-09-01T00:00:00.000Z" } });
+  expired.state.now = Date.parse("2026-09-02T00:00:00.000Z");
+  await assert.rejects(expired.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 }), { code: "LEASE_EXPIRED", status: 409 });
+});
+
+test("extension expiry is rechecked after a session refresh and before the durable submit fence", async () => {
+  const state = { now: Date.parse("2027-09-08T23:59:59.000Z"), session, calls: 0, writes: 0 };
+  const extensionStore = memoryExtensionStore({ now: () => state.now });
+  const commands = createLeaseActionPreviews({
+    now: () => state.now,
+    liveAccepted: true,
+    extensionStore,
+    sessions: { requireSession: async () => {
+      state.calls++;
+      if (state.calls === 4) state.now = Date.parse("2027-09-09T00:00:00.001Z");
+      return state.session;
+    } },
+    readManagement: async () => ({ state: "ok", data: baseData }),
+    request: async () => { state.writes++; },
+  });
+  const preview = await commands.run({}, { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 });
+  await assert.rejects(commands.confirm({}, { confirmationId: preview.confirmationId }), { code: "LEASE_EXPIRED", status: 409 });
+  assert.equal(state.writes, 0);
+});
+
 test("the approved settings command uses its exact source body once and verifies a fresh readback", async () => {
   const h = executionHarness();
   const preview = await h.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
@@ -112,10 +200,9 @@ test("the approved settings command uses its exact source body once and verifies
   assert.equal(h.state.writes, 1);
 });
 
-test("lease lifecycle commands stay review-only even when the deployment opts in", async () => {
+test("ending and extension requests stay review-only even when the deployment opts in", async () => {
   for (const body of [
     { action: "end", licenseId: "owned-license", page: 1 },
-    { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 },
     { action: "request", licenseId: "owned-license", page: 1, durationMonths: 2 },
   ]) {
     const h = executionHarness();
@@ -126,6 +213,68 @@ test("lease lifecycle commands stay review-only even when the deployment opts in
     await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
     assert.equal(h.state.writes, 0, body.action);
   }
+});
+
+test("direct lease extension sends the exact RPC once and replays its stored readback", async () => {
+  const h = executionHarness({ writeMode: "lost-response" });
+  const preview = await h.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  assert.equal(preview.liveAccepted, true);
+  assert.deepEqual(preview.providerFinancials, { price: "not-reported", sideEffects: "unverified" });
+  assert.equal(preview.proposed.tentativeLeaseEndAt, "2027-11-09T00:00:00.000Z");
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "verified");
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.reads, 3);
+  assert.equal(h.state.bodies[0].path, "/rest/v1/rpc/lease_extension_extend");
+  assert.deepEqual(h.state.bodies[0].options.body, { p_licenseId: "owned-license", p_durationMonths: 2 });
+  assert.equal((await h.confirm({ confirmationId: preview.confirmationId })).state, "verified");
+  assert.equal(h.state.writes, 1);
+});
+
+test("an advanced extension end that differs from the tentative date stays unconfirmed", async () => {
+  const h = executionHarness({ writeMode: "wrong-extension-date" });
+  const preview = await h.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "unconfirmed");
+  assert.equal(result.after.leaseEndAt, "2027-10-09T00:00:00.000Z");
+  assert.equal(h.state.writes, 1);
+});
+
+test("a lost durable submit response is cancelled before any provider write", async () => {
+  const state = { now: 0, writes: 0 };
+  const durable = memoryExtensionStore({ now: () => state.now });
+  const extensionStore = {
+    ...durable,
+    async beginSubmit(args) {
+      await durable.beginSubmit(args);
+      throw new Error("D1 response lost after commit");
+    },
+  };
+  const commands = createLeaseActionPreviews({
+    now: () => state.now,
+    liveAccepted: true,
+    extensionStore,
+    sessions: { requireSession: async () => session },
+    readManagement: async () => ({ state: "ok", data: baseData }),
+    request: async () => { state.writes++; },
+  });
+  const first = await commands.run({}, { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 });
+
+  await assert.rejects(commands.confirm({}, { confirmationId: first.confirmationId }), { code: "LEASE_ACTION_IDEMPOTENCY_UNAVAILABLE", status: 503 });
+  assert.equal(state.writes, 0);
+
+  const retryReview = await commands.run({}, { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 });
+  assert.notEqual(retryReview.confirmationId, first.confirmationId);
+});
+
+test("an unconfirmed extension is retained and blocks a new attempt at the same lease end", async () => {
+  const h = executionHarness({ writeMode: "no-change" });
+  const preview = await h.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 });
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "unconfirmed");
+  assert.equal((await h.confirm({ confirmationId: preview.confirmationId })).state, "unconfirmed");
+  assert.equal(h.state.writes, 1);
+  await assert.rejects(h.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 }), { code: "LEASE_EXTENSION_ALREADY_PENDING", status: 409 });
 });
 
 test("lease confirmation never retries an ambiguous write and accepts only verified readback", async () => {
@@ -145,6 +294,11 @@ test("changed lease facts and the disabled gate stop before any mutation", async
   const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
   await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
   assert.equal(h.state.writes, 0);
+  const extension = executionHarness({ liveAccepted: false });
+  const extensionPreview = await extension.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  assert.equal(extensionPreview.liveAccepted, false);
+  await assert.rejects(extension.confirm({ confirmationId: extensionPreview.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
+  assert.equal(extension.state.writes, 0);
   const changed = executionHarness();
   const next = await changed.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
   changed.state.data = { ...changed.state.data, settings: { ...changed.state.data.settings, marketplaceOn: false } };

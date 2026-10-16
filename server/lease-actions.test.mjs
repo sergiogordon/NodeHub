@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getLeaseWriteCommand, LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
 
-test("lease mutation inventory is explicit, confirmation-gated, and review-only except the approved settings command", () => {
+test("lease mutation inventory is explicit and confirmation-gated with only reviewed commands enabled", () => {
   assert.deepEqual(LEASE_WRITE_COMMANDS.map(command => command.id), [
     "licenses.end-lease",
     "lease.extension.extend",
@@ -17,10 +17,10 @@ test("lease mutation inventory is explicit, confirmation-gated, and review-only 
     assert.equal(command.method, "POST");
     assert.equal(command.confirmationRequired, true);
     assert.equal(command.readbackRequired, true);
-    // Only future-lease-default saves are approved for live submission; the
-    // lease lifecycle commands (end/extend/request/approve/decline/cancel) and
-    // the settings reset stay review-only.
-    assert.equal(command.liveAccepted, command.id === "licenses.save-settings");
+    // Direct extension is independently reviewed and gated by the provider's
+    // deployment opt-in. Other lease lifecycle commands and settings reset stay
+    // review-only.
+    assert.equal(command.liveAccepted, ["lease.extension.extend", "licenses.save-settings"].includes(command.id));
     assert.ok(command.path.startsWith("/rest/v1/rpc/"));
     assert.ok(command.bodyKeys.length > 0);
     assert.match(command.effect, /unverified/);
@@ -29,7 +29,7 @@ test("lease mutation inventory is explicit, confirmation-gated, and review-only 
   assert.equal(getLeaseWriteCommand("unknown-command"), null);
 });
 
-test("extension duration bounds are source-derived but not an enablement claim", () => {
+test("extension duration bounds match the source-observed provider control", () => {
   for (const id of ["lease.extension.extend", "lease.extension.request"]) {
     assert.deepEqual(getLeaseWriteCommand(id).durationMonths, { min: 1, max: 12 });
   }

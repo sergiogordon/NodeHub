@@ -22,6 +22,7 @@ import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-histor
 import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
 import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
 import { createD1LicenseIndexStore } from "./storage/d1-license-index-store.mjs";
+import { createD1LeaseExtensionStore } from "./storage/d1-lease-extension-store.mjs";
 import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
 import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
@@ -253,6 +254,12 @@ function fleetScanJobStoreFromEnv(env) {
 function licenseIndexStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1LicenseIndexStore({ db, storageKey: requireStorageKey(env) });
+  return null;
+}
+
+function leaseExtensionStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1LeaseExtensionStore({ db, storageKey: requireStorageKey(env) });
   return null;
 }
 
@@ -1510,6 +1517,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const leaseActionPreviews = createLeaseActionPreviews({
     sessions: accountSessions,
     request: providerRequest,
+    extensionStore: leaseExtensionStoreFromEnv(env),
     liveAccepted: runtimeConfig.providerWritesOptedIn,
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
