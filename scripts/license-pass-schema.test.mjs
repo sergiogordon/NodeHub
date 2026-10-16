@@ -40,7 +40,7 @@ test("reconstructed ledgers isolate 0016 and report 0025 wallet inventory as a s
     const privatePending = !betaSource ? [] : ledger.length === productionLedger.length
       ? ["0025_account_acceptance.sql", "0026_beta_workflow_tests.sql", "0027_account_acceptance_action.sql", "0028_owner_beta_executor_cutover.sql", "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql", "0033_owner_beta_ocr_receipts.sql"]
       : ["0028_owner_beta_executor_cutover.sql"];
-    const expectedUnrelated = [...privatePending, "0025_wallet_scoped_license_pass_inventory.sql", "0026_license_pass_reservation_license_lookup.sql", "0026_ulo_reply_automation.sql", "0027_grok_broadcast_automation.sql", "0028_grok_broadcast_scale.sql", "0029_grok_broadcast_mass_audience_cache.sql", "0030_ulo_reply_manual_grok.sql"];
+    const expectedUnrelated = [...privatePending, "0025_wallet_scoped_license_pass_inventory.sql", "0026_license_pass_reservation_license_lookup.sql", "0026_ulo_reply_automation.sql", "0027_grok_broadcast_automation.sql", "0028_grok_broadcast_scale.sql", "0029_grok_broadcast_mass_audience_cache.sql", "0030_ulo_reply_manual_grok.sql", "0037_lease_extension_actions.sql"];
     assert.deepEqual(inventory.unrelatedPending, expectedUnrelated, "private pending SQL is reported but never enters the isolated 0016 directory");
     const applied = assertPassMigrationInventory([...ledger, PASS_MIGRATION].map(name => ({ name })), migrations);
     assert.equal(applied.applied, true);

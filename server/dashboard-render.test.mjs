@@ -652,6 +652,12 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /ManagementActions/);
   assert.match(sourceText, /Guarded/);
   assert.match(sourceText, /Lease extension duration/);
+  assert.match(sourceText, /Owner action/);
+  assert.match(sourceText, /Provider price/);
+  assert.match(sourceText, /Extend lease now/);
+  assert.match(sourceText, /I reviewed Unetwork’s pricing and terms outside NodeHub/);
+  assert.match(sourceText, /provider’s committed expiry calculation was not available for read-only verification/);
+  assert.match(sourceText, /contact Unetwork support before trying again/);
   assert.match(sourceText, /min="0" max="100" step="1"/);
   assert.match(sourceText, /min="1" max="12" step="1"/);
   assert.match(sourceText, /Review settings change/);

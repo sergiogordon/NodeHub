@@ -45,6 +45,7 @@ const licensePassOnboarding=JSON.parse(readFileSync(new URL('../docs/context72-p
 const licensePassIssuingFreeze=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuing-freeze-delta.json',import.meta.url)));
 const licensePassCreateInventory=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-create-inventory-delta.json',import.meta.url)));
 const uloReplyNeedsReviewTone=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-needs-review-tone-delta.json',import.meta.url)));
+const leaseExtension=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-extension-reviewed-delta.json',import.meta.url)));
 assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.deepEqual(licensePassOnboarding.allowedPaths,['server/license-pass-widget.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
@@ -52,6 +53,13 @@ assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
 assert.equal(postPr83.scope,'source-and-additive-index-unsealed');
 assert.equal(postPr83.productionPackageSeal,false);
 assert.deepEqual(postPr83.allowedPaths,['migrations/0026_license_pass_reservation_license_lookup.sql','server/license-pass-group-overrides.mjs','server/license-pass-inventory.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs','server/wallet-session.mjs']);
+assert.equal(leaseExtension.baselineSource,'0c1fd6563eb834cc655d1f3eedd75281682c85ce');
+assert.equal(leaseExtension.baselineTree,'fe48a02afa831a75bcf3dd10d445a1544acb0106');
+assert.deepEqual(leaseExtension.allowedPaths,['migrations/0037_lease_extension_actions.sql','server/bff.mjs','server/lease-action-preview.mjs','server/lease-actions.mjs','server/storage/d1-lease-extension-store.mjs']);
+for(const migration of leaseExtension.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'lease extension migration is pinned by exact bytes');
+}
 assert.deepEqual(postPr83.addedRuntimeFiles,['server/license-pass-group-overrides.mjs']);
 assert.deepEqual(postPr83.addedMigrations,[{path:'migrations/0026_license_pass_reservation_license_lookup.sql',sha256:'9498674f0da47a518ada10360ab0607ee3edcb5c9f5fad3939bafd697471bbce'}]);
 for(const migration of postPr83.addedMigrations) {
@@ -197,7 +205,15 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(licensePassCreateInventory.graphs[entry]??{})) {
    assert.ok(licensePassCreateInventory.allowedPaths.includes(path),'create inventory delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'create inventory delta binds the exact merged source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'create inventory delta binds the exact local source-only candidate bytes');
+   if (!leaseExtension.graphs[entry]?.[path]) {
+    assert.equal(change.after,localGraph(root,entry)[path],'create inventory delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(leaseExtension.graphs[entry]??{})) {
+   assert.ok(leaseExtension.allowedPaths.includes(path),'lease extension delta stays within its reviewed server runtime');
+   assert.equal(expected[path]??null,change.before,'lease extension delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'lease extension delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
