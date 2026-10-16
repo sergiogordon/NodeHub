@@ -42,6 +42,10 @@
  * protect.
  */
 import {
+  licensePassIssuingFrozenFromEnv,
+  licensePassOwnerActionBlockedDuringIssuingFreeze,
+} from "./license-pass-issuing-freeze.mjs";
+import {
   LICENSE_PASS_CREATE_LEASE_COMMAND,
   LICENSE_PASS_DEFAULT_TERMS,
   LICENSE_PASS_ELIGIBILITY,
@@ -1644,6 +1648,9 @@ export function createLicensePass({
       if (!LICENSE_PASS_ACTIONS.includes(action)) throw invalid("LICENSE_PASS_ACTION_INVALID");
       const at = stamp();
       let config = creating ? null : await currentConfig(tenantId, widgetId);
+      if (licensePassIssuingFrozenFromEnv(env) && licensePassOwnerActionBlockedDuringIssuingFreeze(action, { scalableMode: config?.scalableMode === true })) {
+        throw invalid("LICENSE_PASS_WRITES_FROZEN", 503);
+      }
       const scalableAction = action === "wallet-create" || action === "wallet-configure" || action === "refresh-pool" || action === "bind-token"
         || config?.scalableMode === true;
       if (scalableAction) await assertWalletOwnerSession(session, tenantId, { requireFeature: action !== "close" });
