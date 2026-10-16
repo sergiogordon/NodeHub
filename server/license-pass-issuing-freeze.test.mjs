@@ -20,6 +20,11 @@ function walletFeature({ frozen = true } = {}) {
     now: () => START,
     sessions: { requireSession: async () => ({ tenantId: TENANT, subjectId: "owner-freeze", walletAddress: WALLET, accessToken: "token" }) },
     resolveTenantOwner: async () => ({ tenantId: TENANT, subjectId: "owner-freeze", walletAddress: WALLET }),
+    readWalletPassOptions: async (session) => ({
+      owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+      groups: [],
+      walletSettings: { licenseLeaseDefaultSharePercentage: 40, licenseLeaseDefaultDurationMonths: 6, licenseLeaseDefaultMinUptimePercentage: 35, licenseMarketplaceOn: false },
+    }),
     readWalletInventory: async (session) => ({
       owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
       snapshot: { state: "ready", licenses: [...rows.values()], coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt: new Date(START).toISOString() } },

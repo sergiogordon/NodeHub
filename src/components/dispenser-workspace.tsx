@@ -66,7 +66,11 @@ const errorText = (error: unknown) => {
     if (error.code === "LICENSE_PASS_RATE_LIMITED") return "Too many configuration requests. Wait a moment and try again.";
     if (error.code === "LICENSE_PASS_TARGET_READ_UNAVAILABLE") return "NodeHub could not recheck those licenses. Refresh the inventory and try again.";
     if (error.code === "LICENSE_PASS_GENERATION_DISABLED") return "Issuing is not enabled on this deployment yet. Pool configuration is still saved safely.";
-    return "NodeHub could not save this dispenser change.";
+    if (error.code === "LICENSE_PASS_INVENTORY_INDEXING" || error.code === "LICENSE_PASS_INVENTORY_SNAPSHOT_UNAVAILABLE") return `Wallet inventory is still indexing. Retry this change in a moment. Nothing was saved. (${error.code})`;
+    if (error.code === "LICENSE_PASS_INVENTORY_READ_UNAVAILABLE" || error.code === "LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE") return `NodeHub could not read this wallet's license inventory. Try again in a moment. (${error.code})`;
+    if (error.code === "LICENSE_PASS_WALLET_DEFAULTS_UNAVAILABLE") return `Wallet lease defaults are unavailable, so the dispenser was not created. (${error.code})`;
+    if (error.code === "LICENSE_PASS_GROUP_MEMBERSHIP_UNAVAILABLE" || error.code === "LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED") return `That license group is not available on this wallet, so the dispenser was not saved. (${error.code})`;
+    return `NodeHub could not save this dispenser change. ${error.code}`;
   }
   return "NodeHub could not load the dispenser controls right now.";
 };
@@ -334,9 +338,10 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       if (generation === epoch.current) {
         const frozen = cause instanceof LicensePassApiError && cause.code === "LICENSE_PASS_WRITES_FROZEN";
         if (frozen) setConfig(previous => previous ? { ...previous, maintenance: { passWritesFrozen: true, issuingPaused: true } } : previous);
-        const uncertain = !frozen && (!(cause instanceof LicensePassApiError) || cause.status >= 500 || cause.code === "LICENSE_PASS_EDIT_CONFLICT");
+        const uncertain = !(cause instanceof LicensePassApiError) || cause.code === "LICENSE_PASS_EDIT_CONFLICT";
         setRefreshRequired(uncertain);
-        setError(uncertain ? "This change could not be confirmed. Refresh the pass to read its saved state before making another change." : errorText(cause));
+        const detail = uncertain ? "This change could not be confirmed. Refresh the pass to read its saved state before making another change." : errorText(cause);
+        setError(cause instanceof LicensePassApiError && !detail.includes(cause.code) ? `${detail} (${cause.code})` : detail);
       }
     } finally {
       if (generation === epoch.current) setWorking(false);

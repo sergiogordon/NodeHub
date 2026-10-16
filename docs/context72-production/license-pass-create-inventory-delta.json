@@ -1,0 +1,57 @@
+{
+  "baselineSource": "2db94fc8fd94853e05b2036f43a1f303ad7e3f06",
+  "baselineTree": "2db94fc8fd94853e05b2036f43a1f303ad7e3f06",
+  "purpose": "Create a paused License Pass from wallet defaults without walking inventory, and let large-wallet refresh reuse a complete catalog or resume one durable segment.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-directory.mjs",
+    "server/license-pass.mjs",
+    "server/live-data.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "f3d6003e7f318c2f90471e6f1d3b8a75eb848c7e61f5399b4264d95d62406c9c",
+        "after": "715ea6879b9b8b32b7e2f79bf20e3c2a1582db5e4d96b9d2bf024ae246360063"
+      },
+      "server/license-directory.mjs": {
+        "before": "49f9d15797a2f4a03e4c5a24b78797579b8b4d7ab866bcfa2e3278205acc407f",
+        "after": "904491aef64f08dbaed7f7f6241460155532ec873d14f2d6e1d460cb61a317a7"
+      },
+      "server/license-pass.mjs": {
+        "before": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838",
+        "after": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7"
+      },
+      "server/live-data.mjs": {
+        "before": "621569ae2182b4a62f2d1be649f7c482213aaad67af7685e644770337b405434",
+        "after": "e9c6bbfbb431fcc3375412617cdd306da0a461aa090f4859b3c83038c3848235"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-directory.mjs": {
+        "before": "49f9d15797a2f4a03e4c5a24b78797579b8b4d7ab866bcfa2e3278205acc407f",
+        "after": "904491aef64f08dbaed7f7f6241460155532ec873d14f2d6e1d460cb61a317a7"
+      },
+      "server/license-pass.mjs": {
+        "before": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838",
+        "after": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7"
+      },
+      "server/live-data.mjs": {
+        "before": "621569ae2182b4a62f2d1be649f7c482213aaad67af7685e644770337b405434",
+        "after": "e9c6bbfbb431fcc3375412617cdd306da0a461aa090f4859b3c83038c3848235"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838",
+        "after": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "2563df578c455906e6f471b649fa02c00e103b113bfd0aca40a22356cd088838",
+        "after": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7"
+      }
+    }
+  }
+}

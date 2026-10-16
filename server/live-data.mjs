@@ -12,7 +12,7 @@ import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, parseDailyAllocationsQuery, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, parseLicenseInventoryBatchQuery, readLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_CATALOG_TTL_MS, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
@@ -950,37 +950,66 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
+  function freshReplacement(directory, nowMs) {
+    const indexedAt = Date.parse(directory?.coverage?.indexedAt ?? "");
+    return directory?.state === "ready"
+      && directory.coverage?.state === "complete"
+      && !directory.coverage?.indexing
+      && directory.coverage?.detailsComplete !== false
+      && Number.isFinite(indexedAt)
+      && nowMs >= indexedAt
+      && nowMs - indexedAt <= 30_000;
+  }
+
+  // A complete detailed catalog that is not already being rebuilt can answer a
+  // forced pass read for the whole catalog TTL. Claim time still rechecks the
+  // one license that is dispensed. A catalog outside that window, or one whose
+  // replacement is already in progress, advances a single durable segment and
+  // reports indexing so the next request resumes it.
+  function completeNonRebuildingCatalog(directory, nowMs) {
+    const coverage = directory?.coverage ?? {};
+    const indexedAt = Date.parse(coverage.indexedAt ?? "");
+    const licenses = directory?.licenses;
+    return directory?.state === "ready"
+      && coverage.state === "complete"
+      && !coverage.indexing
+      && coverage.detailsComplete !== false
+      && Array.isArray(licenses)
+      && Number.isSafeInteger(coverage.providerTotal)
+      && coverage.indexedCount === coverage.providerTotal
+      && licenses.length === coverage.providerTotal
+      && Number.isFinite(indexedAt)
+      && nowMs >= indexedAt
+      && nowMs - indexedAt <= LICENSE_CATALOG_TTL_MS;
+  }
+
   async function readLicensePassInventory(session, { background = null, assertSession = null, forceRefresh = false } = {}) {
     const walletAddress = normalizedWalletAddress(session?.walletAddress);
     if (!walletAddress || typeof session?.subjectId !== "string" || !session.subjectId) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
-    // Force the supported whole-wallet directory to rebuild. A stale snapshot,
-    // an in-progress replacement, or incomplete details is returned as
-    // unavailable by the pass selector; it is never used as a fallback.
     let directory = await licenseDirectory.snapshot(session, new URLSearchParams(), { background });
-    const indexedAt = Date.parse(directory?.coverage?.indexedAt ?? "");
-    const fresh = Number.isFinite(indexedAt) && Date.now() >= indexedAt && Date.now() - indexedAt <= 30_000;
-    const mustRefresh = forceRefresh || !fresh || directory.coverage?.state !== "complete" || directory.coverage?.indexing || directory.coverage?.detailsComplete === false;
-    if (mustRefresh) {
-      // The License Pass cannot claim from the general inventory UI's
-      // snapshot-and-refresh response: an old index is not an eligible fallback.
-      // Ask the durable directory to await its bounded replacement segment and
-      // accept it only when the detailed whole-wallet walk completes.
+    const nowMs = Date.now();
+    const acceptedCatalog = forceRefresh && completeNonRebuildingCatalog(directory, nowMs);
+    if (!acceptedCatalog && (forceRefresh || !freshReplacement(directory, nowMs))) {
       directory = await licenseDirectory.snapshot(session, new URLSearchParams("refresh=1"), { background, waitForRefresh: true });
+      if (!freshReplacement(directory, Date.now())) throw new ProviderError("LICENSE_PASS_INVENTORY_INDEXING", 503);
     }
     const [groups, walletSettings] = await Promise.all([
       readSource("licenses.groups", session),
       readWalletSettings(session),
     ]);
     if (typeof assertSession === "function") await assertSession(session);
+    const coverage = acceptedCatalog
+      ? { ...directory.coverage, passSnapshotMaxAgeMs: LICENSE_CATALOG_TTL_MS }
+      : directory.coverage;
     return {
       snapshot: {
-        state: directory.state === "ready" && directory.coverage?.state === "complete" && !directory.coverage.indexing && directory.coverage.detailsComplete !== false ? "ready" : "building",
+        state: "ready",
         // The underlying complete licenses.list walk rejects any row whose
         // ownerWalletAddress does not match this authenticated session. Keep
         // that identity private to the pass adapter; the general inventory API
         // projection never receives or emits the wallet field.
-        licenses: Array.isArray(directory.licenses) ? directory.licenses.map(row => ({ ...row, ownerWalletAddress: walletAddress })) : directory.licenses,
-        coverage: directory.coverage,
+        licenses: directory.licenses.map(row => ({ ...row, ownerWalletAddress: walletAddress })),
+        coverage,
       },
       groups,
       walletSettings,
