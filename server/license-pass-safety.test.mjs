@@ -36,6 +36,19 @@ function harness(kind, options = {}) {
       return options.sessionOverride ? options.sessionOverride(ctx) : sessionFor(ctx.tenantId);
     } },
     readOwnedLicenses: async (session, ids) => { await options.afterOwnedRead?.(); return ids.map(id => rows.get(id)).filter(row => row?.ownerWalletAddress === session.walletAddress); },
+    readWalletPassOptions: options.readWalletPassOptions ?? (async (session, { assertSession } = {}) => {
+      if (typeof assertSession === "function") await assertSession(session);
+      return {
+        owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+        groups: typeof options.groups === "function" ? options.groups(session) : options.groups ?? [],
+        walletSettings: typeof options.walletSettings === "function" ? options.walletSettings(session) : options.walletSettings ?? {
+          licenseLeaseDefaultSharePercentage: 45,
+          licenseLeaseDefaultDurationMonths: 12,
+          licenseLeaseDefaultMinUptimePercentage: 50,
+          licenseMarketplaceOn: false,
+        },
+      };
+    }),
     readWalletInventory: options.readWalletInventory ?? (async (session, { assertSession } = {}) => {
       await options.beforeInventory?.(session);
       if (typeof assertSession === "function") await assertSession(session);

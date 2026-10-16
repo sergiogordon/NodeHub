@@ -88,6 +88,10 @@ export const LICENSE_CATALOG_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // store's own 24-hour retention sweep, so the bound that decides is this one and
 // not a row disappearing underneath it.
 export const LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+// Progress polls resume a durable segment. A large wallet needs many segments,
+// so the hint stays well under the client's five-second ceiling and well above
+// a multi-request-per-second loop.
+export const LICENSE_INDEX_PROGRESS_POLL_MS = 2_000;
 const MAX_CACHE_ENTRIES = 32;
 const QUERY_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
@@ -1391,7 +1395,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       providerTotal: pending?.providerTotal ?? loaded.index?.totalCount ?? null,
       indexedAt: loaded.index?.indexedAt ?? null,
       detailsComplete: loaded.state === "ready" && loaded.detailsComplete !== false,
-      pollAfterMs: pending || loaded.detailsComplete === false ? 250 : null,
+      pollAfterMs: pending || loaded.detailsComplete === false ? LICENSE_INDEX_PROGRESS_POLL_MS : null,
     };
   }
 

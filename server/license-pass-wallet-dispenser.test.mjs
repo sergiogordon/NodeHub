@@ -27,6 +27,16 @@ function featureFor(tenantId, walletAddress, origin, { licenseCount = 4 } = {}) 
     now: () => START,
     sessions: { requireSession: async () => ({ tenantId, subjectId: `owner-${tenantId}`, walletAddress, accessToken: "token" }) },
     resolveTenantOwner: async id => ({ tenantId: id, subjectId: `owner-${id}`, walletAddress: id === TENANT_A ? WALLET_A : WALLET_B }),
+    readWalletPassOptions: async (session) => ({
+      owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+      groups: [],
+      walletSettings: {
+        licenseLeaseDefaultSharePercentage: 40,
+        licenseLeaseDefaultDurationMonths: 6,
+        licenseLeaseDefaultMinUptimePercentage: 35,
+        licenseMarketplaceOn: false,
+      },
+    }),
     readWalletInventory: async (session) => {
       const inventoryRows = [...rows.values()].filter(row => row.ownerWalletAddress === session.walletAddress);
       return {

@@ -1023,6 +1023,7 @@ export function createLicensePass({
       || normalizedWallet(inventory.owner?.walletAddress) !== owner.walletAddress) throw invalid("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
     const groupOverrides = config?.groupOverrides ?? [];
     const inventoryLimit = config?.inventoryLimit ?? 1000;
+    const passSnapshotMaxAgeMs = inventory.snapshot?.coverage?.passSnapshotMaxAgeMs;
     const prepared = prepareWalletInventorySelection({
       owner,
       snapshot: inventory.snapshot,
@@ -1031,6 +1032,7 @@ export function createLicensePass({
       groupOverrides,
       inventoryLimit,
       now: now(),
+      ...(Number.isSafeInteger(passSnapshotMaxAgeMs) ? { maxAgeMs: passSnapshotMaxAgeMs } : {}),
     });
     let durableLockedLicenseIds;
     try {
@@ -1690,15 +1692,22 @@ export function createLicensePass({
           ownerSubjectId: owner.subjectId,
           ownerWalletAddress: owner.walletAddress,
         });
-        const candidate = { tenantId, ...walletPolicy };
-        const selected = await freshWalletInventory(session, tenantId, { forceRefresh: true, config: candidate });
+        // Creating a paused dispenser needs the wallet's lease defaults and a
+        // check that any group override belongs to this owner. It does not
+        // select licenses, so it must not walk the directory.
+        const options = await ownerWalletOptions(session, tenantId);
+        if (!options.available || !options.defaults) throw invalid("LICENSE_PASS_WALLET_DEFAULTS_UNAVAILABLE", 503);
+        const ownedGroupIds = new Set(options.groups.map(group => group.groupId));
+        for (const override of walletPolicy.groupOverrides) {
+          if (!ownedGroupIds.has(override.groupId)) throw invalid("LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED", 403);
+        }
         widgetToken = createLicensePassToken();
         const next = {
           tenantId,
           widgetId: createId("lpw"),
           name,
           terms,
-          ...selected.walletDefaults,
+          ...options.defaults,
           policyVersion: 2,
           hardLimit: 0,
           allowedOrigins: policy.allowedOrigins,

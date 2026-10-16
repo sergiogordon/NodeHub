@@ -118,6 +118,7 @@ function scalableFixture({ groups, afterSettings, walletLicenses, baseStore = cr
   const writes = [];
   const leases = new Map();
   let selectionReads = 0;
+  let inventoryReads = 0;
   const walletSettings = {
     licenseLeaseDefaultSharePercentage: 45,
     licenseLeaseDefaultDurationMonths: 12,
@@ -134,7 +135,12 @@ function scalableFixture({ groups, afterSettings, walletLicenses, baseStore = cr
     origin: ORIGIN,
     resolveTenantOwner: async id => ({ ...owner, tenantId: id }),
     providerSessionForTenant: async () => session,
+    readWalletPassOptions: async (_session, { assertSession } = {}) => {
+      if (typeof assertSession === "function") await assertSession(session);
+      return { owner, groups: structuredClone(memberships), walletSettings };
+    },
     readWalletInventory: async (_session, { assertSession } = {}) => {
+      inventoryReads += 1;
       if (typeof assertSession === "function") await assertSession(session);
       return {
         owner,
@@ -178,7 +184,7 @@ function scalableFixture({ groups, afterSettings, walletLicenses, baseStore = cr
     settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
     command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
   });
-  return { feature, store, writes, setGroups, lockReadCandidates, get selectionReads() { return selectionReads; } };
+  return { feature, store, writes, setGroups, lockReadCandidates, get selectionReads() { return selectionReads; }, get inventoryReads() { return inventoryReads; } };
 }
 
 /** Publish, add every eligible license, and hand back the claim credentials. */
@@ -589,6 +595,19 @@ describe("license pass module", () => {
     }
   });
 
+  it("wallet-create rejects an unowned group without reading inventory", async () => {
+    const state = scalableFixture({ groups: [{ id: "group-one", name: "Group One", licenseIds: ["a-free-0"] }] });
+    await assert.rejects(() => state.feature.ownerPassUpdate({ session: "a" }, {
+      action: "wallet-create",
+      name: "Foreign group",
+      explicitOptIn: true,
+      inventoryLimit: 1000,
+      groupOverrides: [{ groupId: "foreign-group", leaseTerms: { sharePercentage: 60 } }],
+      policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+    }), error => code(error) === "LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED" && error.status === 403);
+    assert.equal(state.inventoryReads, 0);
+  });
+
   it("looks up durable locks only for eligible wallet candidates, before applying the refill ceiling", async () => {
     const walletAddress = `0x${"a".repeat(40)}`;
     const state = scalableFixture({ walletLicenses: [
@@ -596,13 +615,25 @@ describe("license pass module", () => {
       { id: "z-leased", alias: "Leased", ownerWalletAddress: walletAddress, isLeased: true, isBound: false, flagged: false, inTransit: false },
       { id: "z-bound", alias: "Bound", ownerWalletAddress: walletAddress, isLeased: false, isBound: true, flagged: false, inTransit: false },
     ] });
-    await state.feature.ownerPassUpdate({ session: "a" }, {
+    const created = (await state.feature.ownerPassUpdate({ session: "a" }, {
       action: "wallet-create",
       name: "Candidate lock scope",
       explicitOptIn: true,
       inventoryLimit: 1,
       groupOverrides: [],
       policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+    })).data;
+    assert.equal(state.inventoryReads, 0, "creating a paused dispenser does not read wallet inventory");
+    assert.deepEqual(state.lockReadCandidates, []);
+    const published = (await state.feature.ownerPassUpdate({ session: "a" }, {
+      widgetId: created.widget.widgetId,
+      action: "publish",
+      expectedRevision: created.widget.revision,
+    })).data;
+    await state.feature.ownerPassUpdate({ session: "a" }, {
+      widgetId: created.widget.widgetId,
+      action: "open",
+      expectedRevision: published.widget.revision,
     });
     assert.deepEqual(state.lockReadCandidates, [["a-free-0"]]);
   });

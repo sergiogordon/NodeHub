@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createLiveData } from "./live-data.mjs";
-import { LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
+import { LICENSE_CATALOG_TTL_MS, LICENSE_INDEX_PROGRESS_POLL_MS, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
+import { createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { APP_READ_ROUTES } from "./route-registry.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
@@ -66,7 +67,7 @@ function memoryIndexStore() {
 
 function harness({ listRows = true, licenseIndexStore = null, session = ownerA, rowsA = rowsFor("owner-a") } = {}) {
   const calls = [];
-  const state = { session, failSummary: false, failGroups: false, flipOnListRead: false };
+  const state = { session, failSummary: false, failGroups: false, flipOnListRead: false, blockList: false, listPageCap: null };
   const datasets = { "token-a": rowsA, "token-b": rowsFor("owner-b") };
   const live = createLiveData({
     sessions: { requireSession: async () => state.session },
@@ -79,13 +80,14 @@ function harness({ listRows = true, licenseIndexStore = null, session = ownerA, 
         return [{ id: `${options.accessToken}-group-1`, name: "Synthetic group", licenseCount: rows.length, licenseIds: rows.map(row => row.id), licenses: [], createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z" }];
       }
       if (path.includes("licenses_get_licenses")) {
-        if (!listRows) throw new ProviderError("PROVIDER_READ_FAILED", 503);
+        if (!listRows || state.blockList) throw new ProviderError("PROVIDER_READ_FAILED", 503);
         if (state.flipOnListRead) {
           state.flipOnListRead = false;
           state.session = ownerB;
         }
         const { skip = 0, take = 20 } = options.body ?? {};
-        return rows.slice(skip, skip + take);
+        const capped = Number.isSafeInteger(state.listPageCap) ? Math.min(take, state.listPageCap) : take;
+        return rows.slice(skip, skip + capped);
       }
       if (path.includes("activation_credits")) return 4;
       if (path.includes("wallet_settings_get")) return [{
@@ -120,7 +122,8 @@ test("compact progress resumes enrichment without downloading rows or reading co
   const progress = await live.load(LICENSE_INDEX_PROGRESS_ROUTE, {}, new URLSearchParams(), { background: work => pending.push(work) });
   assert.equal(progress.data.phase, "indexing");
   assert.equal(progress.data.providerTotal, FLEET);
-  assert.equal(progress.data.pollAfterMs, 250);
+  assert.equal(progress.data.pollAfterMs, LICENSE_INDEX_PROGRESS_POLL_MS);
+  assert.ok(LICENSE_INDEX_PROGRESS_POLL_MS >= 2_000);
   assert.equal("licenses" in progress.data, false);
   assert.ok(JSON.stringify(progress.data).length < 300);
   assert.equal(progress.state, "partial");
@@ -151,6 +154,8 @@ test("the browser inventory reader delegates catalog construction to the backend
   for (const source of [inventoryReader, bffClient]) {
     assert.doesNotMatch(source, /readLicenseInventoryBatchPage|walkLicenseInventoryBatches|\/api\/licenses\/inventory\/batch/);
   }
+  assert.match(inventoryReader, /INDEX_PROGRESS_POLL_FLOOR_MS = 2_000/);
+  assert.doesNotMatch(inventoryReader, /pollAfterMs = 0/);
 });
 
 test("the live inventory route answers the whole account, not one provider page", async () => {
@@ -269,6 +274,101 @@ test("the License Pass inventory adapter waits for complete production-style D1 
   } finally {
     db.close();
   }
+});
+
+test("a wallet of more than 5,000 licenses resumes across requests and reuses a catalog inside the TTL", async () => {
+  const licenseCount = 5005;
+  const pageCap = 20;
+  assert.ok(Math.ceil(licenseCount / pageCap) > 50);
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  const indexStore = createD1LicenseIndexStore({ db, storageKey: "7c".repeat(32) });
+  const walletAddress = `0x${"b".repeat(40)}`;
+  const session = { ...ownerA, walletAddress };
+  const { live, state, listReads } = harness({ licenseIndexStore: indexStore, session, rowsA: rowsFor(walletAddress, licenseCount) });
+  state.listPageCap = pageCap;
+  try {
+    let built = null;
+    let indexedAtLeastOnce = false;
+    const readsAfterFirstRefusal = [];
+    for (let attempt = 0; attempt < 40 && !built; attempt += 1) {
+      try {
+        built = await live.readLicensePassInventory(session, { forceRefresh: true });
+      } catch (error) {
+        assert.equal(error.code, "LICENSE_PASS_INVENTORY_INDEXING");
+        assert.notEqual(error.code, "LICENSE_PASS_INVENTORY_SNAPSHOT_UNAVAILABLE");
+        indexedAtLeastOnce = true;
+        readsAfterFirstRefusal.push(listReads());
+      }
+    }
+    assert.equal(indexedAtLeastOnce, true, "one segment cannot finish 5,005 licenses at 20 rows per page");
+    assert.ok(readsAfterFirstRefusal[0] > 0);
+    assert.ok(readsAfterFirstRefusal[0] < Math.ceil(licenseCount / pageCap));
+    assert.ok(readsAfterFirstRefusal.at(-1) > readsAfterFirstRefusal[0], "a later request resumes the durable walk");
+    assert.equal(built.snapshot.state, "ready");
+    assert.equal(built.snapshot.licenses.length, licenseCount);
+    const aged = "2026-10-15T12:00:00.000Z";
+    db.exec(`UPDATE license_index_state SET indexed_at = '${aged}', updated_at = '${aged}' WHERE complete = 1`);
+    const readsBeforeReuse = listReads();
+    state.blockList = true;
+    const reused = await live.readLicensePassInventory(session, { forceRefresh: true });
+    assert.equal(listReads(), readsBeforeReuse, "a complete catalog inside the TTL does not start another list walk");
+    assert.equal(reused.snapshot.state, "ready");
+    assert.equal(reused.snapshot.coverage.indexing, undefined);
+    assert.equal(reused.snapshot.coverage.passSnapshotMaxAgeMs, LICENSE_CATALOG_TTL_MS);
+    assert.ok(reused.snapshot.coverage.passSnapshotMaxAgeMs > 30_000);
+    assert.equal(reused.snapshot.licenses.length, licenseCount);
+    assert.ok(reused.snapshot.licenses.every(row => row.ownerWalletAddress === walletAddress));
+  } finally {
+    db.close();
+  }
+});
+
+test("wallet-create reads wallet defaults and does not walk a 5,005-license directory", async () => {
+  const licenseCount = 5005;
+  assert.ok(Math.ceil(licenseCount / 20) > 50);
+  const walletAddress = `0x${"c".repeat(40)}`;
+  const tenantId = "acct_large_wallet";
+  const session = { ...ownerA, tenantId, walletAddress };
+  const { live, calls } = harness({ session, rowsA: rowsFor(walletAddress, licenseCount) });
+  let inventoryReads = 0;
+  const feature = createLicensePass({
+    store: createInMemoryLicensePassStore(),
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    now: () => Date.now(),
+    sessions: { requireSession: async () => session },
+    resolveTenantOwner: async () => ({ tenantId, subjectId: session.subjectId, walletAddress }),
+    readWalletInventory: async (...args) => {
+      inventoryReads += 1;
+      return live.readLicensePassInventory(...args);
+    },
+    readWalletPassOptions: (value, options) => live.readLicensePassWalletOptions(value, options),
+    providerSessionForTenant: async () => session,
+    writeGate: () => ({ enabled: false, reason: "WRITE_NOT_APPROVED" }),
+  });
+  const context = { tenantId };
+  await assert.rejects(() => feature.ownerPassUpdate(context, {
+    action: "wallet-create",
+    name: "Foreign group",
+    explicitOptIn: true,
+    inventoryLimit: 1000,
+    groupOverrides: [{ groupId: "not-this-wallet", leaseTerms: { sharePercentage: 60 } }],
+    policy: { hardLimit: 0, allowedOrigins: [], passExpiresAt: null },
+  }), error => error.code === "LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED" && error.status === 403);
+  const created = await feature.ownerPassUpdate(context, {
+    action: "wallet-create",
+    name: "Large wallet dispenser",
+    explicitOptIn: true,
+    inventoryLimit: 1000,
+    groupOverrides: [],
+    policy: { hardLimit: 0, allowedOrigins: [], passExpiresAt: null },
+  });
+  assert.equal(created.data.widget.state, "closed");
+  assert.equal(created.data.widget.hasToken, true);
+  assert.equal(created.data.terms.sharePercentage, 45);
+  assert.equal(created.data.terms.durationMonths, 12);
+  assert.equal(inventoryReads, 0);
+  assert.equal(calls.some(call => call.path.includes("licenses_get_licenses") || call.path.includes("all_ids")), false);
 });
 
 test("a provider read beside the index fails on its own without discarding the rows", async () => {

@@ -3290,7 +3290,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
         }
       } catch (error) {
-        json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId, allowedOrigin);
+        const status = Number.isInteger(error?.status) ? error.status : 502;
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "LICENSE_PASS_REQUEST_FAILED";
+        if (status >= 500) {
+          // Code and route only. Request bodies, tokens, wallets, and messages
+          // stay out of the log.
+          console.error(JSON.stringify({ event: "license_pass_owner_request_failed", code, status, route: url.pathname }));
+        }
+        json(res, status, errorBody(code), requestId, allowedOrigin);
       }
       return;
     }
