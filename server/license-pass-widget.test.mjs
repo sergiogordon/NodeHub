@@ -14,6 +14,8 @@ import {
   LICENSE_PASS_EMBED_CONFIG,
   LICENSE_PASS_EMBED_HEIGHT,
   LICENSE_PASS_EMBED_PATH,
+  LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX,
+  licensePassHostedRequestScript,
   LICENSE_PASS_EMBED_READY,
   LICENSE_PASS_UDASH_ATTRIBUTE,
   LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE,
@@ -47,6 +49,7 @@ test("the widget contract constants are the exported exact strings", () => {
   assert.equal(LICENSE_PASS_WIDGET_SCRIPT_PATH, "/api/public/license-pass/widget.js");
   assert.equal(LICENSE_PASS_WIDGET_ROOT_PATH, "/widget.js");
   assert.equal(LICENSE_PASS_EMBED_PATH, "/api/public/license-pass/embed");
+  assert.equal(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX, "/api/public/license-pass/hosted/");
   assert.equal(isLicensePassWidgetScriptPath(LICENSE_PASS_WIDGET_SCRIPT_PATH), true);
   assert.equal(isLicensePassWidgetScriptPath(LICENSE_PASS_WIDGET_ROOT_PATH), true);
   assert.equal(isLicensePassWidgetScriptPath(LICENSE_PASS_EMBED_PATH), false);
@@ -59,7 +62,7 @@ test("the widget contract constants are the exported exact strings", () => {
 });
 
 test("the loader and the frame are dependency-free IIFEs with no HTML injection helpers", () => {
-  for (const source of [licensePassWidgetScript(), licensePassEmbedScript()]) {
+  for (const source of [licensePassWidgetScript(), licensePassEmbedScript(), licensePassHostedRequestScript()]) {
     assert.ok(source.length > 500, `script source is only ${source.length} characters`);
     for (const forbidden of ["innerHTML", "insertAdjacentHTML", "document.write", "outerHTML", "eval", "new Function"]) {
       assert.equal(source.includes(forbidden), false, `script source must not contain ${forbidden}`);
@@ -102,6 +105,7 @@ test("loader and frame output are deterministic and ASCII-only", () => {
   assert.equal(/[^\x00-\x7f]/.test(module), false);
   assert.equal(/[^\x00-\x7f]/.test(licensePassWidgetScript()), false);
   assert.equal(/[^\x00-\x7f]/.test(licensePassEmbedScript()), false);
+  assert.equal(/[^\x00-\x7f]/.test(licensePassHostedRequestScript()), false);
 });
 
 test("buildLicensePassEmbedSnippet returns the Udash-shaped paste with the NodeHub widget URL", () => {

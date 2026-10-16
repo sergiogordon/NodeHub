@@ -41,8 +41,10 @@ const grokD1BoundParams=JSON.parse(readFileSync(new URL('../docs/context72-produ
 const uloReplyPoll=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-poll-delta.json',import.meta.url)));
 const uloReplyPollerFixes=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-poller-fixes-delta.json',import.meta.url)));
 const walletDispenser=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-wallet-dispenser-delta.json',import.meta.url)));
+const licensePassOnboarding=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-onboarding-delta.json',import.meta.url)));
 const uloReplyNeedsReviewTone=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-needs-review-tone-delta.json',import.meta.url)));
 assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(licensePassOnboarding.allowedPaths,['server/license-pass-widget.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
 assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
 assert.equal(postPr83.scope,'source-and-additive-index-unsealed');
@@ -170,6 +172,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if (!uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
    }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassOnboarding.graphs[entry]??{})) {
+   assert.ok(licensePassOnboarding.allowedPaths.includes(path),'license pass onboarding delta stays within the reviewed public widget runtime');
+   assert.equal(expected[path]??null,change.before,'license pass onboarding delta binds the exact merged source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'license pass onboarding delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

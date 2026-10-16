@@ -52,14 +52,19 @@ export function normalizeWalletInventoryPolicy(input = {}, previous = {}) {
   return { scalableMode, explicitOptIn, inventoryLimit, ownerSubjectId, ownerWalletAddress, groupOverrides };
 }
 
+export function licensePassOriginAllowed(config, origin) {
+  if (!Array.isArray(config?.allowedOrigins) || config.allowedOrigins.length === 0) return true;
+  return typeof origin === "string" && config.allowedOrigins.includes(origin);
+}
+
 export function assertWalletInventoryPolicy(config, { origin, now }) {
   if (config?.policyVersion !== 2 || config.scalableMode !== true || config.explicitOptIn !== true
     || config.hardLimit !== 0 || !config.ownerSubjectId || !normalizedWalletAddress(config.ownerWalletAddress)
     || !Number.isSafeInteger(config.inventoryLimit) || config.inventoryLimit < 1 || config.inventoryLimit > 1000
-    || !Array.isArray(config.allowedOrigins) || config.allowedOrigins.length < 1) fail("LICENSE_PASS_POLICY_REQUIRED", 403);
+    || !Array.isArray(config.allowedOrigins)) fail("LICENSE_PASS_POLICY_REQUIRED", 403);
   if (config.state !== "open") fail("LICENSE_PASS_WIDGET_CLOSED", 403);
   if (config.passExpiresAt && Date.parse(config.passExpiresAt) <= now) fail("LICENSE_PASS_EXPIRED", 403);
-  if (typeof origin !== "string" || !config.allowedOrigins.includes(origin)) fail("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
+  if (!licensePassOriginAllowed(config, origin)) fail("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
   return config;
 }
 

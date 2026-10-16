@@ -32,7 +32,7 @@
       },
       "server/bff.mjs": {
         "before": "297f3fc5cbb956ad5eab688f53a1bcb27359726436004b61cb075316c247377a",
-        "after": "297f3fc5cbb956ad5eab688f53a1bcb27359726436004b61cb075316c247377a"
+        "after": "66b07b9389dad228f33a23e08311893e0b4e081ee53dafb44bb827a3ce0a8501"
       },
       "server/live-data.mjs": {
         "before": "ed7de051c3ac3db7ea3f7dec54e1bcf1a498f0c4a78c9a16011e914f0ab0afeb",

@@ -150,7 +150,8 @@ for (const kind of ["memory", "d1"]) test(`${kind}: explicit wallet opt-in opens
     assert.equal(created.widget.passExpiresAt, null);
     assert.equal(created.widget.inventoryLimit, 1000);
     assert.equal(created.widget.state, "closed");
-    assert.equal(created.widget.hasToken, false, "configuration-only creation does not mint an embed capability");
+    assert.equal(created.widget.hasToken, true, "wallet create mints the integration token while the pass stays paused");
+    assert.equal(typeof created.token, "string");
     assert.equal(h.writes.length, 0, "configuration reads and saves do not call provider write routes");
 
     const published = await change(h, created.widget, "publish");
@@ -186,6 +187,18 @@ for (const kind of ["memory", "d1"]) test(`${kind}: explicit wallet opt-in opens
     assert.equal(replay.data.leaseCode, issued.data.leaseCode);
     assert.equal(creates(h).length, 1, "same-key replay does not create a second provider lease");
     assert.equal((await h.store.countPool(ACCOUNT, { widgetId: created.widget.widgetId })).available, 39);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: wallet passes with no allowed origins accept any browser origin`, async () => {
+  const h = harness(kind, { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h, { allowedOrigins: [], name: "Open origin optional" });
+    const anyOrigin = (await h.feature.publicWidget(p.widget.widgetId, { origin: "https://foreign.example" })).data;
+    assert.equal(anyOrigin.available, true);
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "wallet-open-origin", h.feature, "https://foreign.example");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-/);
+    assert.equal(creates(h).length, 1);
   } finally { h.close(); }
 });
 
