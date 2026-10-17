@@ -155,7 +155,7 @@ test("a second license held by the same ULO blocks a bound result", async () => 
 });
 
 test("an unfinished inventory does not invent a single-license count", async () => {
-  const many = Array.from({ length: 8000 }, (_, index) => license(`0x${index.toString(16).padStart(64, "a")}`, `other-${index}`));
+  const many = Array.from({ length: 20000 }, (_, index) => license(`0x${index.toString(16).padStart(64, "a")}`, `other-${index}`));
   const state = {
     session: "present",
     sessionReads: 0,
@@ -177,7 +177,7 @@ test("an unfinished inventory does not invent a single-license count", async () 
 });
 
 test("two audience rows flag multiple licenses when the wallet walk cannot finish", async () => {
-  const many = Array.from({ length: 8000 }, (_, index) => license(`0x${index.toString(16).padStart(64, "b")}`, `other-${index}`));
+  const many = Array.from({ length: 20000 }, (_, index) => license(`0x${index.toString(16).padStart(64, "b")}`, `other-${index}`));
   const state = {
     session: "present",
     sessionReads: 0,
@@ -216,6 +216,86 @@ test("rows that omit the lease id keep the earnings incomplete", async () => {
   assert.equal(result.amount.valueMicros, undefined);
   assert.equal(result.amount.completeness, "incomplete");
   assert.ok(result.reasonCodes.includes("ALLOCATION_LEASE_UNSCOPED"));
+});
+
+test("a license row without a lease id uses the owner lease lookup", async () => {
+  const listed = license(licenseId, ulo, { leaseId: null });
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [listed, license(otherId, "someone-else")],
+    exact: [listed],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: leaseId },
+    audience: [{ licenseId, leaseId, uloUserId: ulo }],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-code", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.assignment.licenseLeaseId, leaseId);
+  assert.equal(result.amount.valueMicros, "5500000");
+  assert.equal(result.amount.thresholdMet, true);
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.operatorLicenses.count, 1);
+  assert.equal(result.state, "available");
+});
+
+test("a clamped license list is followed until the wallet is complete", async () => {
+  const inventory = [license(licenseId), license(otherId, "someone-else"), license("0x" + "c".repeat(64), ulo)];
+  const integration = createEarlyMatchIntegration({
+    store: createMemoryIntegrationTokenStore(),
+    now: () => Date.parse("2026-10-17T20:00:00.000Z"),
+    origin: "https://manage.unetworknodes.io",
+    requireTenantSession: async () => ({ tenantId, walletAddress: wallet, subjectId: "subject" }),
+    read: async (_session, source, pagination, extra) => {
+      if (source === "licenses.list" && extra?.licenseId) return [license(licenseId)];
+      if (source === "licenses.list") {
+        const offset = pagination?.offset ?? 0;
+        return inventory.slice(offset, offset + Math.min(pagination?.pageSize ?? 1000, 1));
+      }
+      if (source === "lease.id-by-license") return { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" };
+      if (source === "messaging.massMessageRecipients") return [];
+      if (source === "rewards.allocations") return (pagination?.offset ?? 0) === 0 ? [allocation("a1", 4_500_000)] : [];
+      throw new Error(`unexpected ${source}`);
+    },
+  });
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-clamp", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.license.inventoryCoverage, "complete");
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.operatorLicenses.count, 2);
+  assert.equal(result.amount.valueMicros, "5500000");
+});
+
+test("an unresolved visible identifier still returns every result block", async () => {
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [license(licenseId)],
+    exact: [],
+    lease: null,
+    audience: [],
+    allocations: () => [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-partial", visibleIdentifier: "0x67\u20267b99" }] } });
+  const result = response.body.results[0];
+  assert.equal(result.state, "incomplete");
+  assert.equal(result.reasonCode, "LICENSE_UNRESOLVED");
+  assert.equal(result.license.matchMethod, "unresolved");
+  assert.equal(result.assignment.licenseLeaseId, null);
+  assert.equal(result.assignment.claimantBinding, "unresolved");
+  assert.equal(result.split, null);
+  assert.equal(result.amount.valueMicros, null);
+  assert.equal(result.amount.completeness, "incomplete");
+  assert.equal(result.operatorLicenses.state, "undetermined");
+  assert.equal(result.source.freshness, "observed");
+  assert.deepEqual(result.eligibleRewardCategories, ["license_owner"]);
 });
 
 test("a missing provider session is an explicit unavailable result and does not read rewards", async () => {

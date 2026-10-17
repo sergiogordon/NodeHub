@@ -34,7 +34,7 @@
       },
       "server/early-match-verify.mjs": {
         "before": null,
-        "after": "62f30610bbd62dfd5805c03d6a5a96e6ee790fee9f79c7c37c7e401a88dcd1ee"
+        "after": "be980f9b2170e53194138cca512a43dc204b781c0dfd1e43b4b3a36d2c350cf0"
       },
       "server/live-data.mjs": {
         "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
