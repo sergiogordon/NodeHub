@@ -52,6 +52,8 @@ function harness(state) {
       }
       if (source === "lease.id-by-license") return state.lease;
       if (source === "messaging.massMessageRecipients") return state.audience;
+      if (source === "messaging.conversations") return state.conversations ?? [];
+      if (source === "messaging.eligibility") return state.eligibility?.(extra?.licenseId) ?? [];
       if (source === "licenses.ids") {
         if (state.identities === false) throw new Error("ids unavailable");
         if (Array.isArray(state.identities)) return state.identities;
@@ -337,6 +339,57 @@ test("a leased identity without a list lessee uses the audience and still finish
   assert.equal(result.assignment.claimantBinding, "multiple");
   assert.ok(result.reasonCodes.includes("MULTIPLE_ULO_LICENSES"));
   assert.equal(result.amount.valueMicros, "5500000");
+});
+
+test("the license row lessee wins when the audience names someone else", async () => {
+  const listed = license(licenseId, ulo, { isLeased: undefined, leaseId: null });
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [listed],
+    identities: [identity(licenseId, true)],
+    exact: [listed],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: leaseId },
+    audience: [{ licenseId, leaseId: "lease-old", uloUserId: "someone-else" }],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-row-lessee", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.operatorLicenses.count, 1);
+  assert.equal(result.state, "available");
+});
+
+test("conflicting audience rows follow the current lease, then eligibility", async () => {
+  const bareId = "0x" + "f".repeat(64);
+  const listed = license(licenseId, null, { leaseUserId: null, leaseId: null, isLeased: undefined });
+  const bare = license(bareId, null, { leaseUserId: null, leaseId: null, isLeased: undefined });
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [listed, bare],
+    identities: [identity(licenseId, true), identity(bareId, true)],
+    exact: [listed],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: leaseId },
+    audience: [
+      { licenseId, leaseId: "lease-old", uloUserId: "someone-else" },
+      { licenseId, leaseId, uloUserId: ulo },
+    ],
+    eligibility: id => id === bareId ? [{ isEligible: true, reason: "OK", activeLeaseId: "lease-bare", uloUserId: "someone-else", unoOptedIn: true, uloOptedIn: true }] : [],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-resolve-lessee", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.operatorLicenses.count, 1);
+  assert.equal(result.assignment.claimantBinding, "bound");
+  assert.equal(result.state, "available");
 });
 
 test("an unresolved visible identifier still returns every result block", async () => {
