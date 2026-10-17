@@ -64,6 +64,41 @@ test("an oversize response is refused before it is read", async () => {
   await assert.rejects(() => request("/auth/v1/user"), { code: "PROVIDER_RESPONSE_TOO_LARGE" });
 });
 
+test("outbound calls send a product user-agent and log a timeout by operation only", async () => {
+  const seen = [];
+  const lines = [];
+  const original = console.error;
+  console.error = (line) => lines.push(String(line));
+  try {
+    const request = createProviderHttp({
+      fetchImpl: async (_url, init) => {
+        seen.push(init.headers);
+        const error = new Error("timed out secret-token");
+        error.name = "TimeoutError";
+        throw error;
+      },
+    });
+    await assert.rejects(
+      () => request("/rest/v1/rpc/licenses_create_license_lease", {
+        accessToken: "secret-token",
+        body: { licenseId: "secret-license" },
+        headers: { "user-agent": "Mozilla/5.0" },
+      }),
+      { code: "PROVIDER_TIMEOUT", status: 504 },
+    );
+    assert.equal(seen[0]["user-agent"], "NodeHub");
+    assert.equal(lines.length, 1);
+    assert.deepEqual(JSON.parse(lines[0]), {
+      event: "provider_request_failed",
+      operation: "licenses_create_license_lease",
+      code: "PROVIDER_TIMEOUT",
+    });
+    assert.equal(lines[0].includes("secret"), false);
+  } finally {
+    console.error = original;
+  }
+});
+
 test("a timeout and a transport failure stay distinct", async () => {
   const timedOut = createProviderHttp({ fetchImpl: async () => { const error = new Error("timed out"); error.name = "TimeoutError"; throw error; } });
   await assert.rejects(() => timedOut("/auth/v1/user"), { code: "PROVIDER_TIMEOUT", status: 504 });

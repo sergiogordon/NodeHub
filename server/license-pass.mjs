@@ -54,6 +54,7 @@ import {
   deriveLicenseLeaseState,
   evaluateLicensePassEligibility,
   issueLeaseCode,
+  LICENSE_PASS_ISSUANCE_TIMEOUT_MS,
   licensePassWriteGate,
   resolveLicensePassTerms,
   walletInventoryLicensePassWriteCommands,
@@ -139,7 +140,7 @@ const ALLOCATION_TRANSITIONS = Object.freeze({
   reserved: new Set(["reserved", "issued", "failed_safe", "ambiguous", "released"]),
   issued: new Set(["issued"]),
   failed_safe: new Set(["failed_safe"]),
-  ambiguous: new Set(["ambiguous", "issued"]),
+  ambiguous: new Set(["ambiguous", "issued", "released"]),
   released: new Set(["released"]),
 });
 /** The store's own bound on one expiry sweep; mirrored here for documentation. */
@@ -222,6 +223,15 @@ export async function hashLicensePassToken(value) {
   let hex = "";
   for (const byte of new Uint8Array(digest)) hex += byte.toString(16).padStart(2, "0");
   return hex;
+}
+
+/**
+ * Tombstone for a scalable claim whose provider read confirmed no lease.
+ * Rotating the reservation onto this digest frees `(widget_id, claim_hash)`
+ * so the same request key can be admitted again. It is not a visitor key.
+ */
+export async function absentClaimHash(reservationId) {
+  return hashLicensePassToken(`license-pass-absent\u0000${reservationId}`);
 }
 
 /** Idempotency digest for public scalable requests: request key plus normalized email. */
@@ -720,6 +730,28 @@ export function createInMemoryLicensePassStore() {
       Object.assign(record, { state: "assigned", leaseCode, updatedAt });
       Object.assign(entry, { state: "assigned", reservationId: null, reservedUntil: null, updatedAt });
       Object.assign(allocation, { state: "issued", reason: "RECONCILED_READBACK_CONFIRMED", leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, updatedAt, reconciledAt: updatedAt });
+      return true;
+    },
+    async confirmLeaseAbsent({ tenantId, entryId, reservationId, reason, updatedAt, claimHash }) {
+      const record = reservations.get(reservationId);
+      const entry = pool.get(poolKey(tenantId, entryId));
+      const allocation = allocations.get(reservationId);
+      if (!record || record.tenantId !== tenantId || record.entryId !== entryId || record.leaseCode !== null) return false;
+      if (!entry || !allocation || allocation.tenantId !== tenantId) return false;
+      if (typeof claimHash !== "string" || !/^[0-9a-f]{64}$/.test(claimHash) || typeof reason !== "string" || !/^[A-Z0-9_]{1,80}$/.test(reason)) return false;
+      if (record.state === "released" && record.claimHash === claimHash && entry.state === "available" && entry.reservationId == null && allocation.state === "released" && allocation.reason === reason) return true;
+      const inflight = record.state === "reserved" && entry.state === "reserved" && entry.reservationId === reservationId && allocation.state === "reserved";
+      const retired = record.state === "released" && entry.state === "disabled" && entry.reservationId == null && allocation.state === "ambiguous";
+      if (!inflight && !retired) return false;
+      const previousKey = claimKey(record.tenantId, record.widgetId, record.claimHash);
+      const nextKey = claimKey(record.tenantId, record.widgetId, claimHash);
+      if (claims.has(nextKey) && claims.get(nextKey) !== reservationId) return false;
+      if (claims.get(previousKey) === reservationId) claims.delete(previousKey);
+      claims.set(nextKey, reservationId);
+      Object.assign(record, { state: "released", claimHash, leaseCode: null, updatedAt });
+      Object.assign(entry, { state: "available", reservationId: null, reservedUntil: null, updatedAt });
+      Object.assign(allocation, { state: "released", reason, updatedAt, reconciledAt: updatedAt });
+      for (const job of jobs.values()) if (job.tenantId === tenantId && job.reservationId === reservationId && job.status === "queued") Object.assign(job, { status: "refused", reason, updatedAt });
       return true;
     },
     async insertReservation({ reservation, job }) {
@@ -1428,7 +1460,39 @@ export function createLicensePass({
       // A create is ambiguous only after the guarded path actually dispatches
       // its request. A matching error code alone is not enough: a final guard
       // can reject locally after settings were written but before CREATE.
-      const ambiguous = createCommandDispatched && ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code);
+      const confirmedAbsent = error?.code === "LEASE_CODE_NOT_PRESENT";
+      const ambiguous = createCommandDispatched && (confirmedAbsent || ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code));
+      const providerCode = typeof error?.providerCode === "string" ? error.providerCode : null;
+      console.error(JSON.stringify({
+        event: "license_pass_activation_failed",
+        code: typeof error?.code === "string" ? error.code : "UNKNOWN",
+        ...(providerCode ? { providerCode } : {}),
+        dispatched: createCommandDispatched,
+      }));
+      // A completed lease read that returned null is not an ambiguous write,
+      // but only after CREATE was dispatched. A local guard can reject the
+      // create request before that flag is set; issueLeaseCode still reads
+      // back and reports the same null. That row stays failed_safe so the
+      // claim is not rotated. Legacy dispensers stay quarantined either way:
+      // releasing one would also give back a hard-limit admission.
+      if (!prewrite && createCommandDispatched && confirmedAbsent && reservation.scalableMode === true && typeof store.confirmLeaseAbsent === "function") {
+        let released = false;
+        try {
+          released = await store.confirmLeaseAbsent({
+            tenantId,
+            entryId: reservation.entryId,
+            reservationId,
+            reason: "PROVIDER_LEASE_ABSENT",
+            updatedAt: activationStartedAt,
+            claimHash: await absentClaimHash(reservationId),
+          });
+        } catch { /* a failed absence write stays quarantined */ }
+        if (released) {
+          if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason: "PROVIDER_LEASE_ABSENT", updatedAt: activationStartedAt });
+          record({ eventType: "license_pass_generation_refused", accountId: tenantId, metadata: { reason: "PROVIDER_LEASE_ABSENT" } });
+          throw invalid("LICENSE_PASS_GENERATION_FAILED", 502);
+        }
+      }
       const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE";
       const reason = targetIneligible ? "TARGET_NOT_ELIGIBLE" : prewrite ? "PREWRITE_REVALIDATION_FAILED" : ambiguous
         ? (!publicResponse && error?.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" ? "READBACK_NOT_CONFIRMED" : "PROVIDER_OUTCOME_AMBIGUOUS")
@@ -1510,19 +1574,20 @@ export function createLicensePass({
         if (path === command.path) createCommandDispatched = true;
         return request(path, { ...options, accessToken: latestProviderSession.accessToken });
       };
-      const guardedReadback = async ({ licenseId }) => {
+      const guardedReadback = async ({ licenseId, timeoutMs }) => {
         const latestProviderSession = await getProviderSession(tenantId);
+        const readOptions = Number.isFinite(timeoutMs) ? { timeoutMs } : undefined;
         // A successful provider create changes the target from unleased to
         // leased before its authoritative readback. Keep the tenant/wallet
         // ownership check, but apply eligibility only before the write.
         if (scalable) {
-          if (typeof readLeaseCode === "function") return readLeaseCode(latestProviderSession, licenseId);
+          if (typeof readLeaseCode === "function") return readLeaseCode(latestProviderSession, licenseId, readOptions);
           const latest = await currentConfig(tenantId, reservation.widgetId);
           await validateWalletTarget(latestProviderSession, tenantId, reservation, latest);
           return null;
         }
         await freshOwnedTarget(latestProviderSession, tenantId, licenseId, { strict: config.policyVersion === 2, requireEligible: false });
-        if (typeof readLeaseCode === "function") return readLeaseCode(latestProviderSession, licenseId);
+        if (typeof readLeaseCode === "function") return readLeaseCode(latestProviderSession, licenseId, readOptions);
         const rows = await readOwnedLicenses(latestProviderSession, [licenseId]);
         return Array.isArray(rows) ? rows.find((candidate) => candidate?.id === licenseId) ?? null : null;
       };
@@ -1638,6 +1703,118 @@ export function createLicensePass({
       passes: rows.map(row => ({ ...configView(row, { origin, widgetScriptPath }), ...shareView(row.sharePercentage ?? 50) })),
     };
   }
+
+  /**
+   * Apply one completed lease read to an ambiguous allocation. A code settles
+   * `issued`. A null read on a scalable pass releases the claim and returns the
+   * license to the pool. Any other shape stays ambiguous. This never calls
+   * settings or create.
+   */
+  async function settleObservedLease({ tenantId, reservation, lease, at }) {
+    const reservationId = reservation.reservationId;
+    if (lease && reservation.termsSnapshot && (lease.licenseId !== reservation.licenseId || lease.sharePercentage !== reservation.termsSnapshot.sharePercentage || lease.minUptimePercentage !== reservation.termsSnapshot.minUptimePercentage || !Number.isFinite(Date.parse(lease.startAt)) || !Number.isFinite(Date.parse(lease.endAt)) || Date.parse(lease.endAt) <= Date.parse(lease.startAt))) {
+      throw invalid("LICENSE_PASS_RECONCILE_MISMATCH", 502);
+    }
+    if (lease && typeof lease.leaseCode === "string" && lease.leaseCode.length > 0) {
+      const settled = typeof store.reconcileReservation === "function"
+        ? await store.reconcileReservation({ tenantId, entryId: reservation.entryId, reservationId, leaseCode: lease.leaseCode, updatedAt: at, leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: lease.sharePercentage, minUptimePercentage: lease.minUptimePercentage })
+        : false;
+      const settledReservation = await readReservation(tenantId, reservationId);
+      const settledAllocation = await readAllocation(tenantId, reservationId);
+      const readbackSettled = settledReservation
+        && settledReservation.state === "assigned"
+        && typeof settledReservation.leaseCode === "string"
+        && settledReservation.leaseCode.length > 0
+        && settledAllocation?.state === "issued";
+      if (settled || readbackSettled) {
+        return {
+          state: "issued",
+          leasePresent: true,
+          data: {
+            reservationId,
+            state: "issued",
+            reconciledAt: settledAllocation?.reconciledAt ?? at,
+            leaseStartsAt: settledAllocation?.leaseStartAt ?? lease.startAt,
+            leaseEndsAt: settledAllocation?.leaseEndAt ?? lease.endAt,
+            ...shareView(settledAllocation?.sharePercentage ?? lease.sharePercentage),
+            minimumUptimePercentage: settledAllocation?.minUptimePercentage ?? lease.minUptimePercentage,
+          },
+        };
+      }
+      if (settledAllocation?.state === "released") {
+        return { state: "released", leasePresent: false, data: { reservationId, state: "released", reconciledAt: settledAllocation.reconciledAt ?? at } };
+      }
+      if (settledAllocation?.state !== "issued") {
+        await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "RECONCILE_LOCAL_SETTLEMENT_REQUIRED", updatedAt: at, reconciledAt: at });
+      }
+      return { state: "ambiguous", leasePresent: true, data: { reservationId, state: "ambiguous", reconciledAt: at } };
+    }
+    if ((lease === null || lease === undefined) && reservation.scalableMode === true && typeof store.confirmLeaseAbsent === "function") {
+      let released = false;
+      try {
+        released = await store.confirmLeaseAbsent({
+          tenantId,
+          entryId: reservation.entryId,
+          reservationId,
+          reason: "RECONCILE_NO_LEASE",
+          updatedAt: at,
+          claimHash: await absentClaimHash(reservationId),
+        });
+      } catch { /* keep the ambiguous row when the release cannot be recorded */ }
+      if (released) return { state: "released", leasePresent: false, data: { reservationId, state: "released", reconciledAt: at } };
+    }
+    let settledAllocation = await readAllocation(tenantId, reservationId);
+    if (settledAllocation?.state !== "issued") {
+      await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "RECONCILE_NO_CONFIRMED_LEASE", updatedAt: at, reconciledAt: at });
+      settledAllocation = await readAllocation(tenantId, reservationId);
+    }
+    if (settledAllocation?.state === "issued") {
+      return { data: { reservationId, state: "issued", reconciledAt: settledAllocation.reconciledAt ?? at, leaseStartsAt: settledAllocation.leaseStartAt ?? null, leaseEndsAt: settledAllocation.leaseEndAt ?? null, ...shareView(settledAllocation.sharePercentage), minimumUptimePercentage: settledAllocation.minUptimePercentage ?? null }, state: "issued", leasePresent: true };
+    }
+    return { state: "ambiguous", leasePresent: false, data: { reservationId, state: "ambiguous", reconciledAt: at } };
+  }
+
+  /**
+   * One production allocation whose create response was lost on 2026-10-17.
+   * The scheduled read uses the stored owner session and then either records
+   * the existing lease or releases a confirmed absence. It never creates one.
+   * After the row leaves `ambiguous`, later runs do nothing.
+   */
+  async function reconcileIncidentAllocation() {
+    const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
+    const reservationId = "lpr_0c906cc2f63ff5947c06e6176021d5ef";
+    let reservation;
+    let allocation;
+    try {
+      reservation = await readReservation(tenantId, reservationId);
+      allocation = await readAllocation(tenantId, reservationId);
+    } catch { return; }
+    if (allocation?.state !== "ambiguous" || reservation?.state !== "released") return;
+    let outcome;
+    let leasePresent;
+    let providerCode = null;
+    try {
+      if (typeof readLeaseCode !== "function") throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
+      const session = await getProviderSession(tenantId);
+      await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
+      const lease = await readLeaseCode(session, reservation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+      const settled = await settleObservedLease({ tenantId, reservation, lease, at: stamp() });
+      outcome = settled.state;
+      leasePresent = settled.leasePresent === true;
+    } catch (error) {
+      providerCode = typeof error?.code === "string" ? error.code : typeof error?.providerCode === "string" ? error.providerCode : null;
+      outcome = "unconfirmed";
+      leasePresent = false;
+    }
+    console.log(JSON.stringify({
+      event: "license_pass_reconcile",
+      reservationId,
+      outcome,
+      leasePresent,
+      ...(providerCode ? { providerCode } : {}),
+    }));
+  }
+
   const feature = {
     async ownerList(context, widgetId = null) {
       const { session, tenantId } = await requireSession(context);
@@ -1954,10 +2131,10 @@ export function createLicensePass({
     },
 
     /**
-     * One read-only reconciliation for an ambiguous allocation. A confirmed
-     * provider lease moves the local operation to `issued`; a null/invalid
-     * readback deliberately stays ambiguous because PR #15 did not verify the
-     * provider's no-lease response semantics.
+     * One owner reconciliation for an ambiguous allocation. A confirmed
+     * provider lease moves the local operation to `issued`. A scalable null
+     * read releases the license. A thrown read stays ambiguous so a later
+     * read can still settle it. Neither path creates a lease.
      */
     async ownerReconcile(context, body) {
       const { session: ownerSession, tenantId } = await requireSession(context);
@@ -2003,49 +2180,9 @@ export function createLicensePass({
       const session = await getProviderSession(tenantId);
       await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
       let lease;
-      try { lease = await readLeaseCode(session, reservation.licenseId); } catch { throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503); }
-      const at = stamp();
-      if (lease && reservation.termsSnapshot && (lease.licenseId !== reservation.licenseId || lease.sharePercentage !== reservation.termsSnapshot.sharePercentage || lease.minUptimePercentage !== reservation.termsSnapshot.minUptimePercentage || !Number.isFinite(Date.parse(lease.startAt)) || !Number.isFinite(Date.parse(lease.endAt)) || Date.parse(lease.endAt) <= Date.parse(lease.startAt))) throw invalid("LICENSE_PASS_RECONCILE_MISMATCH", 502);
-      if (lease && typeof lease.leaseCode === "string" && lease.leaseCode.length > 0) {
-        const settled = typeof store.reconcileReservation === "function"
-          ? await store.reconcileReservation({ tenantId, entryId: reservation.entryId, reservationId, leaseCode: lease.leaseCode, updatedAt: at, leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: lease.sharePercentage, minUptimePercentage: lease.minUptimePercentage })
-          : false;
-        const settledReservation = await readReservation(tenantId, reservationId);
-        const settledAllocation = await readAllocation(tenantId, reservationId);
-        const readbackSettled = settledReservation
-          && settledReservation.state === "assigned"
-          && typeof settledReservation.leaseCode === "string"
-          && settledReservation.leaseCode.length > 0
-          && settledAllocation?.state === "issued";
-        if (settled || readbackSettled) {
-          return {
-            data: {
-              reservationId,
-              state: "issued",
-              reconciledAt: settledAllocation?.reconciledAt ?? at,
-              leaseStartsAt: settledAllocation?.leaseStartAt ?? lease.startAt,
-              leaseEndsAt: settledAllocation?.leaseEndAt ?? lease.endAt,
-              ...shareView(settledAllocation?.sharePercentage ?? lease.sharePercentage),
-              minimumUptimePercentage: settledAllocation?.minUptimePercentage ?? lease.minUptimePercentage,
-            },
-          };
-        }
-        if (settledAllocation?.state !== "issued") {
-          // Never label an active provider lease as locally issued unless the
-          // encrypted reservation, pool row, and allocation all settle together.
-          await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "RECONCILE_LOCAL_SETTLEMENT_REQUIRED", updatedAt: at, reconciledAt: at });
-        }
-        return { data: { reservationId, state: "ambiguous", reconciledAt: at } };
-      }
-      let settledAllocation = await readAllocation(tenantId, reservationId);
-      if (settledAllocation?.state !== "issued") {
-        await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "RECONCILE_NO_CONFIRMED_LEASE", updatedAt: at, reconciledAt: at });
-        settledAllocation = await readAllocation(tenantId, reservationId);
-      }
-      if (settledAllocation?.state === "issued") {
-        return { data: { reservationId, state: "issued", reconciledAt: settledAllocation.reconciledAt ?? at, leaseStartsAt: settledAllocation.leaseStartAt ?? null, leaseEndsAt: settledAllocation.leaseEndAt ?? null, ...shareView(settledAllocation.sharePercentage), minimumUptimePercentage: settledAllocation.minUptimePercentage ?? null } };
-      }
-      return { data: { reservationId, state: "ambiguous", reconciledAt: at } };
+      try { lease = await readLeaseCode(session, reservation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }); } catch { throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503); }
+      const settled = await settleObservedLease({ tenantId, reservation, lease, at: stamp() });
+      return { data: settled.data };
     },
 
     /**
@@ -2418,6 +2555,7 @@ export function createLicensePass({
     },
 
     async scheduledWalletInventoryRefresh() {
+      await reconcileIncidentAllocation();
       if (!scalableModeEnabled() || typeof store.listOpenScalableWidgetDefinitions !== "function") return { refreshed: 0, skipped: true };
       const open = await store.listOpenScalableWidgetDefinitions();
       let refreshed = 0;

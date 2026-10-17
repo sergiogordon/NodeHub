@@ -170,6 +170,37 @@ test("an unavailable readback is an unconfirmed failure with no retry", async ()
   ]);
 });
 
+test("issuance writes and the code read use the longer issuance timeout", async () => {
+  const timeouts = [];
+  await issueLeaseCode(options({
+    request: async (_path, request) => timeouts.push(request.timeoutMs),
+    readback: async (args) => {
+      timeouts.push(args.timeoutMs);
+      return fixture.readback.responseBody;
+    },
+  }));
+  assert.deepEqual(timeouts, [20_000, 20_000, 20_000]);
+});
+
+test("a null lease read is a confirmed absence and a thrown read keeps the provider code", async () => {
+  await assert.rejects(issueLeaseCode(options({
+    request: async () => {},
+    readback: async () => null,
+  })), { code: "LEASE_CODE_NOT_PRESENT", status: 409 });
+
+  await assert.rejects(issueLeaseCode(options({
+    request: async (path) => {
+      if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) throw Object.assign(new Error("secret-lease-body"), { code: "PROVIDER_TIMEOUT" });
+    },
+    readback: async () => { throw Object.assign(new Error("secret-lease-body"), { code: "PROVIDER_TIMEOUT" }); },
+  })), (error) => {
+    assert.equal(error.code, "LEASE_CODE_GENERATION_UNCONFIRMED");
+    assert.equal(error.providerCode, "PROVIDER_TIMEOUT");
+    assert.equal(String(error.message).includes("secret-lease-body"), false);
+    return true;
+  });
+});
+
 test("readback terms and code shape are validated without logging the code", async () => {
   await assert.rejects(issueLeaseCode(options({
     request: async () => {},
