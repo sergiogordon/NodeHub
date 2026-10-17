@@ -1,0 +1,51 @@
+{
+  "baselineSource": "3561f32992b643d476caed0fb0762f7391340fda",
+  "baselineTree": "f54b29c89abad77c00fa999a9844023f95bebb1d",
+  "purpose": "Enable wallet-inventory License Pass issuance. Source approval is on; production clears the issuance freeze and sets the issuing opt-in. Legacy and cap-one approval stays off.",
+  "allowedPaths": [
+    "server/license-pass-provider.mjs",
+    "server/license-pass.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b",
+        "after": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0"
+      },
+      "server/license-pass.mjs": {
+        "before": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7",
+        "after": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b",
+        "after": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0"
+      },
+      "server/license-pass.mjs": {
+        "before": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7",
+        "after": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b",
+        "after": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0"
+      },
+      "server/license-pass.mjs": {
+        "before": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7",
+        "after": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "035434961b4fa28ad809be3b25013819809face32e30666dc3b8d106190d4f6b",
+        "after": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0"
+      },
+      "server/license-pass.mjs": {
+        "before": "58dd5000cf37e08443e09c034dbc99fd5f69c59b0ca8b2d6631ab9bef35967b7",
+        "after": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a"
+      }
+    }
+  }
+}

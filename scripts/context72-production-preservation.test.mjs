@@ -48,6 +48,10 @@ const uloReplyNeedsReviewTone=JSON.parse(readFileSync(new URL('../docs/context72
 const leaseExtension=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-extension-reviewed-delta.json',import.meta.url)));
 const leaseManagementFacts=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-management-facts-delta.json',import.meta.url)));
 const licensePassAgentPrompt=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-agent-prompt-delta.json',import.meta.url)));
+const licensePassIssuance=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuance-enable-delta.json',import.meta.url)));
+assert.equal(licensePassIssuance.baselineSource,'3561f32992b643d476caed0fb0762f7391340fda');
+assert.equal(licensePassIssuance.baselineTree,'f54b29c89abad77c00fa999a9844023f95bebb1d');
+assert.deepEqual(licensePassIssuance.allowedPaths,['server/license-pass-provider.mjs','server/license-pass.mjs']);
 assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.deepEqual(licensePassOnboarding.allowedPaths,['server/license-pass-widget.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
@@ -189,7 +193,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(walletDispenser.graphs[entry]??{})) {
    assert.ok(walletDispenser.allowedPaths.includes(path),'wallet dispenser delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'wallet dispenser delta binds the exact merged source graph');
-   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
+   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -213,7 +217,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(licensePassCreateInventory.graphs[entry]??{})) {
    assert.ok(licensePassCreateInventory.allowedPaths.includes(path),'create inventory delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'create inventory delta binds the exact merged source graph');
-   if (!leaseExtension.graphs[entry]?.[path] && !leaseManagementFacts.graphs[entry]?.[path]) {
+   if (!leaseExtension.graphs[entry]?.[path] && !leaseManagementFacts.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'create inventory delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -234,6 +238,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(licensePassAgentPrompt.allowedPaths.includes(path),'license pass agent prompt delta stays within its reviewed server runtime');
    assert.equal(expected[path]??null,change.before,'license pass agent prompt delta binds the exact preserved baseline source graph');
    assert.equal(change.after,localGraph(root,entry)[path],'license pass agent prompt delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassIssuance.graphs[entry]??{})) {
+   assert.ok(licensePassIssuance.allowedPaths.includes(path),'license pass issuance delta stays within the wallet-inventory gate');
+   assert.equal(expected[path]??null,change.before,'license pass issuance delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'license pass issuance delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

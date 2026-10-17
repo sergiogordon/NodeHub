@@ -285,9 +285,11 @@ export const LICENSE_PASS_WRITE_APPROVED = false;
 /**
  * Reviewed source-controlled approval for wallet-inventory dispensers only
  * (policy v2, scalable mode, explicit opt-in, hard limit zero, owner bound).
- * Runtime env flags still gate every write at deployment time.
+ * Owner-approved for production issuance. Legacy and cap-one approval stays
+ * false. Runtime flags still have to agree: issuing opt-in, live mutations,
+ * and the issuance freeze cleared.
  */
-export const WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED = false;
+export const WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED = true;
 
 export function licensePassWriteGate({ approved = LICENSE_PASS_WRITE_APPROVED, env = {} } = {}) {
   if (approved !== true) return Object.freeze({ enabled: false, reason: "WRITE_NOT_APPROVED" });
@@ -295,7 +297,7 @@ export function licensePassWriteGate({ approved = LICENSE_PASS_WRITE_APPROVED, e
   return Object.freeze({ enabled: true, reason: "ENABLED" });
 }
 
-/** Deployment gate for wallet-scoped scalable dispensers. Off by default. */
+/** Deployment gate for wallet-scoped scalable dispensers. Source approval is not sufficient on its own. */
 export function walletInventoryLicensePassWriteGate({ env = {} } = {}) {
   if (WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED !== true) return Object.freeze({ enabled: false, reason: "WRITE_NOT_APPROVED" });
   if (env.NODEHUB_LICENSE_PASS_WRITES_FROZEN === "1") return Object.freeze({ enabled: false, reason: "WRITES_FROZEN" });
