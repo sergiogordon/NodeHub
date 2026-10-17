@@ -1788,8 +1788,31 @@ export function createLicensePass({
     try {
       reservation = await readReservation(tenantId, reservationId);
       allocation = await readAllocation(tenantId, reservationId);
-    } catch { return; }
-    if (allocation?.state !== "ambiguous" || reservation?.state !== "released") return;
+    } catch (error) {
+      console.log(JSON.stringify({
+        event: "license_pass_reconcile",
+        reservationId,
+        outcome: "unconfirmed",
+        leasePresent: false,
+        providerCode: typeof error?.code === "string" ? error.code : "READ_FAILED",
+      }));
+      return;
+    }
+    if (allocation?.state !== "ambiguous" || reservation?.state !== "released") {
+      // A settled row stays quiet. A missing row is the failure that used to
+      // return with no log, so the cron looked idle while the allocation
+      // stayed ambiguous.
+      if (!allocation || !reservation) {
+        console.log(JSON.stringify({
+          event: "license_pass_reconcile",
+          reservationId,
+          outcome: "unconfirmed",
+          leasePresent: false,
+          providerCode: !allocation && !reservation ? "ROW_MISSING" : !allocation ? "ALLOCATION_MISSING" : "RESERVATION_MISSING",
+        }));
+      }
+      return;
+    }
     let outcome;
     let leasePresent;
     let providerCode = null;
