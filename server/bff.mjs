@@ -2551,6 +2551,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     if (url.pathname === INTEGRATION_TOKENS_ROUTE || url.pathname === INTEGRATION_TOKENS_REVOKE_ROUTE) {
       try {
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (fixtureRequest) {
+          if (url.pathname === INTEGRATION_TOKENS_ROUTE && req.method === "GET") {
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { tokens: [] } }, requestId, allowedOrigin);
+          } else if (req.method !== "POST") {
+            throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          } else {
+            throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+          }
+          return;
+        }
         const session = await walletSessions.requireSession(sessionContext);
         if (typeof session?.tenantId !== "string" || !/^acct_[A-Za-z0-9_-]{32,64}$/.test(session.tenantId)) throw new ProviderError("SIGN_IN_REQUIRED", 401);
         if (url.pathname === INTEGRATION_TOKENS_ROUTE && req.method === "GET") {

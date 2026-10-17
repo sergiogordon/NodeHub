@@ -14,7 +14,7 @@ async function tokenRequest(path: string, method: "GET" | "POST", body?: object)
   return result.data;
 }
 
-export function IntegrationTokensSettings({ onUnauthorized = () => {} }: { onUnauthorized?: () => void }) {
+export function IntegrationTokensSettings({ demo = false, onUnauthorized = () => {} }: { demo?: boolean; onUnauthorized?: () => void }) {
   const [tokens, setTokens] = useState<IntegrationToken[] | null>(null);
   const [label, setLabel] = useState("Early Match");
   const [revealed, setRevealed] = useState<string | null>(null);
@@ -22,6 +22,7 @@ export function IntegrationTokensSettings({ onUnauthorized = () => {} }: { onUna
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (demo) return;
     let cancelled = false;
     tokenRequest("/api/settings/integration-tokens", "GET").then(data => { if (!cancelled) setTokens(data.tokens ?? []); }).catch(cause => {
       if (cancelled) return;
@@ -29,7 +30,7 @@ export function IntegrationTokensSettings({ onUnauthorized = () => {} }: { onUna
       else setTokens([]);
     });
     return () => { cancelled = true; };
-  }, [onUnauthorized]);
+  }, [demo, onUnauthorized]);
 
   async function createToken() {
     if (busy) return;
@@ -66,6 +67,7 @@ export function IntegrationTokensSettings({ onUnauthorized = () => {} }: { onUna
       <KeyRound size={18} className="text-[var(--text-subtle)]" aria-hidden="true" />
     </CardHeader>
     <CardContent>
+      {demo ? <p className="state-callout p-4 text-sm">Integration tokens are available after you sign in with your wallet. Demo mode does not create partner credentials.</p> : <>
       {error && <p className="state-callout mb-4 p-4 text-sm" role="alert">{error}</p>}
       {revealed && <div className="state-callout mb-4 p-4 text-sm" role="status"><strong>Copy this token now.</strong><p className="mt-1 text-[var(--text-muted)]">NodeHub will not show it again.</p><input className="ui-field mt-3 w-full px-3" readOnly aria-label="New integration token" value={revealed} /></div>}
       <form className="settings-preference-form" onSubmit={event => { event.preventDefault(); void createToken(); }}>
@@ -78,7 +80,9 @@ export function IntegrationTokensSettings({ onUnauthorized = () => {} }: { onUna
           {!token.revokedAt && <Button variant="ghost" size="sm" type="button" disabled={busy} onClick={() => void revoke(token.id)}>Revoke</Button>}
         </li>)}
         {tokens?.length === 0 && <li className="panel-note">No integration tokens yet.</li>}
+        {tokens === null && <li className="panel-note" aria-busy="true">Loading integration tokens…</li>}
       </ul>
+      </>}
     </CardContent>
   </Card>;
 }
