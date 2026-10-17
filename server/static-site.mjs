@@ -11,8 +11,11 @@ export function createStaticSite(directory) {
     .map(match => `'sha256-${createHash("sha256").update(match[1]).digest("base64")}'`);
   const types = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon", ".woff2": "font/woff2" };
   const rootFiles = {
-    "/robots.txt": { type: "text/plain; charset=utf-8", cache: "public, max-age=3600" },
-    "/sitemap.xml": { type: "application/xml; charset=utf-8", cache: "public, max-age=3600" },
+    "/robots.txt": { type: "text/plain; charset=utf-8", cache: "public, max-age=3600", file: "robots.txt" },
+    "/sitemap.xml": { type: "application/xml; charset=utf-8", cache: "public, max-age=3600", file: "sitemap.xml" },
+    "/llms.txt": { type: "text/plain; charset=utf-8", cache: "public, max-age=300", file: "llms.txt" },
+    "/docs/license-pass.md": { type: "text/markdown; charset=utf-8", cache: "public, max-age=300", file: "docs/license-pass.md" },
+    "/docs/license-pass": { type: "text/markdown; charset=utf-8", cache: "public, max-age=300", file: "docs/license-pass.md" },
   };
   const entryPaths = new Set(["/", "/index.html", "/privacy", "/privacy/", "/terms", "/terms/"]);
   const entryResponse = (req, res, status = 200) => {
@@ -33,8 +36,8 @@ export function createStaticSite(directory) {
     const rootFile = rootFiles[pathname];
     if (rootFile) {
       try {
-        const file = realpathSync(resolve(root, `.${pathname}`));
-        if (file !== resolve(root, pathname.slice(1)) || !statSync(file).isFile()) throw new Error();
+        const file = realpathSync(resolve(root, rootFile.file));
+        if (file !== resolve(root, rootFile.file) || !statSync(file).isFile()) throw new Error();
         res.writeHead(200, { "content-type": rootFile.type, "cache-control": rootFile.cache });
         res.end(req.method === "HEAD" ? undefined : readFileSync(file));
       } catch { res.writeHead(404); res.end(); }
