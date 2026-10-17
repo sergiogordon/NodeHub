@@ -244,7 +244,7 @@ test("the loader frames a Udash placeholder without putting the token in the URL
   assert.equal(iframe.tagName, "IFRAME");
   assert.equal(iframe.title, "Get a lease code");
   assert.equal(iframe.style.maxWidth, "480px");
-  assert.equal(iframe.style.height, "360px");
+  assert.equal(iframe.style.height, "440px");
   assert.equal(iframe.src.includes(TOKEN), false);
   assert.equal(iframe.src, `${ORIGIN}${LICENSE_PASS_EMBED_PATH}?theme=dark&accent=0b8f4e&steps=0`);
   page.messageHandlers[0]({ origin: ORIGIN, source: iframe.contentWindow, data: { type: LICENSE_PASS_EMBED_READY } });
@@ -280,10 +280,11 @@ test("the partner relay checks the frame origin/source and preserves its token a
   page.windowObject.fetch = async (url, options) => { calls.push({ url, options }); return { status: 200, json: async () => leaseReply().body }; };
   new Function("window", "document", licensePassWidgetScript())(page.windowObject, page.windowObject.document);
   const iframe = page.mount.children[0];
-  const data = { type: "nodehub-license-pass-request", requestKey: "synthetic-relay-request-key" };
+  const data = { type: "nodehub-license-pass-request", requestKey: "synthetic-relay-request-key", email: "Visitor@Example.com" };
   const receive = page.messageHandlers[0];
   receive({ origin: "https://evil.example", source: iframe.contentWindow, data });
   receive({ origin: ORIGIN, source: {}, data });
+  receive({ origin: ORIGIN, source: iframe.contentWindow, data: { type: data.type, requestKey: data.requestKey } });
   assert.equal(calls.length, 0);
   receive({ origin: ORIGIN, source: iframe.contentWindow, data });
   receive({ origin: ORIGIN, source: iframe.contentWindow, data });
@@ -291,7 +292,7 @@ test("the partner relay checks the frame origin/source and preserves its token a
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, `${ORIGIN}/api/public/license-pass/request`);
   assert.equal(calls[0].options.credentials, "omit");
-  assert.deepEqual(JSON.parse(calls[0].options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: data.requestKey });
+  assert.deepEqual(JSON.parse(calls[0].options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: data.requestKey, email: "visitor@example.com" });
   assert.equal(page.posted.at(-1).target, ORIGIN);
   assert.equal(page.posted.at(-1).data.requestKey, data.requestKey);
   assert.equal(page.posted.at(-1).data.result.body.data.leaseCode, "LEASE-1234-5678");
@@ -344,6 +345,29 @@ async function flush() {
   for (let tick = 0; tick < 12; tick += 1) await Promise.resolve();
 }
 
+function emailField(root) {
+  const label = root.children.find(node => node.tagName === "LABEL");
+  return label?.children.find(node => node.tagName === "INPUT");
+}
+
+function requestButton(root) {
+  return root.children.find(node => node.tagName === "BUTTON" && node.className !== "copy");
+}
+
+function statusLine(root) {
+  return root.children.find(node => node.tagName === "P");
+}
+
+function codeLine(root) {
+  return root.children.find(node => node.tagName === "CODE");
+}
+
+function useEmail(root, value = "visitor@example.com") {
+  const input = emailField(root);
+  input.value = value;
+  return input;
+}
+
 test("the relay frame rejects another parent origin, source, or request key", async () => {
   const page = createEmbedPage({ respond: () => { throw new Error("the frame must use the parent relay"); } });
   page.windowObject.setTimeout = () => 1;
@@ -351,18 +375,19 @@ test("the relay frame rejects another parent origin, source, or request key", as
   const receive = page.messageHandlers[0];
   const parentOrigin = "https://partner.example";
   receive({ source: page.parent, origin: parentOrigin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID, relay: true } });
-  page.root.children[0].click();
+  useEmail(page.root);
+  requestButton(page.root).click();
   const data = { type: "nodehub-license-pass-result", requestKey: EXPECTED_REQUEST_ID, result: leaseReply() };
   receive({ source: {}, origin: parentOrigin, data });
   receive({ source: page.parent, origin: "https://evil.example", data });
   receive({ source: page.parent, origin: parentOrigin, data: { ...data, requestKey: "another-synthetic-key" } });
   await flush();
   assert.equal(page.requests.length, 0);
-  assert.equal(page.root.children[2].textContent, "");
-  assert.ok(page.parentMessages.some(row => row.type === "nodehub-license-pass-request" && row.requestKey === EXPECTED_REQUEST_ID));
+  assert.equal(codeLine(page.root).textContent, "");
+  assert.ok(page.parentMessages.some(row => row.type === "nodehub-license-pass-request" && row.requestKey === EXPECTED_REQUEST_ID && row.email === "visitor@example.com"));
   receive({ source: page.parent, origin: parentOrigin, data });
   await flush();
-  assert.equal(page.root.children[2].textContent, "LEASE-1234-5678");
+  assert.equal(codeLine(page.root).textContent, "LEASE-1234-5678");
 });
 
 function leaseReply() {
@@ -387,9 +412,10 @@ test("the frame requests one lease code and renders only that code", async () =>
   const page = createEmbedPage({ respond: () => leaseReply() });
   const run = new Function("window", "document", licensePassEmbedScript());
   run(page.windowObject, page.windowObject.document);
-  const button = page.root.children[0];
+  const button = requestButton(page.root);
   assert.equal(button.textContent, "Get a lease code");
   assert.equal(button.disabled, true);
+  assert.equal(emailField(page.root).placeholder, "you@example.com");
   assert.equal(page.parentMessages[0].type, LICENSE_PASS_EMBED_READY);
   assert.ok(textOf(page.root).includes("Download the official Unetwork app."));
   page.messageHandlers[0]({ source: {}, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
@@ -397,13 +423,18 @@ test("the frame requests one lease code and renders only that code", async () =>
   page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
   assert.equal(button.disabled, false);
   button.click();
+  await flush();
+  assert.equal(page.requests.length, 0);
+  assert.equal(statusLine(page.root).textContent, "Enter a valid email address.");
+  useEmail(page.root, "  Visitor@Example.com ");
+  button.click();
   button.click();
   await flush();
   assert.equal(page.requests.length, 1);
   assert.equal(page.requests[0].url, "/api/public/license-pass/request");
   assert.equal(page.requests[0].options.credentials, "omit");
-  assert.deepEqual(JSON.parse(page.requests[0].options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
-  assert.equal(page.root.children[2].textContent, "LEASE-1234-5678");
+  assert.deepEqual(JSON.parse(page.requests[0].options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: EXPECTED_REQUEST_ID, email: "visitor@example.com" });
+  assert.equal(codeLine(page.root).textContent, "LEASE-1234-5678");
   assert.equal(textOf(page.root).includes("license-should-not-render"), false);
   assert.equal(button.disabled, true);
   assert.equal(button.textContent, "Lease code ready");
@@ -417,8 +448,8 @@ test("a browser without secure random keys cannot request a bearer code", async 
   page.windowObject.crypto = null;
   new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
   page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
-  assert.equal(page.root.children[0].disabled, true);
-  page.root.children[0].click();
+  assert.equal(requestButton(page.root).disabled, true);
+  requestButton(page.root).click();
   await flush();
   assert.equal(page.requests.length, 0);
   assert.equal(licensePassEmbedScript().includes("Math.random"), false);
@@ -434,12 +465,13 @@ test("a token-only frame still requests a code, and an empty pool stays a human 
   assert.equal(textOf(page.root).includes("Download the official Unetwork app."), false);
   assert.equal(textOf(page.root).includes("Google Play"), false);
   page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
-  page.root.children[0].click();
+  useEmail(page.root);
+  requestButton(page.root).click();
   await flush();
-  assert.deepEqual(JSON.parse(page.requests[0].options.body), { token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
-  assert.equal(page.root.children[1].textContent, "No lease codes are available right now.");
-  assert.equal(page.root.children[1].textContent.includes("LICENSE_PASS_POOL_EMPTY"), false);
-  page.root.children[0].click();
+  assert.deepEqual(JSON.parse(page.requests[0].options.body), { token: TOKEN, requestKey: EXPECTED_REQUEST_ID, email: "visitor@example.com" });
+  assert.equal(statusLine(page.root).textContent, "No lease codes are available right now.");
+  assert.equal(statusLine(page.root).textContent.includes("LICENSE_PASS_POOL_EMPTY"), false);
+  requestButton(page.root).click();
   await flush();
   assert.equal(page.requests.length, 1);
 });
@@ -458,14 +490,15 @@ test("the frame tells the truth about a closed dispenser, a bad token, and an un
     run(page.windowObject, page.windowObject.document);
     assert.equal(page.documentElement.attributes["data-theme"], "dark");
     page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
-    const button = page.root.children[0];
+    useEmail(page.root);
+    const button = requestButton(page.root);
     button.click();
     button.click();
     await flush();
     assert.equal(page.requests.length, 1);
-    assert.equal(page.root.children[1].textContent, message);
-    assert.equal(page.root.children[2].textContent, "");
-    assert.equal(page.root.children[1].textContent.includes("No lease codes are available"), false);
+    assert.equal(statusLine(page.root).textContent, message);
+    assert.equal(codeLine(page.root).textContent, "");
+    assert.equal(statusLine(page.root).textContent.includes("No lease codes are available"), false);
   }
 });
 
@@ -475,27 +508,31 @@ test("an unconfirmed issuance keeps the same request key, and a failed one start
   });
   new Function("window", "document", licensePassEmbedScript())(unconfirmed.windowObject, unconfirmed.windowObject.document);
   unconfirmed.messageHandlers[0]({ source: unconfirmed.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
-  unconfirmed.root.children[0].click();
+  useEmail(unconfirmed.root);
+  requestButton(unconfirmed.root).click();
   await flush();
-  unconfirmed.root.children[0].click();
+  requestButton(unconfirmed.root).click();
   await flush();
   assert.equal(unconfirmed.requests.length, 2);
   assert.equal(JSON.parse(unconfirmed.requests[0].options.body).requestKey, JSON.parse(unconfirmed.requests[1].options.body).requestKey);
-  assert.equal(unconfirmed.root.children[1].textContent, "Still confirming this lease code. Try again in a moment.");
+  assert.equal(JSON.parse(unconfirmed.requests[0].options.body).email, "visitor@example.com");
+  assert.equal(statusLine(unconfirmed.root).textContent, "Still confirming this lease code. Try again in a moment.");
 
   const failed = createEmbedPage({
     respond: () => ({ status: 502, body: { error: { code: "LICENSE_PASS_GENERATION_FAILED" } } }),
   });
   new Function("window", "document", licensePassEmbedScript())(failed.windowObject, failed.windowObject.document);
   failed.messageHandlers[0]({ source: failed.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
-  failed.root.children[0].click();
+  useEmail(failed.root);
+  requestButton(failed.root).click();
   await flush();
-  failed.root.children[0].click();
+  requestButton(failed.root).click();
   await flush();
   assert.equal(failed.requests.length, 2);
   assert.notEqual(JSON.parse(failed.requests[0].options.body).requestKey, JSON.parse(failed.requests[1].options.body).requestKey);
-  assert.equal(failed.root.children[1].textContent, "That request ended before a lease code was issued. Try again.");
-  assert.equal(failed.root.children[1].textContent.includes("LEASE-CODE"), false);
+  assert.equal(JSON.parse(failed.requests[1].options.body).email, "visitor@example.com");
+  assert.equal(statusLine(failed.root).textContent, "That request ended before a lease code was issued. Try again.");
+  assert.equal(statusLine(failed.root).textContent.includes("LEASE-CODE"), false);
 });
 test("maintenance stops token-only and widget-bound embeds without repeated requests", async () => {
   const reply = { status: 503, body: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } };
@@ -504,11 +541,12 @@ test("maintenance stops token-only and widget-bound embeds without repeated requ
     new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
     const receive = page.messageHandlers[0], origin = "https://partner.example";
     receive({ source: page.parent, origin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId } });
-    const button = page.root.children[0]; button.click();
+    useEmail(page.root);
+    const button = requestButton(page.root); button.click();
     await flush();
     assert.equal(button.disabled, true); assert.equal(button.textContent, "Lease code unavailable");
-    assert.match(page.root.children[1].textContent, /License issuance is temporarily paused/);
-    assert.equal(page.root.children[2].textContent, "");
+    assert.match(statusLine(page.root).textContent, /License issuance is temporarily paused/);
+    assert.equal(codeLine(page.root).textContent, "");
     button.click(); button.click(); await flush();
     assert.equal(page.requests.length, 1);
     assert.equal(JSON.parse(page.requests[0].options.body).widgetId, widgetId);
@@ -520,9 +558,46 @@ test("maintenance stops partner-relay embeds without repeated requests", async (
   new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
   const receive = page.messageHandlers[0], origin = "https://partner.example";
   receive({ source: page.parent, origin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID, relay: true } });
-  const button = page.root.children[0]; button.click();
+  useEmail(page.root);
+  const button = requestButton(page.root); button.click();
   receive({ source: page.parent, origin, data: { type: "nodehub-license-pass-result", requestKey: EXPECTED_REQUEST_ID, result: { status: 503, body: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } } } });
-  await flush(); assert.equal(button.disabled, true); assert.match(page.root.children[1].textContent, /License issuance is temporarily paused/);
+  await flush(); assert.equal(button.disabled, true); assert.match(statusLine(page.root).textContent, /License issuance is temporarily paused/);
   button.click(); button.click(); await flush();
   assert.equal(page.requests.length, 0); assert.equal(page.parentMessages.filter(row => row.type === "nodehub-license-pass-request").length, 1);
+});
+
+test("each email keeps its request key across a lost response and a bare 502", async () => {
+  const lost = createEmbedPage({ respond: () => { throw new Error("socket lost"); } });
+  new Function("window", "document", licensePassEmbedScript())(lost.windowObject, lost.windowObject.document);
+  lost.messageHandlers[0]({ source: lost.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+  useEmail(lost.root);
+  requestButton(lost.root).click();
+  await flush();
+  requestButton(lost.root).click();
+  await flush();
+  assert.equal(lost.requests.length, 2);
+  assert.equal(JSON.parse(lost.requests[0].options.body).requestKey, JSON.parse(lost.requests[1].options.body).requestKey);
+  assert.equal(JSON.parse(lost.requests[1].options.body).email, "visitor@example.com");
+
+  const bare = createEmbedPage({ respond: () => ({ status: 502, body: null }) });
+  new Function("window", "document", licensePassEmbedScript())(bare.windowObject, bare.windowObject.document);
+  bare.messageHandlers[0]({ source: bare.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+  useEmail(bare.root);
+  requestButton(bare.root).click();
+  await flush();
+  const firstKey = JSON.parse(bare.requests[0].options.body).requestKey;
+  useEmail(bare.root, "other@example.com");
+  requestButton(bare.root).click();
+  await flush();
+  const secondKey = JSON.parse(bare.requests[1].options.body).requestKey;
+  assert.notEqual(secondKey, firstKey);
+  assert.equal(JSON.parse(bare.requests[1].options.body).email, "other@example.com");
+  useEmail(bare.root, "visitor@example.com");
+  requestButton(bare.root).click();
+  await flush();
+  assert.equal(JSON.parse(bare.requests[2].options.body).requestKey, firstKey);
+  assert.equal(JSON.parse(bare.requests[2].options.body).email, "visitor@example.com");
+  requestButton(bare.root).click();
+  await flush();
+  assert.equal(JSON.parse(bare.requests[3].options.body).requestKey, firstKey);
 });
