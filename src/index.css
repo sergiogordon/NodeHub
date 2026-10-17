@@ -2173,6 +2173,11 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-alias-inline-open > :not(.license-alias-inline-heading) { min-width: 0; }
 .license-alias-review { min-width: 0; }
 .license-management-panel { min-width: 0; }
+.license-management-actions > summary .management-caret { color: var(--text-subtle); transition: transform 150ms ease; }
+.license-management-actions[open] > summary .management-caret { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) {
+  .license-management-actions > summary .management-caret { transition: none; }
+}
 .license-identifiers-panel .ui-panel-content { padding-bottom: 20px; }
 
 @media (max-width: 767px) {

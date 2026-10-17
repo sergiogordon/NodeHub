@@ -650,6 +650,9 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /settings\?\.marketplaceOn == null \? "Not reported"/);
   assert.match(sourceText, /current\.partial \|\| current\.error/);
   assert.match(sourceText, /ManagementActions/);
+  assert.match(sourceText, /<details open className="license-management-actions/);
+  assert.match(sourceText, /Management actions: revoke, extend, settings/);
+  assert.match(sourceText, /ChevronRight/);
   assert.match(sourceText, /Guarded/);
   assert.match(sourceText, /Lease extension duration/);
   assert.match(sourceText, /Owner action/);
