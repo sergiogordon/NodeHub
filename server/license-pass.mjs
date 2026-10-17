@@ -903,6 +903,7 @@ export function createLicensePass({
   validateWalletSelection = null,
   readLeaseCode = null,
   rateLimit = null,
+  createToken = createLicensePassToken,
 } = {}) {
   if (!store || typeof store.claimReservation !== "function" || typeof store.renewReservation !== "function" || typeof store.assignReservation !== "function" || typeof store.releaseUnstartedReservation !== "function") throw new Error("LICENSE_PASS_STORE_REQUIRED");
   if (!sessions || typeof sessions.requireSession !== "function") throw new Error("LICENSE_PASS_SESSIONS_REQUIRED");
@@ -911,6 +912,12 @@ export function createLicensePass({
   const stamp = () => new Date(now()).toISOString();
   const requestWindows = new Map();
   const issuanceWindows = new Map();
+  function mintedWidgetToken() {
+    // Callers that supply a token (the public demo) must still meet the public
+    // credential shape. A value outside that shape is a wiring fault, not a
+    // visitor error.
+    return assertPattern(createToken(), TOKEN, "LICENSE_PASS_TOKEN_INVALID", 500);
+  }
   function scalableWriteCommands() {
     if (settingsCommand?.liveAccepted === true && command?.liveAccepted === true) {
       return { settingsCommand, command };
@@ -1701,7 +1708,7 @@ export function createLicensePass({
         for (const override of walletPolicy.groupOverrides) {
           if (!ownedGroupIds.has(override.groupId)) throw invalid("LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED", 403);
         }
-        widgetToken = createLicensePassToken();
+        widgetToken = mintedWidgetToken();
         const next = {
           tenantId,
           widgetId: createId("lpw"),
@@ -1766,7 +1773,7 @@ export function createLicensePass({
       } else if (action === "publish" && config?.scalableMode === true) {
         if (config.explicitOptIn !== true) throw invalid("LICENSE_PASS_OPT_IN_REQUIRED", 403);
         await assertWalletOwnerSession(session, tenantId);
-        widgetToken = createLicensePassToken();
+        widgetToken = mintedWidgetToken();
         config = { ...config, tokenHash: await hashLicensePassToken(widgetToken), tokenIssuedAt: at, updatedAt: at };
         await writeConfig(config);
       } else if (action === "bind-token" && config?.scalableMode === true) {
@@ -1800,7 +1807,7 @@ export function createLicensePass({
           : { tenantId, widgetId: createId("lpw"), name, terms, ...leaseTerms, state: "closed", tokenHash: null, tokenIssuedAt: null, createdAt: at, updatedAt: at };
         if (useDefinition) config = { ...config, state: config.policyVersion === 2 ? config.state : "closed", ...normalizePassPolicy(body?.policy, config), ...validatedPassTerms(config), legacy: config.legacy ?? !creating };
         if (action === "publish") {
-          widgetToken = createLicensePassToken();
+          widgetToken = mintedWidgetToken();
           config = { ...config, tokenHash: await hashLicensePassToken(widgetToken), tokenIssuedAt: at, state: useDefinition ? config.state : "open", updatedAt: at };
         }
         await writeConfig(config);

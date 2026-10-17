@@ -82,6 +82,7 @@ export function DispenserOnboardingStepLive({ config, token, mutationBlocked, wo
   }, [origin, token, hostedUrl, embedSnippet, docsUrl]);
   const [promptCopied, setPromptCopied] = useState(false);
   const [promptError, setPromptError] = useState("");
+  const syntheticDemoToken = token?.startsWith("demo-fake-not-a-real-secret-") === true;
   const liveBlocked = mutationBlocked || working || !widget || widget.scalableMode !== true || widget.explicitOptIn !== true || config?.walletModeEnabled !== true
     || (issuingPaused && widget.state !== "open");
   const gateNote = config?.writeGate && !config.writeGate.enabled
@@ -123,6 +124,7 @@ export function DispenserOnboardingStepLive({ config, token, mutationBlocked, wo
       </div>
       {promptError ? <p role="alert" className="text-xs text-[var(--danger)]">{promptError}</p> : null}
       <p className="panel-note">The copied prompt includes this dispenser&apos;s token and tells the agent to store it as a secret. The value stays masked here.</p>
+      {syntheticDemoToken ? <p className="state-callout" role="status">This is a synthetic demo token. It is not a live dispenser credential and cannot issue a lease.</p> : null}
     </div> : null}
     {envBlock || embedSnippet || hostedUrl ? <details className="license-pass-copy-details">
       <summary>Server environment, HTML embed, and hosted page</summary>

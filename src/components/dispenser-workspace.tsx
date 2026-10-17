@@ -178,6 +178,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       if (generation !== epoch.current) return;
       setConfig(nextConfig);
       resetEditor(nextConfig);
+      if (typeof nextConfig.token === "string" && nextConfig.token.startsWith("demo-fake-not-a-real-secret-")) setOneTimeToken(nextConfig.token);
       setRefreshRequired(false);
     } catch (cause) {
       if (generation === epoch.current) setError(errorText(cause));
