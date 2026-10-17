@@ -52,6 +52,11 @@ function harness(state) {
       }
       if (source === "lease.id-by-license") return state.lease;
       if (source === "messaging.massMessageRecipients") return state.audience;
+      if (source === "licenses.ids") {
+        if (state.identities === false) throw new Error("ids unavailable");
+        if (Array.isArray(state.identities)) return state.identities;
+        return state.inventory.map(row => ({ id: row.id, alias: row.alias ?? null, isBound: row.isBound !== false, isLeased: row.isLeased === true, attested: null }));
+      }
       if (source === "rewards.allocations") return state.allocations(pagination?.offset ?? 0, extra?.licenseId);
       throw new Error(`unexpected ${source}`);
     },
@@ -161,6 +166,7 @@ test("an unfinished inventory does not invent a single-license count", async () 
     sessionReads: 0,
     reads: [],
     inventory: many,
+    identities: false,
     exact: [license(licenseId)],
     lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
     audience: [{ licenseId, leaseId, uloUserId: ulo }],
@@ -183,6 +189,7 @@ test("two audience rows flag multiple licenses when the wallet walk cannot finis
     sessionReads: 0,
     reads: [],
     inventory: many,
+    identities: false,
     exact: [license(licenseId)],
     lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
     audience: [{ licenseId, leaseId, uloUserId: ulo }, { licenseId: otherId, leaseId: "lease-2", uloUserId: ulo }],
@@ -267,6 +274,68 @@ test("a clamped license list is followed until the wallet is complete", async ()
   assert.equal(result.license.inventoryCoverage, "complete");
   assert.equal(result.operatorLicenses.state, "determined");
   assert.equal(result.operatorLicenses.count, 2);
+  assert.equal(result.amount.valueMicros, "5500000");
+});
+
+function identity(id, isLeased) {
+  return { id, alias: null, isBound: true, isLeased, attested: null };
+}
+
+test("identity flags decide the current lease when list rows only have historical dates", async () => {
+  const historicalId = "0x" + "d".repeat(64);
+  const listed = license(licenseId, null, { leaseId: null, isLeased: undefined, leaseUserId: null });
+  const historical = license(historicalId, null, { leaseId: null, isLeased: undefined, leaseUserId: null });
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [listed, historical],
+    identities: [identity(licenseId, true), identity(historicalId, false)],
+    exact: [listed],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: leaseId },
+    audience: [
+      { licenseId, leaseId, uloUserId: ulo },
+      { licenseId: historicalId, leaseId: "lease-old", uloUserId: ulo },
+    ],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-identity", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.operatorLicenses.count, 1);
+  assert.equal(result.assignment.claimantBinding, "bound");
+  assert.equal(result.amount.valueMicros, "5500000");
+  assert.equal(result.state, "available");
+});
+
+test("a leased identity without a list lessee uses the audience and still finishes the count", async () => {
+  const secondId = "0x" + "e".repeat(64);
+  const listed = license(licenseId, null, { leaseId: null, isLeased: undefined, leaseUserId: null });
+  const second = license(secondId, null, { leaseId: null, isLeased: undefined, leaseUserId: null });
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [listed, second],
+    identities: [identity(licenseId, true), identity(secondId, true)],
+    exact: [listed],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: leaseId },
+    audience: [
+      { licenseId, leaseId, uloUserId: ulo },
+      { licenseId: secondId, leaseId: "lease-2", uloUserId: ulo },
+    ],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-audience-lessee", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.operatorLicenses.count, 2);
+  assert.equal(result.assignment.claimantBinding, "multiple");
+  assert.ok(result.reasonCodes.includes("MULTIPLE_ULO_LICENSES"));
   assert.equal(result.amount.valueMicros, "5500000");
 });
 

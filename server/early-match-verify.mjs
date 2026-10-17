@@ -102,8 +102,7 @@ function text(value) {
 
 function holdsCurrentLease(row) {
   if (!row || row.isLeased === false) return false;
-  if (text(row.leaseId) || row.isLeased === true) return true;
-  return Boolean(text(row.leaseFrom) && text(row.leaseTo));
+  return Boolean(text(row.leaseId) || row.isLeased === true);
 }
 
 function resolvedLeaseId(row, lease, audience) {
@@ -291,15 +290,64 @@ async function readAllocations(read, session, licenseId, leaseId) {
   return { complete: false };
 }
 
-function countOperatorLicenses(rows, complete, leaseUserId, audienceCount) {
-  const identified = rows.filter(row => holdsCurrentLease(row) && row.leaseUserId === leaseUserId).length;
-  const anonymous = rows.filter(row => holdsCurrentLease(row) && (typeof row.leaseUserId !== "string" || row.leaseUserId.length === 0)).length;
-  if (!complete) {
+function lesseeByLicense(audience) {
+  const users = new Map();
+  if (!Array.isArray(audience)) return users;
+  for (const row of audience) {
+    if (!text(row?.licenseId) || !text(row?.uloUserId)) continue;
+    const current = users.get(row.licenseId);
+    if (current === undefined) users.set(row.licenseId, row.uloUserId);
+    else if (current !== row.uloUserId) users.set(row.licenseId, null);
+  }
+  return users;
+}
+
+function identityLeaseSet(identities) {
+  if (!Array.isArray(identities)) return null;
+  const leased = new Set();
+  for (const row of identities) if (text(row?.id) && row.isLeased === true) leased.add(row.id);
+  return leased;
+}
+
+function rowsByLicense(rows) {
+  const byId = new Map();
+  for (const row of rows) if (text(row?.id) && !byId.has(row.id)) byId.set(row.id, row);
+  return byId;
+}
+
+function lesseeForLicense(licenseId, byId, known) {
+  const fromRow = text(byId.get(licenseId)?.leaseUserId) || null;
+  const fromAudience = known.has(licenseId) ? known.get(licenseId) : undefined;
+  if (fromRow && typeof fromAudience === "string" && fromRow !== fromAudience) return null;
+  if (fromRow) return fromRow;
+  return typeof fromAudience === "string" ? fromAudience : null;
+}
+
+function countOperatorLicenses(rows, complete, leaseUserId, audience, identities) {
+  const known = lesseeByLicense(audience);
+  const byId = rowsByLicense(rows);
+  const leasedIds = identityLeaseSet(identities);
+  const ids = leasedIds
+    ? [...leasedIds]
+    : [...byId.keys()].filter(id => holdsCurrentLease(byId.get(id)));
+  const seen = new Set();
+  let identified = 0;
+  let anonymous = 0;
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const user = lesseeForLicense(id, byId, known);
+    if (!user) anonymous += 1;
+    else if (user === leaseUserId) identified += 1;
+  }
+  const audienceCount = Array.isArray(audience)
+    ? new Set(audience.filter(row => row?.uloUserId === leaseUserId && text(row.licenseId)).map(row => row.licenseId)).size
+    : null;
+  if (leasedIds == null && !complete) {
     const lower = Math.max(identified, audienceCount ?? 0);
     if (lower > 1) return { state: "at_least", count: lower, scope: "tenant_wallet", binding: "lease_user_id" };
     return { state: "undetermined", count: null, scope: "tenant_wallet", binding: "lease_user_id" };
   }
-  if (audienceCount != null && audienceCount > identified) return { state: "undetermined", count: null, scope: "tenant_wallet", binding: "lease_user_id" };
   if (anonymous > 0) {
     if (identified > 1) return { state: "at_least", count: identified, scope: "tenant_wallet", binding: "lease_user_id" };
     return { state: "undetermined", count: null, scope: "tenant_wallet", binding: "lease_user_id" };
@@ -472,9 +520,13 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
     }
   }
 
-  function audienceCount(rows, leaseUserId) {
-    if (!Array.isArray(rows) || !leaseUserId) return null;
-    return new Set(rows.filter(row => row?.uloUserId === leaseUserId && typeof row.licenseId === "string").map(row => row.licenseId)).size;
+  async function identitiesFor(session) {
+    try {
+      const rows = await read(session, "licenses.ids");
+      return Array.isArray(rows) ? rows : null;
+    } catch {
+      return null;
+    }
   }
 
   function resolveFromInventory(claim, rows, complete) {
@@ -494,7 +546,24 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
     return { exactId: matches[0].id, matchMethod: "prefix_suffix_unique", candidateCount: 1, inventoryCoverage: "complete" };
   }
 
-  async function verifyClaim(session, claim, inventory, audience, observedAt) {
+  function rowsWithExact(rows, exact) {
+    if (!text(exact?.id)) return rows;
+    let found = false;
+    const next = rows.map(candidate => {
+      if (candidate?.id !== exact.id) return candidate;
+      found = true;
+      return {
+        ...candidate,
+        leaseId: text(candidate.leaseId) || text(exact.leaseId) || candidate.leaseId,
+        leaseUserId: text(candidate.leaseUserId) || text(exact.leaseUserId) || candidate.leaseUserId,
+        isLeased: candidate.isLeased ?? exact.isLeased,
+      };
+    });
+    if (!found) next.push(exact);
+    return next;
+  }
+
+  async function verifyClaim(session, claim, inventory, audience, identities, observedAt) {
     const resolved = resolveFromInventory(claim, inventory.rows, inventory.complete);
     if (!resolved.exactId) return projectEarlyMatchClaim({ claim, resolution: resolved, operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" }, lease: null, leaseId: null, allocation: null, observedAt, origin });
     let listed;
@@ -535,11 +604,12 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
       const users = [...new Set(audience.filter(candidate => candidate?.licenseId === row.id && text(candidate.uloUserId)).map(candidate => candidate.uloUserId))];
       if (users.length === 1) leaseUserId = users[0];
     }
-    const sameOperator = leaseUserId ? audienceCount(audience, leaseUserId) : null;
+    const countedRows = rowsWithExact(inventory.rows, row);
     const operatorLicenses = leaseUserId
-      ? countOperatorLicenses(inventory.rows, inventory.complete, leaseUserId, sameOperator)
+      ? countOperatorLicenses(countedRows, inventory.complete, leaseUserId, audience, identities)
       : { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" };
-    if (operatorLicenses.state === "determined" && inventory.complete && !inventory.rows.some(candidate => candidate?.id === row.id)) {
+    const identityKnown = Array.isArray(identities) && identities.some(candidate => candidate?.id === row.id);
+    if (operatorLicenses.state === "determined" && !identityKnown && inventory.complete && !countedRows.some(candidate => candidate?.id === row.id)) {
       operatorLicenses.state = "undetermined";
       operatorLicenses.count = null;
     }
@@ -603,8 +673,9 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
       const observedAt = new Date(now()).toISOString();
       const inventory = await inventoryFor(session);
       const audience = await audienceFor(session);
+      const identities = await identitiesFor(session);
       const results = [];
-      for (const claim of request.claims) results.push(await verifyClaim(session, claim, inventory, audience, observedAt));
+      for (const claim of request.claims) results.push(await verifyClaim(session, claim, inventory, audience, identities, observedAt));
       return { status: 200, body: { version: 2, accountId: request.accountId, results } };
     },
 
