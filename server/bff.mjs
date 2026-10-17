@@ -1466,11 +1466,86 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // so a fixture review cannot read or change a real pool. The dashboard demo
   // uses this same safe pool for the public widget contract; its large
   // inventory remains isolated to the read-only demo directory above.
+  // Wallet defaults and inventory are synthetic too: this instance has no
+  // provider request and must not call Unetwork or a real tenant store.
+  const DEMO_LICENSE_PASS_WALLET_SETTINGS = Object.freeze({
+    licenseLeaseDefaultSharePercentage: 50,
+    licenseLeaseDefaultDurationMonths: 2,
+    licenseLeaseDefaultMinUptimePercentage: 30,
+    licenseMarketplaceOn: false,
+  });
+  const DEMO_LICENSE_PASS_GROUP = Object.freeze({
+    id: "demo-group-synthetic",
+    name: "Demo inventory",
+    licenseIds: Object.freeze(["demo-synthetic-license-1", "demo-synthetic-license-2"]),
+  });
+  const fixtureLicensePassOwner = Object.freeze({
+    subjectId: fixtureSession.subjectId,
+    walletAddress: fixtureSession.walletAddress.toLowerCase(),
+  });
+  const fixtureDemoTokens = new Map();
+  let fixtureDemoTokenSerial = 0;
+  function createDemoLicensePassToken() {
+    fixtureDemoTokenSerial += 1;
+    return `demo-fake-not-a-real-secret-${fixtureDemoTokenSerial.toString(36).padStart(4, "0")}`;
+  }
+  function rememberFixtureDemoToken(result) {
+    const token = result?.data?.token;
+    const widgetId = result?.data?.widget?.widgetId;
+    if (typeof token === "string" && token.startsWith("demo-fake-not-a-real-secret-") && typeof widgetId === "string") fixtureDemoTokens.set(widgetId, token);
+    return result;
+  }
+  function revealFixtureDemoToken(result) {
+    const widgetId = result?.data?.widget?.widgetId;
+    const token = typeof widgetId === "string" ? fixtureDemoTokens.get(widgetId) : undefined;
+    if (!token || !result?.data || typeof result.data.token === "string") return result;
+    return { ...result, data: { ...result.data, token } };
+  }
+  function presentFixtureLicensePass(result) {
+    return revealFixtureDemoToken(rememberFixtureDemoToken(result));
+  }
+  async function readFixtureWalletPassOptions() {
+    return {
+      owner: { ...fixtureLicensePassOwner },
+      groups: [{ ...DEMO_LICENSE_PASS_GROUP, licenseIds: [...DEMO_LICENSE_PASS_GROUP.licenseIds] }],
+      walletSettings: { ...DEMO_LICENSE_PASS_WALLET_SETTINGS },
+    };
+  }
+  async function readFixtureWalletInventory() {
+    const licenses = DEMO_LICENSE_PASS_GROUP.licenseIds.map((id, index) => ({
+      id,
+      alias: `Synthetic demo license ${index + 1}`,
+      isBound: false,
+      isLeased: false,
+      flagged: false,
+      inTransit: false,
+      ownerWalletAddress: fixtureLicensePassOwner.walletAddress,
+    }));
+    return {
+      owner: { ...fixtureLicensePassOwner },
+      groups: [{ ...DEMO_LICENSE_PASS_GROUP, licenseIds: [...DEMO_LICENSE_PASS_GROUP.licenseIds] }],
+      walletSettings: { ...DEMO_LICENSE_PASS_WALLET_SETTINGS },
+      snapshot: {
+        state: "ready",
+        licenses,
+        coverage: {
+          state: "complete",
+          indexing: false,
+          detailsComplete: true,
+          indexedCount: licenses.length,
+          providerTotal: licenses.length,
+          indexedAt: new Date().toISOString(),
+        },
+      },
+    };
+  }
   const fixtureLicensePassStore = createInMemoryLicensePassStore();
   const fixtureLicensePass = createLicensePass({
     store: fixtureLicensePassStore,
     sessions: Object.freeze({ requireSession: async () => Object.freeze({ ...fixtureSession, tenantId: FIXTURE_LICENSE_PASS_TENANT_ID }) }),
     readOwnedLicenses: async (_session, licenseIds) => fixtureLicensePassTargets(licenseIds, authenticatedFixture),
+    readWalletPassOptions: readFixtureWalletPassOptions,
+    readWalletInventory: readFixtureWalletInventory,
     request: null,
     auditLog,
     env,
@@ -1481,6 +1556,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       ? { tenantId, subjectId: fixtureSession.subjectId, walletAddress: fixtureSession.walletAddress.toLowerCase() }
       : null,
     readLeaseCode: async () => null,
+    createToken: createDemoLicensePassToken,
   });
   // Served, not generated per request: the script is a constant, and rebuilding
   // it for every embed fetch would make the response size part of the request
@@ -1986,11 +2062,21 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
     let liveSessionPresent = false;
+    const ownerLicensePassRequest = url.pathname === LICENSE_PASS_LIST_ROUTE
+      || url.pathname === LICENSE_PASS_CONFIG_ROUTE
+      || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE
+      || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE
+      || url.pathname === LICENSE_PASS_RECONCILE_ROUTE;
+    // Demo License Pass stays on the in-memory fixture. Resolving a live wallet
+    // cookie here would refresh provider credentials and could stall the page
+    // before the synthetic dispenser is read. A demo request must not touch a
+    // real tenant or Unetwork.
+    const syntheticDemoLicensePass = publicDemoSession && (ownerLicensePassRequest || publicLicensePassRequest);
     // A replay-only License Pass request is deliberately independent of the
     // browser's dashboard session. In public demo mode, resolving a second
     // session cookie here could refresh provider credentials and persist them
     // before the read-only replay handler runs.
-    if (!publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
+    if (!syntheticDemoLicensePass && !publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
       try { await walletSessions.requireSession(sessionContext); liveSessionPresent = true; publicDemoSession = false; }
       catch (error) {
         if (error.status !== 401) { json(res, error.status ?? 503, errorBody(error.code ?? "AUTHENTICATION_UNAVAILABLE"), requestId, allowedOrigin); return; }
@@ -3268,7 +3354,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
         if ([...url.searchParams.keys()].some(key => ![LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE].includes(url.pathname) || req.method !== "GET" || key !== "widgetId") || url.searchParams.getAll("widgetId").length > 1) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
         if (url.pathname === LICENSE_PASS_LIST_ROUTE && req.method === "GET") {
-          const result = await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
+          const result = fixtureRequest ? presentFixtureLicensePass(await feature.ownerList(sessionContext, url.searchParams.get("widgetId"))) : await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
           json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen, issuingPaused: licensePassWritesFrozen } } }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -3295,7 +3381,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             : url.pathname === LICENSE_PASS_RECONCILE_ROUTE
               ? await feature.ownerReconcile(sessionContext, body)
               : await feature.ownerActivate(sessionContext, body);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...(fixtureRequest ? presentFixtureLicensePass(result) : result) }, requestId, allowedOrigin);
         }
       } catch (error) {
         const status = Number.isInteger(error?.status) ? error.status : 502;

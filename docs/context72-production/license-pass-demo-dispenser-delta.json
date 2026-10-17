@@ -1,0 +1,39 @@
+{
+  "baselineSource": "ac144b87a9541214afafce130fb009f94a386f8d",
+  "baselineTree": "293d54a7c8f747f0a6180a7a318788e25c58a48e",
+  "purpose": "Serve public-demo License Pass from synthetic wallet defaults and an obviously fake token, without a live session refresh.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "cb5b3a98d78563ec3cb79b6e82497d620e7ee2fbb7a8fa33dad0339df2caf111",
+        "after": "73d5a3e64c091fd20fed2e2baed76b789f85d275e966c0236e1af9db58d7b6e3"
+      },
+      "server/license-pass.mjs": {
+        "before": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a",
+        "after": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a",
+        "after": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a",
+        "after": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "96b72c7b5bd76ea4a055cc2d07b236bfe60853bdcd04213d57209afaa766413a",
+        "after": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f"
+      }
+    }
+  }
+}
