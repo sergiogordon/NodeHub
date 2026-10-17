@@ -153,7 +153,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }
     throw new ProviderError("MESSAGING_COUNTS_CAPACITY", 503);
   }
-  async function readSource(id, session, pagination, history) {
+  async function readSource(id, session, pagination, history, requestOptions = {}) {
     if (id === "bridge.config") {
       const data = await request("/bridge/config", { bridge: true });
       assertBridgeConfig(data);
@@ -175,11 +175,14 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const selectedPage = pagination?.source === id ? { skip: pagination.offset, take: pagination.pageSize } : {};
     if (id === "statistics.license-daily" && !history) throw new ProviderError("LICENSE_SELECTOR_REQUIRED", 400);
     const built = contract.buildRequest?.({ owner: session.walletAddress, ...selectedPage, ...(history ?? {}), query: history ?? { endDate: new Date().toISOString().slice(0, 10) } });
+    const timeoutMs = Number.isFinite(requestOptions?.timeoutMs) && requestOptions.timeoutMs > 0
+      ? requestOptions.timeoutMs
+      : contract.timeoutMs;
     let data = await request(path, {
       method: contract.method, bridge: route.origin === "bridge",
       accessToken: route.origin === "api" ? session.accessToken : undefined,
       body: built?.body === undefined ? undefined : JSON.parse(built.body),
-      ...(contract.timeoutMs ? { timeoutMs: contract.timeoutMs } : {}),
+      ...(timeoutMs ? { timeoutMs } : {}),
     });
     // The live zero-license RPC returns JSON null (an empty SQL aggregate).
     // Only this captured source normalizes null to an empty membership list.
@@ -573,11 +576,11 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const partial = statisticsGroupsDegraded || outputSources.some(source => source.state !== "ok");
     return assertAppEnvelope(pathname, { version: 1, route: pathname, state: partial ? "partial" : "ok", reason: partial ? (statisticsGroupsDegraded ? "some_statistics_metadata_unavailable" : "some_sources_unavailable") : undefined, data: outputData, sources: outputSources });
   }
-  async function readOwnedLicenseRow(session, licenseId) {
-    const identities = await readSource("licenses.ids", session);
+  async function readOwnedLicenseRow(session, licenseId, requestOptions = {}) {
+    const identities = await readSource("licenses.ids", session, undefined, undefined, requestOptions);
     const identity = identities.find(candidate => candidate.id === licenseId);
     if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
-    const rows = await readSource("licenses.list", session, undefined, { licenseId });
+    const rows = await readSource("licenses.list", session, undefined, { licenseId }, requestOptions);
     // A provider ignoring the selector must never expose or mutate a different
     // license, even when that different row belongs to the same account.
     if (rows.length !== 1 || rows[0].id !== licenseId) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
@@ -928,9 +931,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    * pre-write eligibility read and must never be answered from a cached row or
    * expose a bearer code to the caller that only needs inventory facts.
    */
-  async function readLicensePassLease(session, licenseId) {
-    const { row } = await readOwnedLicenseRow(session, licenseId);
-    const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
+  async function readLicensePassLease(session, licenseId, requestOptions = {}) {
+    const { row } = await readOwnedLicenseRow(session, licenseId, requestOptions);
+    const lease = await readSource("lease.id-by-license", session, undefined, { licenseId }, requestOptions);
     if (!lease || typeof lease !== "object" || Array.isArray(lease)) return null;
     return {
       licenseId: row.id,

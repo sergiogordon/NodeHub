@@ -233,6 +233,14 @@ export const LICENSE_PASS_CREATE_LEASE_COMMAND = Object.freeze({
   liveAccepted: false,
 });
 
+/**
+ * Issuance settings, create, and the code readback. Longer than the 10s
+ * catalog default: a slow create used to abort, and the following read could
+ * not tell a lost response from a missing lease. This does not raise the
+ * global upstream timeout.
+ */
+export const LICENSE_PASS_ISSUANCE_TIMEOUT_MS = 20_000;
+
 /** The code-bearing read the official portal performs after generation. */
 export const LICENSE_PASS_LEASE_READ_COMMAND = Object.freeze({
   id: "lease.id-by-license",
@@ -458,15 +466,16 @@ export async function issueLeaseCode({
   const terms = resolveLicensePassTerms({ requested: selection });
   const settingsBody = buildLicensePassSettingsBody({ ...selection, ...terms });
   const createBody = buildLicensePassCreateLeaseBody({ ...selection, ...terms });
+  const issuanceTimeout = { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS };
   try {
-    await request(settingsCommand.path, { method: settingsCommand.method, accessToken: session.accessToken, body: settingsBody });
+    await request(settingsCommand.path, { method: settingsCommand.method, accessToken: session.accessToken, body: settingsBody, ...issuanceTimeout });
   } catch {
     throw new ProviderError("LEASE_CODE_SETTINGS_WRITE_FAILED", 502);
   }
 
   let createFailed = false;
   try {
-    await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody });
+    await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody, ...issuanceTimeout });
   } catch {
     createFailed = true;
   }
@@ -478,10 +487,16 @@ export async function issueLeaseCode({
       session,
       command: readbackCommand,
       body: { licenseid: licenseId },
+      ...issuanceTimeout,
     });
-  } catch {
-    throw new ProviderError(createFailed ? "LEASE_CODE_GENERATION_UNCONFIRMED" : "LEASE_CODE_READBACK_FAILED", 502);
+  } catch (error) {
+    const wrapped = new ProviderError(createFailed ? "LEASE_CODE_GENERATION_UNCONFIRMED" : "LEASE_CODE_READBACK_FAILED", 502);
+    if (typeof error?.code === "string" && /^[A-Z0-9_]{1,80}$/.test(error.code)) wrapped.providerCode = error.code;
+    throw wrapped;
   }
+  // A completed `get_lease_id_by_license` returns JSON null when that license
+  // has no lease. That is a confirmed absence, distinct from a thrown read.
+  if (readbackValue == null) throw new ProviderError("LEASE_CODE_NOT_PRESENT", 409);
   const lease = normalizeIssuedLeaseReadback(readbackValue, licenseId, terms);
   return Object.freeze({
     licenseId,

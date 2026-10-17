@@ -23,8 +23,8 @@
   "graphs": {
     "server/owner-manual-api.mjs": {
       "server/live-data.mjs": {
-        "before": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db",
-        "after": "c3564fbeae4578fc48b1031e74f87201cfc8fb1a90a1c4e85647c24e84beac6a"
+        "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
+        "after": "fea41c2410202cf0a410735cc677452ed7b191600c20e6f93cdfb65cbc1ef474"
       }
     },
     "server/cloudflare-worker.mjs": {
@@ -37,8 +37,8 @@
         "after": "62f30610bbd62dfd5805c03d6a5a96e6ee790fee9f79c7c37c7e401a88dcd1ee"
       },
       "server/live-data.mjs": {
-        "before": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db",
-        "after": "c3564fbeae4578fc48b1031e74f87201cfc8fb1a90a1c4e85647c24e84beac6a"
+        "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
+        "after": "fea41c2410202cf0a410735cc677452ed7b191600c20e6f93cdfb65cbc1ef474"
       },
       "server/storage/d1-integration-token-store.mjs": {
         "before": null,

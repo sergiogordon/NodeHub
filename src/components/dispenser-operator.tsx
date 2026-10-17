@@ -1,10 +1,12 @@
-import { Clipboard, Download, Ellipsis, Eye, EyeOff, LoaderCircle } from "lucide-react";
+import { Clipboard, Ellipsis, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LicensePassConfigData, LicensePassLeaseTerms } from "../lib/license-pass-api";
 import { buildLicensePassAgentPrompt } from "../lib/license-pass-agent-prompt";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+
+const TOKEN_PLACEHOLDER = "$NODEHUB_LICENSE_PASS_TOKEN";
 
 function CopyField({ label, value, masked = false }: { label: string; value: string; masked?: boolean }) {
   const [revealed, setRevealed] = useState(false);
@@ -69,16 +71,27 @@ export function DispenserOperator({
   const widget = config.widget;
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const prefix = widget?.hostedRequestPathPrefix ?? "/api/public/license-pass/hosted/";
-  const hostedUrl = token && origin ? `${origin}${prefix}${token}` : "";
-  const embedSnippet = token && origin
-    ? `<div data-nodehub-license-pass data-token="${token}" data-theme="dark"></div>\n<script src="${origin}/widget.js" async></script>`
+  const secret = token || TOKEN_PLACEHOLDER;
+  const hostedUrl = origin ? `${origin}${prefix}${secret}` : "";
+  const embedSnippet = origin
+    ? `<div data-nodehub-license-pass data-token="${secret}" data-theme="dark"></div>\n<script src="${origin}/widget.js" async></script>`
     : "";
   const docsUrl = origin ? `${origin}/docs/license-pass.md` : "";
-  const envBlock = useMemo(() => (origin && token ? `NODEHUB_API_URL=${origin}\nNODEHUB_LICENSE_PASS_TOKEN=${token}` : ""), [origin, token]);
+  const envBlock = useMemo(() => (origin ? `NODEHUB_API_URL=${origin}\nNODEHUB_LICENSE_PASS_TOKEN=${secret}` : ""), [origin, secret]);
   const agentPrompt = useMemo(() => {
-    if (!origin || !token || !hostedUrl || !embedSnippet || !docsUrl) return "";
-    return buildLicensePassAgentPrompt({ apiOrigin: origin, token, hostedUrl, embedSnippet, docsUrl });
-  }, [origin, token, hostedUrl, embedSnippet, docsUrl]);
+    if (!origin || !hostedUrl || !embedSnippet || !docsUrl) return "";
+    return buildLicensePassAgentPrompt({ apiOrigin: origin, token: secret, hostedUrl, embedSnippet, docsUrl });
+  }, [origin, secret, hostedUrl, embedSnippet, docsUrl]);
+  const hasSavedToken = widget?.hasToken === true;
+  const placeholderNote = !token && !hasSavedToken
+    ? `This dispenser does not have an integration token yet. ${TOKEN_PLACEHOLDER} is a placeholder. Open More, choose Rotate integration token to create one, then copy this prompt again.`
+    : `This browser does not have the integration token. Replace every ${TOKEN_PLACEHOLDER} with the token you saved. The current token keeps working. If you do not have it, open More, choose Rotate integration token, then copy this prompt again.`;
+  const clipboardPrompt = token ? agentPrompt : (agentPrompt ? `${placeholderNote}\n\n${agentPrompt}` : "");
+  const hint = token
+    ? "Paste this into your AI agent and it'll add the license dispenser to your site."
+    : hasSavedToken
+      ? `This copy uses ${TOKEN_PLACEHOLDER}. Replace it with your saved token, or rotate from More and copy again.`
+      : "No integration token yet. Create one from More, then copy again.";
   const [promptCopied, setPromptCopied] = useState(false);
   const [promptError, setPromptError] = useState("");
   const [confirmingRotate, setConfirmingRotate] = useState(false);
@@ -95,9 +108,6 @@ export function DispenserOperator({
   const available = config.pool.available;
   const issued = config.pool.assigned;
   const reserved = config.pool.reserved;
-  const gateNote = config.writeGate && !config.writeGate.enabled
-    ? "Issuing is off until the write gate is reviewed. You can still copy the integration."
-    : null;
 
   useEffect(() => {
     if (confirmingRotate) confirmRef.current?.focus();
@@ -105,30 +115,19 @@ export function DispenserOperator({
 
   const closeMenu = () => menuRef.current?.removeAttribute("open");
   const copyPrompt = async () => {
-    if (!agentPrompt || !navigator.clipboard) { setPromptError("Could not copy. Download the markdown file instead."); return; }
+    if (!clipboardPrompt || !navigator.clipboard) { setPromptError("Could not copy the prompt."); return; }
     try {
-      await navigator.clipboard.writeText(agentPrompt);
+      await navigator.clipboard.writeText(clipboardPrompt);
       setPromptError("");
       setPromptCopied(true);
       window.setTimeout(() => setPromptCopied(false), 1800);
     } catch {
-      setPromptError("Could not copy. Download the markdown file instead.");
+      setPromptError("Could not copy the prompt.");
     }
-  };
-  const downloadPrompt = () => {
-    if (!agentPrompt) return;
-    const url = URL.createObjectURL(new Blob([agentPrompt], { type: "text/markdown" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "nodehub-license-pass.md";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
   };
   const startRotate = () => {
     closeMenu();
-    if (widget?.hasToken) setConfirmingRotate(true);
+    if (hasSavedToken) setConfirmingRotate(true);
     else onRotate();
   };
 
@@ -160,7 +159,6 @@ export function DispenserOperator({
         <div><dt>Issued</dt><dd>{issued.toLocaleString()}</dd></div>
       </dl>
     </header>
-    {gateNote ? <p className="panel-note" role="status">{gateNote}</p> : null}
     <div className="license-pass-operator-handoff">
       {confirmingRotate ? <div className="license-pass-rotate-confirm" role="group" aria-label="Rotate integration token" tabIndex={-1} ref={confirmRef}>
         <p>Rotating replaces the integration token. Anything using the current token stops until you update it. The new token is shown once on this page and is not stored in the browser.</p>
@@ -169,27 +167,21 @@ export function DispenserOperator({
           <Button type="button" variant="ghost" onClick={() => setConfirmingRotate(false)} disabled={working}>Keep current token</Button>
         </div>
       </div> : null}
-      {token && agentPrompt ? <>
-        <p className="panel-note">Paste this into your AI agent and it'll add the license dispenser to your site.</p>
-        <div className="license-pass-agent-actions">
-          <Button type="button" variant="outline" className="license-pass-agent-copy" onClick={() => void copyPrompt()}><Clipboard size={16} aria-hidden="true" />{promptCopied ? "Copied" : "Copy for your AI agent"}</Button>
-          <Button type="button" variant="ghost" onClick={downloadPrompt}><Download size={16} aria-hidden="true" />Download as .md</Button>
-          {docsUrl ? <a className="license-pass-agent-docs" href={docsUrl}>Integration reference</a> : null}
-        </div>
-        {promptError ? <p role="alert" className="text-xs text-[var(--danger)]">{promptError}</p> : null}
-        {syntheticDemoToken ? <p className="state-callout" role="status">This is a synthetic demo token. It is not a live dispenser credential and cannot issue a lease.</p> : null}
-        <div className="license-pass-integration">
-          {envBlock ? <CopyField label="Server environment" value={envBlock} masked /> : null}
+      <p className="license-pass-agent-hint">{hint}</p>
+      <div className="license-pass-agent-actions">
+        <Button type="button" variant="outline" className="license-pass-agent-copy" onClick={() => void copyPrompt()} disabled={!clipboardPrompt}><Clipboard size={16} aria-hidden="true" />{promptCopied ? "Copied" : "Copy for your AI agent"}</Button>
+      </div>
+      {promptError ? <p role="alert" className="text-xs text-[var(--danger)]">{promptError}</p> : null}
+      {syntheticDemoToken ? <p className="state-callout" role="status">This is a synthetic demo token. It is not a live dispenser credential and cannot issue a lease.</p> : null}
+      {envBlock ? <details className="license-pass-manual-setup">
+        <summary>Manual setup</summary>
+        <div className="license-pass-manual-body">
+          {!token ? <p className="panel-note">{hasSavedToken ? `Replace ${TOKEN_PLACEHOLDER} with the token you saved. This browser does not store it.` : `Create an integration token from More before using these values. ${TOKEN_PLACEHOLDER} is only a placeholder.`}</p> : null}
+          <CopyField label="Server environment" value={envBlock} masked={Boolean(token)} />
           {embedSnippet ? <CopyField label="HTML embed" value={embedSnippet} /> : null}
           {hostedUrl ? <CopyField label="Hosted link" value={hostedUrl} /> : null}
         </div>
-      </> : null}
-      {!token ? <div className="license-pass-token-absent">
-        <p>{widget?.hasToken
-          ? "This browser does not keep the integration token. The token already on your site keeps working until you rotate it."
-          : "This dispenser does not have an integration token yet."}</p>
-        {!confirmingRotate ? <Button type="button" variant="outline" onClick={startRotate} disabled={rotateDisabled || working}>{widget?.hasToken ? "Rotate to reveal a new token" : "Create integration token"}</Button> : null}
-      </div> : null}
+      </details> : null}
     </div>
   </section>;
 }

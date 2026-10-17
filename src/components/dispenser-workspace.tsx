@@ -319,7 +319,9 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const preferredDispenser = preferredWalletDispenserPass(config?.passes);
   const showReturn = Boolean(preferredDispenser && (creating || config?.widget?.widgetId !== preferredDispenser.widgetId));
   const showPassPicker = (config?.passes?.length ?? 0) > 1 || creating;
-  const advancedNote = (config?.passes?.length ?? 0) > 1 ? "Name, guidance, and other passes" : "Name, visitor guidance, and origins";
+  const advancedNote = showOperator
+    ? ((config?.passes?.length ?? 0) > 1 ? "Name, other passes, and activity" : "Name, origins, and activity")
+    : ((config?.passes?.length ?? 0) > 1 ? "Name, guidance, and other passes" : "Name, visitor guidance, and origins");
   const walletDefaults = config?.walletOptions?.defaults ?? null;
   const walletGroups = config?.walletOptions?.groups ?? [];
   const scalableConfigured = config?.widget?.scalableMode === true;
@@ -469,6 +471,27 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const directoryProgress = directory?.data?.coverage.state === "building"
     ? licenseInventoryProgressLabel({ indexedCount: directory.data.coverage.indexedCount, providerTotal: directory.data.coverage.providerTotal }, { snapshotOnScreen: false })
     : null;
+  const activityPanel = showPassEditor && !creating && config?.widget ? (
+  <details className="license-pass-activity-disclosure" onToggle={event => {
+          if (event.currentTarget.open && !working && !activityLoaded && !activityLoading && activityWidgetId.current) void loadActivity();
+        }}>
+          <summary className="license-pass-activity-summary">
+            <span>Dispenser activity and recovery</span>
+            {ambiguous.length > 0 ? <Badge variant="warning">{ambiguous.length} needs review</Badge> : <span className="panel-note">Optional</span>}
+          </summary>
+          <div className="license-pass-activity-content">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <p className="panel-note">Safe operational history only. Lease codes are never shown in this list.</p>
+              <Button size="sm" variant="ghost" onClick={() => void loadActivity()} disabled={working || activityLoading || !activityWidgetId.current}><RefreshCw size={14} aria-hidden="true" className={activityLoading ? "animate-spin" : ""} />Refresh activity</Button>
+            </div>
+            {activityError && <p className="state-callout mt-3" role="alert">{activityError}</p>}
+            {activityNotice && <p className="license-pass-handoff-note mt-3" role="status" aria-live="polite"><Check size={14} aria-hidden="true" />{activityNotice}</p>}
+            {activityLoading && !activity && <p className="loading-line mt-3" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading activity…</p>}
+        {activity && <>{ambiguous.length > 0 && <p className="license-pass-handoff-note mt-3" role="alert"><AlertTriangle size={14} aria-hidden="true" />{ambiguous.length} allocation{ambiguous.length === 1 ? " needs" : "s need"} investigation. Reconciliation performs one read-only provider check and never creates a second lease.</p>}<div className="license-pass-activity-list mt-3" role="list" aria-label="Dispenser activity">{activity.allocations.length ? activity.allocations.map(row => <div className="license-pass-activity-row" role="listitem" key={row.reservationId}><div><strong>{shortId(row.reservationId)}</strong><span>{formatTimestampUtc(row.createdAt)}</span></div><StateBadge state={row.state} /><div className="license-pass-row-fact"><span>Lease end</span><strong>{formatTimestampUtc(row.leaseEndsAt)}</strong></div><div className="license-pass-row-fact"><span>Reason</span><strong>{row.reason ?? "—"}</strong></div>{(row.state === "ambiguous" || row.canReconcile === true) && <Button size="sm" variant="outline" onClick={() => void reconcile(row.reservationId)} disabled={mutationBlocked || activityLoading}>Reconcile</Button>}</div>) : <div className="license-pass-empty" role="listitem">No public requests have been recorded yet.</div>}</div></>}
+          </div>
+        </details>
+  ) : null;
+
   return <div className="space-y-5">
     {error && <p className="state-callout" role="alert">{error}</p>}
     {issuingPaused && <p className="state-callout" role="status">License issuance is temporarily paused. You can create and configure a paused pass, manage integration tokens, and pause dispensing. Visitor claims, requests, and go-live stay off until issuance gates are reviewed.</p>}
@@ -583,6 +606,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         {!showOperator && oneTimeToken && <div className="coverage-callout license-pass-token-callout" role="status"><ShieldCheck size={16} aria-hidden="true" /><div><strong>Copy this integration token now</strong><p className="panel-note">It is shown once. This browser integration token is visible to visitors. Keep it out of analytics. It authorizes only this pass; domain checks are an additional restriction.</p><code>{oneTimeToken}</code></div></div>}
         {!showOperator && (snippet ? <div className="license-pass-snippet"><div><strong>Website embed</strong><p className="panel-note">Paste this where the dispenser should appear. A visitor requests a lease code and the code is shown in the frame.</p></div><Button variant="outline" onClick={copySnippet}><Clipboard size={16} aria-hidden="true" />{copied ? "Copied" : "Copy snippet"}</Button><pre>{snippet}</pre></div> : config?.widget?.hasToken && <p className="panel-note license-pass-snippet-note" role="status">The integration snippet is hidden after the token was issued. Rotate the integration token to generate a replacement snippet.</p>)}
       </CardContent></Card>
+      {showOperator ? activityPanel : null}
       </PassSettingsFrame>}
 
       {showPassEditor && !showOperator && scalableControls && creating && <Card className="license-pass-inventory-panel"><CardHeader><CardTitle>Current wallet inventory</CardTitle></CardHeader><CardContent>
@@ -611,24 +635,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         {!snapshotAvailable && directoryEnabled ? <LicenseDirectoryPagination label="Pool inventory search" info={directory?.data?.pagination} loading={Boolean(directory?.loading)} onChange={setDirectoryPage} /> : null}
       </CardContent></Card>}
 
-      {showPassEditor && !creating && config?.widget && <details className="license-pass-activity-disclosure" onToggle={event => {
-        if (event.currentTarget.open && !working && !activityLoaded && !activityLoading && activityWidgetId.current) void loadActivity();
-      }}>
-        <summary className="license-pass-activity-summary">
-          <span>Dispenser activity and recovery</span>
-          {ambiguous.length > 0 ? <Badge variant="warning">{ambiguous.length} needs review</Badge> : <span className="panel-note">Optional</span>}
-        </summary>
-        <div className="license-pass-activity-content">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <p className="panel-note">Safe operational history only. Lease codes are never shown in this list.</p>
-            <Button size="sm" variant="ghost" onClick={() => void loadActivity()} disabled={working || activityLoading || !activityWidgetId.current}><RefreshCw size={14} aria-hidden="true" className={activityLoading ? "animate-spin" : ""} />Refresh activity</Button>
-          </div>
-          {activityError && <p className="state-callout mt-3" role="alert">{activityError}</p>}
-          {activityNotice && <p className="license-pass-handoff-note mt-3" role="status" aria-live="polite"><Check size={14} aria-hidden="true" />{activityNotice}</p>}
-          {activityLoading && !activity && <p className="loading-line mt-3" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading activity…</p>}
-      {activity && <>{ambiguous.length > 0 && <p className="license-pass-handoff-note mt-3" role="alert"><AlertTriangle size={14} aria-hidden="true" />{ambiguous.length} allocation{ambiguous.length === 1 ? " needs" : "s need"} investigation. Reconciliation performs one read-only provider check and never creates a second lease.</p>}<div className="license-pass-activity-list mt-3" role="list" aria-label="Dispenser activity">{activity.allocations.length ? activity.allocations.map(row => <div className="license-pass-activity-row" role="listitem" key={row.reservationId}><div><strong>{shortId(row.reservationId)}</strong><span>{formatTimestampUtc(row.createdAt)}</span></div><StateBadge state={row.state} /><div className="license-pass-row-fact"><span>Lease end</span><strong>{formatTimestampUtc(row.leaseEndsAt)}</strong></div><div className="license-pass-row-fact"><span>Reason</span><strong>{row.reason ?? "—"}</strong></div>{(row.state === "ambiguous" || row.canReconcile === true) && <Button size="sm" variant="outline" onClick={() => void reconcile(row.reservationId)} disabled={mutationBlocked || activityLoading}>Reconcile</Button>}</div>) : <div className="license-pass-empty" role="listitem">No public requests have been recorded yet.</div>}</div></>}
-        </div>
-      </details>}
+      {!showOperator ? activityPanel : null}
     </>}
   </div>;
 }
