@@ -1611,14 +1611,28 @@ export function createLicensePass({
    * Owner reads: the widget, its pool, and the terms a pass would be created
    * under. No token, no hash, and no visitor key is part of any of it.
    */
+  function preferredOwnerWidgetId(rows, requestedWidgetId) {
+    if (requestedWidgetId) return requestedWidgetId;
+    const scalable = rows.filter(row => row?.scalableMode === true && typeof row.widgetId === "string");
+    if (!scalable.length) return null;
+    scalable.sort((left, right) => String(left.createdAt ?? "").localeCompare(String(right.createdAt ?? "")) || String(left.widgetId).localeCompare(String(right.widgetId)));
+    return scalable[scalable.length - 1].widgetId;
+  }
+
   async function ownerListData(tenantId, widgetId = null, session = null) {
     const definitions = await store.listDefinitions(tenantId);
     const legacy = await store.readConfig(tenantId);
     const rows = [...definitions];
     if (legacy && !rows.some(row => row.widgetId === legacy.widgetId)) rows.push(legacy);
+    // An omitted widget id used to follow the oldest stored pass. A tenant who
+    // already has a manual pass and later creates a wallet dispenser then got
+    // the manual row as `widget` while `passes` still advertised the dispenser,
+    // and the onboarding view rendered neither card. The default read now
+    // follows the newest wallet dispenser. An explicit widget id is unchanged.
+    const selectedWidgetId = preferredOwnerWidgetId(rows, widgetId);
     const walletOptions = session ? await ownerWalletOptions(session, tenantId) : { available: false, groups: [], defaults: null };
     return {
-      ...(await ownerData(tenantId, widgetId)),
+      ...(await ownerData(tenantId, selectedWidgetId)),
       walletModeEnabled: scalableModeEnabled(),
       walletOptions,
       passes: rows.map(row => ({ ...configView(row, { origin, widgetScriptPath }), ...shareView(row.sharePercentage ?? 50) })),
