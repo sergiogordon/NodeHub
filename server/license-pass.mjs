@@ -288,6 +288,35 @@ function shareView(providerShare) {
   return { unoSharePercentage, uloSharePercentage: unoSharePercentage === null ? null : 100 - unoSharePercentage };
 }
 
+const RECONCILE_MISMATCH_CLASS = new Set(["LICENSE_ID", "TIMESTAMP"]);
+
+function reconcileMismatch(kind) {
+  const error = invalid("LICENSE_PASS_RECONCILE_MISMATCH", 502);
+  if (RECONCILE_MISMATCH_CLASS.has(kind)) error.mismatch = kind;
+  return error;
+}
+
+function sameObservedLicense(left, right) {
+  return typeof left === "string" && typeof right === "string" && left.length > 0 && left.toLowerCase() === right.toLowerCase();
+}
+
+function observedPercentage(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 100) return value;
+  if (typeof value === "string" && /^(?:100|[1-9]?\d)$/.test(value)) return Number(value);
+  return null;
+}
+
+function observedLeaseRange(startAt, endAt) {
+  if (startAt == null && endAt == null) return null;
+  if (typeof startAt !== "string" || typeof endAt !== "string" || !STAMP.test(startAt) || !STAMP.test(endAt)) return false;
+  const start = Date.parse(startAt);
+  const end = Date.parse(endAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;
+  if (new Date(start).toISOString() !== startAt || new Date(end).toISOString() !== endAt) return false;
+  return { startAt, endAt };
+}
+
 function reservationView(reservation, { nowMs, replayed, generation, generationReason, includeLicenseId = false, allocation = null }) {
   const state = effectiveState(reservation, nowMs);
   return {
@@ -1705,19 +1734,27 @@ export function createLicensePass({
   }
 
   /**
-   * Apply one completed lease read to an ambiguous allocation. A code settles
-   * `issued`. A null read on a scalable pass releases the claim and returns the
-   * license to the pool. Any other shape stays ambiguous. This never calls
-   * settings or create.
+   * Apply one completed lease read to an ambiguous allocation. A code on the
+   * same license settles `issued`, including when the provider's share or
+   * minimum uptime differ from the pass snapshot: the lease that already
+   * exists is the record. A different license id, or a window that does not
+   * run forward, stays ambiguous. A null read on a scalable pass releases the
+   * claim and returns the license to the pool. This never calls settings or
+   * create.
    */
   async function settleObservedLease({ tenantId, reservation, lease, at }) {
     const reservationId = reservation.reservationId;
-    if (lease && reservation.termsSnapshot && (lease.licenseId !== reservation.licenseId || lease.sharePercentage !== reservation.termsSnapshot.sharePercentage || lease.minUptimePercentage !== reservation.termsSnapshot.minUptimePercentage || !Number.isFinite(Date.parse(lease.startAt)) || !Number.isFinite(Date.parse(lease.endAt)) || Date.parse(lease.endAt) <= Date.parse(lease.startAt))) {
-      throw invalid("LICENSE_PASS_RECONCILE_MISMATCH", 502);
-    }
-    if (lease && typeof lease.leaseCode === "string" && lease.leaseCode.length > 0) {
+    const leaseCode = typeof lease?.leaseCode === "string" && lease.leaseCode.length > 0 ? lease.leaseCode : null;
+    if (leaseCode) {
+      if (typeof lease.licenseId === "string" && lease.licenseId.length > 0 && !sameObservedLicense(lease.licenseId, reservation.licenseId)) {
+        throw reconcileMismatch("LICENSE_ID");
+      }
+      const range = observedLeaseRange(lease.startAt, lease.endAt);
+      if (range === false) throw reconcileMismatch("TIMESTAMP");
+      const sharePercentage = observedPercentage(lease.sharePercentage);
+      const minUptimePercentage = observedPercentage(lease.minUptimePercentage);
       const settled = typeof store.reconcileReservation === "function"
-        ? await store.reconcileReservation({ tenantId, entryId: reservation.entryId, reservationId, leaseCode: lease.leaseCode, updatedAt: at, leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: lease.sharePercentage, minUptimePercentage: lease.minUptimePercentage })
+        ? await store.reconcileReservation({ tenantId, entryId: reservation.entryId, reservationId, leaseCode, updatedAt: at, leaseStartAt: range?.startAt ?? null, leaseEndAt: range?.endAt ?? null, sharePercentage, minUptimePercentage })
         : false;
       const settledReservation = await readReservation(tenantId, reservationId);
       const settledAllocation = await readAllocation(tenantId, reservationId);
@@ -1825,7 +1862,8 @@ export function createLicensePass({
       outcome = settled.state;
       leasePresent = settled.leasePresent === true;
     } catch (error) {
-      providerCode = typeof error?.code === "string" ? error.code : typeof error?.providerCode === "string" ? error.providerCode : null;
+      const mismatch = typeof error?.mismatch === "string" && RECONCILE_MISMATCH_CLASS.has(error.mismatch) ? error.mismatch : null;
+      providerCode = mismatch ?? (typeof error?.code === "string" ? error.code : typeof error?.providerCode === "string" ? error.providerCode : null);
       outcome = "unconfirmed";
       leasePresent = false;
     }

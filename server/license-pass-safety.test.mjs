@@ -625,6 +625,110 @@ test("the scheduled incident reconcile settles only that ambiguous allocation", 
   } finally { console.log = original; absent.close(); }
 });
 
+test("incident reconcile records the observed lease when its terms differ from the snapshot", async () => {
+  const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
+  const reservationId = "lpr_0c906cc2f63ff5947c06e6176021d5ef";
+  const widgetId = "lpw_99365eabf1d10a54bb5eabb0357fee86";
+  const termsSnapshot = { sharePercentage: 50, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: true };
+  async function seed(h) {
+    const at = new Date(START).toISOString();
+    await h.store.addPoolEntries([{ tenantId, entryId: "entry-incident", licenseId: "synthetic-0", alias: null, leaseState: "not_leased", state: "available", addedAt: at, updatedAt: at }]);
+    const reserved = await h.store.reservePoolEntry({ tenantId, reservationId, expiresAt: new Date(START + 60_000).toISOString(), updatedAt: at });
+    assert.equal(reserved.reserved, true);
+    await h.store.insertReservation({
+      reservation: {
+        tenantId, reservationId, widgetId, entryId: reserved.entry.entryId, licenseId: "synthetic-0", alias: null,
+        claimHash: "cd".repeat(32), state: "reserved", leaseCode: null, createdAt: at, expiresAt: new Date(START + 60_000).toISOString(), updatedAt: at, scalableMode: true,
+        termsSnapshot,
+      },
+      job: { tenantId, jobId: "lpj_incidentreconcile00000000000001", reservationId, kind: "provider_generation", status: "queued", reason: null, createdAt: at, updatedAt: at },
+    });
+    const retiredAt = new Date(START + 1000).toISOString();
+    assert.equal(await h.store.retirePoolEntry({ tenantId, entryId: reserved.entry.entryId, reservationId, updatedAt: retiredAt }), true);
+    assert.equal(await h.store.updateReservation({ reservationId, state: "released", leaseCode: null, updatedAt: retiredAt }), true);
+    assert.equal(await h.store.updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "PROVIDER_OUTCOME_AMBIGUOUS", updatedAt: retiredAt }), true);
+  }
+  const owner = {
+    sessionLookup: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET, accessToken: "synthetic-provider-session" }),
+    ownerResolver: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET }),
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+  };
+  const lines = [];
+  const original = console.log;
+  const startAt = new Date(START).toISOString();
+  const endAt = new Date(START + 86_400_000).toISOString();
+
+  const numeric = harness("memory", owner);
+  console.log = (line) => lines.push(String(line));
+  try {
+    lines.length = 0;
+    await seed(numeric);
+    numeric.leases.set("synthetic-0", { licenseId: "synthetic-0", leaseCode: "SYNTHETIC-INCIDENT-CODE", sharePercentage: "50", minUptimePercentage: "55", startAt, endAt });
+    await numeric.feature.scheduledWalletInventoryRefresh();
+    const allocation = await numeric.store.readAllocation(reservationId);
+    assert.equal(allocation.state, "issued");
+    assert.equal(allocation.sharePercentage, 50);
+    assert.equal(allocation.minUptimePercentage, 55);
+    assert.equal((await numeric.store.readReservationById(reservationId)).state, "assigned");
+    assert.equal(creates(numeric).length, 0);
+    const logged = lines.map((line) => JSON.parse(line)).find((row) => row.event === "license_pass_reconcile");
+    assert.equal(logged.outcome, "issued");
+    assert.equal(logged.leasePresent, true);
+    assert.equal(JSON.stringify(logged).includes("SYNTHETIC"), false);
+    assert.equal(JSON.stringify(logged).includes("synthetic-0"), false);
+  } finally { console.log = original; numeric.close(); }
+
+  const drifted = harness("memory", owner);
+  console.log = (line) => lines.push(String(line));
+  try {
+    lines.length = 0;
+    await seed(drifted);
+    drifted.leases.set("synthetic-0", { licenseId: "SYNTHETIC-0", leaseCode: "SYNTHETIC-INCIDENT-CODE", sharePercentage: 45, minUptimePercentage: 50, startAt, endAt });
+    await drifted.feature.scheduledWalletInventoryRefresh();
+    const allocation = await drifted.store.readAllocation(reservationId);
+    assert.equal(allocation.state, "issued");
+    assert.equal(allocation.sharePercentage, 45);
+    assert.equal(allocation.minUptimePercentage, 50);
+    assert.equal(creates(drifted).length, 0);
+    const logged = lines.map((line) => JSON.parse(line)).find((row) => row.event === "license_pass_reconcile");
+    assert.equal(logged.outcome, "issued");
+    assert.equal(JSON.stringify(logged).includes("SYNTHETIC"), false);
+  } finally { console.log = original; drifted.close(); }
+
+  const foreign = harness("memory", owner);
+  console.log = (line) => lines.push(String(line));
+  try {
+    lines.length = 0;
+    await seed(foreign);
+    foreign.leases.set("synthetic-0", { licenseId: "synthetic-9", leaseCode: "SYNTHETIC-FOREIGN-CODE", sharePercentage: 50, minUptimePercentage: 55, startAt, endAt });
+    await foreign.feature.scheduledWalletInventoryRefresh();
+    assert.equal((await foreign.store.readAllocation(reservationId)).state, "ambiguous");
+    assert.equal((await foreign.store.readReservationById(reservationId)).leaseCode, null);
+    assert.equal(creates(foreign).length, 0);
+    const logged = lines.map((line) => JSON.parse(line)).find((row) => row.event === "license_pass_reconcile");
+    assert.equal(logged.outcome, "unconfirmed");
+    assert.equal(logged.leasePresent, false);
+    assert.equal(logged.providerCode, "LICENSE_ID");
+    assert.equal(JSON.stringify(logged).includes("SYNTHETIC"), false);
+    assert.equal(JSON.stringify(logged).includes("synthetic-9"), false);
+  } finally { console.log = original; foreign.close(); }
+
+  const collapsed = harness("memory", owner);
+  console.log = (line) => lines.push(String(line));
+  try {
+    lines.length = 0;
+    await seed(collapsed);
+    collapsed.leases.set("synthetic-0", { licenseId: "synthetic-0", leaseCode: "SYNTHETIC-INCIDENT-CODE", sharePercentage: 50, minUptimePercentage: 55, startAt, endAt: startAt });
+    await collapsed.feature.scheduledWalletInventoryRefresh();
+    assert.equal((await collapsed.store.readAllocation(reservationId)).state, "ambiguous");
+    assert.equal(creates(collapsed).length, 0);
+    const logged = lines.map((line) => JSON.parse(line)).find((row) => row.event === "license_pass_reconcile");
+    assert.equal(logged.outcome, "unconfirmed");
+    assert.equal(logged.providerCode, "TIMESTAMP");
+    assert.equal(JSON.stringify(logged).includes("SYNTHETIC"), false);
+  } finally { console.log = original; collapsed.close(); }
+});
+
 test("production cannot issue or admit an HTTP claim using an ephemeral store", async () => {
   const h = harness("memory", { env: { NODE_ENV: "production" } });
   try {
