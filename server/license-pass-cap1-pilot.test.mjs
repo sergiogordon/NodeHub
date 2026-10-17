@@ -33,7 +33,8 @@ const denied = error => error.code === "LICENSE_PASS_CAP1_PILOT_NOT_ALLOWED" && 
 
 test("general approval stays off; activation requires a complete exact bounded runtime profile", () => {
   assert.equal(LICENSE_PASS_WRITE_APPROVED, false);
-  assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1" }), false);
+  assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1" }), false);
+  assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1" }), true);
   const env = { ...environment(), NODEHUB_LICENSE_PASS_PILOT_WIDGET: `lpw_${"a".repeat(32)}` };
   assert.equal(cap1PilotIssuingEnabled(env, NOW), true);
   assert.equal(licensePassIssuingEnabledFromEnv(env), true);

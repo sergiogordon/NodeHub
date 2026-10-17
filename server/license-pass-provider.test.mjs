@@ -145,12 +145,16 @@ test("write bodies use the exact source-observed keys and order", () => {
   assert.throws(() => buildLicensePassCreateLeaseBody({ licenseId: "../etc", durationMonths: 2, minUptimePercentage: 30, sharePercentage: 50 }), /LICENSE_PASS_TARGET_INVALID/);
 });
 
-test("wallet-inventory write gate stays off until reviewed source approval", () => {
-  assert.equal(WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED, false);
+test("wallet-inventory write gate follows source approval and every deployment flag", () => {
+  assert.equal(WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED, true);
+  assert.equal(LICENSE_PASS_WRITE_APPROVED, false);
   const env = { UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0" };
-  assert.deepEqual({ ...walletInventoryLicensePassWriteGate({ env }) }, { enabled: false, reason: "WRITE_NOT_APPROVED" });
-  assert.equal(walletInventoryLicensePassWriteCommands({ env }).settingsCommand.liveAccepted, false);
-  assert.equal(walletInventoryLicensePassWriteCommands({ env }).command.liveAccepted, false);
+  assert.deepEqual({ ...walletInventoryLicensePassWriteGate({ env }) }, { enabled: true, reason: "ENABLED" });
+  assert.equal(walletInventoryLicensePassWriteCommands({ env }).settingsCommand.liveAccepted, true);
+  assert.equal(walletInventoryLicensePassWriteCommands({ env }).command.liveAccepted, true);
+  assert.deepEqual({ ...walletInventoryLicensePassWriteGate({ env: { ...env, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1" } }) }, { enabled: false, reason: "WRITES_FROZEN" });
+  assert.deepEqual({ ...walletInventoryLicensePassWriteGate({ env: { ...env, NODEHUB_LICENSE_PASS_ISSUING: "0" } }) }, { enabled: false, reason: "ISSUING_NOT_OPTED_IN" });
+  assert.deepEqual({ ...walletInventoryLicensePassWriteGate({ env: { NODEHUB_LICENSE_PASS_ISSUING: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0" } }) }, { enabled: false, reason: "LIVE_MUTATIONS_NOT_OPTED_IN" });
 });
 
 test("commands start disabled and need both gates", () => {

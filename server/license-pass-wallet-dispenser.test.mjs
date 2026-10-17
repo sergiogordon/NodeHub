@@ -15,7 +15,7 @@ const WALLET_A = `0x${"c".repeat(40)}`;
 const WALLET_B = `0x${"d".repeat(40)}`;
 const START = Date.parse("2026-10-15T12:00:00.000Z");
 
-function featureFor(tenantId, walletAddress, origin, { licenseCount = 4 } = {}) {
+function featureFor(tenantId, walletAddress, origin, { licenseCount = 4, env = {}, writeGate = null, useDeploymentCommands = false } = {}) {
   const store = createInMemoryLicensePassStore();
   const rows = new Map(Array.from({ length: licenseCount }, (_, index) => [
     `license-${tenantId}-${index}`,
@@ -23,7 +23,7 @@ function featureFor(tenantId, walletAddress, origin, { licenseCount = 4 } = {}) 
   ]));
   return createLicensePass({
     store,
-    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", ...env },
     now: () => START,
     sessions: { requireSession: async () => ({ tenantId, subjectId: `owner-${tenantId}`, walletAddress, accessToken: "token" }) },
     resolveTenantOwner: async id => ({ tenantId: id, subjectId: `owner-${id}`, walletAddress: id === TENANT_A ? WALLET_A : WALLET_B }),
@@ -81,19 +81,23 @@ function featureFor(tenantId, walletAddress, origin, { licenseCount = 4 } = {}) 
       startAt: new Date(START).toISOString(),
       endAt: new Date(START + 86400000).toISOString(),
     }),
-    writeGate: () => ({ enabled: true, reason: "TEST" }),
-    settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
-    command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
+    ...(useDeploymentCommands
+      ? { writeGate }
+      : {
+        writeGate: writeGate ?? (() => ({ enabled: true, reason: "TEST" })),
+        settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
+        command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
+      }),
   });
 }
 
-async function openWalletDispenser(feature, tenantId, origin) {
+async function openWalletDispenser(feature, tenantId, origin, allowedOrigins = [origin]) {
   const created = await feature.ownerPassUpdate({ tenantId }, {
     action: "wallet-create",
     name: "Public dispenser",
     explicitOptIn: true,
     inventoryLimit: 1000,
-    policy: { hardLimit: 0, allowedOrigins: [origin], passExpiresAt: null },
+    policy: { hardLimit: 0, allowedOrigins, passExpiresAt: null },
   });
   const widgetId = created.data.widget.widgetId;
   const published = (await feature.ownerPassUpdate({ tenantId }, { widgetId, action: "publish", expectedRevision: created.data.widget.revision })).data.token;
@@ -102,11 +106,63 @@ async function openWalletDispenser(feature, tenantId, origin) {
   return { widgetId, token: published, config };
 }
 
-test("wallet inventory provider gate remains off without reviewed approval even when env is armed", () => {
-  assert.equal(WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED, false);
-  assert.equal(walletInventoryLicensePassWriteGate({
-    env: { UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0" },
-  }).enabled, false);
+test("wallet inventory provider gate arms only with source approval and deployment flags", () => {
+  assert.equal(WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED, true);
+  const armed = { UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0" };
+  assert.equal(walletInventoryLicensePassWriteGate({ env: armed }).enabled, true);
+  assert.equal(walletInventoryLicensePassWriteGate({ env: { ...armed, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1" } }).enabled, false);
+  assert.equal(walletInventoryLicensePassWriteGate({ env: { ...armed, NODEHUB_LICENSE_PASS_ISSUING: "0" } }).enabled, false);
+});
+
+const CCV_ORIGIN = "https://unetwork.crowncapitalventures.us";
+const ARMED_ENV = {
+  NODEHUB_LICENSE_PASS_ISSUING: "1",
+  NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0",
+  UNETWORK_LIVE_MUTATIONS: "1",
+};
+const deploymentWriteGate = ({ env, scalable = false } = {}) => scalable
+  ? walletInventoryLicensePassWriteGate({ env })
+  : { enabled: false, reason: "WRITE_NOT_APPROVED" };
+
+test("an empty origin list accepts a server-side request once issuance is armed", async () => {
+  const feature = featureFor(TENANT_A, WALLET_A, CCV_ORIGIN, {
+    env: ARMED_ENV,
+    writeGate: deploymentWriteGate,
+    useDeploymentCommands: true,
+  });
+  const pass = await openWalletDispenser(feature, TENANT_A, CCV_ORIGIN, []);
+  const listed = await feature.ownerList({ tenantId: TENANT_A }, pass.widgetId);
+  assert.equal(listed.data.writeGate.enabled, true);
+  assert.equal(listed.data.writeGate.reason, "ENABLED");
+  assert.equal((await feature.publicWidget(pass.widgetId, {})).data.available, true);
+  assert.equal((await feature.publicWidget(pass.widgetId, { origin: CCV_ORIGIN })).data.available, true);
+  const issued = await feature.request({
+    widgetId: pass.widgetId,
+    token: pass.token,
+    requestKey: "ccv-server-request-key-0001",
+    email: "owner@example.test",
+  }, { clientKey: "ccv-server" });
+  assert.match(issued.data.leaseCode, /^CODE-license-/);
+});
+
+test("the issuance freeze still blocks opening a wallet pass", async () => {
+  const feature = featureFor(TENANT_A, WALLET_A, CCV_ORIGIN, {
+    env: { ...ARMED_ENV, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1" },
+    writeGate: deploymentWriteGate,
+    useDeploymentCommands: true,
+  });
+  const created = await feature.ownerPassUpdate({ tenantId: TENANT_A }, {
+    action: "wallet-create",
+    name: "Frozen dispenser",
+    explicitOptIn: true,
+    inventoryLimit: 1000,
+    policy: { hardLimit: 0, allowedOrigins: [], passExpiresAt: null },
+  });
+  await assert.rejects(() => feature.ownerPassUpdate({ tenantId: TENANT_A }, {
+    widgetId: created.data.widget.widgetId,
+    action: "open",
+    expectedRevision: created.data.widget.revision,
+  }), error => error.code === "LICENSE_PASS_WRITES_FROZEN" && error.status === 503);
 });
 
 test("two tenants requesting concurrently never share pool rows or wallets", async () => {

@@ -1238,7 +1238,7 @@ export function createLicensePass({
     const config = empty ? null : await currentConfig(tenantId, widgetId);
     const selector = config?.policyVersion === 2 ? { widgetId: config.widgetId } : {};
     const [counts, poolEntries] = await Promise.all([store.countPool(tenantId, selector), store.listPool(tenantId, { limit: 10000, ...selector })]);
-    const gate = effectiveWriteGate();
+    const gate = effectiveWriteGate({ scalable: config?.scalableMode === true });
     const inventoryStatus = config?.scalableMode === true && typeof store.readWalletInventoryStatus === "function"
       ? await store.readWalletInventoryStatus({
         tenantId,
@@ -2081,7 +2081,7 @@ export function createLicensePass({
           name: config.name,
           terms: config.terms,
           state: config.state,
-          available: effectiveWriteGate()?.enabled === true && pilotAvailable && config.state === "open" && policyAvailable && remaining > 0 && counts.available > 0,
+          available: effectiveWriteGate({ scalable: config.scalableMode === true })?.enabled === true && pilotAvailable && config.state === "open" && policyAvailable && remaining > 0 && counts.available > 0,
           availableCount: config.scalableMode === true
             ? policyAvailable && pilotAvailable ? counts.available : 0
             : config.policyVersion === 2 ? policyAvailable ? Math.min(counts.available, remaining) : 0 : counts.available,

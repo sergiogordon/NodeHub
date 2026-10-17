@@ -145,11 +145,14 @@
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
         "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
-        // Reviewed schema maintenance: pass writes resume in a separate release.
-        "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "1",
-        // Only exposes the authenticated wallet-inventory option on License Pass.
-        // Issuance remains blocked: WRITES_FROZEN=1, ISSUING is not set, and
-        // WALLET_INVENTORY_LICENSE_PASS_WRITE_APPROVED=false in source.
+        // Issuance freeze lifted for wallet-inventory License Pass. While this
+        // flag is "1", open, pool refresh, and public request/claim stay
+        // refused, and the wallet write gate reports WRITES_FROZEN. Staging
+        // stays "1". Legacy and cap-one provider approval stays false.
+        "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "0",
+        // Wallet-inventory create-lease opt-in. Live mutations and scalable
+        // mode are unchanged and still required.
+        "NODEHUB_LICENSE_PASS_ISSUING": "1",
         "NODEHUB_LICENSE_PASS_SCALABLE_ENABLED": "1",
         // Requires separately verified 0017/0018 schema. Every account remains
         // off until its owner submits a key and accepts data/spend terms.
