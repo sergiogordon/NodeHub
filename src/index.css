@@ -1685,9 +1685,17 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-pass-bind-form .ui-field { width: 100%; min-height: 44px; }
 .license-pass-bind-form > [data-slot="button"] { width: 100%; min-height: 44px; }
 .license-pass-operator-handoff { display: grid; gap: 12px; border-top: 1px solid var(--border-soft); padding-top: 16px; }
-.license-pass-operator-handoff .license-pass-agent-actions [data-slot="button"],
-.license-pass-operator-handoff .license-pass-agent-docs { min-height: 44px; }
-.license-pass-operator-handoff .license-pass-agent-docs { display: inline-flex; align-items: center; }
+.license-pass-agent-hint { max-width: 68ch; margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.45; }
+.license-pass-agent-copy { width: 100%; min-height: 44px; justify-content: center; }
+.license-pass-manual-setup { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.license-pass-manual-setup > summary { display: flex; min-height: 52px; align-items: center; gap: 12px; padding: 12px 16px; color: var(--text-strong); font-size: 13px; font-weight: 600; list-style: none; cursor: pointer; }
+.license-pass-manual-setup > summary::-webkit-details-marker { display: none; }
+.license-pass-manual-setup > summary::after { margin-left: auto; color: var(--text-subtle); content: "+"; font-size: 18px; font-weight: 400; line-height: 1; }
+.license-pass-manual-setup[open] > summary { border-bottom: 1px solid var(--border-soft); }
+.license-pass-manual-setup[open] > summary::after { content: "−"; }
+.license-pass-manual-setup > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.license-pass-manual-body { display: grid; gap: 12px; padding: 14px 16px; }
+.license-pass-settings-body > .license-pass-activity-disclosure { margin-top: 16px; }
 .license-pass-operator .license-pass-copy-row { align-items: center; }
 .license-pass-operator .license-pass-copy-value { display: flex; min-height: 44px; align-items: center; }
 .license-pass-integration { display: grid; gap: 12px; }
