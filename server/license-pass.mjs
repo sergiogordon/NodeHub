@@ -1469,11 +1469,13 @@ export function createLicensePass({
         ...(providerCode ? { providerCode } : {}),
         dispatched: createCommandDispatched,
       }));
-      // A completed lease read that returned null is not an ambiguous write.
-      // Scalable dispensers free the claim so the same request key can be
-      // retried. Legacy dispensers stay quarantined: releasing one would also
-      // give back a hard-limit admission.
-      if (!prewrite && confirmedAbsent && reservation.scalableMode === true && typeof store.confirmLeaseAbsent === "function") {
+      // A completed lease read that returned null is not an ambiguous write,
+      // but only after CREATE was dispatched. A local guard can reject the
+      // create request before that flag is set; issueLeaseCode still reads
+      // back and reports the same null. That row stays failed_safe so the
+      // claim is not rotated. Legacy dispensers stay quarantined either way:
+      // releasing one would also give back a hard-limit admission.
+      if (!prewrite && createCommandDispatched && confirmedAbsent && reservation.scalableMode === true && typeof store.confirmLeaseAbsent === "function") {
         let released = false;
         try {
           released = await store.confirmLeaseAbsent({
