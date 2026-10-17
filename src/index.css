@@ -1648,7 +1648,72 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-pass-terms-list dd { margin-top: 5px; overflow-wrap: anywhere; color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; }
 .license-pass-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .license-pass-config-grid > .license-pass-terms { grid-column: 1 / -1; }
-.license-pass-config-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; border-top: 1px solid var(--border-soft); padding-top: 12px; }
+.license-pass-config-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; border-top: 1px solid var(--border-soft); padding-top: 12px; }
+.license-pass-config-actions > [data-slot="button"] { min-height: 44px; }
+.license-pass-pass-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 14px; }
+.license-pass-pass-bar .license-pass-field { flex: 1 1 240px; }
+.license-pass-pass-bar .ui-field,
+.license-pass-pass-bar > [data-slot="button"] { min-height: 44px; }
+.license-pass-bind-token { flex: 1 1 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.license-pass-bind-token .ui-label { grid-column: 1 / -1; }
+.license-pass-bind-token .ui-field { min-height: 44px; }
+.license-pass-return { margin: 0; }
+.license-pass-return button { min-height: 44px; color: var(--accent-strong); font-size: 13px; font-weight: 600; }
+.license-pass-return button:hover { color: var(--text-strong); }
+.license-pass-operator { display: grid; gap: 20px; }
+.license-pass-operator-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; row-gap: 6px; }
+.license-pass-operator-identity { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.license-pass-operator-identity h2 { min-width: 0; margin: 0; overflow: hidden; color: var(--text-strong); font-size: 20px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+.license-pass-operator-terms,
+.license-pass-operator-facts { grid-column: 1 / -1; margin: 0; }
+.license-pass-operator-terms { color: var(--text-muted); font-size: 13px; }
+.license-pass-operator-facts { display: flex; flex-wrap: wrap; gap: 8px 0; }
+.license-pass-operator-facts div { display: flex; align-items: baseline; gap: 6px; }
+.license-pass-operator-facts div + div { margin-left: 16px; padding-left: 16px; border-left: 1px solid var(--border); }
+.license-pass-operator-facts dt { color: var(--text-subtle); font-size: 12px; }
+.license-pass-operator-facts dd { margin: 0; color: var(--text-strong); font-family: var(--font-mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.license-pass-operator-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.license-pass-operator-actions > [data-slot="button"] { min-height: 44px; }
+.license-pass-more { position: relative; }
+.license-pass-more > summary { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; padding: 0 16px; color: var(--text); font-size: 14px; font-weight: 500; list-style: none; cursor: pointer; }
+.license-pass-more > summary::-webkit-details-marker { display: none; }
+.license-pass-more > summary:hover,
+.license-pass-more[open] > summary { background: var(--surface-hover); color: var(--text-strong); }
+.license-pass-more-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: grid; width: min(320px, 80vw); gap: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); padding: 8px; box-shadow: var(--chart-tooltip-shadow); }
+.license-pass-more-panel > [data-slot="button"] { width: 100%; min-height: 44px; justify-content: flex-start; }
+.license-pass-bind-form { display: grid; gap: 8px; border-top: 1px solid var(--border-soft); padding-top: 8px; }
+.license-pass-bind-form .ui-field { width: 100%; min-height: 44px; }
+.license-pass-bind-form > [data-slot="button"] { width: 100%; min-height: 44px; }
+.license-pass-operator-handoff { display: grid; gap: 12px; border-top: 1px solid var(--border-soft); padding-top: 16px; }
+.license-pass-operator-handoff .license-pass-agent-actions [data-slot="button"],
+.license-pass-operator-handoff .license-pass-agent-docs { min-height: 44px; }
+.license-pass-operator-handoff .license-pass-agent-docs { display: inline-flex; align-items: center; }
+.license-pass-operator .license-pass-copy-row { align-items: center; }
+.license-pass-operator .license-pass-copy-value { display: flex; min-height: 44px; align-items: center; }
+.license-pass-integration { display: grid; gap: 12px; }
+.license-pass-rotate-confirm { display: grid; max-width: 62ch; gap: 12px; border-left: 2px solid var(--warning); padding-left: 12px; }
+.license-pass-rotate-confirm p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.5; }
+.license-pass-token-absent { display: grid; max-width: 62ch; gap: 12px; justify-items: start; }
+.license-pass-token-absent p { margin: 0; color: var(--text); font-size: 14px; line-height: 1.5; }
+.license-pass-settings-drawer { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.license-pass-settings-summary { display: flex; min-height: 52px; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; color: var(--text-strong); font-size: 13px; font-weight: 600; list-style: none; cursor: pointer; }
+.license-pass-settings-summary::-webkit-details-marker { display: none; }
+.license-pass-settings-summary::after { margin-left: auto; color: var(--text-subtle); content: "+"; font-size: 18px; font-weight: 400; line-height: 1; }
+.license-pass-settings-drawer[open] > .license-pass-settings-summary { border-bottom: 1px solid var(--border-soft); }
+.license-pass-settings-drawer[open] > .license-pass-settings-summary::after { content: "−"; }
+.license-pass-settings-summary > .panel-note { margin-left: auto; font-weight: 400; }
+.license-pass-settings-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.license-pass-settings-body { padding: 16px; }
+.license-pass-advanced-disclosure { grid-column: 1 / -1; overflow: hidden; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-inset); }
+.license-pass-advanced-summary { display: flex; min-height: 44px; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; color: var(--text-strong); font-size: 13px; font-weight: 600; list-style: none; cursor: pointer; }
+.license-pass-advanced-summary::-webkit-details-marker { display: none; }
+.license-pass-advanced-summary::after { margin-left: auto; color: var(--text-subtle); content: "+"; font-weight: 400; }
+.license-pass-advanced-disclosure[open] > .license-pass-advanced-summary::after { content: "−"; }
+.license-pass-advanced-summary > .panel-note { margin-left: auto; font-weight: 400; }
+.license-pass-advanced-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.license-pass-advanced-content { display: grid; gap: 14px; border-top: 1px solid var(--border-soft); padding: 12px; }
+.license-pass-panel .coverage-callout { flex-direction: column; align-items: stretch; }
+.license-pass-panel .coverage-callout .license-pass-checkbox { align-items: flex-start; padding-top: 0; }
 .license-pass-agent-handoff { display: grid; gap: 10px; }
 .license-pass-agent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .license-pass-agent-copy { white-space: normal; text-align: left; }
@@ -1941,6 +2006,22 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-pass-config-grid, .license-pass-term-inputs { grid-template-columns: minmax(0, 1fr); }
   .license-pass-config-grid > .license-pass-terms { grid-column: auto; }
   .license-pass-checkbox { padding-top: 0; }
+  .license-pass-operator-header { grid-template-columns: minmax(0, 1fr); }
+  .license-pass-operator-identity { align-items: flex-start; }
+  .license-pass-operator-identity h2 { white-space: normal; }
+  .license-pass-operator-actions,
+  .license-pass-operator-handoff .license-pass-agent-actions { width: 100%; }
+  .license-pass-operator-actions > [data-slot="button"],
+  .license-pass-more { flex: 1 1 0; }
+  .license-pass-more > summary,
+  .license-pass-operator-handoff .license-pass-agent-actions > [data-slot="button"] { width: 100%; }
+  .license-pass-more-panel { position: static; width: 100%; }
+  .license-pass-operator-facts { gap: 10px 16px; }
+  .license-pass-operator-facts div + div { margin-left: 0; padding-left: 0; border-left: 0; }
+  .license-pass-settings-summary > .panel-note,
+  .license-pass-advanced-summary > .panel-note { flex-basis: 100%; margin-left: 0; }
+  .license-pass-copy-row { flex-wrap: wrap; }
+  .license-pass-bind-token { grid-template-columns: minmax(0, 1fr); }
   .license-pass-pool-actions { align-items: stretch; }
   .license-pass-pool-actions > [data-slot="button"] { flex: 1 1 160px; }
   /* The eligibility reason is the point of this surface, so the row stacks
