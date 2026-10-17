@@ -290,14 +290,36 @@ async function readAllocations(read, session, licenseId, leaseId) {
   return { complete: false };
 }
 
-function lesseeByLicense(audience) {
-  const users = new Map();
-  if (!Array.isArray(audience)) return users;
+const LESSEE_LOOKUP_LIMIT = 80;
+
+function rowLessee(row) {
+  return text(row?.leaseUserId) || text(row?.lease_user_id) || null;
+}
+
+function audienceEntries(audience) {
+  const entries = new Map();
+  if (!Array.isArray(audience)) return entries;
   for (const row of audience) {
     if (!text(row?.licenseId) || !text(row?.uloUserId)) continue;
-    const current = users.get(row.licenseId);
-    if (current === undefined) users.set(row.licenseId, row.uloUserId);
-    else if (current !== row.uloUserId) users.set(row.licenseId, null);
+    const bucket = entries.get(row.licenseId) ?? [];
+    bucket.push({ leaseId: text(row.leaseId), uloUserId: row.uloUserId });
+    entries.set(row.licenseId, bucket);
+  }
+  return entries;
+}
+
+function uniqueUser(bucket) {
+  if (!bucket?.length) return null;
+  const users = [...new Set(bucket.map(entry => entry.uloUserId).filter(Boolean))];
+  return users.length === 1 ? users[0] : null;
+}
+
+function lesseeByLicense(audience) {
+  const users = new Map();
+  for (const [licenseId, bucket] of audienceEntries(audience)) {
+    const user = uniqueUser(bucket);
+    if (user) users.set(licenseId, user);
+    else users.set(licenseId, null);
   }
   return users;
 }
@@ -315,15 +337,71 @@ function rowsByLicense(rows) {
   return byId;
 }
 
-function lesseeForLicense(licenseId, byId, known) {
-  const fromRow = text(byId.get(licenseId)?.leaseUserId) || null;
-  const fromAudience = known.has(licenseId) ? known.get(licenseId) : undefined;
-  if (fromRow && typeof fromAudience === "string" && fromRow !== fromAudience) return null;
+function lesseeForLicense(licenseId, byId, known, extra) {
+  const fromRow = rowLessee(byId.get(licenseId));
   if (fromRow) return fromRow;
+  const filled = extra?.get(licenseId);
+  if (typeof filled === "string" && filled) return filled;
+  const fromAudience = known.has(licenseId) ? known.get(licenseId) : undefined;
   return typeof fromAudience === "string" ? fromAudience : null;
 }
 
-function countOperatorLicenses(rows, complete, leaseUserId, audience, identities) {
+async function attributeLessees(read, session, ids, byId, audience) {
+  const extra = new Map();
+  const entries = audienceEntries(audience);
+  const pending = ids.filter(id => !rowLessee(byId.get(id)) && !uniqueUser(entries.get(id)));
+  if (pending.length === 0) return extra;
+  try {
+    const conversations = await read(session, "messaging.conversations");
+    if (Array.isArray(conversations)) {
+      const grouped = new Map();
+      for (const row of conversations) {
+        if (!text(row?.licenseId) || !text(row?.uloUserId)) continue;
+        const bucket = grouped.get(row.licenseId) ?? [];
+        bucket.push({ uloUserId: row.uloUserId });
+        grouped.set(row.licenseId, bucket);
+      }
+      for (const id of pending) {
+        const user = uniqueUser(grouped.get(id));
+        if (user) extra.set(id, user);
+      }
+    }
+  } catch (error) {
+    if (error?.status === 401) throw error;
+  }
+  let used = 0;
+  for (const id of pending) {
+    if (extra.has(id) || used >= LESSEE_LOOKUP_LIMIT) continue;
+    const bucket = entries.get(id) ?? [];
+    const leaseIds = [...new Set(bucket.map(entry => entry.leaseId).filter(Boolean))];
+    if (leaseIds.length > 1) {
+      used += 1;
+      try {
+        const details = await read(session, "lease.id-by-license", undefined, { licenseId: id });
+        const matched = bucket.filter(entry => entry.leaseId && entry.leaseId === text(details?.leaseCode));
+        const user = uniqueUser(matched);
+        if (user) {
+          extra.set(id, user);
+          continue;
+        }
+      } catch (error) {
+        if (error?.status === 401) throw error;
+      }
+    }
+    if (used >= LESSEE_LOOKUP_LIMIT) break;
+    used += 1;
+    try {
+      const eligibility = await read(session, "messaging.eligibility", undefined, { licenseId: id, role: "uno" });
+      const user = Array.isArray(eligibility) ? uniqueUser(eligibility.map(row => ({ uloUserId: text(row?.uloUserId) })).filter(row => row.uloUserId)) : null;
+      if (user) extra.set(id, user);
+    } catch (error) {
+      if (error?.status === 401) throw error;
+    }
+  }
+  return extra;
+}
+
+function countOperatorLicenses(rows, complete, leaseUserId, audience, identities, extra) {
   const known = lesseeByLicense(audience);
   const byId = rowsByLicense(rows);
   const leasedIds = identityLeaseSet(identities);
@@ -336,7 +414,7 @@ function countOperatorLicenses(rows, complete, leaseUserId, audience, identities
   for (const id of ids) {
     if (seen.has(id)) continue;
     seen.add(id);
-    const user = lesseeForLicense(id, byId, known);
+    const user = lesseeForLicense(id, byId, known, extra);
     if (!user) anonymous += 1;
     else if (user === leaseUserId) identified += 1;
   }
@@ -563,7 +641,7 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
     return next;
   }
 
-  async function verifyClaim(session, claim, inventory, audience, identities, observedAt) {
+  async function verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt) {
     const resolved = resolveFromInventory(claim, inventory.rows, inventory.complete);
     if (!resolved.exactId) return projectEarlyMatchClaim({ claim, resolution: resolved, operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" }, lease: null, leaseId: null, allocation: null, observedAt, origin });
     let listed;
@@ -599,14 +677,14 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
         origin,
       });
     }
-    let leaseUserId = text(row.leaseUserId);
+    let leaseUserId = rowLessee(row) || (typeof lessees?.get(row.id) === "string" ? lessees.get(row.id) : null);
     if (!leaseUserId && Array.isArray(audience)) {
       const users = [...new Set(audience.filter(candidate => candidate?.licenseId === row.id && text(candidate.uloUserId)).map(candidate => candidate.uloUserId))];
       if (users.length === 1) leaseUserId = users[0];
     }
     const countedRows = rowsWithExact(inventory.rows, row);
     const operatorLicenses = leaseUserId
-      ? countOperatorLicenses(countedRows, inventory.complete, leaseUserId, audience, identities)
+      ? countOperatorLicenses(countedRows, inventory.complete, leaseUserId, audience, identities, lessees)
       : { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" };
     const identityKnown = Array.isArray(identities) && identities.some(candidate => candidate?.id === row.id);
     if (operatorLicenses.state === "determined" && !identityKnown && inventory.complete && !countedRows.some(candidate => candidate?.id === row.id)) {
@@ -674,8 +752,25 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
       const inventory = await inventoryFor(session);
       const audience = await audienceFor(session);
       const identities = await identitiesFor(session);
+      const byId = rowsByLicense(inventory.rows);
+      const leasedIds = identityLeaseSet(identities) ?? [...byId.keys()].filter(id => holdsCurrentLease(byId.get(id)));
+      let lessees = new Map();
+      try {
+        lessees = await attributeLessees(read, session, [...leasedIds], byId, audience);
+      } catch (error) {
+        if (error?.status === 401) {
+          return {
+            status: 200,
+            body: {
+              version: 2,
+              accountId: request.accountId,
+              results: request.claims.map(claim => reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE")),
+            },
+          };
+        }
+      }
       const results = [];
-      for (const claim of request.claims) results.push(await verifyClaim(session, claim, inventory, audience, identities, observedAt));
+      for (const claim of request.claims) results.push(await verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt));
       return { status: 200, body: { version: 2, accountId: request.accountId, results } };
     },
 
