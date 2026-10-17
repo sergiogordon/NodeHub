@@ -24,6 +24,7 @@ import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
 import { createD1LicenseIndexStore } from "./storage/d1-license-index-store.mjs";
 import { createD1LeaseExtensionStore } from "./storage/d1-lease-extension-store.mjs";
 import { createD1IntegrationTokenStore, createMemoryIntegrationTokenStore } from "./storage/d1-integration-token-store.mjs";
+import { createD1EarlyMatchInventoryStore, createMemoryEarlyMatchInventoryStore } from "./storage/d1-early-match-inventory-store.mjs";
 import { EARLY_MATCH_VERIFY_ROUTE, INTEGRATION_TOKENS_REVOKE_ROUTE, INTEGRATION_TOKENS_ROUTE, createEarlyMatchIntegration } from "./early-match-verify.mjs";
 import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
 import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
@@ -269,6 +270,18 @@ function integrationTokenStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1IntegrationTokenStore({ db });
   return createMemoryIntegrationTokenStore();
+}
+
+/**
+ * Owner license identity for early-match verify. The Worker keeps the snapshot
+ * in D1 so a request never pages `licenses_get_licenses`. The Node profile
+ * keeps the same shape in memory; verify still falls back to a bounded live
+ * read when nothing has been published.
+ */
+function earlyMatchInventoryStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1EarlyMatchInventoryStore({ db });
+  return createMemoryEarlyMatchInventoryStore();
 }
 
 /**
@@ -1406,6 +1419,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const accountSettings = createAccountSettings({ sessions: accountSessions, readWallet: liveData.readWalletSettings, request: providerRequest, enabled: runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true, auditLog });
   const earlyMatch = createEarlyMatchIntegration({
     store: integrationTokenStoreFromEnv(env),
+    inventoryStore: earlyMatchInventoryStoreFromEnv(env),
     read: (session, source, pagination, extra) => liveData.readAuthenticatedSource(session, source, pagination, extra),
     requireTenantSession: accountSessions.requireTenantSession,
     origin: runtimeConfig.allowedOrigins[0] ?? "https://manage.unetworknodes.io",
@@ -3701,7 +3715,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const licensePassInventory = typeof licensePass.scheduledWalletInventoryRefresh === "function"
           ? await licensePass.scheduledWalletInventoryRefresh()
           : null;
-        return { ...result, uloReply, grokBroadcast, licensePassInventory };
+        const earlyMatchInventory = typeof earlyMatch.scheduledRefresh === "function"
+          ? await earlyMatch.scheduledRefresh()
+          : null;
+        return { ...result, uloReply, grokBroadcast, licensePassInventory, earlyMatchInventory };
       }
       finally { await flushStorage(); }
     },

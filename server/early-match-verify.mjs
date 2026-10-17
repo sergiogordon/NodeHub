@@ -23,8 +23,15 @@ const TOKEN_TEXT = /^nhi_[A-Za-z0-9_-]{43}$/;
 const LABEL_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} .,'()_-]{0,59}$/u;
 const MAX_CLAIMS = 8;
 const MAX_ACTIVE_TOKENS = 5;
-const INVENTORY_PAGE_CANDIDATES = Object.freeze([1000, 500, 250, 100]);
-const INVENTORY_MAX_ROWS = 12_000;
+// The provider rejects page sizes above its 100-row cap with HTTP 400.
+// Probing 1000, 500, and 250 is the three `licenses_get_licenses` failures
+// that preceded every slow verify. Refresh pages stay on this size, and skip
+// stays a multiple of it.
+const LIST_PAGE_SIZE = 100;
+const REFRESH_PAGE_BUDGET = 60;
+const REFRESH_LESSEE_LOOKUPS = 80;
+const SNAPSHOT_MAX_AGE_MS = 45 * 60 * 1000;
+const REQUEST_LESSEE_LOOKUPS = 8;
 const ALLOCATION_PAGE_SIZE = 500;
 const ALLOCATION_MAX_PAGES = 24;
 const RATE_LIMIT = 30;
@@ -194,66 +201,42 @@ function appendLicenseRows(rows, seen, batch) {
 }
 
 /**
- * Walk the owner license list until a short page is followed by an empty
- * aligned page. A provider that answers a smaller page than requested is
- * followed at that size instead of stopping on the first short page.
+ * Read aligned 100-row license pages. `startOffset` resumes a snapshot build.
+ * A short page followed by an empty aligned page is the end of the wallet.
  */
-async function readInventory(read, session) {
+async function readInventory(read, session, { startOffset = 0, maxPages = REFRESH_PAGE_BUDGET } = {}) {
   const rows = [];
   const seen = new Set();
-  let first = null;
-  let pageSize = null;
-  for (const candidate of INVENTORY_PAGE_CANDIDATES) {
-    let batch;
-    try {
-      batch = await readListPage(read, session, 0, candidate);
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(batch) || batch.length > candidate) continue;
-    first = batch;
-    if (batch.length === 0 || batch.length === candidate) {
-      pageSize = candidate;
-      break;
-    }
-    let next;
-    try {
-      next = await readListPage(read, session, batch.length, batch.length);
-    } catch {
-      return { rows, complete: false };
-    }
-    if (!Array.isArray(next)) return { rows, complete: false };
-    pageSize = next.length === 0 ? candidate : batch.length;
-    break;
-  }
-  if (!first || !pageSize) return { rows, complete: false };
-  if (!appendLicenseRows(rows, seen, first)) return { rows, complete: false };
-  if (first.length < pageSize) return { rows, complete: true };
-  const maxPages = Math.ceil(INVENTORY_MAX_ROWS / pageSize) + 1;
-  let offset = pageSize;
-  for (let page = 1; page < maxPages && rows.length < INVENTORY_MAX_ROWS; page += 1) {
-    if (offset % pageSize !== 0) return { rows, complete: false };
+  const pageSize = LIST_PAGE_SIZE;
+  let offset = startOffset;
+  if (offset % pageSize !== 0) return { rows, complete: false, nextOffset: offset, pageSize };
+  for (let page = 0; page < maxPages; page += 1) {
     let batch;
     try {
       batch = await readListPage(read, session, offset, pageSize);
     } catch {
-      return { rows, complete: false };
+      return { rows, complete: false, nextOffset: offset, pageSize };
     }
-    if (!Array.isArray(batch) || batch.length > pageSize || !appendLicenseRows(rows, seen, batch)) return { rows, complete: false };
+    if (!Array.isArray(batch) || batch.length > pageSize || !appendLicenseRows(rows, seen, batch)) {
+      return { rows, complete: false, nextOffset: offset, pageSize };
+    }
     if (batch.length < pageSize) {
       const tailOffset = offset + pageSize;
-      if (tailOffset % pageSize !== 0) return { rows, complete: false };
       let tail;
       try {
         tail = await readListPage(read, session, tailOffset, pageSize);
       } catch {
-        return { rows, complete: false };
+        return { rows, complete: false, nextOffset: offset, pageSize };
       }
-      return { rows, complete: Array.isArray(tail) && tail.length === 0 };
+      if (!Array.isArray(tail)) return { rows, complete: false, nextOffset: offset, pageSize };
+      if (tail.length === 0) return { rows, complete: true, nextOffset: offset + batch.length, pageSize };
+      if (!appendLicenseRows(rows, seen, tail)) return { rows, complete: false, nextOffset: tailOffset, pageSize };
+      if (tail.length < pageSize) return { rows, complete: true, nextOffset: tailOffset + tail.length, pageSize };
+      return { rows, complete: false, nextOffset: tailOffset + pageSize, pageSize };
     }
     offset += pageSize;
   }
-  return { rows, complete: false };
+  return { rows, complete: false, nextOffset: offset, pageSize };
 }
 
 async function readAllocations(read, session, licenseId, leaseId) {
@@ -346,16 +329,17 @@ function lesseeForLicense(licenseId, byId, known, extra) {
   return typeof fromAudience === "string" ? fromAudience : null;
 }
 
-async function attributeLessees(read, session, ids, byId, audience) {
+async function attributeLessees(read, session, ids, byId, audience, { limit = LESSEE_LOOKUP_LIMIT, includeConversations = true } = {}) {
   const extra = new Map();
   const entries = audienceEntries(audience);
   const pending = ids.filter(id => !rowLessee(byId.get(id)) && !uniqueUser(entries.get(id)));
-  if (pending.length === 0) return extra;
-  try {
-    const conversations = await read(session, "messaging.conversations");
-    if (Array.isArray(conversations)) {
+  if (pending.length === 0 || limit <= 0) return extra;
+  if (includeConversations) {
+    try {
+    const conversationRows = await read(session, "messaging.conversations");
+    if (Array.isArray(conversationRows)) {
       const grouped = new Map();
-      for (const row of conversations) {
+      for (const row of conversationRows) {
         if (!text(row?.licenseId) || !text(row?.uloUserId)) continue;
         const bucket = grouped.get(row.licenseId) ?? [];
         bucket.push({ uloUserId: row.uloUserId });
@@ -366,12 +350,13 @@ async function attributeLessees(read, session, ids, byId, audience) {
         if (user) extra.set(id, user);
       }
     }
-  } catch (error) {
-    if (error?.status === 401) throw error;
+    } catch (error) {
+      if (error?.status === 401) throw error;
+    }
   }
   let used = 0;
   for (const id of pending) {
-    if (extra.has(id) || used >= LESSEE_LOOKUP_LIMIT) continue;
+    if (extra.has(id) || used >= limit) continue;
     const bucket = entries.get(id) ?? [];
     const leaseIds = [...new Set(bucket.map(entry => entry.leaseId).filter(Boolean))];
     if (leaseIds.length > 1) {
@@ -388,7 +373,7 @@ async function attributeLessees(read, session, ids, byId, audience) {
         if (error?.status === 401) throw error;
       }
     }
-    if (used >= LESSEE_LOOKUP_LIMIT) break;
+    if (used >= limit) break;
     used += 1;
     try {
       const eligibility = await read(session, "messaging.eligibility", undefined, { licenseId: id, role: "uno" });
@@ -467,7 +452,7 @@ function incompleteAmount() {
   };
 }
 
-export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, lease, leaseId = null, allocation, observedAt, origin }) {
+export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, lease, leaseId = null, allocation, observedAt, origin, inventoryFreshness = "observed", inventoryObservedAt = null }) {
   if (!resolution?.row) {
     const reasonCode = resolution?.reasonCode ?? "LICENSE_UNRESOLVED";
     return {
@@ -488,7 +473,7 @@ export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, le
       split: null,
       amount: incompleteAmount(),
       operatorLicenses: operatorLicenses ?? { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" },
-      source: { observedAt, coverage: "incomplete", freshness: "observed", earningsThroughAt: null },
+      source: { observedAt, coverage: "incomplete", freshness: inventoryFreshness, inventoryObservedAt: inventoryObservedAt ?? observedAt, earningsThroughAt: null },
       eligibleRewardCategories: ["license_owner"],
     };
   }
@@ -557,14 +542,91 @@ export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, le
     source: {
       observedAt,
       coverage: amount.completeness === "complete" ? "complete" : "incomplete",
-      freshness: "observed",
+      freshness: inventoryFreshness,
+      inventoryObservedAt: inventoryObservedAt ?? observedAt,
       earningsThroughAt: allocation?.earningsThroughAt ?? null,
     },
     eligibleRewardCategories: ["license_owner"],
   };
 }
 
-export function createEarlyMatchIntegration({ store, read, requireTenantSession, now = () => Date.now(), origin = "https://manage.unetworknodes.io", random = randomBytes } = {}) {
+function alignedResume(offset) {
+  if (offset % LIST_PAGE_SIZE === 0) return offset;
+  return offset + (LIST_PAGE_SIZE - (offset % LIST_PAGE_SIZE));
+}
+
+function unresolvedLesseeIds(licenses, audience) {
+  const entries = audienceEntries(audience);
+  return licenses.filter(row => row?.isLeased === true && !rowLessee(row) && !uniqueUser(entries.get(row.id))).map(row => row.id);
+}
+
+async function readArray(read, session, source) {
+  try {
+    const rows = await read(session, source);
+    return Array.isArray(rows) ? rows : null;
+  } catch (error) {
+    if (error?.status === 401) throw error;
+    return null;
+  }
+}
+
+function writeResolvedLessees(byId, extra) {
+  for (const [id, user] of extra) {
+    const row = byId.get(id);
+    if (row && !row.leaseUserId) row.leaseUserId = user;
+  }
+}
+
+/**
+ * Build or resume one tenant snapshot. The license walk uses only 100-row
+ * pages. A published generation stays readable while a newer build is in
+ * progress, and a tick that cannot finish the walk records its offset.
+ */
+async function refreshTenantSnapshot({ read, inventoryStore, session, now }) {
+  const tenantId = session.tenantId;
+  const stamp = now();
+  const progress = await inventoryStore.progress(tenantId);
+  if (progress?.publishedAt && stamp - progress.publishedAt < SNAPSHOT_MAX_AGE_MS && !progress.buildingGeneration) {
+    const published = await inventoryStore.readPublished(tenantId);
+    const unresolved = published ? unresolvedLesseeIds(published.licenses, published.audience) : [];
+    if (!published || unresolved.length === 0) return { tenantId, state: "fresh" };
+    const byId = rowsByLicense(published.licenses);
+    const extra = await attributeLessees(read, session, unresolved, byId, published.audience, { limit: REFRESH_LESSEE_LOOKUPS, includeConversations: false });
+    if (extra.size === 0) return { tenantId, state: "fresh" };
+    writeResolvedLessees(byId, extra);
+    await inventoryStore.finishBuild(tenantId, published.generation, { observedAt: stamp, licenses: [...byId.values()], audience: published.audience });
+    return { tenantId, state: "complete", filled: extra.size };
+  }
+  const build = await inventoryStore.beginBuild(tenantId, stamp);
+  const inventory = await readInventory(read, session, { startOffset: build.offset, maxPages: REFRESH_PAGE_BUDGET });
+  if (inventory.rows.length) await inventoryStore.appendLicenses(tenantId, build.generation, inventory.rows);
+  if (!inventory.complete) {
+    await inventoryStore.markProgress(tenantId, build.generation, inventory.nextOffset);
+    return { tenantId, state: "partial", nextOffset: inventory.nextOffset };
+  }
+  const [identities, audience] = await Promise.all([
+    readArray(read, session, "licenses.ids"),
+    readArray(read, session, "messaging.massMessageRecipients"),
+  ]);
+  if (!identities || !audience) {
+    await inventoryStore.markProgress(tenantId, build.generation, alignedResume(inventory.nextOffset));
+    return { tenantId, state: "partial" };
+  }
+  const byId = rowsByLicense(await inventoryStore.readGeneration(tenantId, build.generation));
+  for (const identity of identities) {
+    const id = text(identity?.id);
+    if (!id) continue;
+    const current = byId.get(id) ?? { id };
+    const isLeased = identity.isLeased === true ? true : identity.isLeased === false ? false : current.isLeased ?? null;
+    byId.set(id, { ...current, id, isLeased });
+  }
+  const extra = await attributeLessees(read, session, unresolvedLesseeIds([...byId.values()], audience), byId, audience, { limit: REFRESH_LESSEE_LOOKUPS, includeConversations: false });
+  writeResolvedLessees(byId, extra);
+  await inventoryStore.finishBuild(tenantId, build.generation, { observedAt: stamp, licenses: [...byId.values()], audience });
+  return { tenantId, state: "complete", count: byId.size };
+}
+
+export function createEarlyMatchIntegration({ store, inventoryStore = null, read, requireTenantSession, now = () => Date.now(), origin = "https://manage.unetworknodes.io", random = randomBytes } = {}) {
   if (!store || typeof read !== "function" || typeof requireTenantSession !== "function") throw failure("EARLY_MATCH_NOT_CONFIGURED", 500);
 
   async function authenticate(authorizationHeader, accountId) {
@@ -579,14 +641,6 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
     consumeRate(tokenHash, now());
     await store.touch({ tokenHash, usedAt: now() }).catch(() => {});
     return record;
-  }
-
-  async function inventoryFor(session) {
-    try {
-      return await readInventory(read, session);
-    } catch {
-      return { rows: [], complete: false };
-    }
   }
 
   async function audienceFor(session) {
@@ -641,12 +695,23 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
     return next;
   }
 
-  async function verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt) {
+  async function verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt, inventoryFreshness, inventoryObservedAt) {
     const resolved = resolveFromInventory(claim, inventory.rows, inventory.complete);
-    if (!resolved.exactId) return projectEarlyMatchClaim({ claim, resolution: resolved, operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" }, lease: null, leaseId: null, allocation: null, observedAt, origin });
+    if (!resolved.exactId) return projectEarlyMatchClaim({ claim, resolution: resolved, operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" }, lease: null, leaseId: null, allocation: null, observedAt, origin, inventoryFreshness, inventoryObservedAt });
     let listed;
+    let leasePrefetch = null;
     try {
-      listed = await read(session, "licenses.list", undefined, { licenseId: resolved.exactId });
+      const [listedResult, leaseResult] = await Promise.all([
+        read(session, "licenses.list", undefined, { licenseId: resolved.exactId }).then(value => ({ ok: true, value }), error => ({ ok: false, error })),
+        read(session, "lease.id-by-license", undefined, { licenseId: resolved.exactId }).then(value => ({ ok: true, value }), error => ({ ok: false, error })),
+      ]);
+      if (!listedResult.ok) {
+        if (listedResult.error?.status === 401) return reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE");
+        return reasonResult(claim.claimId, "incomplete", "LICENSE_UNRESOLVED");
+      }
+      listed = listedResult.value;
+      if (leaseResult.ok && leaseResult.value && typeof leaseResult.value === "object" && !Array.isArray(leaseResult.value)) leasePrefetch = leaseResult.value;
+      else if (!leaseResult.ok && leaseResult.error?.status === 401) return reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE");
     } catch (error) {
       if (error?.status === 401) return reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE");
       return reasonResult(claim.claimId, "incomplete", "LICENSE_UNRESOLVED");
@@ -661,6 +726,8 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
         allocation: null,
         observedAt,
         origin,
+        inventoryFreshness,
+        inventoryObservedAt,
       });
     }
     const row = listed[0];
@@ -675,6 +742,8 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
         allocation: null,
         observedAt,
         origin,
+        inventoryFreshness,
+        inventoryObservedAt,
       });
     }
     let leaseUserId = rowLessee(row) || (typeof lessees?.get(row.id) === "string" ? lessees.get(row.id) : null);
@@ -691,14 +760,7 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
       operatorLicenses.state = "undetermined";
       operatorLicenses.count = null;
     }
-    let lease = null;
-    try {
-      const details = await read(session, "lease.id-by-license", undefined, { licenseId: row.id });
-      if (details && typeof details === "object" && !Array.isArray(details)) lease = details;
-    } catch (error) {
-      if (error?.status === 401) return reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE");
-      lease = null;
-    }
+    const lease = leasePrefetch;
     const leaseId = resolvedLeaseId(row, lease, audience);
     let allocation = null;
     if (leaseId) {
@@ -718,6 +780,8 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
       allocation,
       observedAt,
       origin,
+      inventoryFreshness,
+      inventoryObservedAt,
     });
   }
 
@@ -749,29 +813,72 @@ export function createEarlyMatchIntegration({ store, read, requireTenantSession,
         };
       }
       const observedAt = new Date(now()).toISOString();
-      const inventory = await inventoryFor(session);
-      const audience = await audienceFor(session);
-      const identities = await identitiesFor(session);
+      const published = inventoryStore ? await inventoryStore.readPublished(request.accountId).catch(() => null) : null;
+      const cached = published && now() - published.observedAt <= SNAPSHOT_MAX_AGE_MS ? published : null;
+      const inventoryFreshness = cached ? "cached" : "observed";
+      const inventoryObservedAt = cached ? new Date(cached.observedAt).toISOString() : observedAt;
+      let inventory;
+      let audience;
+      let identities;
+      if (cached) {
+        inventory = { rows: cached.licenses, complete: true };
+        audience = cached.audience;
+        identities = cached.identities;
+      } else {
+        [identities, audience] = await Promise.all([identitiesFor(session), audienceFor(session)]);
+        const rows = Array.isArray(identities) ? identities.map(row => ({ id: row.id, isLeased: row.isLeased === true })) : [];
+        inventory = { rows, complete: Array.isArray(identities) };
+      }
       const byId = rowsByLicense(inventory.rows);
       const leasedIds = identityLeaseSet(identities) ?? [...byId.keys()].filter(id => holdsCurrentLease(byId.get(id)));
       let lessees = new Map();
-      try {
-        lessees = await attributeLessees(read, session, [...leasedIds], byId, audience);
-      } catch (error) {
-        if (error?.status === 401) {
-          return {
-            status: 200,
-            body: {
-              version: 2,
-              accountId: request.accountId,
-              results: request.claims.map(claim => reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE")),
-            },
-          };
+      if (!cached) {
+        try {
+          lessees = await attributeLessees(read, session, [...leasedIds], byId, audience, { limit: REQUEST_LESSEE_LOOKUPS, includeConversations: false });
+        } catch (error) {
+          if (error?.status === 401) {
+            return {
+              status: 200,
+              body: {
+                version: 2,
+                accountId: request.accountId,
+                results: request.claims.map(claim => reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE")),
+              },
+            };
+          }
         }
       }
-      const results = [];
-      for (const claim of request.claims) results.push(await verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt));
+      const results = await Promise.all(request.claims.map(claim => verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt, inventoryFreshness, inventoryObservedAt)));
       return { status: 200, body: { version: 2, accountId: request.accountId, results } };
+    },
+
+    async scheduledRefresh() {
+      if (!inventoryStore || typeof store.listActiveTenantIds !== "function") return [];
+      const tenants = await store.listActiveTenantIds();
+      const results = [];
+      for (const tenantId of tenants) {
+        let session;
+        try {
+          session = await requireTenantSession(tenantId);
+        } catch (error) {
+          results.push({ tenantId, state: "unavailable" });
+          console.log(JSON.stringify({ event: "early_match_inventory_refresh", tenantId, state: "unavailable", code: typeof error?.code === "string" ? error.code : "SESSION_UNAVAILABLE" }));
+          continue;
+        }
+        if (!session || session.tenantId !== tenantId) {
+          results.push({ tenantId, state: "unavailable" });
+          continue;
+        }
+        try {
+          const outcome = await refreshTenantSnapshot({ read, inventoryStore, session, now });
+          results.push(outcome);
+          console.log(JSON.stringify({ event: "early_match_inventory_refresh", tenantId, state: outcome.state }));
+        } catch (error) {
+          results.push({ tenantId, state: "failed" });
+          console.log(JSON.stringify({ event: "early_match_inventory_refresh", tenantId, state: "failed", code: typeof error?.code === "string" ? error.code : "REFRESH_FAILED" }));
+        }
+      }
+      return results;
     },
 
     async list(tenantId) {
