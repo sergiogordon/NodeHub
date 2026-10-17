@@ -66,6 +66,9 @@ export function createMemoryIntegrationTokenStore() {
       if (!row || row.revoked_at != null) return;
       row.last_used_at = usedAt;
     },
+    async listActiveTenantIds() {
+      return [...new Set([...rows.values()].filter(row => row.revoked_at == null).map(row => row.tenant_id))];
+    },
   });
 }
 
@@ -108,6 +111,10 @@ export function createD1IntegrationTokenStore({ db } = {}) {
     async touch({ tokenHash, usedAt }) {
       if (!TOKEN_HASH.test(tokenHash ?? "")) return;
       await run("UPDATE integration_tokens SET last_used_at = ? WHERE token_hash = ? AND revoked_at IS NULL", usedAt, tokenHash);
+    },
+    async listActiveTenantIds() {
+      const rows = await all("SELECT DISTINCT tenant_id FROM integration_tokens WHERE revoked_at IS NULL");
+      return rows.map(row => row.tenant_id).filter(tenantId => TENANT_ID.test(tenantId ?? ""));
     },
   });
 }

@@ -5,19 +5,26 @@
   "productionPackageSeal": false,
   "allowedPaths": [
     "migrations/0038_integration_tokens.sql",
+    "migrations/0039_early_match_inventory.sql",
     "server/bff.mjs",
     "server/early-match-verify.mjs",
     "server/live-data.mjs",
+    "server/storage/d1-early-match-inventory-store.mjs",
     "server/storage/d1-integration-token-store.mjs"
   ],
   "addedRuntimeFiles": [
     "server/early-match-verify.mjs",
+    "server/storage/d1-early-match-inventory-store.mjs",
     "server/storage/d1-integration-token-store.mjs"
   ],
   "addedMigrations": [
     {
       "path": "migrations/0038_integration_tokens.sql",
       "sha256": "89a69023a6db257e3214290273de59317827f741664ccc74a19f40e5780671e1"
+    },
+    {
+      "path": "migrations/0039_early_match_inventory.sql",
+      "sha256": "288cb859dd3969306499b5f1f1e7ccf2a867f4145db14a0be5abe6da85f5ca8a"
     }
   ],
   "graphs": {
@@ -30,19 +37,23 @@
     "server/cloudflare-worker.mjs": {
       "server/bff.mjs": {
         "before": "73d5a3e64c091fd20fed2e2baed76b789f85d275e966c0236e1af9db58d7b6e3",
-        "after": "e32d6cdc55ac99de12165c64641de812553b59f7e22a0f55508612c5b8287e3c"
+        "after": "92086b7973a88f0b67890b85cb07178b96d79de0778ae99f9505c7a5b0f1e9c6"
       },
       "server/early-match-verify.mjs": {
         "before": null,
-        "after": "b4dbf090fb3780c517ce7d00c1162a8d563940627c02f72358e6a0fa73945bc1"
+        "after": "ede7ac224daeb1d4f4d1e98070e0eaf0d7f8646b8de3d22aa465c61bf73a059a"
       },
       "server/live-data.mjs": {
         "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
         "after": "fea41c2410202cf0a410735cc677452ed7b191600c20e6f93cdfb65cbc1ef474"
       },
+      "server/storage/d1-early-match-inventory-store.mjs": {
+        "before": null,
+        "after": "99bb5d3764d2a592c43bcadb422c33f131c9a6efe8ecdaa606abc2af3b608db6"
+      },
       "server/storage/d1-integration-token-store.mjs": {
         "before": null,
-        "after": "aa844eba8488be1395d5f54482366c13214b15e4ea3c2f26de0738df19687b5b"
+        "after": "424976e9c9aa8c7c3fd66e51c2c15186556e768486abf318a49251c049deced0"
       }
     }
   }

@@ -4,6 +4,7 @@ import { deriveUloMicros } from "../src/lib/license-share.ts";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrations } from "./storage/migration-fixtures.mjs";
 import { createD1IntegrationTokenStore, createMemoryIntegrationTokenStore } from "./storage/d1-integration-token-store.mjs";
+import { createD1EarlyMatchInventoryStore, createMemoryEarlyMatchInventoryStore } from "./storage/d1-early-match-inventory-store.mjs";
 import { EARLY_MATCH_EARNINGS_FORMULA, EARLY_MATCH_EVIDENCE_BASIS, createEarlyMatchIntegration, estimateUloMicros, hashIntegrationToken } from "./early-match-verify.mjs";
 
 const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
@@ -105,6 +106,8 @@ test("a complete single-license lease estimate is returned in ULO micros", async
   assert.equal(result.license.ownershipCheck, "confirmed");
   assert.equal(result.source.observedAt, "2026-10-17T20:00:00.000Z");
   assert.equal(result.license.nodeHubUrl, `https://manage.unetworknodes.io/#/licenses?license=${licenseId}`);
+  assert.equal(result.source.freshness, "observed");
+  assert.equal(state.reads.some(read => read.source === "licenses.list" && read.pagination), false);
   assert.equal(JSON.stringify(response).includes(token), false);
 });
 
@@ -236,7 +239,7 @@ test("a license row without a lease id uses the owner lease lookup", async () =>
     inventory: [listed, license(otherId, "someone-else")],
     exact: [listed],
     lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: leaseId },
-    audience: [{ licenseId, leaseId, uloUserId: ulo }],
+    audience: [{ licenseId, leaseId, uloUserId: ulo }, { licenseId: otherId, leaseId: "lease-2", uloUserId: "someone-else" }],
     allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
   };
   const { integration } = harness(state);
@@ -251,32 +254,64 @@ test("a license row without a lease id uses the owner lease lookup", async () =>
   assert.equal(result.state, "available");
 });
 
-test("a clamped license list is followed until the wallet is complete", async () => {
-  const inventory = [license(licenseId), license(otherId, "someone-else"), license("0x" + "c".repeat(64), ulo)];
+test("refresh pages at the provider cap and verify serves the snapshot", async () => {
+  const thirdId = "0x" + "c".repeat(64);
+  const inventory = [license(licenseId), license(otherId, "someone-else"), license(thirdId, ulo)];
+  const pageSizes = [];
+  const pagedReads = [];
+  let clock = Date.parse("2026-10-17T20:00:00.000Z");
+  let failNextList = true;
   const integration = createEarlyMatchIntegration({
     store: createMemoryIntegrationTokenStore(),
-    now: () => Date.parse("2026-10-17T20:00:00.000Z"),
+    inventoryStore: createMemoryEarlyMatchInventoryStore(),
+    now: () => clock,
     origin: "https://manage.unetworknodes.io",
     requireTenantSession: async () => ({ tenantId, walletAddress: wallet, subjectId: "subject" }),
     read: async (_session, source, pagination, extra) => {
       if (source === "licenses.list" && extra?.licenseId) return [license(licenseId)];
       if (source === "licenses.list") {
+        pageSizes.push(pagination?.pageSize);
+        pagedReads.push(pagination?.offset ?? 0);
+        if (failNextList) {
+          failNextList = false;
+          throw Object.assign(new Error("PROVIDER_HTTP_400"), { code: "PROVIDER_HTTP_400", status: 400 });
+        }
         const offset = pagination?.offset ?? 0;
-        return inventory.slice(offset, offset + Math.min(pagination?.pageSize ?? 1000, 1));
+        return inventory.slice(offset, offset + (pagination?.pageSize ?? 100));
       }
+      if (source === "licenses.ids") return inventory.map(row => ({ id: row.id, alias: null, isBound: true, isLeased: true, attested: null }));
       if (source === "lease.id-by-license") return { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" };
-      if (source === "messaging.massMessageRecipients") return [];
+      if (source === "messaging.massMessageRecipients") return [
+        { licenseId, leaseId, uloUserId: ulo },
+        { licenseId: otherId, leaseId: "lease-2", uloUserId: "someone-else" },
+        { licenseId: thirdId, leaseId: "lease-3", uloUserId: ulo },
+      ];
       if (source === "rewards.allocations") return (pagination?.offset ?? 0) === 0 ? [allocation("a1", 4_500_000)] : [];
       throw new Error(`unexpected ${source}`);
     },
   });
   const token = await tokenFor(integration);
-  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-clamp", licenseId }] } });
+  const stalled = await integration.scheduledRefresh();
+  assert.equal(stalled[0].state, "partial");
+  assert.deepEqual(pageSizes, [100]);
+  const refreshed = await integration.scheduledRefresh();
+  assert.equal(refreshed[0].state, "complete");
+  assert.ok(pageSizes.every(size => size === 100));
+  const pagesBeforeVerify = pagedReads.length;
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-cache", licenseId }] } });
   const result = response.body.results[0];
+  assert.equal(pagedReads.length, pagesBeforeVerify);
+  assert.equal(result.source.freshness, "cached");
+  assert.equal(result.source.inventoryObservedAt, "2026-10-17T20:00:00.000Z");
   assert.equal(result.license.inventoryCoverage, "complete");
   assert.equal(result.operatorLicenses.state, "determined");
   assert.equal(result.operatorLicenses.count, 2);
   assert.equal(result.amount.valueMicros, "5500000");
+  clock += 46 * 60 * 1000;
+  const stale = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-stale", licenseId }] } });
+  assert.equal(stale.body.results[0].source.freshness, "observed");
+  assert.equal(pagedReads.length, pagesBeforeVerify);
+  assert.equal(stale.body.results[0].operatorLicenses.count, 2);
 });
 
 function identity(id, isLeased) {
@@ -457,6 +492,43 @@ test("integration tokens are hashed, shown once, revoked, and rate limited", asy
   for (let attempt = 0; attempt < 30; attempt += 1) await integration.verify({ authorization: `Bearer ${created.token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: `c${attempt}`, licenseId }] } });
   await assert.rejects(() => integration.verify({ authorization: `Bearer ${created.token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "overflow", licenseId }] } }), { code: "INTEGRATION_RATE_LIMITED", status: 429 });
   clock += 61_000;
+  assert.deepEqual(await store.listActiveTenantIds(), [tenantId]);
   await integration.revoke(tenantId, created.id);
+  assert.deepEqual(await store.listActiveTenantIds(), []);
   await assert.rejects(() => integration.verify({ authorization: `Bearer ${created.token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "revoked", licenseId }] } }), { code: "INTEGRATION_TOKEN_INVALID", status: 401 });
+});
+
+test("the inventory snapshot round-trips through D1 and drops the previous generation", async () => {
+  const db = createSqliteD1();
+  const migration = readMigrations().find(file => file.name === "0039_early_match_inventory.sql");
+  db.exec(migration.sql);
+  const store = createD1EarlyMatchInventoryStore({ db });
+  const started = await store.beginBuild(tenantId, 1_700_000_000_000);
+  assert.equal(started.generation, 1);
+  assert.equal(started.offset, 0);
+  await store.appendLicenses(tenantId, started.generation, [license(licenseId)]);
+  await store.markProgress(tenantId, started.generation, 100);
+  await store.finishBuild(tenantId, started.generation, {
+    observedAt: 1_700_000_000_000,
+    licenses: [license(licenseId, ulo, { isLeased: true })],
+    audience: [{ licenseId, leaseId, uloUserId: ulo }],
+  });
+  const published = await store.readPublished(tenantId);
+  assert.equal(published.generation, 1);
+  assert.equal(published.licenses.length, 1);
+  assert.equal(published.licenses[0].leaseUserId, ulo);
+  assert.equal(published.identities[0].isLeased, true);
+  assert.equal(published.audience[0].uloUserId, ulo);
+  const next = await store.beginBuild(tenantId, 1_700_000_100_000);
+  assert.equal(next.generation, 2);
+  await store.finishBuild(tenantId, next.generation, {
+    observedAt: 1_700_000_100_000,
+    licenses: [license(otherId, "someone-else")],
+    audience: [],
+  });
+  const replaced = await store.readPublished(tenantId);
+  assert.equal(replaced.generation, 2);
+  assert.equal(replaced.licenses[0].id, otherId);
+  const leftover = await db.prepare("SELECT COUNT(*) AS n FROM early_match_license_rows WHERE generation = 1").first();
+  assert.equal(leftover.n, 0);
 });
