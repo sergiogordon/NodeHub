@@ -27,6 +27,10 @@ test("the agent prompt fills this tenant's values and keeps the public contract 
   assert.match(prompt, /LICENSE_PASS_EMAIL_INVALID/);
   assert.match(prompt, /Go live/);
   assert.match(prompt, /widget\.js/);
+  assert.match(prompt, /asks the visitor for an email/);
+  assert.match(prompt, /visible in the page source/);
+  assert.match(prompt, /Prefer option 1/);
+  assert.doesNotMatch(prompt, /stock embed receives `LICENSE_PASS_EMAIL_INVALID`/);
   assert.match(prompt, new RegExp(`/api/public/license-pass/hosted/${token}`));
   assert.match(prompt, /\/docs\/license-pass\.md/);
   assert.doesNotMatch(prompt, /CCV|Crown Capital/);

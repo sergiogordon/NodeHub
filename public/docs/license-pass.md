@@ -83,14 +83,16 @@ Do not call `/api/license-pass/*`. Those routes belong to the signed-in operator
 
 ## Option 2. HTML embed
 
-The official drop-in is `widget.js` plus a placeholder. It mounts a frame and requests a lease code with `token` and `requestKey` only. A wallet-inventory dispenser also requires `email`, so the stock embed receives `LICENSE_PASS_EMAIL_INVALID` and does not issue. Use option 1, or send visitors to the hosted page, unless you are only showing what the embed looks like.
+Paste this where the dispenser should appear. It is a working drop-in for the wallet-inventory dispenser created by Create my dispenser. The frame asks the visitor for an email, then requests one lease code with `token`, `requestKey`, and `email`. The same visitor and the same normalized email keep one `requestKey`. A lost response or `LICENSE_PASS_GENERATION_UNCONFIRMED` (502) retries that same key. A different email is a different request.
+
+The token is visible in the page source (`data-token`). Anyone who can view the page source can read it. Prefer option 1, the server route, when the token must stay on the server.
 
 ```html
 <div data-nodehub-license-pass data-token="$NODEHUB_LICENSE_PASS_TOKEN" data-theme="dark"></div>
 <script src="https://manage.unetworknodes.io/widget.js" async></script>
 ```
 
-The loader is `https://manage.unetworknodes.io/widget.js`. The frame is `https://manage.unetworknodes.io/api/public/license-pass/embed`. The token is posted into the frame. It is not placed in the frame URL.
+The loader is `https://manage.unetworknodes.io/widget.js`. The frame is `https://manage.unetworknodes.io/api/public/license-pass/embed`. The frame collects the email. The token is posted into the frame. It is not placed in the frame URL.
 
 ## Option 3. Hosted request page (no code)
 

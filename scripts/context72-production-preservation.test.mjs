@@ -48,6 +48,7 @@ const uloReplyNeedsReviewTone=JSON.parse(readFileSync(new URL('../docs/context72
 const leaseExtension=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-extension-reviewed-delta.json',import.meta.url)));
 const leaseManagementFacts=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-management-facts-delta.json',import.meta.url)));
 const licensePassAgentPrompt=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-agent-prompt-delta.json',import.meta.url)));
+const licensePassEmbedEmail=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-embed-email-delta.json',import.meta.url)));
 const licensePassIssuance=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuance-enable-delta.json',import.meta.url)));
 assert.equal(licensePassIssuance.baselineSource,'3561f32992b643d476caed0fb0762f7391340fda');
 assert.equal(licensePassIssuance.baselineTree,'f54b29c89abad77c00fa999a9844023f95bebb1d');
@@ -68,6 +69,9 @@ assert.deepEqual(leaseManagementFacts.allowedPaths,['server/license-management.m
 assert.equal(licensePassAgentPrompt.baselineSource,'3561f32992b643d476caed0fb0762f7391340fda');
 assert.equal(licensePassAgentPrompt.baselineTree,'f54b29c89abad77c00fa999a9844023f95bebb1d');
 assert.deepEqual(licensePassAgentPrompt.allowedPaths,['server/runtime/cloudflare-runtime.mjs']);
+assert.equal(licensePassEmbedEmail.baselineSource,'1735893fd62f85bb00d64a1eed11508ccab7f256');
+assert.equal(licensePassEmbedEmail.baselineTree,'e82e8c843bb08fb6f0469bc48ea1094fbe8e3acc');
+assert.deepEqual(licensePassEmbedEmail.allowedPaths,['server/license-pass-widget.mjs']);
 for(const migration of leaseExtension.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'lease extension migration is pinned by exact bytes');
@@ -201,7 +205,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(licensePassOnboarding.graphs[entry]??{})) {
    assert.ok(licensePassOnboarding.allowedPaths.includes(path),'license pass onboarding delta stays within the reviewed public widget runtime');
    assert.equal(expected[path]??null,change.before,'license pass onboarding delta binds the exact merged source graph');
-   if (!licensePassIssuingFreeze.graphs[entry]?.[path]) {
+   if (!licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassEmbedEmail.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'license pass onboarding delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -244,6 +248,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(licensePassIssuance.allowedPaths.includes(path),'license pass issuance delta stays within the wallet-inventory gate');
    assert.equal(expected[path]??null,change.before,'license pass issuance delta binds the exact preserved baseline source graph');
    assert.equal(change.after,localGraph(root,entry)[path],'license pass issuance delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassEmbedEmail.graphs[entry]??{})) {
+   assert.ok(licensePassEmbedEmail.allowedPaths.includes(path),'license pass embed email delta stays within the reviewed public widget runtime');
+   assert.equal(expected[path]??null,change.before,'license pass embed email delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'license pass embed email delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

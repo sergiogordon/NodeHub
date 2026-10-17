@@ -1,0 +1,34 @@
+{
+  "baselineSource": "1735893fd62f85bb00d64a1eed11508ccab7f256",
+  "baselineTree": "e82e8c843bb08fb6f0469bc48ea1094fbe8e3acc",
+  "purpose": "The License Pass embed frame collects a visitor email and sends it with a request key that stays stable for that email.",
+  "allowedPaths": [
+    "server/license-pass-widget.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass-widget.mjs": {
+        "before": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374",
+        "after": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-widget.mjs": {
+        "before": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374",
+        "after": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-widget.mjs": {
+        "before": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374",
+        "after": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-widget.mjs": {
+        "before": "c71aed1c9ec72f86e882146b76876e1c0610353fb859c02c8bffc60928df8374",
+        "after": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b"
+      }
+    }
+  }
+}
