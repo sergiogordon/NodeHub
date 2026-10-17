@@ -15,6 +15,9 @@ test("production static handler isolates build assets and hashes inline bootstra
   writeFileSync(join(dir, "assets", "landing", "overview-light-v1.webp"), Buffer.from("RIFF-test-WEBP"));
   writeFileSync(join(dir, "robots.txt"), "User-agent: *\nDisallow: /api/\n");
   writeFileSync(join(dir, "sitemap.xml"), "<urlset />");
+  writeFileSync(join(dir, "llms.txt"), "# NodeHub\n");
+  mkdirSync(join(dir, "docs"));
+  writeFileSync(join(dir, "docs", "license-pass.md"), "# NodeHub License Pass\n");
   writeFileSync(join(dir, "private.env"), "SECRET");
   const server = createServer(createStaticSite(dir));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -32,6 +35,11 @@ test("production static handler isolates build assets and hashes inline bootstra
   assert.equal((await fetch(url + "/terms")).status, 200);
   assert.equal(await (await fetch(url + "/robots.txt")).text(), "User-agent: *\nDisallow: /api/\n");
   assert.equal(await (await fetch(url + "/sitemap.xml")).text(), "<urlset />");
+  assert.equal(await (await fetch(url + "/llms.txt")).text(), "# NodeHub\n");
+  assert.equal((await fetch(url + "/llms.txt")).headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await (await fetch(url + "/docs/license-pass.md")).text(), "# NodeHub License Pass\n");
+  assert.equal(await (await fetch(url + "/docs/license-pass")).text(), "# NodeHub License Pass\n");
+  assert.equal((await fetch(url + "/docs/license-pass.md")).headers.get("content-type"), "text/markdown; charset=utf-8");
   const missingPage = await fetch(url + "/missing-page");
   assert.equal(missingPage.status, 404);
   assert.match(await missingPage.text(), /id="root"/);

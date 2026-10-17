@@ -45,6 +45,9 @@ const STATIC_SECURITY_HEADERS = Object.freeze({
 const ROOT_ASSETS = Object.freeze({
   "/robots.txt": Object.freeze({ type: "text/plain; charset=utf-8", cache: "public, max-age=3600" }),
   "/sitemap.xml": Object.freeze({ type: "application/xml; charset=utf-8", cache: "public, max-age=3600" }),
+  "/llms.txt": Object.freeze({ type: "text/plain; charset=utf-8", cache: "public, max-age=300" }),
+  "/docs/license-pass.md": Object.freeze({ type: "text/markdown; charset=utf-8", cache: "public, max-age=300" }),
+  "/docs/license-pass": Object.freeze({ type: "text/markdown; charset=utf-8", cache: "public, max-age=300", file: "/docs/license-pass.md" }),
 });
 const ENTRY_PATHS = new Set(["/", "/index.html", "/privacy", "/privacy/", "/terms", "/terms/"]);
 
@@ -116,9 +119,9 @@ export function createCloudflareAssetSite({ assets }) {
     }
     const rootAsset = ROOT_ASSETS[pathname];
     if (rootAsset) {
-      const asset = await assets.fetch(new Request(new URL(pathname, request.url), { method: "GET", headers: { accept: "*/*" } }));
+      const asset = await assets.fetch(new Request(new URL(rootAsset.file ?? pathname, request.url), { method: "GET", headers: { accept: "*/*" } }));
       if (!asset.ok) return new Response(null, { status: 404, headers });
-      headers.set("content-type", asset.headers.get("content-type") ?? rootAsset.type);
+      headers.set("content-type", rootAsset.type);
       headers.set("cache-control", rootAsset.cache);
       return new Response(request.method === "HEAD" ? null : asset.body, { status: 200, headers });
     }
