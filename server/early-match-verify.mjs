@@ -1,0 +1,525 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { ProviderError } from "./provider-http.mjs";
+
+export const EARLY_MATCH_VERIFY_ROUTE = "/api/integrations/ccv/early-match/verify";
+export const INTEGRATION_TOKENS_ROUTE = "/api/settings/integration-tokens";
+export const INTEGRATION_TOKENS_REVOKE_ROUTE = "/api/settings/integration-tokens/revoke";
+
+/** 5 UP. 1 UP = 1,000,000 micro-UP. Eligibility is this one license, ULO perspective. */
+export const EARLY_MATCH_THRESHOLD_MICROS = 5_000_000n;
+export const EARLY_MATCH_EVIDENCE_BASIS = "current_split_estimate";
+/**
+ * Owner-session `rewards_get_allocations` rows of type `license_owner` are the
+ * UNO incentive. ULO micros = those lease-scoped micros × current ULO share /
+ * current UNO share, rounded to the nearest micro with ties away from zero.
+ * This is the same ratio as `deriveUloMicros` in src/lib/license-share.ts.
+ */
+export const EARLY_MATCH_EARNINGS_FORMULA = "uloMicros = roundHalfAwayFromZero(leaseScopedLicenseOwnerMicros * uloPercentage / unoPercentage)";
+
+const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
+const CLAIM_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const EXACT_LICENSE_ID = /^[A-Za-z0-9_-]{8,128}$/;
+const TOKEN_TEXT = /^nhi_[A-Za-z0-9_-]{43}$/;
+const LABEL_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} .,'()_-]{0,59}$/u;
+const MAX_CLAIMS = 8;
+const MAX_ACTIVE_TOKENS = 5;
+const INVENTORY_PAGE_SIZE = 1000;
+const INVENTORY_MAX_PAGES = 8;
+const ALLOCATION_PAGE_SIZE = 500;
+const ALLOCATION_MAX_PAGES = 6;
+const RATE_LIMIT = 30;
+const RATE_WINDOW_MS = 60_000;
+
+const windows = new Map();
+
+function failure(code, status) {
+  return new ProviderError(code, status);
+}
+
+export function hashIntegrationToken(token) {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+function parseMicros(value) {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number") return Number.isSafeInteger(value) ? BigInt(value) : null;
+  if (typeof value !== "string" || !/^-?\d{1,128}$/.test(value)) return null;
+  return BigInt(value);
+}
+
+function validShare(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+function decimalShare(value) {
+  const [coefficient, exponent = "0"] = String(value).split("e");
+  const [whole, fraction = ""] = coefficient.split(".");
+  const scale = fraction.length - Number(exponent);
+  if (!/^-?\d+$/.test(whole + fraction) || !Number.isSafeInteger(scale)) return null;
+  return { units: BigInt(whole + fraction), scale };
+}
+
+/** Same ratio and rounding as src/lib/license-share.ts `deriveUloMicros`. */
+export function estimateUloMicros(unoValue, distribution) {
+  const unoMicros = parseMicros(unoValue);
+  if (unoMicros === null || !distribution || !validShare(distribution.unoPercentage) || !validShare(distribution.uloPercentage)) return null;
+  if (distribution.unoPercentage <= 0 || distribution.unoPercentage + distribution.uloPercentage !== 100) return null;
+  const uno = decimalShare(distribution.unoPercentage);
+  const ulo = decimalShare(distribution.uloPercentage);
+  if (!uno || !ulo) return null;
+  const scale = Math.max(uno.scale, ulo.scale);
+  const numerator = unoMicros * ulo.units * 10n ** BigInt(scale - ulo.scale);
+  const denominator = uno.units * 10n ** BigInt(scale - uno.scale);
+  if (denominator === 0n) return null;
+  const sign = numerator < 0n ? -1n : 1n;
+  const absolute = numerator < 0n ? -numerator : numerator;
+  return sign * ((absolute + denominator / 2n) / denominator);
+}
+
+function shareBps(percentage) {
+  if (!validShare(percentage)) return null;
+  const text = String(percentage);
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return null;
+  const [whole, fraction = ""] = text.split(".");
+  return Number(whole + fraction.padEnd(2, "0"));
+}
+
+function visibleParts(value) {
+  if (typeof value !== "string") return null;
+  const match = /^([A-Za-z0-9]{4,16})(?:\.{3}|\u2026)([A-Za-z0-9]{4,8})$/.exec(value.trim());
+  if (!match) return null;
+  return { prefix: match[1].toLowerCase(), suffix: match[2].toLowerCase() };
+}
+
+function matchesVisible(licenseId, parts) {
+  const id = licenseId.toLowerCase();
+  return id.startsWith(parts.prefix) && id.endsWith(parts.suffix) && id.length > parts.prefix.length + parts.suffix.length;
+}
+
+function holdsCurrentLease(row) {
+  return typeof row?.leaseId === "string" && row.leaseId.length > 0 && row.isLeased !== false;
+}
+
+function sameWallet(left, right) {
+  return typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase();
+}
+
+function licenseUrl(origin, licenseId) {
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "https:" || url.username || url.password || url.search) return null;
+    url.pathname = "/";
+    url.hash = `#/licenses?license=${encodeURIComponent(licenseId)}`;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function reasonResult(claimId, state, reasonCode, extra = {}) {
+  return { claimId, state, reasonCode, reasonCodes: [reasonCode], ...extra };
+}
+
+function consumeRate(tokenHash, nowMs) {
+  const current = windows.get(tokenHash) ?? [];
+  const fresh = current.filter(stamp => nowMs - stamp < RATE_WINDOW_MS);
+  if (fresh.length >= RATE_LIMIT) {
+    windows.set(tokenHash, fresh);
+    throw failure("INTEGRATION_RATE_LIMITED", 429);
+  }
+  fresh.push(nowMs);
+  windows.set(tokenHash, fresh);
+  if (windows.size > 5000) {
+    for (const [key, stamps] of windows) if (stamps.every(stamp => nowMs - stamp >= RATE_WINDOW_MS)) windows.delete(key);
+  }
+}
+
+function parseVerifyBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+  if (body.version !== 2 || !ACCOUNT_ID.test(body.accountId ?? "")) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+  if (!Array.isArray(body.claims) || body.claims.length < 1 || body.claims.length > MAX_CLAIMS) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+  const claims = body.claims.map(claim => {
+    if (!claim || typeof claim !== "object" || Array.isArray(claim) || !CLAIM_ID.test(claim.claimId ?? "")) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+    const licenseId = claim.licenseId == null || claim.licenseId === "" ? null : claim.licenseId;
+    const visibleIdentifier = claim.visibleIdentifier == null || claim.visibleIdentifier === "" ? null : claim.visibleIdentifier;
+    if (licenseId !== null && (typeof licenseId !== "string" || !EXACT_LICENSE_ID.test(licenseId))) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+    if (visibleIdentifier !== null && (typeof visibleIdentifier !== "string" || visibleIdentifier.length > 80)) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+    if (licenseId === null && visibleIdentifier === null) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+    return { claimId: claim.claimId, licenseId, visibleIdentifier };
+  });
+  if (new Set(claims.map(claim => claim.claimId)).size !== claims.length) throw failure("EARLY_MATCH_REQUEST_INVALID", 400);
+  return { accountId: body.accountId, claims };
+}
+
+function normalizeLabel(label) {
+  if (typeof label !== "string") throw failure("INTEGRATION_TOKEN_LABEL_INVALID", 400);
+  const trimmed = label.trim();
+  if (!LABEL_TEXT.test(trimmed)) throw failure("INTEGRATION_TOKEN_LABEL_INVALID", 400);
+  return trimmed;
+}
+
+function bearerToken(header) {
+  if (typeof header !== "string") return null;
+  const match = /^Bearer ([A-Za-z0-9_-]{16,128})$/.exec(header);
+  return match ? match[1] : null;
+}
+
+async function readPages(read, session, source, pageSize, maxPages) {
+  const rows = [];
+  const seen = new Set();
+  for (let page = 0; page < maxPages; page += 1) {
+    const offset = page * pageSize;
+    const batch = await read(session, source, { source, offset, pageSize });
+    if (!Array.isArray(batch) || batch.length > pageSize) return { rows, complete: false };
+    for (const row of batch) {
+      if (row?.id && seen.has(row.id)) return { rows, complete: false };
+      if (row?.id) seen.add(row.id);
+      rows.push(row);
+    }
+    if (batch.length < pageSize) {
+      const tail = await read(session, source, { source, offset: offset + pageSize, pageSize });
+      return { rows, complete: Array.isArray(tail) && tail.length === 0 };
+    }
+  }
+  return { rows, complete: false };
+}
+
+async function readAllocations(read, session, licenseId, leaseId) {
+  let uno = 0n;
+  const seen = new Set();
+  let earningsThroughAt = null;
+  let pendingExcluded = false;
+  for (let page = 0; page < ALLOCATION_MAX_PAGES; page += 1) {
+    const offset = page * ALLOCATION_PAGE_SIZE;
+    const batch = await read(session, "rewards.allocations", { source: "rewards.allocations", offset, pageSize: ALLOCATION_PAGE_SIZE }, { licenseId });
+    if (!Array.isArray(batch) || batch.length > ALLOCATION_PAGE_SIZE) return { complete: false };
+    for (const row of batch) {
+      if (typeof row?.id !== "string" || seen.has(row.id)) return { complete: false };
+      seen.add(row.id);
+      if (row.licenseId !== licenseId) return { complete: false };
+      if (row.type !== "license_owner") continue;
+      if (typeof row.licenseLeaseId !== "string" || row.licenseLeaseId.length === 0) return { complete: false, reasonCode: "ALLOCATION_LEASE_UNSCOPED" };
+      if (row.licenseLeaseId !== leaseId) continue;
+      if (!row.completedAt) {
+        pendingExcluded = true;
+        continue;
+      }
+      const amount = parseMicros(row.amountMicros);
+      if (amount === null) return { complete: false };
+      uno += amount;
+      if (!earningsThroughAt || row.completedAt > earningsThroughAt) earningsThroughAt = row.completedAt;
+    }
+    if (batch.length < ALLOCATION_PAGE_SIZE) {
+      const tail = await read(session, "rewards.allocations", { source: "rewards.allocations", offset: offset + batch.length, pageSize: ALLOCATION_PAGE_SIZE }, { licenseId });
+      if (!Array.isArray(tail) || tail.length !== 0) return { complete: false };
+      return { complete: true, unoMicros: uno, earningsThroughAt, pendingExcluded };
+    }
+  }
+  return { complete: false };
+}
+
+function countOperatorLicenses(rows, complete, leaseUserId, audienceCount) {
+  const identified = rows.filter(row => holdsCurrentLease(row) && row.leaseUserId === leaseUserId).length;
+  const anonymous = rows.filter(row => holdsCurrentLease(row) && (typeof row.leaseUserId !== "string" || row.leaseUserId.length === 0)).length;
+  if (!complete) {
+    const lower = Math.max(identified, audienceCount ?? 0);
+    if (lower > 1) return { state: "at_least", count: lower, scope: "tenant_wallet", binding: "lease_user_id" };
+    return { state: "undetermined", count: null, scope: "tenant_wallet", binding: "lease_user_id" };
+  }
+  if (audienceCount != null && audienceCount > identified) return { state: "undetermined", count: null, scope: "tenant_wallet", binding: "lease_user_id" };
+  if (anonymous > 0) {
+    if (identified > 1) return { state: "at_least", count: identified, scope: "tenant_wallet", binding: "lease_user_id" };
+    return { state: "undetermined", count: null, scope: "tenant_wallet", binding: "lease_user_id" };
+  }
+  return { state: "determined", count: identified, scope: "tenant_wallet", binding: "lease_user_id" };
+}
+
+function claimantBinding(operatorLicenses) {
+  if ((operatorLicenses.state === "determined" || operatorLicenses.state === "at_least") && operatorLicenses.count > 1) return "multiple";
+  if (operatorLicenses.state === "determined" && operatorLicenses.count === 1) return "bound";
+  return "unresolved";
+}
+
+function splitFrom(lease, row) {
+  const fromLease = typeof lease?.sharePercentage === "number" ? lease.sharePercentage : null;
+  const fromRow = typeof row?.leaseSharePercentage === "number" ? row.leaseSharePercentage : null;
+  const unoPercentage = fromLease ?? fromRow;
+  if (!validShare(unoPercentage)) return null;
+  const distribution = { unoPercentage, uloPercentage: 100 - unoPercentage, source: fromLease != null ? "active-lease" : "license-row" };
+  const unoShareBps = shareBps(distribution.unoPercentage);
+  const uloShareBps = shareBps(distribution.uloPercentage);
+  if (unoShareBps == null || uloShareBps == null || unoShareBps + uloShareBps !== 10_000) return null;
+  return { ...distribution, unoShareBps, uloShareBps, recordedOn: fromLease != null ? "lease" : "license" };
+}
+
+export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, lease, allocation, observedAt, origin }) {
+  if (!resolution?.row) {
+    return reasonResult(claim.claimId, "incomplete", resolution?.reasonCode ?? "LICENSE_UNRESOLVED", {
+      license: {
+        canonicalId: null,
+        matchMethod: resolution?.matchMethod ?? "unresolved",
+        ownershipCheck: "unconfirmed",
+        candidateCount: resolution?.candidateCount ?? 0,
+        inventoryCoverage: resolution?.inventoryCoverage ?? "incomplete",
+        inventoryIndexedAt: null,
+        nodeHubUrl: null,
+      },
+    });
+  }
+  const row = resolution.row;
+  const binding = claimantBinding(operatorLicenses);
+  const split = splitFrom(lease, row);
+  const leaseId = typeof row.leaseId === "string" && row.leaseId.length > 0 ? row.leaseId : null;
+  const reasonCodes = [];
+  if (!leaseId) reasonCodes.push("CURRENT_LEASE_UNAVAILABLE");
+  if (!split) reasonCodes.push("SPLIT_UNAVAILABLE");
+  if (typeof row.leaseUserId !== "string" || row.leaseUserId.length === 0) reasonCodes.push("ULO_IDENTITY_UNAVAILABLE");
+  if (operatorLicenses.state !== "determined" || operatorLicenses.count !== 1) {
+    if (binding === "multiple") reasonCodes.push("MULTIPLE_ULO_LICENSES");
+    else reasonCodes.push("ULO_LICENSE_COUNT_UNDETERMINED");
+  }
+  let amount = { perspective: "ulo", evidenceBasis: EARLY_MATCH_EVIDENCE_BASIS, sourceMethod: "rewards_get_allocations", formula: EARLY_MATCH_EARNINGS_FORMULA, coverage: "incomplete", completeness: "incomplete" };
+  if (leaseId && split && allocation?.complete === true) {
+    const ulo = estimateUloMicros(allocation.unoMicros, split);
+    if (ulo === null) reasonCodes.push("EARNINGS_INCOMPLETE");
+    else {
+      amount = {
+        valueMicros: ulo.toString(),
+        unoOwnerAllocationMicros: allocation.unoMicros.toString(),
+        perspective: "ulo",
+        evidenceBasis: EARLY_MATCH_EVIDENCE_BASIS,
+        sourceMethod: "rewards_get_allocations",
+        formula: EARLY_MATCH_EARNINGS_FORMULA,
+        coverage: "complete",
+        completeness: "complete",
+        thresholdUp: 5,
+        thresholdMet: ulo >= EARLY_MATCH_THRESHOLD_MICROS,
+        pendingExcluded: allocation.pendingExcluded === true,
+      };
+    }
+  } else if (leaseId && split) reasonCodes.push(allocation?.reasonCode ?? "EARNINGS_INCOMPLETE");
+  const blocking = reasonCodes.length > 0;
+  return {
+    claimId: claim.claimId,
+    state: blocking ? "incomplete" : "available",
+    ...(reasonCodes.length ? { reasonCode: reasonCodes[0], reasonCodes } : { reasonCodes: [] }),
+    license: {
+      canonicalId: row.id,
+      matchMethod: resolution.matchMethod,
+      ownershipCheck: "confirmed",
+      candidateCount: resolution.candidateCount,
+      inventoryCoverage: resolution.inventoryCoverage,
+      inventoryIndexedAt: resolution.inventoryCoverage === "complete" ? observedAt : null,
+      nodeHubUrl: licenseUrl(origin, row.id),
+    },
+    assignment: {
+      licenseLeaseId: leaseId,
+      claimantBinding: binding,
+      attribution: leaseId ? "current_lease" : "unresolved",
+      startAt: lease?.startAt ?? row.leaseFrom ?? null,
+      endAt: lease?.endAt ?? row.leaseTo ?? null,
+    },
+    split: split ? {
+      unoShareBps: split.unoShareBps,
+      uloShareBps: split.uloShareBps,
+      source: split.recordedOn === "lease" ? "current_lease" : "license_row",
+      historicalApplicability: "current_recorded_split",
+      allocationSemantics: "license_owner_amount_micros_are_uno",
+    } : null,
+    amount,
+    operatorLicenses,
+    source: {
+      observedAt,
+      coverage: amount.completeness === "complete" ? "complete" : "incomplete",
+      freshness: "observed",
+      earningsThroughAt: allocation?.earningsThroughAt ?? null,
+    },
+    eligibleRewardCategories: ["license_owner"],
+  };
+}
+
+export function createEarlyMatchIntegration({ store, read, requireTenantSession, now = () => Date.now(), origin = "https://manage.unetworknodes.io", random = randomBytes } = {}) {
+  if (!store || typeof read !== "function" || typeof requireTenantSession !== "function") throw failure("EARLY_MATCH_NOT_CONFIGURED", 500);
+
+  async function authenticate(authorizationHeader, accountId) {
+    const presented = bearerToken(authorizationHeader);
+    if (!presented || !TOKEN_TEXT.test(presented)) throw failure("INTEGRATION_TOKEN_INVALID", 401);
+    const tokenHash = hashIntegrationToken(presented);
+    const record = await store.findByHash(tokenHash);
+    const digest = Buffer.from(tokenHash, "hex");
+    const stored = Buffer.from(record?.tokenHash ?? tokenHash, "hex");
+    if (!record || record.revokedAt != null || digest.length !== stored.length || !timingSafeEqual(digest, stored)) throw failure("INTEGRATION_TOKEN_INVALID", 401);
+    if (record.tenantId !== accountId) throw failure("INTEGRATION_ACCOUNT_MISMATCH", 403);
+    consumeRate(tokenHash, now());
+    await store.touch({ tokenHash, usedAt: now() }).catch(() => {});
+    return record;
+  }
+
+  async function inventoryFor(session) {
+    try {
+      const pages = await readPages(read, session, "licenses.list", INVENTORY_PAGE_SIZE, INVENTORY_MAX_PAGES);
+      return pages;
+    } catch {
+      return { rows: [], complete: false };
+    }
+  }
+
+  async function audienceCount(session, leaseUserId) {
+    try {
+      const rows = await read(session, "messaging.massMessageRecipients");
+      if (!Array.isArray(rows)) return null;
+      return new Set(rows.filter(row => row?.uloUserId === leaseUserId && typeof row.licenseId === "string").map(row => row.licenseId)).size;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveFromInventory(claim, rows, complete) {
+    const parts = visibleParts(claim.visibleIdentifier);
+    if (claim.licenseId) {
+      const matches = rows.filter(row => row?.id === claim.licenseId);
+      if (parts && matches.length === 1 && !matchesVisible(matches[0].id, parts)) return { row: null, matchMethod: "unresolved", candidateCount: 0, reasonCode: "IDENTIFIER_MISMATCH", inventoryCoverage: complete ? "complete" : "incomplete" };
+      return { exactId: claim.licenseId, inventoryCoverage: complete ? "complete" : "incomplete" };
+    }
+    if (!parts) return { row: null, matchMethod: "unresolved", candidateCount: 0, reasonCode: "LICENSE_UNRESOLVED", inventoryCoverage: complete ? "complete" : "incomplete" };
+    const matches = rows.filter(row => typeof row?.id === "string" && matchesVisible(row.id, parts));
+    if (!complete) {
+      if (matches.length > 1) return { row: null, matchMethod: "unresolved", candidateCount: matches.length, reasonCode: "LICENSE_AMBIGUOUS", inventoryCoverage: "incomplete" };
+      return { row: null, matchMethod: "unresolved", candidateCount: matches.length, reasonCode: "INVENTORY_INCOMPLETE", inventoryCoverage: "incomplete" };
+    }
+    if (matches.length !== 1) return { row: null, matchMethod: "unresolved", candidateCount: matches.length, reasonCode: matches.length > 1 ? "LICENSE_AMBIGUOUS" : "LICENSE_UNRESOLVED", inventoryCoverage: "complete" };
+    return { exactId: matches[0].id, matchMethod: "prefix_suffix_unique", candidateCount: 1, inventoryCoverage: "complete" };
+  }
+
+  async function verifyClaim(session, claim, inventory, observedAt) {
+    const resolved = resolveFromInventory(claim, inventory.rows, inventory.complete);
+    if (!resolved.exactId) return projectEarlyMatchClaim({ claim, resolution: resolved, operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" }, lease: null, allocation: null, observedAt, origin });
+    let listed;
+    try {
+      listed = await read(session, "licenses.list", undefined, { licenseId: resolved.exactId });
+    } catch (error) {
+      if (error?.status === 401) return reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE");
+      return reasonResult(claim.claimId, "incomplete", "LICENSE_UNRESOLVED");
+    }
+    if (!Array.isArray(listed) || listed.length !== 1 || listed[0]?.id !== resolved.exactId || !sameWallet(listed[0].ownerWalletAddress, session.walletAddress)) {
+      return projectEarlyMatchClaim({
+        claim,
+        resolution: { row: null, matchMethod: "unresolved", candidateCount: Array.isArray(listed) ? listed.length : 0, reasonCode: "LICENSE_UNRESOLVED", inventoryCoverage: resolved.inventoryCoverage },
+        operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" },
+        lease: null,
+        allocation: null,
+        observedAt,
+        origin,
+      });
+    }
+    const row = listed[0];
+    const parts = visibleParts(claim.visibleIdentifier);
+    if (parts && !matchesVisible(row.id, parts)) {
+      return projectEarlyMatchClaim({
+        claim,
+        resolution: { row: null, matchMethod: "unresolved", candidateCount: 0, reasonCode: "IDENTIFIER_MISMATCH", inventoryCoverage: resolved.inventoryCoverage },
+        operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" },
+        lease: null,
+        allocation: null,
+        observedAt,
+        origin,
+      });
+    }
+    const leaseUserId = typeof row.leaseUserId === "string" && row.leaseUserId.length > 0 ? row.leaseUserId : null;
+    const audience = leaseUserId ? await audienceCount(session, leaseUserId) : null;
+    const operatorLicenses = leaseUserId
+      ? countOperatorLicenses(inventory.rows, inventory.complete, leaseUserId, audience)
+      : { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" };
+    if (operatorLicenses.state === "determined" && inventory.complete && !inventory.rows.some(candidate => candidate?.id === row.id)) {
+      operatorLicenses.state = "undetermined";
+      operatorLicenses.count = null;
+    }
+    let lease = null;
+    if (typeof row.leaseId === "string" && row.leaseId.length > 0) {
+      try {
+        const details = await read(session, "lease.id-by-license", undefined, { licenseId: row.id });
+        if (details && typeof details === "object" && !Array.isArray(details)) lease = details;
+      } catch {
+        lease = null;
+      }
+    }
+    let allocation = null;
+    if (typeof row.leaseId === "string" && row.leaseId.length > 0) {
+      try {
+        allocation = await readAllocations(read, session, row.id, row.leaseId);
+      } catch (error) {
+        allocation = { complete: false, reasonCode: error?.status === 401 ? "PROVIDER_SESSION_UNAVAILABLE" : "EARNINGS_UNAVAILABLE" };
+      }
+      if (allocation?.reasonCode === "PROVIDER_SESSION_UNAVAILABLE") return reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE");
+    }
+    return projectEarlyMatchClaim({
+      claim,
+      resolution: { row, matchMethod: resolved.matchMethod ?? "exact", candidateCount: 1, inventoryCoverage: resolved.inventoryCoverage },
+      operatorLicenses,
+      lease,
+      allocation,
+      observedAt,
+      origin,
+    });
+  }
+
+  return Object.freeze({
+    async verify({ body, authorization }) {
+      const request = parseVerifyBody(body);
+      await authenticate(authorization, request.accountId);
+      let session;
+      try {
+        session = await requireTenantSession(request.accountId);
+      } catch {
+        return {
+          status: 200,
+          body: {
+            version: 2,
+            accountId: request.accountId,
+            results: request.claims.map(claim => reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE")),
+          },
+        };
+      }
+      if (!session || session.tenantId !== request.accountId || typeof session.walletAddress !== "string") {
+        return {
+          status: 200,
+          body: {
+            version: 2,
+            accountId: request.accountId,
+            results: request.claims.map(claim => reasonResult(claim.claimId, "unavailable", "PROVIDER_SESSION_UNAVAILABLE")),
+          },
+        };
+      }
+      const observedAt = new Date(now()).toISOString();
+      const inventory = await inventoryFor(session);
+      const results = [];
+      for (const claim of request.claims) results.push(await verifyClaim(session, claim, inventory, observedAt));
+      return { status: 200, body: { version: 2, accountId: request.accountId, results } };
+    },
+
+    async list(tenantId) {
+      const rows = await store.listByTenant(tenantId);
+      return rows.map(row => ({ id: row.tokenId, prefix: row.tokenPrefix, label: row.label, createdAt: new Date(row.createdAt).toISOString(), revokedAt: row.revokedAt ? new Date(row.revokedAt).toISOString() : null, lastUsedAt: row.lastUsedAt ? new Date(row.lastUsedAt).toISOString() : null }));
+    },
+
+    async create(tenantId, label) {
+      if (!ACCOUNT_ID.test(tenantId ?? "")) throw failure("SIGN_IN_REQUIRED", 401);
+      const trimmed = normalizeLabel(label);
+      const existing = await store.listByTenant(tenantId);
+      if (existing.filter(row => row.revokedAt == null).length >= MAX_ACTIVE_TOKENS) throw failure("INTEGRATION_TOKEN_LIMIT", 409);
+      const secret = `nhi_${random(32).toString("base64url")}`;
+      if (!TOKEN_TEXT.test(secret)) throw failure("INTEGRATION_TOKEN_STORAGE_INVALID", 500);
+      const record = { tokenId: random(16).toString("hex"), tokenHash: hashIntegrationToken(secret), tenantId, label: trimmed, tokenPrefix: secret.slice(0, 8), createdAt: now() };
+      await store.insert(record);
+      return { id: record.tokenId, token: secret, prefix: record.tokenPrefix, label: record.label, createdAt: new Date(record.createdAt).toISOString() };
+    },
+
+    async revoke(tenantId, tokenId) {
+      if (!ACCOUNT_ID.test(tenantId ?? "")) throw failure("SIGN_IN_REQUIRED", 401);
+      if (typeof tokenId !== "string" || !/^[0-9a-f]{32}$/.test(tokenId)) throw failure("INTEGRATION_TOKEN_NOT_FOUND", 404);
+      const revoked = await store.revoke({ tenantId, tokenId, revokedAt: now() });
+      if (!revoked) throw failure("INTEGRATION_TOKEN_NOT_FOUND", 404);
+      return { id: tokenId, revoked: true };
+    },
+  });
+}

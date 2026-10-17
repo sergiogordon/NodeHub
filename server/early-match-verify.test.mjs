@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { deriveUloMicros } from "../src/lib/license-share.ts";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrations } from "./storage/migration-fixtures.mjs";
+import { createD1IntegrationTokenStore, createMemoryIntegrationTokenStore } from "./storage/d1-integration-token-store.mjs";
+import { EARLY_MATCH_EARNINGS_FORMULA, EARLY_MATCH_EVIDENCE_BASIS, createEarlyMatchIntegration, estimateUloMicros, hashIntegrationToken } from "./early-match-verify.mjs";
+
+const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
+const wallet = "0xabc0000000000000000000000000000000000001";
+const licenseId = "0x7abe9c4e0249d47ee41a1e46c975858aba42107a4df993edef748d016ceba8b1";
+const otherId = "0x0b2f40245d7bbe8b01eda815e7b7651130157f5ec7838c293a97aef3a0ec3804";
+const leaseId = "lease-current";
+const ulo = "ulo-operator-1";
+const split = { unoPercentage: 45, uloPercentage: 55, source: "active-lease" };
+
+function license(id, leaseUserId = ulo, extra = {}) {
+  return { id, ownerWalletAddress: wallet, leaseId, leaseUserId, leaseSharePercentage: 45, leaseFrom: "2026-01-01T00:00:00.000Z", leaseTo: "2026-07-01T00:00:00.000Z", isLeased: true, ...extra };
+}
+
+function allocation(id, amountMicros, type = "license_owner", licenseLeaseId = leaseId) {
+  return { id, type, amountMicros, userId: "subject", licenseId, licenseLeaseId, createdAt: "2026-09-30T10:00:00.000Z", completedAt: "2026-09-30T23:30:00.000Z", availableAt: null };
+}
+
+test("ULO estimate uses the owner allocation times the current ULO share", () => {
+  assert.equal(EARLY_MATCH_EARNINGS_FORMULA.includes("uloPercentage / unoPercentage"), true);
+  assert.equal(estimateUloMicros("4500000", split), 5500000n);
+  assert.equal(estimateUloMicros("4500000", split), deriveUloMicros("4500000", split));
+  assert.equal(estimateUloMicros("4550000", { unoPercentage: 45.5, uloPercentage: 54.5 }), deriveUloMicros("4550000", { unoPercentage: 45.5, uloPercentage: 54.5 }));
+  assert.equal(estimateUloMicros("-1", { unoPercentage: 40, uloPercentage: 60 }), deriveUloMicros("-1", { unoPercentage: 40, uloPercentage: 60 }));
+  assert.equal(estimateUloMicros("1", { unoPercentage: 0, uloPercentage: 100 }), null);
+});
+
+function harness(state) {
+  const store = createMemoryIntegrationTokenStore();
+  const session = { tenantId, walletAddress: wallet, subjectId: "subject" };
+  const integration = createEarlyMatchIntegration({
+    store,
+    now: () => Date.parse("2026-10-17T20:00:00.000Z"),
+    origin: "https://manage.unetworknodes.io",
+    requireTenantSession: async id => {
+      state.sessionReads += 1;
+      if (id !== tenantId || state.session === "missing") throw Object.assign(new Error("PROVIDER_SESSION_UNAVAILABLE"), { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
+      return session;
+    },
+    read: async (_session, source, pagination, extra) => {
+      state.reads.push({ source, pagination, extra });
+      if (source === "licenses.list" && extra?.licenseId) return state.exact;
+      if (source === "licenses.list") {
+        const offset = pagination?.offset ?? 0;
+        return state.inventory.slice(offset, offset + (pagination?.pageSize ?? 1000));
+      }
+      if (source === "lease.id-by-license") return state.lease;
+      if (source === "messaging.massMessageRecipients") return state.audience;
+      if (source === "rewards.allocations") return state.allocations(pagination?.offset ?? 0, extra?.licenseId);
+      throw new Error(`unexpected ${source}`);
+    },
+  });
+  return { integration, store };
+}
+
+async function tokenFor(integration) {
+  const created = await integration.create(tenantId, "CCV early match");
+  return created.token;
+}
+
+test("a complete single-license lease estimate is returned in ULO micros", async () => {
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [license(licenseId)],
+    exact: [license(licenseId)],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
+    audience: [{ licenseId, leaseId, uloUserId: ulo }],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-1", licenseId }] } });
+  assert.equal(response.status, 200);
+  const result = response.body.results[0];
+  assert.equal(result.state, "available");
+  assert.deepEqual(result.reasonCodes, []);
+  assert.equal(result.amount.valueMicros, "5500000");
+  assert.equal(result.amount.perspective, "ulo");
+  assert.equal(result.amount.evidenceBasis, EARLY_MATCH_EVIDENCE_BASIS);
+  assert.equal(result.amount.completeness, "complete");
+  assert.equal(result.amount.thresholdMet, true);
+  assert.equal(result.amount.unoOwnerAllocationMicros, "4500000");
+  assert.equal(result.split.unoShareBps, 4500);
+  assert.equal(result.split.uloShareBps, 5500);
+  assert.equal(result.assignment.licenseLeaseId, leaseId);
+  assert.equal(result.assignment.claimantBinding, "bound");
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.operatorLicenses.count, 1);
+  assert.equal(result.license.matchMethod, "exact");
+  assert.equal(result.license.ownershipCheck, "confirmed");
+  assert.equal(result.source.observedAt, "2026-10-17T20:00:00.000Z");
+  assert.equal(result.license.nodeHubUrl, `https://manage.unetworknodes.io/#/licenses?license=${licenseId}`);
+  assert.equal(JSON.stringify(response).includes(token), false);
+});
+
+test("earnings below 5 UP stay complete and unmet, and other leases do not count", async () => {
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [license(licenseId)],
+    exact: [license(licenseId)],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
+    audience: [],
+    allocations: offset => offset === 0 ? [allocation("owner", 1_000_000), allocation("other-lease", 9_000_000, "license_owner", "lease-old"), allocation("operator", 9_000_000, "license_operator"), allocation("pending", 9_000_000, "license_owner", leaseId)] : [],
+  };
+  state.allocations = offset => offset === 0 ? [
+    { ...allocation("owner", 1_000_000), completedAt: "2026-09-01T00:00:00.000Z" },
+    allocation("other-lease", 9_000_000, "license_owner", "lease-old"),
+    allocation("operator", 9_000_000, "license_operator"),
+    { ...allocation("pending", 9_000_000), completedAt: null },
+  ] : [];
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-low", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.state, "available");
+  assert.equal(result.amount.valueMicros, estimateUloMicros(1_000_000, split).toString());
+  assert.equal(result.amount.thresholdMet, false);
+  assert.equal(result.amount.pendingExcluded, true);
+  assert.equal(BigInt(result.amount.valueMicros) < 5_000_000n, true);
+});
+
+test("a second license held by the same ULO blocks a bound result", async () => {
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [license(licenseId), license(otherId)],
+    exact: [license(licenseId)],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
+    audience: [{ licenseId, leaseId, uloUserId: ulo }, { licenseId: otherId, leaseId: "lease-2", uloUserId: ulo }],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-multi", visibleIdentifier: "0x7a...a8b1" }] } });
+  const result = response.body.results[0];
+  assert.equal(result.license.matchMethod, "prefix_suffix_unique");
+  assert.equal(result.license.canonicalId, licenseId);
+  assert.equal(result.operatorLicenses.count, 2);
+  assert.equal(result.operatorLicenses.state, "determined");
+  assert.equal(result.assignment.claimantBinding, "multiple");
+  assert.equal(result.state, "incomplete");
+  assert.ok(result.reasonCodes.includes("MULTIPLE_ULO_LICENSES"));
+  assert.equal(result.amount.valueMicros, "5500000");
+});
+
+test("an unfinished inventory does not invent a single-license count", async () => {
+  const many = Array.from({ length: 8000 }, (_, index) => license(`0x${index.toString(16).padStart(64, "a")}`, `other-${index}`));
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: many,
+    exact: [license(licenseId)],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
+    audience: [{ licenseId, leaseId, uloUserId: ulo }],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-open", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.operatorLicenses.state, "undetermined");
+  assert.equal(result.assignment.claimantBinding, "unresolved");
+  assert.equal(result.state, "incomplete");
+  assert.ok(result.reasonCodes.includes("ULO_LICENSE_COUNT_UNDETERMINED"));
+});
+
+test("two audience rows flag multiple licenses when the wallet walk cannot finish", async () => {
+  const many = Array.from({ length: 8000 }, (_, index) => license(`0x${index.toString(16).padStart(64, "b")}`, `other-${index}`));
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: many,
+    exact: [license(licenseId)],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
+    audience: [{ licenseId, leaseId, uloUserId: ulo }, { licenseId: otherId, leaseId: "lease-2", uloUserId: ulo }],
+    allocations: offset => offset === 0 ? [allocation("a1", 4_500_000)] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-audience", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.operatorLicenses.state, "at_least");
+  assert.equal(result.operatorLicenses.count, 2);
+  assert.equal(result.assignment.claimantBinding, "multiple");
+  assert.ok(result.reasonCodes.includes("MULTIPLE_ULO_LICENSES"));
+});
+
+test("rows that omit the lease id keep the earnings incomplete", async () => {
+  const state = {
+    session: "present",
+    sessionReads: 0,
+    reads: [],
+    inventory: [license(licenseId)],
+    exact: [license(licenseId)],
+    lease: { sharePercentage: 45, startAt: "2026-01-01T00:00:00.000Z", endAt: "2026-07-01T00:00:00.000Z", leaseCode: "code" },
+    audience: [],
+    allocations: offset => offset === 0 ? [{ ...allocation("bare", 4_500_000), licenseLeaseId: null }] : [],
+  };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-bare", licenseId }] } });
+  const result = response.body.results[0];
+  assert.equal(result.amount.valueMicros, undefined);
+  assert.equal(result.amount.completeness, "incomplete");
+  assert.ok(result.reasonCodes.includes("ALLOCATION_LEASE_UNSCOPED"));
+});
+
+test("a missing provider session is an explicit unavailable result and does not read rewards", async () => {
+  const state = { session: "missing", sessionReads: 0, reads: [], inventory: [], exact: [], lease: null, audience: [], allocations: () => [] };
+  const { integration } = harness(state);
+  const token = await tokenFor(integration);
+  const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-off", licenseId }] } });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.results[0].state, "unavailable");
+  assert.equal(response.body.results[0].reasonCode, "PROVIDER_SESSION_UNAVAILABLE");
+  assert.equal(state.reads.length, 0);
+});
+
+test("integration tokens are hashed, shown once, revoked, and rate limited", async () => {
+  const db = createSqliteD1();
+  const migration = readMigrations().find(file => file.name === "0038_integration_tokens.sql");
+  db.exec(migration.sql);
+  const store = createD1IntegrationTokenStore({ db });
+  let clock = Date.parse("2026-10-17T20:00:00.000Z");
+  const integration = createEarlyMatchIntegration({
+    store,
+    now: () => clock,
+    requireTenantSession: async () => { throw Object.assign(new Error("x"), { status: 503 }); },
+    read: async () => [],
+  });
+  const created = await integration.create(tenantId, "CCV early match");
+  assert.match(created.token, /^nhi_[A-Za-z0-9_-]{43}$/);
+  assert.equal(created.token.startsWith(created.prefix), true);
+  const listed = await integration.list(tenantId);
+  assert.equal(listed.length, 1);
+  assert.equal(JSON.stringify(listed).includes(created.token), false);
+  const stored = await store.findByHash(hashIntegrationToken(created.token));
+  assert.equal(stored.tokenHash, hashIntegrationToken(created.token));
+  assert.equal(stored.token, undefined);
+  await assert.rejects(() => integration.verify({ authorization: "Bearer not-a-token", body: { version: 2, accountId: tenantId, claims: [{ claimId: "c", licenseId }] } }), { code: "INTEGRATION_TOKEN_INVALID", status: 401 });
+  await assert.rejects(() => integration.verify({ authorization: `Bearer ${created.token}`, body: { version: 2, accountId: "acct_" + "b".repeat(32), claims: [{ claimId: "c", licenseId }] } }), { code: "INTEGRATION_ACCOUNT_MISMATCH", status: 403 });
+  for (let attempt = 0; attempt < 30; attempt += 1) await integration.verify({ authorization: `Bearer ${created.token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: `c${attempt}`, licenseId }] } });
+  await assert.rejects(() => integration.verify({ authorization: `Bearer ${created.token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "overflow", licenseId }] } }), { code: "INTEGRATION_RATE_LIMITED", status: 429 });
+  clock += 61_000;
+  await integration.revoke(tenantId, created.id);
+  await assert.rejects(() => integration.verify({ authorization: `Bearer ${created.token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "revoked", licenseId }] } }), { code: "INTEGRATION_TOKEN_INVALID", status: 401 });
+});
