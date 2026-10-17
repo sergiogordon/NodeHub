@@ -1451,6 +1451,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
+    readLicenseIdentities: liveData.readLicenseIdentities,
     readWalletInventory: liveData.readLicensePassInventory,
     readWalletPassOptions: liveData.readLicensePassWalletOptions,
     validateWalletSelection: liveData.validateLicensePassSelection,

@@ -24,13 +24,13 @@
     "server/owner-manual-api.mjs": {
       "server/live-data.mjs": {
         "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
-        "after": "fea41c2410202cf0a410735cc677452ed7b191600c20e6f93cdfb65cbc1ef474"
+        "after": "05e0aeb0f15c5c6452d55b6e7af17375c4221a69a7571ee7413088c71b4a6e09"
       }
     },
     "server/cloudflare-worker.mjs": {
       "server/bff.mjs": {
         "before": "73d5a3e64c091fd20fed2e2baed76b789f85d275e966c0236e1af9db58d7b6e3",
-        "after": "e32d6cdc55ac99de12165c64641de812553b59f7e22a0f55508612c5b8287e3c"
+        "after": "61e565d477c7b99f788ec0050ee98d444029a4929b5bae3c4b373fa81be7790c"
       },
       "server/early-match-verify.mjs": {
         "before": null,
@@ -38,7 +38,7 @@
       },
       "server/live-data.mjs": {
         "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
-        "after": "fea41c2410202cf0a410735cc677452ed7b191600c20e6f93cdfb65cbc1ef474"
+        "after": "05e0aeb0f15c5c6452d55b6e7af17375c4221a69a7571ee7413088c71b4a6e09"
       },
       "server/storage/d1-integration-token-store.mjs": {
         "before": null,

@@ -567,6 +567,7 @@ test("the scheduled incident reconcile settles only that ambiguous allocation", 
       reservation: {
         tenantId, reservationId, widgetId, entryId: reserved.entry.entryId, licenseId: "synthetic-0", alias: null,
         claimHash: "cd".repeat(32), state: "reserved", leaseCode: null, createdAt: at, expiresAt: new Date(START + 60_000).toISOString(), updatedAt: at, scalableMode: true,
+        termsSnapshot: { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 50, marketplaceOn: false },
       },
       job: { tenantId, jobId: "lpj_incidentreconcile00000000000001", reservationId, kind: "provider_generation", status: "queued", reason: null, createdAt: at, updatedAt: at },
     });
@@ -625,7 +626,7 @@ test("the scheduled incident reconcile settles only that ambiguous allocation", 
   } finally { console.log = original; absent.close(); }
 });
 
-test("incident reconcile records the observed lease when its terms differ from the snapshot", async () => {
+test("incident reconcile records only a lease this request created", async () => {
   const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
   const reservationId = "lpr_0c906cc2f63ff5947c06e6176021d5ef";
   const widgetId = "lpw_99365eabf1d10a54bb5eabb0357fee86";
@@ -686,13 +687,17 @@ test("incident reconcile records the observed lease when its terms differ from t
     drifted.leases.set("synthetic-0", { licenseId: "SYNTHETIC-0", leaseCode: "SYNTHETIC-INCIDENT-CODE", sharePercentage: 45, minUptimePercentage: 50, startAt, endAt });
     await drifted.feature.scheduledWalletInventoryRefresh();
     const allocation = await drifted.store.readAllocation(reservationId);
-    assert.equal(allocation.state, "issued");
-    assert.equal(allocation.sharePercentage, 45);
-    assert.equal(allocation.minUptimePercentage, 50);
+    assert.equal(allocation.state, "released");
+    assert.equal(allocation.reason, "PREEXISTING_LEASE");
+    assert.equal(allocation.sharePercentage, null);
+    assert.equal((await drifted.store.readReservationById(reservationId)).leaseCode, null);
+    assert.equal((await drifted.store.readReservationById(reservationId)).state, "released");
+    assert.equal((await drifted.store.listPool(tenantId))[0].state, "available");
     assert.equal(creates(drifted).length, 0);
     const logged = lines.map((line) => JSON.parse(line)).find((row) => row.event === "license_pass_reconcile");
-    assert.equal(logged.outcome, "issued");
-    assert.equal(JSON.stringify(logged).includes("SYNTHETIC"), false);
+    assert.equal(logged.outcome, "released");
+    assert.equal(logged.providerCode, "PREEXISTING_LEASE");
+    assert.equal(JSON.stringify(lines).includes("SYNTHETIC-INCIDENT-CODE"), false);
   } finally { console.log = original; drifted.close(); }
 
   const foreign = harness("memory", owner);
@@ -727,6 +732,157 @@ test("incident reconcile records the observed lease when its terms differ from t
     assert.equal(logged.providerCode, "TIMESTAMP");
     assert.equal(JSON.stringify(logged).includes("SYNTHETIC"), false);
   } finally { console.log = original; collapsed.close(); }
+
+  const predating = harness("memory", owner);
+  console.log = (line) => lines.push(String(line));
+  try {
+    lines.length = 0;
+    await seed(predating);
+    const createdAt = new Date(START).toISOString();
+    predating.leases.set("synthetic-0", {
+      licenseId: "synthetic-0",
+      leaseCode: "SYNTHETIC-FOREIGN-HISTORY",
+      sharePercentage: 50,
+      minUptimePercentage: 55,
+      startAt: "2026-06-22T16:28:46.194Z",
+      endAt: "2027-06-22T16:28:46.194Z",
+    });
+    await predating.feature.scheduledWalletInventoryRefresh();
+    assert.equal((await predating.store.readReservationById(reservationId)).leaseCode, null);
+    assert.equal((await predating.store.readReservationById(reservationId)).state, "released");
+    assert.notEqual((await predating.store.readReservationById(reservationId)).claimHash, "cd".repeat(32));
+    assert.equal((await predating.store.readAllocation(reservationId)).reason, "PREEXISTING_LEASE");
+    assert.equal((await predating.store.listPool(tenantId))[0].state, "available");
+    assert.equal(creates(predating).length, 0);
+    const logged = lines.map((line) => JSON.parse(line)).filter((row) => row.event === "license_pass_occupancy");
+    assert.equal(logged[0].occupancy, "available");
+    assert.equal(logged[0].reason, "NOT_LIVE");
+    assert.equal(logged[0].isBound, false);
+    assert.equal(logged[0].isLeased, false);
+    assert.equal(JSON.stringify(lines).includes("SYNTHETIC-FOREIGN-HISTORY"), false);
+    assert.equal(createdAt < "2026-06-22T16:28:46.194Z", false);
+  } finally { console.log = original; predating.close(); }
+
+  const boundHistory = harness("memory", owner);
+  console.log = (line) => lines.push(String(line));
+  try {
+    lines.length = 0;
+    await seed(boundHistory);
+    boundHistory.rows.get("synthetic-0").isBound = true;
+    boundHistory.rows.get("synthetic-0").leaseUserId = "synthetic-operator";
+    boundHistory.leases.set("synthetic-0", {
+      licenseId: "synthetic-0",
+      leaseCode: "SYNTHETIC-BOUND-OPERATOR",
+      sharePercentage: 50,
+      minUptimePercentage: 55,
+      startAt: "2026-06-22T16:28:46.194Z",
+      endAt: "2027-06-22T16:28:46.194Z",
+    });
+    await boundHistory.feature.scheduledWalletInventoryRefresh();
+    assert.equal((await boundHistory.store.readReservationById(reservationId)).leaseCode, null);
+    assert.equal((await boundHistory.store.listPool(tenantId))[0].state, "unavailable_already_leased");
+    const logged = lines.map((line) => JSON.parse(line)).find((row) => row.event === "license_pass_occupancy");
+    assert.equal(logged.occupancy, "bound");
+    assert.equal(logged.reason, "DEVICE_BOUND");
+    assert.equal(logged.hasLeaseUser, true);
+    assert.equal(JSON.stringify(lines).includes("SYNTHETIC-BOUND-OPERATOR"), false);
+    assert.equal(JSON.stringify(lines).includes("synthetic-operator"), false);
+  } finally { console.log = original; boundHistory.close(); }
+});
+
+test("a stored pre-existing lease code is purged and the claim can take another license", async () => {
+  const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
+  const reservationId = "lpr_0c906cc2f63ff5947c06e6176021d5ef";
+  const widgetId = "lpw_99365eabf1d10a54bb5eabb0357fee86";
+  const h = harness("memory", {
+    sessionLookup: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET, accessToken: "synthetic-provider-session" }),
+    ownerResolver: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET }),
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+  });
+  const lines = [];
+  const original = console.log;
+  console.log = (line) => lines.push(String(line));
+  try {
+    const at = new Date(START).toISOString();
+    await h.store.addPoolEntries([{ tenantId, entryId: "entry-incident", licenseId: "synthetic-0", alias: null, leaseState: "not_leased", state: "available", addedAt: at, updatedAt: at }]);
+    const reserved = await h.store.reservePoolEntry({ tenantId, reservationId, expiresAt: new Date(START + 60_000).toISOString(), updatedAt: at });
+    await h.store.insertReservation({
+      reservation: {
+        tenantId, reservationId, widgetId, entryId: reserved.entry.entryId, licenseId: "synthetic-0", alias: null,
+        claimHash: "cd".repeat(32), state: "reserved", leaseCode: null, createdAt: at, expiresAt: new Date(START + 60_000).toISOString(), updatedAt: at, scalableMode: true,
+        termsSnapshot: { sharePercentage: 50, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: true },
+      },
+      job: { tenantId, jobId: "lpj_incidentreconcile00000000000001", reservationId, kind: "provider_generation", status: "queued", reason: null, createdAt: at, updatedAt: at },
+    });
+    assert.equal(await h.store.assignReservation({
+      tenantId, entryId: reserved.entry.entryId, reservationId, leaseCode: "SYNTHETIC-STORED-FOREIGN", updatedAt: new Date(START + 2000).toISOString(),
+      leaseStartAt: "2026-06-22T16:28:46.194Z", leaseEndAt: "2027-06-22T16:28:46.194Z", sharePercentage: 45, minUptimePercentage: 55,
+    }), true);
+    h.leases.set("synthetic-0", { licenseId: "synthetic-0", leaseCode: "SYNTHETIC-STORED-FOREIGN", sharePercentage: 45, minUptimePercentage: 55, startAt: "2026-06-22T16:28:46.194Z", endAt: "2027-06-22T16:28:46.194Z" });
+    await h.feature.scheduledWalletInventoryRefresh();
+    const reservation = await h.store.readReservationById(reservationId);
+    assert.equal(reservation.state, "released");
+    assert.equal(reservation.leaseCode, null);
+    assert.notEqual(reservation.claimHash, "cd".repeat(32));
+    assert.equal((await h.store.readAllocation(reservationId)).state, "released");
+    assert.equal((await h.store.readAllocation(reservationId)).reason, "PREEXISTING_LEASE");
+    assert.equal((await h.store.readAllocation(reservationId)).leaseStartAt, null);
+    assert.equal((await h.store.listPool(tenantId))[0].state, "available");
+    assert.equal(JSON.stringify(lines).includes("SYNTHETIC-STORED-FOREIGN"), false);
+    lines.length = 0;
+    await h.feature.scheduledWalletInventoryRefresh();
+    assert.equal(lines.filter((line) => line.includes("license_pass_reconcile")).length, 0);
+  } finally { console.log = original; h.close(); }
+});
+
+test("preflight skips a live bound lease and creates on the next free license", async () => {
+  const boundLicenseId = { current: null };
+  const walletSettings = {
+    licenseLeaseDefaultSharePercentage: 45,
+    licenseLeaseDefaultDurationMonths: 12,
+    licenseLeaseDefaultMinUptimePercentage: 50,
+    licenseMarketplaceOn: false,
+  };
+  const h = harness("memory", {
+    licenseCount: 2,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    // The catalog snapshot stays unbound, which is how an already-bound license
+    // remained dispensable. Only the activation read reports the live binding.
+    validateWalletSelection: async (session, { licenseId, ownerWalletAddress, assertSession } = {}) => {
+      if (typeof assertSession === "function") await assertSession(session);
+      if (session.walletAddress.toLowerCase() !== ownerWalletAddress.toLowerCase()) throw Object.assign(new Error("LICENSE_PASS_OWNER_REQUIRED"), { code: "LICENSE_PASS_OWNER_REQUIRED", status: 403 });
+      const target = structuredClone(h.rows.get(licenseId));
+      if (target && licenseId === boundLicenseId.current) {
+        target.isBound = true;
+        target.leaseUserId = "synthetic-operator";
+      }
+      return {
+        target: target?.ownerWalletAddress?.toLowerCase() === session.walletAddress.toLowerCase() ? target : null,
+        groups: [],
+        walletSettings,
+        owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+      };
+    },
+  });
+  const lines = [];
+  const original = console.log;
+  console.log = (line) => lines.push(String(line));
+  try {
+    const pass = await walletPass(h, { name: "Bound skip" });
+    const pool = await h.store.listPool(ACCOUNT, { widgetId: pass.widget.widgetId, limit: 10 });
+    const ordered = [...pool].sort((left, right) => left.addedAt === right.addedAt ? left.entryId.localeCompare(right.entryId) : left.addedAt.localeCompare(right.addedAt));
+    const first = ordered[0];
+    const second = ordered[1];
+    boundLicenseId.current = first.licenseId;
+    const issued = await request(h, { widgetId: pass.widget.widgetId, token: pass.token }, "skip-bound");
+    assert.equal(creates(h).length, 1);
+    assert.equal(creates(h)[0].body.licenseId, second.licenseId);
+    assert.equal(issued.data.leaseCode, `SYNTHETIC-CODE-${second.licenseId}`);
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: pass.widget.widgetId, limit: 10 })).find(row => row.licenseId === first.licenseId).state, "unavailable_already_leased");
+    assert.equal(JSON.stringify(lines).includes("synthetic-operator"), false);
+    const refreshed = await change(h, pass.widget, "refresh-pool");
+    assert.equal(refreshed.poolEntries.find(row => row.licenseId === first.licenseId).state, "unavailable_already_leased");
+  } finally { console.log = original; h.close(); }
 });
 
 test("production cannot issue or admit an HTTP claim using an ephemeral store", async () => {

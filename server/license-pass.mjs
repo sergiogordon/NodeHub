@@ -51,6 +51,7 @@ import {
   LICENSE_PASS_ELIGIBILITY,
   LICENSE_PASS_SETTINGS_COMMAND,
   LICENSE_PASS_TERM_BOUNDS,
+  classifyLicenseOccupancy,
   deriveLicenseLeaseState,
   evaluateLicensePassEligibility,
   issueLeaseCode,
@@ -234,6 +235,16 @@ export async function absentClaimHash(reservationId) {
   return hashLicensePassToken(`license-pass-absent\u0000${reservationId}`);
 }
 
+/**
+ * Tombstone for a claim that observed a lease this request did not create.
+ * Rotating onto it frees the visitor key without storing that lease code.
+ */
+export async function preexistingClaimHash(reservationId) {
+  return hashLicensePassToken(`license-pass-preexisting\u0000${reservationId}`);
+}
+
+export const LICENSE_PASS_RECONCILE_SKEW_MS = 10 * 60 * 1000;
+
 /** Idempotency digest for public scalable requests: request key plus normalized email. */
 export async function hashLicensePassClaim({ requestKey, email = null, emailScoped = false } = {}) {
   const key = assertPattern(requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
@@ -315,6 +326,34 @@ function observedLeaseRange(startAt, endAt) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;
   if (new Date(start).toISOString() !== startAt || new Date(end).toISOString() !== endAt) return false;
   return { startAt, endAt };
+}
+
+function observedLeaseMatchesSnapshot(lease, reservation) {
+  const snapshot = reservation?.termsSnapshot;
+  if (!snapshot || typeof snapshot !== "object") return false;
+  const share = observedPercentage(lease?.sharePercentage);
+  const uptime = observedPercentage(lease?.minUptimePercentage);
+  return share !== null && uptime !== null && share === snapshot.sharePercentage && uptime === snapshot.minUptimePercentage;
+}
+
+/**
+ * A same-license lease is one this request created only when its window starts
+ * at or after the reservation, within a small clock skew, and its share and
+ * minimum uptime match the snapshot. Numeric strings are accepted. A lease
+ * that predates the request belongs to someone else and is never stored.
+ */
+function observedLeaseIsOurs(lease, reservation) {
+  const range = observedLeaseRange(lease?.startAt, lease?.endAt);
+  if (!range || typeof reservation?.createdAt !== "string") return false;
+  const created = Date.parse(reservation.createdAt);
+  if (!Number.isFinite(created) || Date.parse(range.startAt) < created - LICENSE_PASS_RECONCILE_SKEW_MS) return false;
+  return observedLeaseMatchesSnapshot(lease, reservation);
+}
+
+function occupancyPoolState(occupancy) {
+  if (occupancy?.occupancy === "bound") return "unavailable_already_leased";
+  if (occupancy?.occupancy === "available") return "available";
+  return "assigned";
 }
 
 function reservationView(reservation, { nowMs, replayed, generation, generationReason, includeLicenseId = false, allocation = null }) {
@@ -505,6 +544,7 @@ export function createInMemoryLicensePassStore() {
       for (const entry of pool.values()) {
         if (entry.tenantId !== tenantId || (widgetId && entry.widgetId !== widgetId)) continue;
         counts.total += 1;
+        if (!Object.hasOwn(counts, entry.state)) counts[entry.state] = 0;
         counts[entry.state] += 1;
       }
       return counts;
@@ -549,7 +589,7 @@ export function createInMemoryLicensePassStore() {
         if (existing?.widgetId && existing.widgetId !== widgetId) {
           if (existing.state !== "available") return false;
         }
-        const locked = existing && (existing.state === "reserved" || existing.state === "assigned"
+        const locked = existing && (existing.state === "reserved" || existing.state === "assigned" || existing.state === "unavailable_already_leased"
           || [...reservations.values()].some(row => row.tenantId === tenantId && row.licenseId === entry.licenseId
             && ["ambiguous", "issued"].includes(allocations.get(row.reservationId)?.state)));
         if (locked) continue;
@@ -595,7 +635,7 @@ export function createInMemoryLicensePassStore() {
       const locked = new Set();
       for (const entry of pool.values()) {
         if (entry.tenantId === tenantId && candidates.has(entry.licenseId)
-          && (entry.state === "reserved" || entry.state === "assigned")) locked.add(entry.licenseId);
+          && (entry.state === "reserved" || entry.state === "assigned" || entry.state === "unavailable_already_leased")) locked.add(entry.licenseId);
       }
       for (const reservation of reservations.values()) {
         if (reservation.tenantId !== tenantId || !candidates.has(reservation.licenseId)) continue;
@@ -783,6 +823,43 @@ export function createInMemoryLicensePassStore() {
       for (const job of jobs.values()) if (job.tenantId === tenantId && job.reservationId === reservationId && job.status === "queued") Object.assign(job, { status: "refused", reason, updatedAt });
       return true;
     },
+    async releaseForeignLease({ tenantId, entryId, reservationId, reason, updatedAt, claimHash, poolState }) {
+      const record = reservations.get(reservationId);
+      const entry = pool.get(poolKey(tenantId, entryId));
+      const allocation = allocations.get(reservationId);
+      if (!record || record.tenantId !== tenantId || record.entryId !== entryId || !entry || !allocation || allocation.tenantId !== tenantId) return false;
+      if (typeof claimHash !== "string" || !/^[0-9a-f]{64}$/.test(claimHash) || typeof reason !== "string" || !/^[A-Z0-9_]{1,80}$/.test(reason)) return false;
+      if (!["available", "unavailable_already_leased", "assigned"].includes(poolState)) return false;
+      if (record.state === "released" && record.leaseCode == null && record.claimHash === claimHash && entry.state === poolState && entry.reservationId == null && allocation.state === "released" && allocation.reason === reason) return true;
+      const issued = record.state === "assigned" && typeof record.leaseCode === "string" && record.leaseCode.length > 0 && entry.state === "assigned" && entry.reservationId == null && allocation.state === "issued";
+      const retired = record.state === "released" && record.leaseCode == null && entry.state === "disabled" && entry.reservationId == null && allocation.state === "ambiguous";
+      const inflight = record.state === "reserved" && record.leaseCode == null && entry.state === "reserved" && entry.reservationId === reservationId && allocation.state === "reserved";
+      const held = record.state === "released" && record.leaseCode == null && entry.state === "assigned" && entry.reservationId == null && allocation.state === "released" && allocation.reason === reason;
+      if (!issued && !retired && !inflight && !held) return false;
+      const previousKey = claimKey(record.tenantId, record.widgetId, record.claimHash);
+      const nextKey = claimKey(record.tenantId, record.widgetId, claimHash);
+      if (claims.has(nextKey) && claims.get(nextKey) !== reservationId) return false;
+      if (claims.get(previousKey) === reservationId) claims.delete(previousKey);
+      claims.set(nextKey, reservationId);
+      Object.assign(record, { state: "released", claimHash, leaseCode: null, updatedAt });
+      Object.assign(entry, { state: poolState, reservationId: null, reservedUntil: null, updatedAt });
+      Object.assign(allocation, { state: "released", reason, leaseStartAt: null, leaseEndAt: null, sharePercentage: null, minUptimePercentage: null, updatedAt, reconciledAt: updatedAt });
+      for (const job of jobs.values()) if (job.tenantId === tenantId && job.reservationId === reservationId && job.status === "queued") Object.assign(job, { status: "refused", reason, updatedAt });
+      return true;
+    },
+    async markPoolOccupancy({ tenantId, widgetId, updatedAt, boundLicenseIds = [], availableLicenseIds = [] }) {
+      const bound = new Set(boundLicenseIds);
+      const available = new Set(availableLicenseIds.filter(id => !bound.has(id)));
+      for (const entry of pool.values()) {
+        if (entry.tenantId !== tenantId || entry.widgetId !== widgetId || entry.reservationId) continue;
+        if (bound.has(entry.licenseId) && (entry.state === "available" || entry.state === "disabled")) {
+          Object.assign(entry, { state: "unavailable_already_leased", reservationId: null, reservedUntil: null, updatedAt });
+        } else if (available.has(entry.licenseId) && entry.state === "unavailable_already_leased") {
+          Object.assign(entry, { state: "available", updatedAt });
+        }
+      }
+      return true;
+    },
     async insertReservation({ reservation, job }) {
       const existing = claims.get(claimKey(reservation.tenantId, reservation.widgetId, reservation.claimHash));
       if (existing) return { inserted: false, existing: clone(reservations.get(existing)) };
@@ -963,6 +1040,7 @@ export function createLicensePass({
   readWalletPassOptions = null,
   validateWalletSelection = null,
   readLeaseCode = null,
+  readLicenseIdentities = null,
   rateLimit = null,
   createToken = createLicensePassToken,
 } = {}) {
@@ -1237,6 +1315,7 @@ export function createLicensePass({
       || normalizedWallet(verified.owner?.walletAddress) !== owner?.walletAddress
       || reservation.ownerSubjectId !== owner?.subjectId
       || normalizedWallet(reservation.ownerWalletAddress) !== owner?.walletAddress) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
+    if (classifyLicenseOccupancy({ row: verified.target, nowMs: now() }).occupancy === "bound") throw invalid("LICENSE_PASS_ALREADY_LEASED", 409);
     assertExplicitTarget(verified.target, reservation.licenseId, owner.walletAddress);
     const configuredOverrides = config.groupOverrides ?? [];
     const overrides = Array.isArray(configuredOverrides)
@@ -1485,6 +1564,26 @@ export function createLicensePass({
 
     let createCommandDispatched = false;
     const settleActivationFailure = async (error, { prewrite = false } = {}) => {
+      if (error?.code === "LICENSE_PASS_ALREADY_LEASED" && typeof store.releaseForeignLease === "function") {
+        let released;
+        try {
+          released = await store.releaseForeignLease({
+            tenantId,
+            entryId: reservation.entryId,
+            reservationId,
+            reason: "PREEXISTING_LEASE",
+            updatedAt: activationStartedAt,
+            claimHash: await preexistingClaimHash(reservationId),
+            poolState: "unavailable_already_leased",
+          });
+        } catch { released = false; }
+        if (released) {
+          if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason: "PREEXISTING_LEASE", updatedAt: activationStartedAt });
+          record({ eventType: "license_pass_generation_refused", accountId: tenantId, metadata: { reason: "PREEXISTING_LEASE" } });
+          throw error;
+        }
+        throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+      }
       // The first scalable validation happens before the first provider write.
       // A create is ambiguous only after the guarded path actually dispatches
       // its request. A matching error code alone is not enough: a final guard
@@ -1734,15 +1833,15 @@ export function createLicensePass({
   }
 
   /**
-   * Apply one completed lease read to an ambiguous allocation. A code on the
-   * same license settles `issued`, including when the provider's share or
-   * minimum uptime differ from the pass snapshot: the lease that already
-   * exists is the record. A different license id, or a window that does not
-   * run forward, stays ambiguous. A null read on a scalable pass releases the
-   * claim and returns the license to the pool. This never calls settings or
-   * create.
+   * Apply one completed lease read to an ambiguous allocation. The lease is
+   * recorded only when it is the one this request created: same license, a
+   * window that starts at or after the reservation (ten minutes of clock skew),
+   * and share plus minimum uptime matching the snapshot. A pre-existing lease
+   * is never stored. The pool leaves the available set only when that lease is
+   * currently live and bound, claimed, or assigned. A null read on a scalable
+   * pass releases the claim. This never calls settings or create.
    */
-  async function settleObservedLease({ tenantId, reservation, lease, at }) {
+  async function settleObservedLease({ tenantId, reservation, lease, at, occupancy = null }) {
     const reservationId = reservation.reservationId;
     const leaseCode = typeof lease?.leaseCode === "string" && lease.leaseCode.length > 0 ? lease.leaseCode : null;
     if (leaseCode) {
@@ -1751,6 +1850,25 @@ export function createLicensePass({
       }
       const range = observedLeaseRange(lease.startAt, lease.endAt);
       if (range === false) throw reconcileMismatch("TIMESTAMP");
+      if (!observedLeaseIsOurs(lease, reservation)) {
+        const poolState = occupancyPoolState(occupancy);
+        let released = false;
+        if (typeof store.releaseForeignLease === "function") {
+          try {
+            released = await store.releaseForeignLease({
+              tenantId,
+              entryId: reservation.entryId,
+              reservationId,
+              reason: "PREEXISTING_LEASE",
+              updatedAt: at,
+              claimHash: await preexistingClaimHash(reservationId),
+              poolState,
+            });
+          } catch { released = false; }
+        }
+        if (released) return { state: "released", leasePresent: false, providerCode: "PREEXISTING_LEASE", data: { reservationId, state: "released", reconciledAt: at } };
+        return { state: "ambiguous", leasePresent: false, providerCode: "PREEXISTING_LEASE", data: { reservationId, state: "ambiguous", reconciledAt: at } };
+      }
       const sharePercentage = observedPercentage(lease.sharePercentage);
       const minUptimePercentage = observedPercentage(lease.minUptimePercentage);
       const settled = typeof store.reconcileReservation === "function"
@@ -1811,20 +1929,54 @@ export function createLicensePass({
     return { state: "ambiguous", leasePresent: false, data: { reservationId, state: "ambiguous", reconciledAt: at } };
   }
 
+  function issuedLeaseIsForeign(reservation, allocation) {
+    if (reservation?.state !== "assigned" || allocation?.state !== "issued") return false;
+    const created = Date.parse(reservation.createdAt ?? "");
+    const start = Date.parse(allocation.leaseStartAt ?? "");
+    if (!Number.isFinite(created) || !Number.isFinite(start) || start < created - LICENSE_PASS_RECONCILE_SKEW_MS) return true;
+    const snapshot = reservation.termsSnapshot;
+    if (!snapshot) return true;
+    return allocation.sharePercentage !== snapshot.sharePercentage || allocation.minUptimePercentage !== snapshot.minUptimePercentage;
+  }
+
+  function logOccupancy(reservationId, occupancy) {
+    const fields = occupancy?.fields ?? {};
+    console.log(JSON.stringify({
+      event: "license_pass_occupancy",
+      reservationId,
+      occupancy: occupancy?.occupancy ?? "unknown",
+      reason: occupancy?.reason ?? "UNREAD",
+      isBound: fields.isBound ?? null,
+      isLeased: fields.isLeased ?? null,
+      leaseState: fields.leaseState ?? null,
+      hasLeaseUser: fields.hasLeaseUser === true,
+      hasNode: fields.hasNode === true,
+      revoked: fields.revoked === true,
+      expired: fields.expired === true,
+      leaseTo: fields.leaseTo ?? null,
+      endAt: fields.endAt ?? null,
+    }));
+  }
+
   /**
-   * One production allocation whose create response was lost on 2026-10-17.
-   * The scheduled read uses the stored owner session and then either records
-   * the existing lease or releases a confirmed absence. It never creates one.
-   * After the row leaves `ambiguous`, later runs do nothing.
+   * The 2026-10-17 allocation. A lease this request did not create is removed
+   * from the reservation and never returned. The license stays dispensable
+   * unless the owner-session row shows a live bound, claimed, or assigned lease.
+   * After that correction, later runs stay quiet. This never calls create.
    */
   async function reconcileIncidentAllocation() {
     const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
     const reservationId = "lpr_0c906cc2f63ff5947c06e6176021d5ef";
     let reservation;
     let allocation;
+    let poolEntry = null;
     try {
       reservation = await readReservation(tenantId, reservationId);
       allocation = await readAllocation(tenantId, reservationId);
+      if (reservation?.widgetId && typeof store.listPool === "function") {
+        const rows = await store.listPool(tenantId, { widgetId: reservation.widgetId, limit: 10000 });
+        poolEntry = Array.isArray(rows) ? rows.find(row => row?.entryId === reservation.entryId) ?? null : null;
+      }
     } catch (error) {
       console.log(JSON.stringify({
         event: "license_pass_reconcile",
@@ -1835,10 +1987,11 @@ export function createLicensePass({
       }));
       return;
     }
-    if (allocation?.state !== "ambiguous" || reservation?.state !== "released") {
-      // A settled row stays quiet. A missing row is the failure that used to
-      // return with no log, so the cron looked idle while the allocation
-      // stayed ambiguous.
+    const corrected = reservation?.state === "released" && reservation.leaseCode == null && allocation?.reason === "PREEXISTING_LEASE" && poolEntry && poolEntry.state !== "assigned";
+    const ambiguous = allocation?.state === "ambiguous" && reservation?.state === "released";
+    const foreignIssued = issuedLeaseIsForeign(reservation, allocation);
+    const held = reservation?.state === "released" && reservation.leaseCode == null && allocation?.reason === "PREEXISTING_LEASE" && poolEntry?.state === "assigned";
+    if (corrected || (!ambiguous && !foreignIssued && !held)) {
       if (!allocation || !reservation) {
         console.log(JSON.stringify({
           event: "license_pass_reconcile",
@@ -1853,14 +2006,63 @@ export function createLicensePass({
     let outcome;
     let leasePresent;
     let providerCode = null;
+    let occupancy = null;
+    let lease = null;
+    let readFailed = false;
     try {
       if (typeof readLeaseCode !== "function") throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
       const session = await getProviderSession(tenantId);
-      await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
-      const lease = await readLeaseCode(session, reservation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
-      const settled = await settleObservedLease({ tenantId, reservation, lease, at: stamp() });
+      const owned = await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
+      lease = await readLeaseCode(session, reservation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+      occupancy = classifyLicenseOccupancy({ row: owned?.target, lease, nowMs: now() });
+      logOccupancy(reservationId, occupancy);
+    } catch (error) {
+      readFailed = true;
+      providerCode = typeof error?.code === "string" ? error.code : "READ_FAILED";
+    }
+    if (foreignIssued || held) {
+      const poolState = occupancyPoolState(occupancy);
+      let released = false;
+      if (typeof store.releaseForeignLease === "function") {
+        try {
+          released = await store.releaseForeignLease({
+            tenantId,
+            entryId: reservation.entryId,
+            reservationId,
+            reason: "PREEXISTING_LEASE",
+            updatedAt: stamp(),
+            claimHash: await preexistingClaimHash(reservationId),
+            poolState,
+          });
+        } catch { released = false; }
+      }
+      outcome = released ? "released" : "unconfirmed";
+      providerCode = providerCode ?? "PREEXISTING_LEASE";
+      console.log(JSON.stringify({
+        event: "license_pass_reconcile",
+        reservationId,
+        outcome,
+        leasePresent: false,
+        providerCode,
+        poolState: released ? poolState : null,
+      }));
+      return;
+    }
+    if (readFailed) {
+      console.log(JSON.stringify({
+        event: "license_pass_reconcile",
+        reservationId,
+        outcome: "unconfirmed",
+        leasePresent: false,
+        providerCode: providerCode ?? "READ_FAILED",
+      }));
+      return;
+    }
+    try {
+      const settled = await settleObservedLease({ tenantId, reservation, lease, at: stamp(), occupancy });
       outcome = settled.state;
       leasePresent = settled.leasePresent === true;
+      providerCode = settled.providerCode ?? providerCode;
     } catch (error) {
       const mismatch = typeof error?.mismatch === "string" && RECONCILE_MISMATCH_CLASS.has(error.mismatch) ? error.mismatch : null;
       providerCode = mismatch ?? (typeof error?.code === "string" ? error.code : typeof error?.providerCode === "string" ? error.providerCode : null);
@@ -1873,6 +2075,73 @@ export function createLicensePass({
       outcome,
       leasePresent,
       ...(providerCode ? { providerCode } : {}),
+    }));
+  }
+
+  /**
+   * Classify the incident widget's pool from the owner-session identity list.
+   * History stays available. A live bound or assigned lease is marked out of
+   * the pool. Counts only: no license ids and no lease codes.
+   */
+  async function auditIncidentPool() {
+    const tenantId = "acct_0a61587b405e4210b9fce96dbf3b498b";
+    const widgetId = "lpw_99365eabf1d10a54bb5eabb0357fee86";
+    if (typeof readLicenseIdentities !== "function" || typeof store.listPool !== "function" || typeof store.markPoolOccupancy !== "function") return;
+    let session;
+    try { session = await getProviderSession(tenantId); } catch { return; }
+    let identities;
+    try { identities = await readLicenseIdentities(session); } catch { return; }
+    if (!Array.isArray(identities)) return;
+    const byId = new Map(identities.filter(row => row && typeof row.id === "string").map(row => [row.id, row]));
+    let pool;
+    try { pool = await store.listPool(tenantId, { widgetId, limit: 10000 }); } catch { return; }
+    if (!Array.isArray(pool)) return;
+    let available = 0;
+    let bound = 0;
+    let pending = 0;
+    const boundIds = [];
+    const availableIds = [];
+    const pendingIds = [];
+    for (const entry of pool) {
+      const occupancy = classifyLicenseOccupancy({ row: byId.get(entry.licenseId) ?? null, nowMs: now() });
+      if (occupancy.occupancy === "bound") {
+        bound += 1;
+        if (entry.state === "available" || entry.state === "disabled") boundIds.push(entry.licenseId);
+      } else if (occupancy.occupancy === "available") {
+        available += 1;
+        if (entry.state === "unavailable_already_leased") availableIds.push(entry.licenseId);
+      } else {
+        pending += 1;
+        if (entry.state === "available" || entry.state === "disabled") pendingIds.push(entry.licenseId);
+      }
+    }
+    const detailIds = pendingIds.slice(0, 8);
+    if (detailIds.length > 0 && typeof readOwnedLicenses === "function") {
+      try {
+        const details = await readOwnedLicenses(session, detailIds);
+        const detailed = new Map((Array.isArray(details) ? details : []).filter(row => row?.id).map(row => [row.id, row]));
+        for (const licenseId of detailIds) {
+          const occupancy = classifyLicenseOccupancy({ row: detailed.get(licenseId) ?? null, nowMs: now() });
+          if (occupancy.occupancy === "unknown") continue;
+          pending -= 1;
+          if (occupancy.occupancy === "bound") {
+            bound += 1;
+            boundIds.push(licenseId);
+          } else {
+            available += 1;
+          }
+        }
+      } catch { /* the identity counts still stand */ }
+    }
+    if (boundIds.length > 0 || availableIds.length > 0) {
+      try { await store.markPoolOccupancy({ tenantId, widgetId, updatedAt: stamp(), boundLicenseIds: boundIds, availableLicenseIds: availableIds }); } catch { /* counts are still reported */ }
+    }
+    console.log(JSON.stringify({
+      event: "license_pass_pool_audit",
+      total: pool.length,
+      available,
+      bound,
+      pending,
     }));
   }
 
@@ -2239,10 +2508,11 @@ export function createLicensePass({
       if (allocation?.state !== "ambiguous" || reservation?.state !== "released") throw invalid("LICENSE_PASS_RECONCILE_NOT_REQUIRED", 409);
       if (typeof providerSessionForTenant !== "function" || typeof readLeaseCode !== "function") throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
       const session = await getProviderSession(tenantId);
-      await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
+      const owned = await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
       let lease;
       try { lease = await readLeaseCode(session, reservation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }); } catch { throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503); }
-      const settled = await settleObservedLease({ tenantId, reservation, lease, at: stamp() });
+      const occupancy = classifyLicenseOccupancy({ row: owned?.target, lease, nowMs: now() });
+      const settled = await settleObservedLease({ tenantId, reservation, lease, at: stamp(), occupancy });
       return { data: settled.data };
     },
 
@@ -2526,60 +2796,67 @@ export function createLicensePass({
       }
       const owner = await ownerIdentity(policy.tenantId);
       await checkRequestRate({ tenantId: policy.tenantId, widgetId, walletAddress: owner?.walletAddress ?? "nonproduction-unbound-owner", clientKey });
-      const claim = await feature.claim({ ...body, widgetId }, { origin: requestOrigin });
-      const passId = claim?.data?.passId;
-      if (typeof passId !== "string" || !passId) throw invalid("LICENSE_PASS_REQUEST_FAILED", 502);
-      const reservation = await readReservation(policy.tenantId, passId);
-      if (!reservation) throw invalid("LICENSE_PASS_REQUEST_FAILED", 502);
-      const config = await store.readConfigByWidget(widgetId);
-      if (!config || config.state !== "open") throw invalid("LICENSE_PASS_WIDGET_CLOSED", 403);
-      const currentHash = await hashLicensePassToken(body.token);
-      if (!timingSafeHexEqual(currentHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
-      if (reservation.widgetId !== config.widgetId || reservation.tenantId !== config.tenantId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);
-      if (reservation.state === "assigned") return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
-      if (reservation.state !== "reserved") {
-        const allocation = await readAllocation(config.tenantId, passId);
-        // A terminal/released reservation is an idempotent record of an earlier
-        // outcome. Never turn a replay into another provider-session lookup or
-        // a second issuance attempt; ambiguous rows remain quarantined for the
-        // owner-only reconciliation flow.
-        if (allocation?.state === "ambiguous") throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
-        throw invalid("LICENSE_PASS_PASS_NOT_ACTIVE", 409);
-      }
-      let providerSession;
-      try { providerSession = await getProviderSession(config.tenantId); } catch (sessionError) {
-        const at = stamp();
-        let released = false;
-        try {
-          released = await store.releaseUnstartedReservation({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: passId, reason: "PROVIDER_SESSION_UNAVAILABLE", updatedAt: at });
-        } catch { /* inspect the durable reservation before choosing a retry key */ }
-        if (released) {
-          if (sessionError?.code === "LICENSE_PASS_SESSION_INVALID") throw sessionError;
-          throw invalid("PROVIDER_SESSION_UNAVAILABLE", 503);
+      const attempts = scalable ? 5 : 1;
+      let lastError;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        const claim = await feature.claim({ ...body, widgetId }, { origin: requestOrigin });
+        const passId = claim?.data?.passId;
+        if (typeof passId !== "string" || !passId) throw invalid("LICENSE_PASS_REQUEST_FAILED", 502);
+        const reservation = await readReservation(policy.tenantId, passId);
+        if (!reservation) throw invalid("LICENSE_PASS_REQUEST_FAILED", 502);
+        const config = await store.readConfigByWidget(widgetId);
+        if (!config || config.state !== "open") throw invalid("LICENSE_PASS_WIDGET_CLOSED", 403);
+        const currentHash = await hashLicensePassToken(body.token);
+        if (!timingSafeHexEqual(currentHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+        if (reservation.widgetId !== config.widgetId || reservation.tenantId !== config.tenantId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);
+        if (reservation.state === "assigned") return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
+        if (reservation.state !== "reserved") {
+          const allocation = await readAllocation(config.tenantId, passId);
+          // A terminal/released reservation is an idempotent record of an earlier
+          // outcome. Never turn a replay into another provider-session lookup or
+          // a second issuance attempt; ambiguous rows remain quarantined for the
+          // owner-only reconciliation flow.
+          if (allocation?.state === "ambiguous") throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+          throw invalid("LICENSE_PASS_PASS_NOT_ACTIVE", 409);
         }
+        let providerSession;
+        try { providerSession = await getProviderSession(config.tenantId); } catch (sessionError) {
+          const at = stamp();
+          let released = false;
+          try {
+            released = await store.releaseUnstartedReservation({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: passId, reason: "PROVIDER_SESSION_UNAVAILABLE", updatedAt: at });
+          } catch { /* inspect the durable reservation before choosing a retry key */ }
+          if (released) {
+            if (sessionError?.code === "LICENSE_PASS_SESSION_INVALID") throw sessionError;
+            throw invalid("PROVIDER_SESSION_UNAVAILABLE", 503);
+          }
 
-        // A duplicate may lose the cleanup CAS because another same-key
-        // request already started activation or settled the lease. Only tell
-        // the visitor to use a fresh key when storage confirms the old
-        // reservation was safely released before any provider write.
-        let current = null;
-        let allocation = null;
-        try {
-          current = await readReservation(config.tenantId, passId);
-          allocation = await readAllocation(config.tenantId, passId);
-        } catch { /* an unreadable outcome must preserve the original key */ }
-        if (current?.state === "assigned") {
-          return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
+          // A duplicate may lose the cleanup CAS because another same-key
+          // request already started activation or settled the lease. Only tell
+          // the visitor to use a fresh key when storage confirms the old
+          // reservation was safely released before any provider write.
+          let current = null;
+          let allocation = null;
+          try {
+            current = await readReservation(config.tenantId, passId);
+            allocation = await readAllocation(config.tenantId, passId);
+          } catch { /* an unreadable outcome must preserve the original key */ }
+          if (current?.state === "assigned") {
+            return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
+          }
+          if (current?.state === "released" && allocation?.state === "failed_safe") throw invalid("PROVIDER_SESSION_UNAVAILABLE", 503);
+          throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
         }
-        if (current?.state === "released" && allocation?.state === "failed_safe") throw invalid("PROVIDER_SESSION_UNAVAILABLE", 503);
-        throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+        try {
+          return await activateReservation({ session: providerSession, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
+        } catch (error) {
+          lastError = error;
+          if (error?.code === "LICENSE_PASS_ALREADY_LEASED" && attempt + 1 < attempts) continue;
+          if (error?.code === "LICENSE_PASS_GENERATION_DISABLED" || error?.code === "PROVIDER_SESSION_UNAVAILABLE") throw error;
+          throw error;
+        }
       }
-      try {
-        return await activateReservation({ session: providerSession, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
-      } catch (error) {
-        if (error?.code === "LICENSE_PASS_GENERATION_DISABLED" || error?.code === "PROVIDER_SESSION_UNAVAILABLE") throw error;
-        throw error;
-      }
+      throw lastError ?? invalid("LICENSE_PASS_REQUEST_FAILED", 502);
     },
 
     /**
@@ -2617,6 +2894,7 @@ export function createLicensePass({
 
     async scheduledWalletInventoryRefresh() {
       await reconcileIncidentAllocation();
+      try { await auditIncidentPool(); } catch { /* the pool recount must not block the inventory refresh */ }
       if (!scalableModeEnabled() || typeof store.listOpenScalableWidgetDefinitions !== "function") return { refreshed: 0, skipped: true };
       const open = await store.listOpenScalableWidgetDefinitions();
       let refreshed = 0;
