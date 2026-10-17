@@ -6,7 +6,7 @@ import { parseReadQuery, pageMetadata } from "./read-query.mjs";
 import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory, validateLicenseHistoryRange } from "./license-history.mjs";
 import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
 import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
-import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
+import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement, needsWalletLeaseDefaults } from "./license-management.mjs";
 import { FLEET_PERFORMANCE_ROUTE, projectPerformanceGroups, scanFleetPerformance } from "./fleet-performance.mjs";
 import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
@@ -479,7 +479,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }
     if (pathname === LICENSE_MANAGEMENT_ROUTE) {
       const selection = parseLicenseManagementQuery(params);
-      const { row } = await readOwnedLicenseRow(session, selection.licenseId);
+      const { row, identity } = await readOwnedLicenseRow(session, selection.licenseId);
       const readOptional = async (id) => {
         try { return { state: "ok", data: await readSource(id, session, undefined, { licenseId: selection.licenseId }) }; }
         catch (error) {
@@ -488,14 +488,30 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         }
       };
       const [settings, lease] = await Promise.all([readOptional("licenses.settings"), readOptional("lease.id-by-license")]);
+      const settingsPayload = settings.state === "ok" ? settings.data : undefined;
+      // Wallet defaults are the portal's own fallback when this license has no
+      // per-license settings row. Skip the extra read when the license row or
+      // the settings RPC already carries them.
+      const wallet = needsWalletLeaseDefaults(selection.licenseId, settingsPayload, row) ? await readOptional("wallet.settings") : null;
       const sources = [
         { id: "licenses.ids", state: "ok" },
         { id: "licenses.list", state: "ok" },
         { id: "licenses.settings", state: settings.state, ...(settings.code ? { code: settings.code } : {}) },
         { id: "lease.id-by-license", state: lease.state, ...(lease.code ? { code: lease.code } : {}) },
       ];
-      const data = normalizeLicenseManagement({ licenseId: selection.licenseId, row, settings: settings.state === "ok" ? settings.data : undefined, lease: lease.state === "ok" ? lease.data : undefined, observedAt: new Date().toISOString() });
-      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: settings.state === "ok" && lease.state === "ok" ? "ok" : "partial", reason: settings.state === "ok" && lease.state === "ok" ? undefined : "some_sources_unavailable", data, sources });
+      const data = normalizeLicenseManagement({
+        licenseId: selection.licenseId,
+        row,
+        identity,
+        settings: settingsPayload,
+        lease: lease.state === "ok" ? lease.data : undefined,
+        walletSettings: wallet?.state === "ok" ? wallet.data : undefined,
+        observedAt: new Date().toISOString(),
+      });
+      const settingsUnresolved = data.settings == null && (settings.state !== "ok" || wallet?.state === "error");
+      const leaseUnresolved = data.lease == null && lease.state !== "ok";
+      const incomplete = settingsUnresolved || leaseUnresolved;
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: incomplete ? "partial" : "ok", reason: incomplete ? "some_sources_unavailable" : undefined, data, sources });
     }
     const pagination = parseReadQuery(pathname, params);
     const definition = APP_READ_ROUTES[pathname];

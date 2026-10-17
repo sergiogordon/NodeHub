@@ -46,6 +46,7 @@ const licensePassIssuingFreeze=JSON.parse(readFileSync(new URL('../docs/context7
 const licensePassCreateInventory=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-create-inventory-delta.json',import.meta.url)));
 const uloReplyNeedsReviewTone=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-needs-review-tone-delta.json',import.meta.url)));
 const leaseExtension=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-extension-reviewed-delta.json',import.meta.url)));
+const leaseManagementFacts=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-management-facts-delta.json',import.meta.url)));
 assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.deepEqual(licensePassOnboarding.allowedPaths,['server/license-pass-widget.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
@@ -56,6 +57,9 @@ assert.deepEqual(postPr83.allowedPaths,['migrations/0026_license_pass_reservatio
 assert.equal(leaseExtension.baselineSource,'0c1fd6563eb834cc655d1f3eedd75281682c85ce');
 assert.equal(leaseExtension.baselineTree,'fe48a02afa831a75bcf3dd10d445a1544acb0106');
 assert.deepEqual(leaseExtension.allowedPaths,['migrations/0037_lease_extension_actions.sql','server/bff.mjs','server/lease-action-preview.mjs','server/lease-actions.mjs','server/storage/d1-lease-extension-store.mjs']);
+assert.equal(leaseManagementFacts.baselineSource,'a96167966837fb0d64e04933ca2e44b24022dcbd');
+assert.equal(leaseManagementFacts.baselineTree,'82d388864a4dbe8bfbcbab5873bf0ad6ed877e71');
+assert.deepEqual(leaseManagementFacts.allowedPaths,['server/license-management.mjs','server/live-data.mjs']);
 for(const migration of leaseExtension.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'lease extension migration is pinned by exact bytes');
@@ -205,7 +209,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(licensePassCreateInventory.graphs[entry]??{})) {
    assert.ok(licensePassCreateInventory.allowedPaths.includes(path),'create inventory delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'create inventory delta binds the exact merged source graph');
-   if (!leaseExtension.graphs[entry]?.[path]) {
+   if (!leaseExtension.graphs[entry]?.[path] && !leaseManagementFacts.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'create inventory delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -214,6 +218,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(leaseExtension.allowedPaths.includes(path),'lease extension delta stays within its reviewed server runtime');
    assert.equal(expected[path]??null,change.before,'lease extension delta binds the exact preserved baseline source graph');
    assert.equal(change.after,localGraph(root,entry)[path],'lease extension delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(leaseManagementFacts.graphs[entry]??{})) {
+   assert.ok(leaseManagementFacts.allowedPaths.includes(path),'lease management facts delta stays within its reviewed server runtime');
+   assert.equal(expected[path]??null,change.before,'lease management facts delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'lease management facts delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
