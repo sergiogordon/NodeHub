@@ -1,0 +1,33 @@
+{
+  "baselineSource": "419416c707303b95211fc2fc044677c59b095c4a",
+  "purpose": "Select the newest wallet dispenser when an older manual pass would otherwise hide the owner onboarding card.",
+  "allowedPaths": [
+    "server/license-pass.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f",
+        "after": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f",
+        "after": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f",
+        "after": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "c226ee0e740291ae8415b0547c9d1d440fe703f3319f96e001eb40b56a62392f",
+        "after": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c"
+      }
+    }
+  }
+}

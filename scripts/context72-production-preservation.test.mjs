@@ -51,12 +51,15 @@ const licensePassAgentPrompt=JSON.parse(readFileSync(new URL('../docs/context72-
 const licensePassEmbedEmail=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-embed-email-delta.json',import.meta.url)));
 const licensePassIssuance=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuance-enable-delta.json',import.meta.url)));
 const licensePassDemoDispenser=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-demo-dispenser-delta.json',import.meta.url)));
+const licensePassOwnerCard=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-owner-card-delta.json',import.meta.url)));
 assert.equal(licensePassIssuance.baselineSource,'3561f32992b643d476caed0fb0762f7391340fda');
 assert.equal(licensePassIssuance.baselineTree,'f54b29c89abad77c00fa999a9844023f95bebb1d');
 assert.deepEqual(licensePassIssuance.allowedPaths,['server/license-pass-provider.mjs','server/license-pass.mjs']);
 assert.equal(licensePassDemoDispenser.baselineSource,'ac144b87a9541214afafce130fb009f94a386f8d');
 assert.equal(licensePassDemoDispenser.baselineTree,'293d54a7c8f747f0a6180a7a318788e25c58a48e');
 assert.deepEqual(licensePassDemoDispenser.allowedPaths,['server/bff.mjs','server/license-pass.mjs']);
+assert.equal(licensePassOwnerCard.baselineSource,'419416c707303b95211fc2fc044677c59b095c4a');
+assert.deepEqual(licensePassOwnerCard.allowedPaths,['server/license-pass.mjs']);
 assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.deepEqual(licensePassOnboarding.allowedPaths,['server/license-pass-widget.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
@@ -267,7 +270,15 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(licensePassDemoDispenser.graphs[entry]??{})) {
    assert.ok(licensePassDemoDispenser.allowedPaths.includes(path),'license pass demo dispenser delta stays within the synthetic demo runtime');
    assert.equal(expected[path]??null,change.before,'license pass demo dispenser delta binds the exact preserved baseline source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'license pass demo dispenser delta binds the exact local source-only candidate bytes');
+   if (!licensePassOwnerCard.graphs[entry]?.[path]) {
+    assert.equal(change.after,localGraph(root,entry)[path],'license pass demo dispenser delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassOwnerCard.graphs[entry]??{})) {
+   assert.ok(licensePassOwnerCard.allowedPaths.includes(path),'license pass owner card delta stays within the owner list selection');
+   assert.equal(expected[path]??null,change.before,'license pass owner card delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'license pass owner card delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
