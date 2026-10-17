@@ -117,7 +117,7 @@ const ALLOCATION_TRANSITIONS = Object.freeze({
   reserved: new Set(["reserved", "issued", "failed_safe", "ambiguous", "released"]),
   issued: new Set(["issued"]),
   failed_safe: new Set(["failed_safe"]),
-  ambiguous: new Set(["ambiguous", "issued"]),
+  ambiguous: new Set(["ambiguous", "issued", "released"]),
   released: new Set(["released"]),
 });
 
@@ -362,6 +362,89 @@ WHERE tenant_id = ? AND reservation_id = ? AND state = 'ambiguous' AND EXISTS (
     AND r.state = 'assigned'
     AND p.state = 'assigned'
     AND p.reservation_id IS NULL
+)`;
+// A completed lease read returned no lease. Free the idempotency digest and
+// put the license back only while the row is still the in-flight claim or the
+// already-retired ambiguous attempt. An issued row matches neither predicate.
+const RESERVATION_ABSENT_INFLIGHT = `UPDATE license_pass_reservations
+SET claim_hash = ?, state = 'released', updated_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'reserved' AND lease_code IS NULL
+AND EXISTS (
+  SELECT 1 FROM license_pass_pool
+  WHERE license_pass_pool.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_pool.entry_id = license_pass_reservations.entry_id
+    AND license_pass_pool.reservation_id = license_pass_reservations.reservation_id
+    AND license_pass_pool.state = 'reserved'
+) AND EXISTS (
+  SELECT 1 FROM license_pass_allocations
+  WHERE license_pass_allocations.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_allocations.reservation_id = license_pass_reservations.reservation_id
+    AND license_pass_allocations.state = 'reserved'
+)`;
+const POOL_RELEASE_AFTER_ABSENCE = `UPDATE license_pass_pool
+SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved' AND EXISTS (
+  SELECT 1 FROM license_pass_reservations
+  WHERE license_pass_reservations.tenant_id = license_pass_pool.tenant_id
+    AND license_pass_reservations.reservation_id = ?
+    AND license_pass_reservations.state = 'released'
+    AND license_pass_reservations.claim_hash = ?
+    AND license_pass_reservations.updated_at = ?
+)`;
+const ALLOCATION_RELEASE_INFLIGHT_ABSENCE = `UPDATE license_pass_allocations
+SET state = 'released', reason = ?, lease_start_at = NULL, lease_end_at = NULL, share_percentage = NULL, min_uptime_percentage = NULL, updated_at = ?, reconciled_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved' AND EXISTS (
+  SELECT 1 FROM license_pass_reservations r
+  JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id
+  WHERE r.tenant_id = license_pass_allocations.tenant_id
+    AND r.reservation_id = license_pass_allocations.reservation_id
+    AND r.state = 'released' AND r.claim_hash = ?
+    AND p.state = 'available' AND p.reservation_id IS NULL
+)`;
+const RESERVATION_ABSENT_RETIRED = `UPDATE license_pass_reservations
+SET claim_hash = ?, updated_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'released' AND lease_code IS NULL
+AND EXISTS (
+  SELECT 1 FROM license_pass_pool
+  WHERE license_pass_pool.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_pool.entry_id = license_pass_reservations.entry_id
+    AND license_pass_pool.state = 'disabled'
+    AND license_pass_pool.reservation_id IS NULL
+) AND EXISTS (
+  SELECT 1 FROM license_pass_allocations
+  WHERE license_pass_allocations.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_allocations.reservation_id = license_pass_reservations.reservation_id
+    AND license_pass_allocations.state = 'ambiguous'
+)`;
+const POOL_ENABLE_AFTER_ABSENCE = `UPDATE license_pass_pool
+SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND state = 'disabled' AND reservation_id IS NULL AND EXISTS (
+  SELECT 1 FROM license_pass_reservations
+  WHERE license_pass_reservations.tenant_id = license_pass_pool.tenant_id
+    AND license_pass_reservations.entry_id = license_pass_pool.entry_id
+    AND license_pass_reservations.reservation_id = ?
+    AND license_pass_reservations.state = 'released'
+    AND license_pass_reservations.lease_code IS NULL
+    AND license_pass_reservations.claim_hash = ?
+)`;
+const ALLOCATION_RELEASE_RETIRED_ABSENCE = `UPDATE license_pass_allocations
+SET state = 'released', reason = ?, lease_start_at = NULL, lease_end_at = NULL, share_percentage = NULL, min_uptime_percentage = NULL, updated_at = ?, reconciled_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'ambiguous' AND EXISTS (
+  SELECT 1 FROM license_pass_reservations r
+  JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id
+  WHERE r.tenant_id = license_pass_allocations.tenant_id
+    AND r.reservation_id = license_pass_allocations.reservation_id
+    AND r.state = 'released' AND r.claim_hash = ?
+    AND p.state = 'available' AND p.reservation_id IS NULL
+)`;
+const JOB_REFUSE_AFTER_ABSENCE = `UPDATE license_pass_jobs
+SET status = 'refused', reason = ?, updated_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND status = 'queued' AND EXISTS (
+  SELECT 1 FROM license_pass_allocations
+  WHERE license_pass_allocations.tenant_id = license_pass_jobs.tenant_id
+    AND license_pass_allocations.reservation_id = license_pass_jobs.reservation_id
+    AND license_pass_allocations.state = 'released'
+    AND license_pass_allocations.reason = ?
 )`;
 const POOL_ENTRY_READBACK = "SELECT state, reservation_id, reserved_until FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ? LIMIT 1";
 // The only transition that takes an entry out of rotation while a reservation
@@ -1682,6 +1765,58 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return reservation?.state === "assigned" && pool?.state === "assigned" && allocation?.state === "issued";
   }
 
+  function absenceSettled(reservation, pool, allocation, claimHash, reason) {
+    return reservation?.state === "released"
+      && reservation.claimHash === claimHash
+      && reservation.leaseCode == null
+      && pool?.state === "available"
+      && pool.reservation_id == null
+      && allocation?.state === "released"
+      && allocation.reason === reason;
+  }
+
+  async function confirmLeaseAbsent({ tenantId, entryId, reservationId, reason, updatedAt, claimHash } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const entry = assertPattern(entryId, ENTRY_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const nextHash = assertPattern(claimHash, HEX_64);
+    const settledReason = assertPattern(reason, REASON);
+    const updated = stamp(updatedAt);
+    const current = await (await readStatement(RESERVATION_SELECT_ONE)).bind(id).first();
+    if (!current || current.tenant_id !== tenant || current.entry_id !== entry || current.lease_code != null) return false;
+    const pool = await db.prepare(POOL_ENTRY_READBACK).bind(tenant, entry).first();
+    const allocation = await readAllocation(id);
+    if (absenceSettled({ state: current.state, claimHash: current.claim_hash, leaseCode: null }, pool, allocation, nextHash, settledReason)) return true;
+    if (allocation?.state === "issued" || current.state === "assigned") return false;
+    const inflight = current.state === "reserved" && pool?.state === "reserved" && pool.reservation_id === id && allocation?.state === "reserved";
+    const retired = current.state === "released" && pool?.state === "disabled" && pool.reservation_id == null && allocation?.state === "ambiguous";
+    if (!inflight && !retired) return false;
+    const statements = inflight
+      ? [
+        db.prepare(RESERVATION_ABSENT_INFLIGHT).bind(nextHash, updated, tenant, id, entry),
+        db.prepare(POOL_RELEASE_AFTER_ABSENCE).bind(updated, tenant, entry, id, id, nextHash, updated),
+        db.prepare(ALLOCATION_RELEASE_INFLIGHT_ABSENCE).bind(settledReason, updated, updated, tenant, id, nextHash),
+        db.prepare(JOB_REFUSE_AFTER_ABSENCE).bind(settledReason, updated, tenant, id, settledReason),
+      ]
+      : [
+        db.prepare(RESERVATION_ABSENT_RETIRED).bind(nextHash, updated, tenant, id, entry),
+        db.prepare(POOL_ENABLE_AFTER_ABSENCE).bind(updated, tenant, entry, id, nextHash),
+        db.prepare(ALLOCATION_RELEASE_RETIRED_ABSENCE).bind(settledReason, updated, updated, tenant, id, nextHash),
+        db.prepare(JOB_REFUSE_AFTER_ABSENCE).bind(settledReason, updated, tenant, id, settledReason),
+      ];
+    try { await db.batch(statements); } catch { return false; }
+    const settledPool = await db.prepare(POOL_ENTRY_READBACK).bind(tenant, entry).first();
+    const settledAllocation = await readAllocation(id);
+    try {
+      return absenceSettled(await readReservationById(id), settledPool, settledAllocation, nextHash, settledReason);
+    } catch {
+      const raw = await db.prepare("SELECT state, claim_hash, lease_code FROM license_pass_reservations WHERE tenant_id = ? AND reservation_id = ?").bind(tenant, id).first();
+      return raw?.state === "released" && raw.claim_hash === nextHash && raw.lease_code == null
+        && settledPool?.state === "available" && settledPool.reservation_id == null
+        && settledAllocation?.state === "released" && settledAllocation.reason === settledReason;
+    }
+  }
+
   async function retirePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
     return changesOf(await db.prepare(POOL_RETIRE).bind(...values).run()) === 1;
@@ -1932,6 +2067,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     assignPoolEntry,
     assignReservation,
     reconcileReservation,
+    confirmLeaseAbsent,
     quarantineInterruptedReservation,
     retirePoolEntry,
     readReservationById,
