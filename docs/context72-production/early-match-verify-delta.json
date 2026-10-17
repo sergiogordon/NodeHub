@@ -1,0 +1,49 @@
+{
+  "baselineSource": "4ad34e35dde69a7a68a33b98a9cecdfde58004c5",
+  "baselineTree": "367f7dc9a89d8ff0d4211abc3446160e93ca0bd8",
+  "scope": "source-and-additive-index-unsealed",
+  "productionPackageSeal": false,
+  "allowedPaths": [
+    "migrations/0038_integration_tokens.sql",
+    "server/bff.mjs",
+    "server/early-match-verify.mjs",
+    "server/live-data.mjs",
+    "server/storage/d1-integration-token-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/early-match-verify.mjs",
+    "server/storage/d1-integration-token-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0038_integration_tokens.sql",
+      "sha256": "89a69023a6db257e3214290273de59317827f741664ccc74a19f40e5780671e1"
+    }
+  ],
+  "graphs": {
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db",
+        "after": "c3564fbeae4578fc48b1031e74f87201cfc8fb1a90a1c4e85647c24e84beac6a"
+      }
+    },
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "73d5a3e64c091fd20fed2e2baed76b789f85d275e966c0236e1af9db58d7b6e3",
+        "after": "b177711ebde5321e910c93a209d5ee6fee0cbd44a451b5f1103b76b220c9cb45"
+      },
+      "server/early-match-verify.mjs": {
+        "before": null,
+        "after": "62f30610bbd62dfd5805c03d6a5a96e6ee790fee9f79c7c37c7e401a88dcd1ee"
+      },
+      "server/live-data.mjs": {
+        "before": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db",
+        "after": "c3564fbeae4578fc48b1031e74f87201cfc8fb1a90a1c4e85647c24e84beac6a"
+      },
+      "server/storage/d1-integration-token-store.mjs": {
+        "before": null,
+        "after": "aa844eba8488be1395d5f54482366c13214b15e4ea3c2f26de0738df19687b5b"
+      }
+    }
+  }
+}
