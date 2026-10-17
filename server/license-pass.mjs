@@ -1484,7 +1484,7 @@ export function createLicensePass({
             updatedAt: activationStartedAt,
             claimHash: await absentClaimHash(reservationId),
           });
-        } catch { released = false; }
+        } catch { /* a failed absence write stays quarantined */ }
         if (released) {
           if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason: "PROVIDER_LEASE_ABSENT", updatedAt: activationStartedAt });
           record({ eventType: "license_pass_generation_refused", accountId: tenantId, metadata: { reason: "PROVIDER_LEASE_ABSENT" } });
@@ -1758,7 +1758,7 @@ export function createLicensePass({
           updatedAt: at,
           claimHash: await absentClaimHash(reservationId),
         });
-      } catch { released = false; }
+      } catch { /* keep the ambiguous row when the release cannot be recorded */ }
       if (released) return { state: "released", leasePresent: false, data: { reservationId, state: "released", reconciledAt: at } };
     }
     let settledAllocation = await readAllocation(tenantId, reservationId);
@@ -1788,8 +1788,8 @@ export function createLicensePass({
       allocation = await readAllocation(tenantId, reservationId);
     } catch { return; }
     if (allocation?.state !== "ambiguous" || reservation?.state !== "released") return;
-    let outcome = "unconfirmed";
-    let leasePresent = false;
+    let outcome;
+    let leasePresent;
     let providerCode = null;
     try {
       if (typeof readLeaseCode !== "function") throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
