@@ -1,0 +1,16 @@
+{
+  "baselineSource": "3561f32992b643d476caed0fb0762f7391340fda",
+  "baselineTree": "f54b29c89abad77c00fa999a9844023f95bebb1d",
+  "purpose": "Serve the public License Pass integration contract and llms.txt from the Worker asset host.",
+  "allowedPaths": [
+    "server/runtime/cloudflare-runtime.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/runtime/cloudflare-runtime.mjs": {
+        "before": "c0adb015342d7a0938b452f6c04cce158c1325b7250594feee0179eeb3c0e656",
+        "after": "8b920fba1328a83c230496d400284fec2b163f5b54d38cff4e151937e9750c20"
+      }
+    }
+  }
+}
