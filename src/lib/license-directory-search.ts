@@ -19,6 +19,9 @@ type SearchOptions = {
 // An account-wide index can span several provider reads. Poll at a bounded rate
 // until the build completes or the per-query attempt budget is spent.
 const INDEX_BUILD_POLL_MS = 1200;
+// Floor for /api/licenses/index. The server hint is two seconds; never schedule
+// the next progress read sooner than that, including while a snapshot is indexing.
+const INDEX_PROGRESS_POLL_FLOOR_MS = 2_000;
 
 // The account catalog changes on the order of a month, while uptime, stage and
 // pending rewards move constantly. The browser keeps the catalog for a week in
@@ -233,13 +236,13 @@ export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, lea
     };
     const read = () => {
       attempts += 1;
-      let pollAfterMs = INDEX_BUILD_POLL_MS;
+      let pollAfterMs = Math.max(INDEX_BUILD_POLL_MS, INDEX_PROGRESS_POLL_FLOOR_MS);
       const current = onScreen?.data;
       stop = startResourceRead(key, async signal => {
         if (current && (current.coverage.state === "building" || current.coverage.indexing)) {
           const progress = await getLicenseIndexProgress(undefined, signal);
           if (progress.data?.phase === "indexing") {
-            pollAfterMs = progress.data.pollAfterMs ?? INDEX_BUILD_POLL_MS;
+            pollAfterMs = Math.max(progress.data.pollAfterMs ?? INDEX_BUILD_POLL_MS, INDEX_PROGRESS_POLL_FLOOR_MS);
             const counts = { indexedCount: progress.data.indexedCount, providerTotal: progress.data.providerTotal };
             return { ...progress, partial: Boolean(progress.state === "partial" || onScreen?.partial), missing: [...new Set([...(onScreen?.missing ?? [])])], data: { ...current, coverage: current.coverage.state === "building"
               ? { ...current.coverage, ...counts }
@@ -377,7 +380,7 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
       // Only the first attempt of a rebuild asks the server to reindex; the polls
       // that follow a resumable build read the progress the build already made.
       const rebuild = forced && attempts === 1;
-      let pollAfterMs = INVENTORY_BUILD_POLL_MS;
+      let pollAfterMs = Math.max(INVENTORY_BUILD_POLL_MS, INDEX_PROGRESS_POLL_FLOOR_MS);
       const current = onScreen?.data;
       stop = startResourceRead(key, async signal => {
         // Once IDs are on screen, advance the index through a compact status
@@ -385,7 +388,7 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
         if (!rebuild && current?.coverage.state === "complete" && current.coverage.indexing) {
           const progress = await getLicenseIndexProgress(undefined, signal);
           if (progress.data?.phase === "indexing") {
-            pollAfterMs = progress.data.pollAfterMs ?? INVENTORY_BUILD_POLL_MS;
+            pollAfterMs = Math.max(progress.data.pollAfterMs ?? INVENTORY_BUILD_POLL_MS, INDEX_PROGRESS_POLL_FLOOR_MS);
             return { ...progress, data: { ...current, coverage: { ...current.coverage, indexing: { indexedCount: progress.data.indexedCount, providerTotal: progress.data.providerTotal } } } };
           }
         }
@@ -396,8 +399,9 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
           ? (rebuild || held?.delivery === "prefix" ? undefined : { view: "head" as const })
           : { since: heldAt };
         const snapshot = await getLicenseInventorySnapshot(rebuild, undefined, signal, readOptions);
-        // Start the first enrichment segment as soon as the catalog arrives.
-        if (snapshot.data?.coverage.state === "complete" && snapshot.data.coverage.indexing) pollAfterMs = 0;
+        if (snapshot.data?.coverage.state === "complete" && snapshot.data.coverage.indexing) {
+          pollAfterMs = Math.max(pollAfterMs, INDEX_PROGRESS_POLL_FLOOR_MS);
+        }
         return snapshot;
       }, value => {
         // Cache a complete, non-indexing row set for seven days even when an

@@ -23,6 +23,7 @@ import { LICENSE_PASS_WRITE_COMMANDS } from "./license-pass-provider.mjs";
 // flipping a flag next to the command.
 const APPROVED_LIVE_WRITE_COMMANDS = Object.freeze(new Set([
   "licenses.update-alias",
+  "lease.extension.extend",
   "licenses.save-settings",
   "wallet.settings-save",
 ]));
@@ -68,6 +69,7 @@ const AUTHENTICATED_FIXTURE_BODIES = Object.freeze({
   "messaging.conversation": AUTHENTICATED_FIXTURE.messagingDetail.conversation,
   "messaging.conversation-for-lease": AUTHENTICATED_FIXTURE.messagingDetail.conversationForLease,
   "messaging.eligibility": AUTHENTICATED_FIXTURE.messagingDetail.eligibility,
+  "messaging.massMessageRecipients": AUTHENTICATED_FIXTURE.messagingDetail.massMessageRecipients,
   "messaging.opt-in": AUTHENTICATED_FIXTURE.messagingOptIn,
   "licenses.active-leases-by-ulo": AUTHENTICATED_FIXTURE.licenses.activeLeasesByUlo,
   "bridge.transit-assets": AUTHENTICATED_FIXTURE.bridge.transitAssets,

@@ -1,0 +1,36 @@
+{
+  "baselineSource": "2b7a3f8e13640a2f618e0e2a200d636a1b1534ee",
+  "baselineTree": "76cd92c3ed10a5b8dbc2530426038ed1b5b4c868",
+  "scope": "source-only-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "Grok mass audience D1 CHECK fix (bound-only checked_licenses), batched member writes, automation route internal errors.",
+  "allowedPaths": [
+    "server/automation-route-error.mjs",
+    "server/bff.mjs",
+    "server/messaging-mass-recipients.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/automation-route-error.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/automation-route-error.mjs": {
+        "before": null,
+        "after": "6365f69f87b7f3b7a6aa2e6617452a3f00c64116246d9b69e7b5d4668588fa8d"
+      },
+      "server/bff.mjs": {
+        "before": "2ba464236e9a74e956fc46c11e535de1a22ebd8913be3dde0064a2c0af807441",
+        "after": "297f3fc5cbb956ad5eab688f53a1bcb27359726436004b61cb075316c247377a"
+      },
+      "server/messaging-mass-recipients.mjs": {
+        "before": "500b4dcb73a1689ddef424dc16de97cd96b7199d691009139ed912434178794d",
+        "after": "aae8f924c87c8092389d313edd92aed6b56afefba7c35904f6d807b9ef055634"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "46ef5e478e02a62e727344e767226ea67f8b47a2a13bc3e81fe61b6121e27be1",
+        "after": "c37b9a7b0d9234a3b7c2896709a74f591bd63ba943557e8cf9b500defd40c7f4"
+      }
+    }
+  }
+}

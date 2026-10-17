@@ -35,22 +35,70 @@ assert.equal(scalable.baselineSource,'867571be37c31072c5fc505bc851e864e104830a')
 assert.equal(scalable.baselineTree,'76cd92c3ed10a5b8dbc2530426038ed1b5b4c868');
 assert.deepEqual(scalable.allowedPaths,['server/audit-log.mjs','server/bff.mjs','server/license-directory.mjs','server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/message-assist.mjs','server/license-broadcast.mjs','server/live-data.mjs','server/reward-review.mjs','server/reward-review-store.mjs','server/route-registry.mjs','server/wallet-session.mjs','server/storage/d1-session-store.mjs','server/storage/d1-license-pass-store.mjs','server/storage/d1-reward-review-store.mjs','server/storage/d1-ulo-reply-store.mjs','server/support-reply-draft.mjs','server/support-reply-policy.mjs','server/support-reply-style.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-brain.mjs','server/ulo-reply-hmac.mjs','server/ulo-reply-policy.mjs','server/ulo-reply-style.mjs','server/ulo-reply-license-metrics.mjs','server/grok-broadcast-automation.mjs','server/grok-broadcast-style.mjs','server/storage/d1-grok-broadcast-store.mjs','server/support-target-evidence.mjs','server/support-providers/openai-responses.mjs','server/support-knowledge.mjs','support/knowledge/ccv-2026-09-29.json','support/knowledge/runtime-skill.json']);
 const postPr83=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-post-pr83-review-fixes-delta.json',import.meta.url)));
+const grokMassAudience=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-mass-audience-delta.json',import.meta.url)));
+const grokAudienceCheckFix=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-audience-check-fix-delta.json',import.meta.url)));
+const grokD1BoundParams=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-d1-bound-params-delta.json',import.meta.url)));
+const uloReplyPoll=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-poll-delta.json',import.meta.url)));
+const uloReplyPollerFixes=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-poller-fixes-delta.json',import.meta.url)));
+const walletDispenser=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-wallet-dispenser-delta.json',import.meta.url)));
+const licensePassOnboarding=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-onboarding-delta.json',import.meta.url)));
+const licensePassIssuingFreeze=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuing-freeze-delta.json',import.meta.url)));
+const licensePassCreateInventory=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-create-inventory-delta.json',import.meta.url)));
+const uloReplyNeedsReviewTone=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-needs-review-tone-delta.json',import.meta.url)));
+const leaseExtension=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-extension-reviewed-delta.json',import.meta.url)));
+const leaseManagementFacts=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-management-facts-delta.json',import.meta.url)));
+const licensePassAgentPrompt=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-agent-prompt-delta.json',import.meta.url)));
+const licensePassEmbedEmail=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-embed-email-delta.json',import.meta.url)));
+const licensePassIssuance=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuance-enable-delta.json',import.meta.url)));
+const licensePassDemoDispenser=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-demo-dispenser-delta.json',import.meta.url)));
+assert.equal(licensePassIssuance.baselineSource,'3561f32992b643d476caed0fb0762f7391340fda');
+assert.equal(licensePassIssuance.baselineTree,'f54b29c89abad77c00fa999a9844023f95bebb1d');
+assert.deepEqual(licensePassIssuance.allowedPaths,['server/license-pass-provider.mjs','server/license-pass.mjs']);
+assert.equal(licensePassDemoDispenser.baselineSource,'ac144b87a9541214afafce130fb009f94a386f8d');
+assert.equal(licensePassDemoDispenser.baselineTree,'293d54a7c8f747f0a6180a7a318788e25c58a48e');
+assert.deepEqual(licensePassDemoDispenser.allowedPaths,['server/bff.mjs','server/license-pass.mjs']);
+assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(licensePassOnboarding.allowedPaths,['server/license-pass-widget.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
 assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
 assert.equal(postPr83.scope,'source-and-additive-index-unsealed');
 assert.equal(postPr83.productionPackageSeal,false);
 assert.deepEqual(postPr83.allowedPaths,['migrations/0026_license_pass_reservation_license_lookup.sql','server/license-pass-group-overrides.mjs','server/license-pass-inventory.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs','server/wallet-session.mjs']);
+assert.equal(leaseExtension.baselineSource,'0c1fd6563eb834cc655d1f3eedd75281682c85ce');
+assert.equal(leaseExtension.baselineTree,'fe48a02afa831a75bcf3dd10d445a1544acb0106');
+assert.deepEqual(leaseExtension.allowedPaths,['migrations/0037_lease_extension_actions.sql','server/bff.mjs','server/lease-action-preview.mjs','server/lease-actions.mjs','server/storage/d1-lease-extension-store.mjs']);
+assert.equal(leaseManagementFacts.baselineSource,'a96167966837fb0d64e04933ca2e44b24022dcbd');
+assert.equal(leaseManagementFacts.baselineTree,'82d388864a4dbe8bfbcbab5873bf0ad6ed877e71');
+assert.deepEqual(leaseManagementFacts.allowedPaths,['server/license-management.mjs','server/live-data.mjs']);
+assert.equal(licensePassAgentPrompt.baselineSource,'3561f32992b643d476caed0fb0762f7391340fda');
+assert.equal(licensePassAgentPrompt.baselineTree,'f54b29c89abad77c00fa999a9844023f95bebb1d');
+assert.deepEqual(licensePassAgentPrompt.allowedPaths,['server/runtime/cloudflare-runtime.mjs']);
+assert.equal(licensePassEmbedEmail.baselineSource,'1735893fd62f85bb00d64a1eed11508ccab7f256');
+assert.equal(licensePassEmbedEmail.baselineTree,'e82e8c843bb08fb6f0469bc48ea1094fbe8e3acc');
+assert.deepEqual(licensePassEmbedEmail.allowedPaths,['server/license-pass-widget.mjs']);
+for(const migration of leaseExtension.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'lease extension migration is pinned by exact bytes');
+}
 assert.deepEqual(postPr83.addedRuntimeFiles,['server/license-pass-group-overrides.mjs']);
 assert.deepEqual(postPr83.addedMigrations,[{path:'migrations/0026_license_pass_reservation_license_lookup.sql',sha256:'9498674f0da47a518ada10360ab0607ee3edcb5c9f5fad3939bafd697471bbce'}]);
 for(const migration of postPr83.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the additive lookup index migration is pinned by exact bytes');
 }
+for(const migration of grokMassAudience.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the grok mass audience cache migration is pinned by exact bytes');
+}
+for(const migration of uloReplyPoll.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the ulo reply manual grok migration is pinned by exact bytes');
+}
 const broadcastFixes=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-pr90-review-fixes-delta.json',import.meta.url)));
 assert.equal(broadcastFixes.baselineSource,'b59b184c847f4dc72d5920dbb819ca85e8ed21de');
 assert.equal(broadcastFixes.baselineTree,'9c18f00c9fb2b8b14170918e6feb060afbe8d02c');
-assert.equal(broadcastFixes.integrationBaseSource,'4237b8b7883644f02530702bab59fd7a8243ba95');
-assert.equal(broadcastFixes.integrationBaseTree,'07ebdd02e0627e055653ff6e6fbe1ce19c3c75f5');
+assert.equal(broadcastFixes.integrationBaseSource,'419416c707303b95211fc2fc044677c59b095c4a');
+assert.equal(broadcastFixes.integrationBaseTree,'0bd124b3c79db137f3aaea073f91f196729d018b');
 assert.equal(broadcastFixes.scope,'source-only-candidate-unsealed');
 assert.equal(broadcastFixes.productionPackageSeal,false);
 assert.equal(broadcastFixes.productionDeploymentVerified,false);
@@ -112,16 +160,134 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(postPr83.graphs[entry]??{})) {
    assert.ok(postPr83.allowedPaths.includes(path),'post-PR83 follow-up delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'post-PR83 delta binds the exact merged source graph');
-   const nextChange=broadcastFixes.graphs[entry]?.[path];
-   if(nextChange) assert.equal(change.after,nextChange.before,'the next reviewed delta starts from the post-PR83 source bytes');
-   else assert.equal(change.after,localGraph(root,entry)[path],'post-PR83 delta binds the exact local source-only candidate bytes');
+   if (!licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassCreateInventory.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'post-PR83 delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokMassAudience.graphs[entry]??{})) {
+   assert.ok(grokMassAudience.allowedPaths.includes(path) || grokMassAudience.addedRuntimeFiles.includes(path),'grok mass audience delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'grok mass audience delta binds the exact merged source graph');
+   if (!grokAudienceCheckFix.graphs[entry]?.[path] && !grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'grok mass audience delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokAudienceCheckFix.graphs[entry]??{})) {
+   assert.ok(grokAudienceCheckFix.allowedPaths.includes(path) || grokAudienceCheckFix.addedRuntimeFiles.includes(path),'grok audience check fix delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'grok audience check fix delta binds the exact merged source graph');
+   if (!grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'grok audience check fix delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokD1BoundParams.graphs[entry]??{})) {
+   assert.ok(grokD1BoundParams.allowedPaths.includes(path) || grokD1BoundParams.addedRuntimeFiles.includes(path),'grok D1 bound params delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'grok D1 bound params delta binds the exact merged source graph');
+   if (!uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'grok D1 bound params delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(uloReplyPoll.graphs[entry]??{})) {
+   assert.ok(uloReplyPoll.allowedPaths.includes(path) || uloReplyPoll.addedRuntimeFiles.includes(path),'ulo reply poll delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'ulo reply poll delta binds the exact merged source graph');
+   if (!uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassCreateInventory.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'ulo reply poll delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(uloReplyPollerFixes.graphs[entry]??{})) {
+   assert.ok(uloReplyPollerFixes.allowedPaths.includes(path) || uloReplyPollerFixes.addedRuntimeFiles.includes(path),'ulo reply poller fixes delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'ulo reply poller fixes delta binds the exact merged source graph');
+   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'ulo reply poller fixes delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(uloReplyNeedsReviewTone.graphs[entry]??{})) {
+   assert.ok(uloReplyNeedsReviewTone.allowedPaths.includes(path),'ulo reply needs-review tone delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'ulo reply needs-review tone delta binds the exact merged source graph');
+   assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'ulo reply needs-review tone delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(walletDispenser.graphs[entry]??{})) {
+   assert.ok(walletDispenser.allowedPaths.includes(path),'wallet dispenser delta stays within the reviewed License Pass runtime');
+   assert.equal(expected[path]??null,change.before,'wallet dispenser delta binds the exact merged source graph');
+   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassOnboarding.graphs[entry]??{})) {
+   assert.ok(licensePassOnboarding.allowedPaths.includes(path),'license pass onboarding delta stays within the reviewed public widget runtime');
+   assert.equal(expected[path]??null,change.before,'license pass onboarding delta binds the exact merged source graph');
+   if (!licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassEmbedEmail.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass onboarding delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassIssuingFreeze.graphs[entry]??{})) {
+   assert.ok(licensePassIssuingFreeze.allowedPaths.includes(path) || licensePassIssuingFreeze.addedRuntimeFiles.includes(path),'issuing freeze delta stays within the reviewed License Pass runtime');
+   assert.equal(expected[path]??null,change.before,'issuing freeze delta binds the exact merged source graph');
+   if (!licensePassCreateInventory.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'issuing freeze delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassCreateInventory.graphs[entry]??{})) {
+   assert.ok(licensePassCreateInventory.allowedPaths.includes(path),'create inventory delta stays within the reviewed License Pass runtime');
+   assert.equal(expected[path]??null,change.before,'create inventory delta binds the exact merged source graph');
+   if (!leaseExtension.graphs[entry]?.[path] && !leaseManagementFacts.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'create inventory delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(leaseExtension.graphs[entry]??{})) {
+   assert.ok(leaseExtension.allowedPaths.includes(path),'lease extension delta stays within its reviewed server runtime');
+   assert.equal(expected[path]??null,change.before,'lease extension delta binds the exact preserved baseline source graph');
+   if (!licensePassDemoDispenser.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'lease extension delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(leaseManagementFacts.graphs[entry]??{})) {
+   assert.ok(leaseManagementFacts.allowedPaths.includes(path),'lease management facts delta stays within its reviewed server runtime');
+   assert.equal(expected[path]??null,change.before,'lease management facts delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'lease management facts delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassAgentPrompt.graphs[entry]??{})) {
+   assert.ok(licensePassAgentPrompt.allowedPaths.includes(path),'license pass agent prompt delta stays within its reviewed server runtime');
+   assert.equal(expected[path]??null,change.before,'license pass agent prompt delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass agent prompt delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassIssuance.graphs[entry]??{})) {
+   assert.ok(licensePassIssuance.allowedPaths.includes(path),'license pass issuance delta stays within the wallet-inventory gate');
+   assert.equal(expected[path]??null,change.before,'license pass issuance delta binds the exact preserved baseline source graph');
+   if (!licensePassDemoDispenser.graphs[entry]?.[path]) {
+    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass issuance delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassEmbedEmail.graphs[entry]??{})) {
+   assert.ok(licensePassEmbedEmail.allowedPaths.includes(path),'license pass embed email delta stays within the reviewed public widget runtime');
+   assert.equal(expected[path]??null,change.before,'license pass embed email delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass embed email delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licensePassDemoDispenser.graphs[entry]??{})) {
+   assert.ok(licensePassDemoDispenser.allowedPaths.includes(path),'license pass demo dispenser delta stays within the synthetic demo runtime');
+   assert.equal(expected[path]??null,change.before,'license pass demo dispenser delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass demo dispenser delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(broadcastFixes.graphs[entry]??{})) {
    assert.ok(broadcastFixes.allowedPaths.includes(path),'PR 90 recovery changes stay within the reviewed runtime files');
-   assert.equal(expected[path]??null,change.before,'PR 90 recovery delta starts from the current main source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'PR 90 recovery delta binds the exact local source-only candidate bytes');
-   expected[path]=change.after;
+   assert.equal(expected[path]??null,change.before,'PR 90 recovery delta starts from the preserved current main source');
+   assert.equal(change.after,localGraph(root,entry)[path],'PR 90 recovery delta binds the exact integrated runtime bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });

@@ -157,6 +157,15 @@
   ],
   "messagingOptIn": true,
   "messagingDetail": {
+    "massMessageRecipients": [
+      {
+        "licenseId": "fixture-license-1",
+        "licenseAlias": "Fixture Alpha",
+        "leaseId": "fixture-lease-code",
+        "conversationId": "fixture-conversation-1",
+        "uloUserId": "fixture-ulo-user-1"
+      }
+    ],
     "eligibility": [
       {
         "isEligible": true,

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { clampGrokAudienceScanCounts } from "../messaging-mass-recipients.mjs";
+import { assertD1BoundParamCount, d1MultiRowChunkSize } from "./d1-bound-params.mjs";
 
 const DRAFT_ID = /^[A-Za-z0-9_-]{43}$/;
 const AUDIENCE = /^[a-z0-9_]{1,80}$/;
@@ -6,6 +8,33 @@ const LICENSE = /^[^\u0000-\u001F\u007F]{1,128}$/;
 const CONFIRMATION_ID = /^[A-Za-z0-9_-]{43}$/;
 const RECIPIENT_STATES = new Set(["pending", "sending", "unconfirmed", "sent", "failed"]);
 export const GROK_BROADCAST_STORE_MAX_PENDING_BATCH = 5000;
+const GROK_AUDIENCE_MEMBER_PARAMS_PER_ROW = 5;
+/** Multi-row INSERT chunk size (5 columns × 20 rows = 100 D1 bound params). */
+export const GROK_AUDIENCE_MEMBER_INSERT_CHUNK = d1MultiRowChunkSize(GROK_AUDIENCE_MEMBER_PARAMS_PER_ROW);
+export const GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT = 50;
+
+function chunkRows(rows, size) {
+  const groups = [];
+  for (let index = 0; index < rows.length; index += size) groups.push(rows.slice(index, index + size));
+  return groups;
+}
+
+export function grokAudienceSegmentBatchStatementCount(memberCount, chunkSize = GROK_AUDIENCE_MEMBER_INSERT_CHUNK) {
+  const inserts = memberCount > 0 ? Math.ceil(memberCount / chunkSize) : 0;
+  return 2 + inserts;
+}
+
+export function grokAudienceSegmentBatchCallCount(memberCount, chunkSize = GROK_AUDIENCE_MEMBER_INSERT_CHUNK) {
+  const statements = grokAudienceSegmentBatchStatementCount(memberCount, chunkSize);
+  return Math.ceil(statements / GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT);
+}
+
+async function runStatementBatches(db, statements) {
+  for (let offset = 0; offset < statements.length; offset += GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT) {
+    const slice = statements.slice(offset, offset + GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT);
+    await db.batch(slice);
+  }
+}
 
 function invalid(code = "GROK_BROADCAST_STORAGE_INVALID") {
   return Object.assign(new Error(code), { code });
@@ -42,6 +71,19 @@ function draftOf(row) {
   };
 }
 
+function cacheOf(row) {
+  if (!row) return null;
+  return {
+    tenantId: row.tenant_id,
+    sourceRowCount: row.source_row_count,
+    boundLeasedTotal: row.bound_leased_total,
+    checkedLicenses: row.checked_licenses,
+    fetchedAt: row.fetched_at,
+    expiresAt: Date.parse(row.expires_at),
+    verificationCompleted: row.verification_completed === 1,
+  };
+}
+
 function scanOf(row) {
   if (!row) return null;
   let selectedUloIds;
@@ -62,7 +104,7 @@ function scanOf(row) {
 }
 
 export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
-  if (!db?.prepare) throw invalid();
+  if (!db?.prepare || typeof db.batch !== "function") throw invalid();
 
   const first = async (sql, ...params) => db.prepare(sql).bind(...params).first();
   const all = async (sql, ...params) => {
@@ -83,6 +125,95 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
         tenantId, sinceMs,
       );
       return Number(row?.count ?? 0);
+    },
+
+    async getAudienceCache({ tenantId }) {
+      return cacheOf(await first("SELECT * FROM grok_broadcast_audience_cache WHERE tenant_id = ?", tenantId));
+    },
+
+    async setAudienceCache({ tenantId, sourceRowCount, boundLeasedTotal, checkedLicenses, fetchedAt, expiresAt, verificationCompleted }) {
+      const at = stamp(now);
+      const fetched = typeof fetchedAt === "string" ? fetchedAt : at;
+      const expires = typeof expiresAt === "number" ? new Date(expiresAt).toISOString() : expiresAt;
+      await run(
+        `INSERT INTO grok_broadcast_audience_cache
+          (tenant_id, source_row_count, bound_leased_total, checked_licenses, fetched_at, expires_at, verification_completed)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(tenant_id) DO UPDATE SET
+          source_row_count = excluded.source_row_count,
+          bound_leased_total = excluded.bound_leased_total,
+          checked_licenses = excluded.checked_licenses,
+          fetched_at = excluded.fetched_at,
+          expires_at = excluded.expires_at,
+          verification_completed = CASE
+            WHEN excluded.verification_completed = 1 THEN 1
+            ELSE grok_broadcast_audience_cache.verification_completed
+          END`,
+        tenantId,
+        sourceRowCount,
+        boundLeasedTotal,
+        checkedLicenses,
+        fetched,
+        expires,
+        verificationCompleted ? 1 : 0,
+      );
+      return this.getAudienceCache({ tenantId });
+    },
+
+    async setAudienceVerificationCompleted({ tenantId }) {
+      await run(
+        "UPDATE grok_broadcast_audience_cache SET verification_completed = 1 WHERE tenant_id = ?",
+        tenantId,
+      );
+      return this.getAudienceCache({ tenantId });
+    },
+
+    async replaceAudienceBundle({ tenantId, segments, members }) {
+      const at = stamp(now);
+      for (const [audience, segment] of Object.entries(segments ?? {})) {
+        const rows = members?.[audience] ?? [];
+        const counts = clampGrokAudienceScanCounts({
+          boundLeasedTotal: segment.boundLeasedLicenses ?? segment.boundLeasedTotal ?? 0,
+          checkedLicenses: segment.checkedLicenses ?? 0,
+          eligibleRecipients: segment.eligibleRecipients ?? rows.length,
+          eligibleUlos: segment.eligibleUlos ?? 0,
+        });
+        const statements = [
+          db.prepare("DELETE FROM grok_broadcast_audience_members WHERE tenant_id = ? AND audience = ?").bind(tenantId, audience),
+          db.prepare(
+            `INSERT INTO grok_broadcast_audience_scans
+              (tenant_id, audience, state, cursor_license_id, bound_leased_total, checked_licenses, eligible_recipients, eligible_ulos, selected_ulo_ids, updated_at)
+             VALUES (?, ?, 'complete', NULL, ?, ?, ?, ?, '[]', ?)
+             ON CONFLICT(tenant_id, audience) DO UPDATE SET
+              state = 'complete', cursor_license_id = NULL, bound_leased_total = excluded.bound_leased_total,
+              checked_licenses = excluded.checked_licenses, eligible_recipients = excluded.eligible_recipients,
+              eligible_ulos = excluded.eligible_ulos, selected_ulo_ids = '[]', updated_at = excluded.updated_at`,
+          ).bind(
+            tenantId,
+            audience,
+            counts.boundLeasedTotal,
+            counts.checkedLicenses,
+            counts.eligibleRecipients,
+            counts.eligibleUlos,
+            at,
+          ),
+        ];
+        for (const group of chunkRows(rows, GROK_AUDIENCE_MEMBER_INSERT_CHUNK)) {
+          if (group.length === 0) continue;
+          const placeholders = group.map(() => "(?, ?, ?, ?, ?)").join(", ");
+          const params = [];
+          for (const member of group) {
+            if (!LICENSE.test(member.licenseId)) throw invalid();
+            params.push(tenantId, audience, member.licenseId, member.alias ?? null, at);
+          }
+          assertD1BoundParamCount(params.length, { context: "grok_broadcast_audience_members" });
+          statements.push(db.prepare(
+            `INSERT OR REPLACE INTO grok_broadcast_audience_members (tenant_id, audience, license_id, alias, updated_at)
+             VALUES ${placeholders}`,
+          ).bind(...params));
+        }
+        await runStatementBatches(db, statements);
+      }
     },
 
     async getAudienceScan({ tenantId, audience }) {
@@ -234,7 +365,8 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
       const rows = await all(
         `SELECT license_id, confirmation_id, state, error_code FROM grok_broadcast_recipients
          WHERE tenant_id = ? AND draft_id = ?
-           AND (state = 'unconfirmed' OR (state = 'sending' AND (confirmation_id IS NOT NULL OR updated_at <= ?)))
+           AND ((state = 'unconfirmed' AND confirmation_id IS NOT NULL)
+             OR (state = 'sending' AND (confirmation_id IS NOT NULL OR updated_at <= ?)))
          ORDER BY updated_at ASC, license_id ASC LIMIT ?`,
         tenantId, draftId, new Date(staleBefore).toISOString(), limit,
       );
@@ -264,8 +396,9 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
         db.prepare(
           `UPDATE grok_broadcast_recipients
            SET state = ?, message_id = ?, error_code = ?, confirmation_id = COALESCE(?, confirmation_id), updated_at = ?
-           WHERE tenant_id = ? AND draft_id = ? AND license_id = ? AND state IN ('pending', 'sending', 'unconfirmed')`,
-        ).bind(state, messageId, errorCode, confirmationId, at, tenantId, draftId, licenseId),
+           WHERE tenant_id = ? AND draft_id = ? AND license_id = ? AND state IN ('pending', 'sending', 'unconfirmed')
+             AND ((? IS NULL AND confirmation_id IS NULL) OR confirmation_id = ?)`,
+        ).bind(state, messageId, errorCode, confirmationId, at, tenantId, draftId, licenseId, confirmationId, confirmationId),
         db.prepare(
           `UPDATE grok_broadcast_drafts SET
              sent_count = (SELECT COUNT(*) FROM grok_broadcast_recipients WHERE tenant_id = ? AND draft_id = ? AND state = 'sent'),
@@ -281,7 +414,7 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
     async setDraftState({ tenantId, draftId, state }) {
       const at = stamp(now);
       await run(
-        "UPDATE grok_broadcast_drafts SET state = ?, updated_at = ? WHERE tenant_id = ? AND draft_id = ?",
+        "UPDATE grok_broadcast_drafts SET state = ?, updated_at = ? WHERE tenant_id = ? AND draft_id = ? AND state IN ('pending', 'sending')",
         state, at, tenantId, draftId,
       );
     },
@@ -289,8 +422,10 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
     async setDraftSendConfirmed({ tenantId, draftId, autoSend }) {
       const at = stamp(now);
       await run(
-        "UPDATE grok_broadcast_drafts SET send_confirmed = 1, auto_send = ?, updated_at = ? WHERE tenant_id = ? AND draft_id = ?",
-        autoSend ? 1 : 0, at, tenantId, draftId,
+        `UPDATE grok_broadcast_drafts SET send_confirmed = 1, auto_send = ?,
+           state = CASE WHEN state = 'pending' AND ? = 1 THEN 'sending' ELSE state END, updated_at = ?
+         WHERE tenant_id = ? AND draft_id = ? AND (? = 0 OR state IN ('pending', 'sending'))`,
+        autoSend ? 1 : 0, autoSend ? 1 : 0, at, tenantId, draftId, autoSend ? 1 : 0,
       );
     },
 

@@ -1,0 +1,31 @@
+{
+  "baselineSource": "a96167966837fb0d64e04933ca2e44b24022dcbd",
+  "baselineTree": "82d388864a4dbe8bfbcbab5873bf0ad6ed877e71",
+  "purpose": "Report lease status from the identity list, use the license row term for the current end, and fill future defaults from the license row or wallet settings.",
+  "allowedPaths": [
+    "server/license-management.mjs",
+    "server/live-data.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-management.mjs": {
+        "before": "cc19d5a3eacabfa0c81071a4c4eaad6fdec1037ea58371bcccd60114742e109c",
+        "after": "f2425ceaf79ffe11db5934c0a87cebac328af878b39ab7b894ef0eeea262f6f4"
+      },
+      "server/live-data.mjs": {
+        "before": "e9c6bbfbb431fcc3375412617cdd306da0a461aa090f4859b3c83038c3848235",
+        "after": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-management.mjs": {
+        "before": "cc19d5a3eacabfa0c81071a4c4eaad6fdec1037ea58371bcccd60114742e109c",
+        "after": "f2425ceaf79ffe11db5934c0a87cebac328af878b39ab7b894ef0eeea262f6f4"
+      },
+      "server/live-data.mjs": {
+        "before": "e9c6bbfbb431fcc3375412617cdd306da0a461aa090f4859b3c83038c3848235",
+        "after": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db"
+      }
+    }
+  }
+}

@@ -425,6 +425,12 @@ test("the live BFF resolves the audience from the account, gates it, and never s
     assert.equal(options.headers.authorization, "Bearer unit-access");
     if (parsed.pathname.endsWith("licenses_get_all_ids")) return Response.json(identities);
     if (parsed.pathname.endsWith("messaging_opt_in_get")) return Response.json(true);
+    if (parsed.pathname.endsWith("messaging_mass_message_recipients_get")) {
+      return Response.json([
+        { licenseId: "license-a", licenseAlias: "Alpha", leaseId: "lease-license-a", conversationId: "conv-a", uloUserId: "ulo-2" },
+        { licenseId: "license-b", licenseAlias: "Beta", leaseId: "lease-license-b", conversationId: "conv-b", uloUserId: "ulo-1" },
+      ]);
+    }
     if (parsed.pathname.endsWith("messaging_contact_eligibility_get")) {
       assert.equal(body.p_role, "uno");
       assert.match(body.p_license_id, /^license-[abc]$/);

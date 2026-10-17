@@ -1,0 +1,42 @@
+{
+  "baselineSource": "0c1fd6563eb834cc655d1f3eedd75281682c85ce",
+  "baselineTree": "fe48a02afa831a75bcf3dd10d445a1544acb0106",
+  "scope": "source-and-additive-index-unsealed",
+  "productionPackageSeal": false,
+  "allowedPaths": [
+    "migrations/0037_lease_extension_actions.sql",
+    "server/bff.mjs",
+    "server/lease-action-preview.mjs",
+    "server/lease-actions.mjs",
+    "server/storage/d1-lease-extension-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/storage/d1-lease-extension-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0037_lease_extension_actions.sql",
+      "sha256": "965b1d25587fc16aac01badda1df9eccef58c8f72c9967252f5c9ade63e2cfe1"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "715ea6879b9b8b32b7e2f79bf20e3c2a1582db5e4d96b9d2bf024ae246360063",
+        "after": "cb5b3a98d78563ec3cb79b6e82497d620e7ee2fbb7a8fa33dad0339df2caf111"
+      },
+      "server/lease-action-preview.mjs": {
+        "before": "07a75a1711b3ab511c2b187036133c8cd67ae012e81b54bfc564600bfbf41e3a",
+        "after": "78eb84bd93ec57e74da05c3f1d7b8745858483605c0a3118d4873417590362fa"
+      },
+      "server/lease-actions.mjs": {
+        "before": "45de52a373f10f82f8896467741074a29a599288de33afbc893ad1c0fff8b316",
+        "after": "eb92e6f76b3c1fd765ebc836d79023c4b868594d594f072b428bca4ab999271b"
+      },
+      "server/storage/d1-lease-extension-store.mjs": {
+        "before": null,
+        "after": "fc50da0ae3f9dd88bee4f6a2eaec3f48a83d202da047c2338e7dcd831e0433e3"
+      }
+    }
+  }
+}

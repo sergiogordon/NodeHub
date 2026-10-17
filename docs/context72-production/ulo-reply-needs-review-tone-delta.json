@@ -1,0 +1,40 @@
+{
+  "baselineSource": "7a9ac4c65ce259954866431bd8234d55a41e87a9",
+  "baselineTree": "76cd92c3ed10a5b8dbc2530426038ed1b5b4c868",
+  "scope": "source-only-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "ULO reply poller queues needs_review for escalation and other no-draft routes; audit conversationId on skip/queue; Serg tone rules (2-4 sentences, no bare Hey,, comma-splice lint).",
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/ulo-reply-automation.mjs",
+    "server/ulo-reply-style.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "0e348fe797ca84ae8691b67927dcc4b268dd6a0da93b5a430d2bd4f05ffc36cf",
+        "after": "bfc83c5415f0d4055b336e50c76eac7065d3f36693f27938f9113c790693bf8e"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "19ef9af3edf78f20644adeab34f9c9c17d54c52d5c08052708c95d471336865d",
+        "after": "1ef42caca74d8bd612cf91bd034884aa7bc57780ce5871345f5dc9b1f58089bf"
+      },
+      "server/ulo-reply-style.mjs": {
+        "before": "f6d8948b0b0d84b8871b742e9b35a03925efa5b61ca381bd73dfecfc5fc071ed",
+        "after": "5167e52423c5e8f0d906e94def4f4512e41f1f8dfa83686bf7db5de04ae20236"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/ulo-reply-style.mjs": {
+        "before": "f6d8948b0b0d84b8871b742e9b35a03925efa5b61ca381bd73dfecfc5fc071ed",
+        "after": "5167e52423c5e8f0d906e94def4f4512e41f1f8dfa83686bf7db5de04ae20236"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/ulo-reply-style.mjs": {
+        "before": "f6d8948b0b0d84b8871b742e9b35a03925efa5b61ca381bd73dfecfc5fc071ed",
+        "after": "5167e52423c5e8f0d906e94def4f4512e41f1f8dfa83686bf7db5de04ae20236"
+      }
+    }
+  }
+}

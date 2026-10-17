@@ -650,8 +650,17 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /settings\?\.marketplaceOn == null \? "Not reported"/);
   assert.match(sourceText, /current\.partial \|\| current\.error/);
   assert.match(sourceText, /ManagementActions/);
+  assert.match(sourceText, /<details open className="license-management-actions/);
+  assert.match(sourceText, /Management actions: revoke, extend, settings/);
+  assert.match(sourceText, /ChevronRight/);
   assert.match(sourceText, /Guarded/);
   assert.match(sourceText, /Lease extension duration/);
+  assert.match(sourceText, /Owner action/);
+  assert.match(sourceText, /Provider price/);
+  assert.match(sourceText, /Extend lease now/);
+  assert.match(sourceText, /I reviewed Unetwork’s pricing and terms outside NodeHub/);
+  assert.match(sourceText, /provider’s committed expiry calculation was not available for read-only verification/);
+  assert.match(sourceText, /contact Unetwork support before trying again/);
   assert.match(sourceText, /min="0" max="100" step="1"/);
   assert.match(sourceText, /min="1" max="12" step="1"/);
   assert.match(sourceText, /Review settings change/);
@@ -793,13 +802,14 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   assert.match(taskSource, /parseTasksViewState/); assert.match(taskSource, /replaceTasksViewState/); assert.match(taskSource, /onQueryChange/);
   assert.match(source, /onLoadingChange=\{setTaskLoading\}/);
 
-  const dispenserSource = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8");
+  const dispenserSource = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8")
+    + readFileSync(new URL("../src/components/dispenser-onboarding.tsx", import.meta.url), "utf8");
   const licensePass = render("DispenserWorkspace", dispenserProps({ indexedAt: today + "T11:00:00.000Z", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }] }));
   assert.match(licensePass, /Loading durable dispenser configuration/); assert.match(dispenserSource, /Pass settings/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
   assert.match(dispenserSource, /Pools are exclusive/); assert.match(dispenserSource, /Each pass has its own terms, token and exclusive license pool/);
   assert.doesNotMatch(licensePass, /Prepare local draft|Publishing unavailable|Build a license pass/);
   assert.match(dispenserSource, /getLicensePasses/); assert.match(dispenserSource, /updateScopedLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
-  for (const label of ["Cancel edits", "Allowed site origins", "Lifetime hard issuance limit", "UNO", "ULO", "Stop new requests at", "Pause pass"]) assert.ok(dispenserSource.includes(label));
+  for (const label of ["Cancel edits", "Allowed site origins (optional)", "Lifetime hard issuance limit", "UNO", "ULO", "Stop new requests at", "Pause pass", "Create my dispenser", "Copy and go live", "Copy for your AI agent", "Download as .md", "Paste this into your AI agent and it'll add the license dispenser to your site"]) assert.ok(dispenserSource.includes(label));
   assert.match(dispenserSource, /Configured in pool/); assert.match(dispenserSource, /Currently allocatable/);
   assert.match(dispenserSource, /isCompleteLicenseSnapshot/); assert.match(dispenserSource, /resolveLicensePassHandoff/); assert.match(dispenserSource, /useLicenseDirectorySearch/); assert.match(dispenserSource, /LicenseDirectoryPagination/);
   assert.match(dispenserSource, /selected from Licenses/); assert.match(dispenserSource, /different account/); assert.match(dispenserSource, /complete account inventory is still being built/);

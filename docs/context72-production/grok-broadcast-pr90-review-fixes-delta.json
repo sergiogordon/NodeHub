@@ -4,7 +4,7 @@
   "scope": "source-only-candidate-unsealed",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
-  "purpose": "Follow-up to PR 90: durable tenant-session confirmation binding, recipient claims and uncertain-send reconciliation, atomic broadcast counters, internal audience pagination, ordered schema recovery, and preservation of broadcast preferences.",
+  "purpose": "PR 90 recovery integrated with main: canonical tenant-session confirmations, atomic recipient/counter and approval transitions, crash-safe reconciliation, legacy uncertainty quarantine, concurrency-safe preference patches, internal audience pagination, and retained mass-audience/License Pass/Extend Lease/reply-poller changes.",
   "allowedPaths": [
     "migrations/0028_grok_broadcast_delivery_recovery.sql",
     "server/bff.mjs",
@@ -19,34 +19,34 @@
   "addedMigrations": [
     {
       "path": "migrations/0028_grok_broadcast_delivery_recovery.sql",
-      "sha256": "1320d2a425384eca327a5c11b48d0cc351d03d22091ffa1cbddec9b89e30cace"
+      "sha256": "9bf32e5af889000a50f61d7c56feb0c1ddc7cb276372b3b72b6c59de9eb7bda8"
     }
   ],
   "graphs": {
     "server/cloudflare-worker.mjs": {
       "server/bff.mjs": {
-        "before": "0bf58ba1d5ef0b8ddb1cf9e52d8d598edc303d6d8f7d502f28ad9d7dd4ad6fa1",
-        "after": "87800805c472461de1e3e5a4d0eff77fda535db96a760b92be1ebc3019a4ec43"
+        "before": "73d5a3e64c091fd20fed2e2baed76b789f85d275e966c0236e1af9db58d7b6e3",
+        "after": "4b5b1140257461e7fdefbf5a36eb9c46efbda71ce51e12a6b741296ba3c14310"
       },
       "server/grok-broadcast-automation.mjs": {
-        "before": "c05964ee66951aa101dbec0b24a6c3fe917d08a893fc87512604f2d82e5dfc2c",
-        "after": "fcd5147ca8503e87b95b370eb367b344c60e21c7209066966a47bd6d72e7ecf6"
+        "before": "dbc0f6740ddaf790aee4e15132eb5d858a9c1964be17befd05343540d04aff96",
+        "after": "b43210936233ad978e31898cc4d11cdddd8e98ef545d89c6064d41a39b5124d5"
       },
       "server/license-broadcast.mjs": {
-        "before": "df290299f95fb9c5248245988c3117f700b100a31a5711914d3c620fafe7a892",
-        "after": "ed2ccc731867f983309fa490dd975f2e18815e0d653c44ed9fdddbe7ce6caf9e"
+        "before": "e3abbc844eb115af383cf498282f05e13d33af8322579d4707393a2f3f4b42f5",
+        "after": "3d98319532f51a9390fe19579487d13d8dcdd25c01795780a1bc8e05d611cce2"
       },
       "server/reward-review-store.mjs": {
         "before": "5640833ed2c8dc9df3de142ab30ca4180540bd9610568b1a4d0b92ea71449e5e",
-        "after": "fc4ce15972aa7bc9f8f99a4ce519b4e21884f87d33db46233fd204d7a7addf78"
+        "after": "147ffbf632588c19badc1c9c015fd01d4623d44722ca7e95b1568e4f3749b7ef"
       },
       "server/storage/d1-grok-broadcast-store.mjs": {
-        "before": "5f79efff08c066ae7c9040a23a3610c5ed9974e4cc530ba7a8bc56f03dd9b92d",
-        "after": "caf0000b81da4fe3628381c772211746b1f16610d335d780fcb9cea79658ebf8"
+        "before": "c37b9a7b0d9234a3b7c2896709a74f591bd63ba943557e8cf9b500defd40c7f4",
+        "after": "c508203a514485ee79346d7fc34e4c21e3f7b72e8ea0bd8bdae51058d8726af4"
       },
       "server/storage/d1-reward-review-store.mjs": {
-        "before": "23d42fe4f506cb49cbbd848f296b2648763a73b06498babdd6f11cd5f29d2fa8",
-        "after": "0dc85ba2ed1de3bee307e0c8755e70038b90f1902ff84ec4b544a44d697a7e9b"
+        "before": "6e76e470cec972be7649531bf725378c6097e496f14f87b18748c2841fb62a8f",
+        "after": "e6570d4d9e1bb036285b5fa3536bf9cd4b76cbc77cfed4f78a0961157412766e"
       },
       "server/wallet-session.mjs": {
         "before": "fc6a31a635cba9690b52e90bbdc59679c68f670c42f37def895aa4e1d7630090",
@@ -54,6 +54,6 @@
       }
     }
   },
-  "integrationBaseSource": "4237b8b7883644f02530702bab59fd7a8243ba95",
-  "integrationBaseTree": "07ebdd02e0627e055653ff6e6fbe1ce19c3c75f5"
+  "integrationBaseSource": "419416c707303b95211fc2fc044677c59b095c4a",
+  "integrationBaseTree": "0bd124b3c79db137f3aaea073f91f196729d018b"
 }

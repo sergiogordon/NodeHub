@@ -55,7 +55,9 @@ export function createRewardReviewStore({ now = Date.now } = {}) {
       return safeCopy(preferences.get(tenantId));
     },
     async updatePreferences({ tenantId, value } = {}) {
-      const current = await this.getPreferences({ tenantId });
+      if (typeof tenantId !== "string" || !tenantId) throw new Error("AUTOMATION_TENANT_INVALID");
+      // Merge and commit without yielding so a concurrent pause cannot be lost.
+      const current = preferences.get(tenantId) ?? DEFAULT_PREFERENCES;
       const validated = validateAutomationPreferences({
         ...current,
         ...value,

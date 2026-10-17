@@ -11,6 +11,7 @@ import { Input } from "./ui/input";
 import type { HistoryContext } from "./license-history";
 import { useLicenseDirectorySearch, licenseInventoryProgressLabel } from "../lib/license-directory-search";
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
+import { DEFAULT_VISITOR_TERMS, DispenserOnboardingStepCreate, DispenserOnboardingStepLive, hasWalletDispenserPass } from "./dispenser-onboarding";
 
 type SnapshotView = { licenses?: LicenseRecord[]; coverage?: { state?: string | null; detailsComplete?: boolean; metadataComplete?: boolean } | null };
 type SnapshotResource = { data: SnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
@@ -57,7 +58,7 @@ export type DispenserWorkspaceProps = {
 const shortId = (value: string) => value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
 const errorText = (error: unknown) => {
   if (error instanceof LicensePassApiError) {
-    if (error.code === "LICENSE_PASS_WRITES_FROZEN") return "Pass changes are temporarily paused for maintenance. Refresh after maintenance finishes.";
+    if (error.code === "LICENSE_PASS_WRITES_FROZEN") return "License issuance is temporarily paused. You can still configure a paused pass and copy integration details.";
     if (error.code === "LICENSE_PASS_EDIT_CONFLICT") return "This pass changed in another tab. Refresh it before saving again.";
     if (error.code === "LICENSE_PASS_DOMAINS_INVALID") return "Enter exact HTTPS site origins, one per line, without paths or wildcards.";
     if (error.code === "LICENSE_PASS_HARD_LIMIT_INVALID") return "The hard limit must be a whole number from 0 to 10,000.";
@@ -65,7 +66,11 @@ const errorText = (error: unknown) => {
     if (error.code === "LICENSE_PASS_RATE_LIMITED") return "Too many configuration requests. Wait a moment and try again.";
     if (error.code === "LICENSE_PASS_TARGET_READ_UNAVAILABLE") return "NodeHub could not recheck those licenses. Refresh the inventory and try again.";
     if (error.code === "LICENSE_PASS_GENERATION_DISABLED") return "Issuing is not enabled on this deployment yet. Pool configuration is still saved safely.";
-    return "NodeHub could not save this dispenser change.";
+    if (error.code === "LICENSE_PASS_INVENTORY_INDEXING" || error.code === "LICENSE_PASS_INVENTORY_SNAPSHOT_UNAVAILABLE") return `Wallet inventory is still indexing. Retry this change in a moment. Nothing was saved. (${error.code})`;
+    if (error.code === "LICENSE_PASS_INVENTORY_READ_UNAVAILABLE" || error.code === "LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE") return `NodeHub could not read this wallet's license inventory. Try again in a moment. (${error.code})`;
+    if (error.code === "LICENSE_PASS_WALLET_DEFAULTS_UNAVAILABLE") return `Wallet lease defaults are unavailable, so the dispenser was not created. (${error.code})`;
+    if (error.code === "LICENSE_PASS_GROUP_MEMBERSHIP_UNAVAILABLE" || error.code === "LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED") return `That license group is not available on this wallet, so the dispenser was not saved. (${error.code})`;
+    return `NodeHub could not save this dispenser change. ${error.code}`;
   }
   return "NodeHub could not load the dispenser controls right now.";
 };
@@ -123,6 +128,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const [publicTerms, setPublicTerms] = useState("Each successful request issues one lease code. Keep it private and redeem it in the official Unetwork app.");
   const [leaseTerms, setLeaseTerms] = useState({ sharePercentage: 50, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false });
   const [oneTimeToken, setOneTimeToken] = useState<string | null>(null);
+  const [bindTokenDraft, setBindTokenDraft] = useState("");
   const [loading, setLoading] = useState(true);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityLoaded, setActivityLoaded] = useState(false);
@@ -133,6 +139,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const [poolNotice, setPoolNotice] = useState<string | null>(null);
   const [activityNotice, setActivityNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [manageMode, setManageMode] = useState(false);
 
   // Pool selections belong to the account-scoped Licenses handoff, not the
   // settings draft. Only an account boundary or explicit selection/pool action
@@ -171,6 +178,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       if (generation !== epoch.current) return;
       setConfig(nextConfig);
       resetEditor(nextConfig);
+      if (typeof nextConfig.token === "string" && nextConfig.token.startsWith("demo-fake-not-a-real-secret-")) setOneTimeToken(nextConfig.token);
       setRefreshRequired(false);
     } catch (cause) {
       if (generation === epoch.current) setError(errorText(cause));
@@ -273,7 +281,17 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const ambiguous = activity?.allocations.filter(row => (row.state === "ambiguous" || row.canReconcile === true)) ?? [];
   const missingHandoffSelections = snapshotAvailable ? resolution.selections.filter(selection => !selection.license) : [];
   const snippetOrigin = typeof window === "undefined" ? "" : window.location.origin;
-  const snippet = !creating && config?.widget?.widgetId && snippetOrigin && oneTimeToken ? `<div data-nodehub-license-pass data-widget="${config.widget.widgetId}" data-token="${oneTimeToken}" data-theme="dark"></div>\n<script src="${snippetOrigin}/widget.js" async></script>` : "";
+  const snippet = !creating && snippetOrigin && oneTimeToken
+    ? config?.widget?.scalableMode === true
+      ? `<div data-nodehub-license-pass data-token="${oneTimeToken}" data-theme="dark"></div>\n<script src="${snippetOrigin}/widget.js" async></script>`
+      : config?.widget?.widgetId
+        ? `<div data-nodehub-license-pass data-widget="${config.widget.widgetId}" data-token="${oneTimeToken}" data-theme="dark"></div>\n<script src="${snippetOrigin}/widget.js" async></script>`
+        : ""
+    : "";
+  const signedIn = Boolean(historyContext?.identity && historyContext.identity !== "signed-out");
+  const walletOnboarding = config?.walletModeEnabled === true && !manageMode;
+  const showWalletOnboardingCreate = walletOnboarding && !hasWalletDispenserPass(config) && !creating;
+  const showWalletOnboardingLive = walletOnboarding && hasWalletDispenserPass(config) && Boolean(config?.widget?.scalableMode);
   const walletDefaults = config?.walletOptions?.defaults ?? null;
   const walletGroups = config?.walletOptions?.groups ?? [];
   const scalableConfigured = config?.widget?.scalableMode === true;
@@ -281,7 +299,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const inventoryStatus = config?.inventory ?? null;
 
   const mutate = async (body: object) => {
-    if (!config || config.maintenance?.passWritesFrozen) return;
+    if (!config) return;
     if (working || refreshRequired) return;
     const generation = epoch.current;
     setWorking(true);
@@ -297,6 +315,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       setName(next.widget?.name ?? "");
       setPublicTerms(next.widget?.terms ?? "");
       if (next.token) setOneTimeToken(next.token);
+      if (body && "action" in body && body.action === "bind-token" && "token" in body && typeof body.token === "string" && body.token.length > 0) setOneTimeToken(body.token);
       if (body && "action" in body && (body.action === "add-pool" || body.action === "remove-pool")) {
         setSelectedIds(new Set());
         onSelectionChange?.([]);
@@ -319,10 +338,11 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     } catch (cause) {
       if (generation === epoch.current) {
         const frozen = cause instanceof LicensePassApiError && cause.code === "LICENSE_PASS_WRITES_FROZEN";
-        if (frozen) setConfig(previous => previous ? { ...previous, maintenance: { passWritesFrozen: true } } : previous);
-        const uncertain = !frozen && (!(cause instanceof LicensePassApiError) || cause.status >= 500 || cause.code === "LICENSE_PASS_EDIT_CONFLICT");
+        if (frozen) setConfig(previous => previous ? { ...previous, maintenance: { passWritesFrozen: true, issuingPaused: true } } : previous);
+        const uncertain = !(cause instanceof LicensePassApiError) || cause.code === "LICENSE_PASS_EDIT_CONFLICT";
         setRefreshRequired(uncertain);
-        setError(uncertain ? "This change could not be confirmed. Refresh the pass to read its saved state before making another change." : errorText(cause));
+        const detail = uncertain ? "This change could not be confirmed. Refresh the pass to read its saved state before making another change." : errorText(cause);
+        setError(cause instanceof LicensePassApiError && !detail.includes(cause.code) ? `${detail} (${cause.code})` : detail);
       }
     } finally {
       if (generation === epoch.current) setWorking(false);
@@ -345,6 +365,15 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
 
   const policy = { allowedOrigins: allowedOrigins.split(/\r?\n/).map(value => value.trim()).filter(Boolean), hardLimit, passExpiresAt: passExpiry ? new Date(`${passExpiry}:00.000Z`).toISOString() : null };
   const serializedGroupOverrides = groupOverrides.map(({ groupId, sharePercentage, durationMonths, minUptimePercentage, marketplaceOn }) => ({ groupId, leaseTerms: { sharePercentage, durationMonths, minUptimePercentage, marketplaceOn } }));
+  const createWalletDispenser = () => void mutate({
+    action: "wallet-create",
+    explicitOptIn: true,
+    inventoryLimit: 1000,
+    groupOverrides: [],
+    policy: { hardLimit: 0, allowedOrigins: [], passExpiresAt: null },
+    name: "License dispenser",
+    terms: DEFAULT_VISITOR_TERMS,
+  });
   const saveConfig = () => void mutate(walletMode
     ? creating || !config?.widget
       ? { action: "wallet-create", explicitOptIn: walletOptIn, inventoryLimit, groupOverrides: serializedGroupOverrides, policy: { ...policy, hardLimit: 0, passExpiresAt: passExpiry ? policy.passExpiresAt : null }, name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
@@ -353,6 +382,11 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const issueToken = () => void mutate(walletMode
     ? { action: "publish", name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
     : { action: "publish", policy, name: name.trim() || "License dispenser", terms: publicTerms.trim(), leaseTerms });
+  const bindExistingToken = () => {
+    const token = bindTokenDraft.trim();
+    if (!token) return;
+    void mutate({ action: "bind-token", token });
+  };
   const addToPool = () => void mutate({ action: "add-pool", licenseIds: addableIds });
   const removeFromPool = () => void mutate({ action: "remove-pool", entryIds: removableIds.map(id => poolByLicense.get(id)?.entryId).filter((id): id is string => Boolean(id)) });
   const setState = () => void mutate({ action: config?.widget?.state === "open" ? "close" : "open" });
@@ -364,7 +398,9 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     setGroupOverrides([...groupOverrides, draft]);
     setGroupToAdd("");
   };
-  const mutationBlocked = working || refreshRequired || config === null || config.maintenance?.passWritesFrozen === true;
+  const issuingPaused = config?.maintenance?.issuingPaused === true || config?.maintenance?.passWritesFrozen === true;
+  const mutationBlocked = working || refreshRequired || config === null;
+  const issuingMutationBlocked = mutationBlocked || issuingPaused;
 
   const copySnippet = async () => {
     if (!snippet || !navigator.clipboard) return;
@@ -375,7 +411,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
 
   const reconcile = async (reservationId: string) => {
     const widgetId = activityWidgetId.current;
-    if (!config || !widgetId || config.maintenance?.passWritesFrozen || working || activityLoading || refreshRequired) return;
+    if (!config || !widgetId || issuingPaused || working || activityLoading || refreshRequired) return;
     const generation = epoch.current;
     const activityGeneration = ++activityEpoch.current;
     setWorking(true);
@@ -404,10 +440,15 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     : null;
   return <div className="space-y-5">
     {error && <p className="state-callout" role="alert">{error}</p>}
-    {config?.maintenance?.passWritesFrozen && <p className="state-callout" role="status">Pass changes are temporarily paused for maintenance. You can view your passes and history. Refresh after maintenance finishes.</p>}
+    {issuingPaused && <p className="state-callout" role="status">License issuance is temporarily paused. You can create and configure a paused pass, manage integration tokens, and pause dispensing. Visitor claims, requests, and go-live stay off until issuance gates are reviewed.</p>}
     {loading && <p className="loading-line" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading durable dispenser configuration…</p>}
     {!loading && <>
-      <section aria-label="Pass configuration" className="license-pass-settings-section">
+      {walletOnboarding && <div className="license-pass-onboarding space-y-4" aria-label="License Pass onboarding">
+        {showWalletOnboardingCreate ? <DispenserOnboardingStepCreate signedIn={signedIn} working={working} mutationBlocked={mutationBlocked} walletModeEnabled={config?.walletModeEnabled === true} onCreate={createWalletDispenser} /> : null}
+        {showWalletOnboardingLive ? <DispenserOnboardingStepLive config={config} token={oneTimeToken} signedIn={signedIn} working={working} mutationBlocked={mutationBlocked} issuingPaused={issuingPaused} onCreate={createWalletDispenser} onGoLive={setState} /> : null}
+        <p className="panel-note"><button type="button" className="license-pass-inline-link" onClick={() => setManageMode(value => !value)}>{manageMode ? "Back to onboarding" : "Advanced dispenser settings"}</button></p>
+      </div>}
+      {(manageMode || !walletOnboarding) && <section aria-label="Pass configuration" className="license-pass-settings-section">
       <div className="license-pass-config-actions">
         <label className="license-pass-field" htmlFor="license-pass-select"><span className="ui-label">Your License Passes</span><select id="license-pass-select" className="ui-field" value={creating ? "new" : config?.widget?.widgetId ?? ""} disabled={working} onChange={event => void load(event.target.value)}>
           {!config?.passes?.length && <option value="">No passes created</option>}
@@ -449,8 +490,10 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
             {walletDefaults ? <dl className="license-pass-terms-list"><div><dt>UNO / ULO split</dt><dd>{walletDefaults.sharePercentage}% / {100 - walletDefaults.sharePercentage}%</dd></div><div><dt>Duration</dt><dd>{walletDefaults.durationMonths} months</dd></div><div><dt>Minimum uptime</dt><dd>{walletDefaults.minUptimePercentage}%</dd></div><div><dt>Marketplace</dt><dd>{walletDefaults.marketplaceOn ? "Visible" : "Hidden"}</dd></div></dl> : <p className="state-callout" role="status">Wallet defaults are not currently available. Refresh the owner data before saving wallet-mode settings.</p>}
             {config?.walletOptions?.defaults && config?.widget?.scalableMode && <p className="panel-note">These values are read from the signed-in wallet settings. New claims inherit them unless a selected same-wallet group override applies.</p>}
           </div>}
-          <label className="license-pass-field" htmlFor="license-pass-origins"><span className="ui-label">Allowed site origins</span><textarea id="license-pass-origins" className="ui-field license-pass-textarea" rows={3} value={allowedOrigins} onChange={event => setAllowedOrigins(event.target.value)} placeholder="https://partner.example" /><span className="panel-note">One exact HTTPS origin per line. Domain checks limit browser use; they do not authenticate visitors or provide complete abuse protection.</span></label>
-          {!scalableControls && <label className="license-pass-field" htmlFor="license-pass-limit"><span className="ui-label">Lifetime hard issuance limit</span><Input id="license-pass-limit" type="number" min={0} max={10000} step={1} value={hardLimit} onChange={event => setHardLimit(Number(event.target.value))} /><span className="panel-note">{config?.admissions ?? 0} claims admitted. Every admitted claim counts, including expired or uncertain attempts. Zero blocks new claims.</span></label>}
+          <details className="license-pass-advanced-disclosure">
+            <summary className="license-pass-advanced-summary"><span>Advanced</span><span className="panel-note">Origins, groups, and inventory ceiling</span></summary>
+            <div className="license-pass-advanced-content">
+          <label className="license-pass-field" htmlFor="license-pass-origins"><span className="ui-label">Allowed site origins (optional)</span><textarea id="license-pass-origins" className="ui-field license-pass-textarea" rows={3} value={allowedOrigins} onChange={event => setAllowedOrigins(event.target.value)} placeholder="https://partner.example" /><span className="panel-note">One exact HTTPS origin per line. Leave empty to skip browser origin checks.</span></label>
           {scalableControls && <>
             <label className="license-pass-field" htmlFor="license-pass-inventory-limit"><span className="ui-label">Current inventory ceiling</span><Input id="license-pass-inventory-limit" type="number" min={1} max={1000} step={1} value={inventoryLimit} onChange={event => setInventoryLimit(Number(event.target.value))} /><span className="panel-note">Selects up to this many currently eligible wallet-owned licenses. It is not a lifetime issuance cap; new eligible inventory can refill the pool.</span></label>
             <div className="license-pass-terms"><div className="license-pass-terms-head"><span className="ui-label">Same-wallet group overrides</span><Badge variant="muted">Optional</Badge></div>
@@ -479,26 +522,29 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
               {!config?.walletOptions?.available && <p className="state-callout" role="status">Current wallet group choices and defaults are unavailable. Group overrides cannot be added until the authenticated read succeeds.</p>}
             </div>
           </>}
+          {!scalableControls && <label className="license-pass-field" htmlFor="license-pass-limit"><span className="ui-label">Lifetime hard issuance limit</span><Input id="license-pass-limit" type="number" min={0} max={10000} step={1} value={hardLimit} onChange={event => setHardLimit(Number(event.target.value))} /><span className="panel-note">{config?.admissions ?? 0} claims admitted. Every admitted claim counts, including expired or uncertain attempts. Zero blocks new claims.</span></label>}
+            </div>
+          </details>
           <label className="license-pass-field" htmlFor="license-pass-expiry"><span className="ui-label">Stop new requests at (UTC, optional)</span><Input id="license-pass-expiry" type="datetime-local" value={passExpiry} onChange={event => setPassExpiry(event.target.value)} /><span className="panel-note">Wallet-mode passes have no expiry by default. Pausing or expiring a pass does not expire or revoke issued provider codes.</span></label>
         </div>
-        <div className="license-pass-config-actions"><Button size="sm" onClick={saveConfig} disabled={mutationBlocked || !name.trim() || !publicTerms.trim() || (scalableControls && (config?.walletModeEnabled !== true || !config?.walletOptions?.available || !walletOptIn))}>{working ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}{creating || !config?.widget ? scalableControls ? "Create paused wallet pass" : "Create paused pass" : scalableControls ? "Save wallet configuration" : "Save configuration"}</Button><Button size="sm" variant="outline" onClick={issueToken} disabled={mutationBlocked || creating || !config?.widget || !name.trim() || (scalableControls && (config?.walletModeEnabled !== true || !walletOptIn))}>{config?.widget?.hasToken ? "Rotate integration token" : "Create integration token"}</Button>{!creating && config?.widget && <Button size="sm" variant="ghost" onClick={setState} disabled={mutationBlocked || (scalableControls && (!walletOptIn || config?.walletModeEnabled !== true))}>{config.widget.state === "open" ? "Pause pass" : "Resume pass"}</Button>}{!creating && config?.widget && scalableControls && <Button size="sm" variant="outline" onClick={refreshWalletInventory} disabled={mutationBlocked || config?.walletModeEnabled !== true || !walletOptIn}><RefreshCw size={14} aria-hidden="true" />Refresh wallet inventory</Button>}<Button size="sm" variant="ghost" disabled={working} onClick={() => resetEditor(config)}>Cancel edits</Button></div>
+        <div className="license-pass-config-actions"><Button size="sm" onClick={saveConfig} disabled={mutationBlocked || !name.trim() || !publicTerms.trim() || (scalableControls && (config?.walletModeEnabled !== true || !config?.walletOptions?.available || !walletOptIn))}>{working ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}{creating || !config?.widget ? scalableControls ? "Create paused wallet pass" : "Create paused pass" : scalableControls ? "Save wallet configuration" : "Save configuration"}</Button><Button size="sm" variant="outline" onClick={issueToken} disabled={mutationBlocked || creating || !config?.widget || !name.trim() || (scalableControls && (config?.walletModeEnabled !== true || !walletOptIn))}>{config?.widget?.hasToken ? "Rotate integration token" : "Create integration token"}</Button>{!creating && config?.widget && scalableControls && <label className="license-pass-field license-pass-bind-token" htmlFor="license-pass-bind-token"><span className="ui-label">Existing integration token</span><Input id="license-pass-bind-token" name="integration-token-bind" type="password" autoComplete="off" spellCheck={false} value={bindTokenDraft} onChange={event => setBindTokenDraft(event.target.value)} placeholder="Paste token to bind without rotating" /><Button size="sm" variant="outline" type="button" onClick={bindExistingToken} disabled={mutationBlocked || !bindTokenDraft.trim() || config?.walletModeEnabled !== true || !walletOptIn}>Bind existing token</Button></label>}{!creating && config?.widget && <Button size="sm" variant="ghost" onClick={setState} disabled={(config.widget.state === "open" ? mutationBlocked : issuingMutationBlocked) || (scalableControls && (!walletOptIn || config?.walletModeEnabled !== true))}>{config.widget.state === "open" ? "Pause pass" : "Resume pass"}</Button>}{!creating && config?.widget && scalableControls && <Button size="sm" variant="outline" onClick={refreshWalletInventory} disabled={issuingMutationBlocked || config?.walletModeEnabled !== true || !walletOptIn}><RefreshCw size={14} aria-hidden="true" />Refresh wallet inventory</Button>}<Button size="sm" variant="ghost" disabled={working} onClick={() => resetEditor(config)}>Cancel edits</Button></div>
         {config?.writeGate && !config.writeGate.enabled && <p className="state-callout license-pass-gate-note" role="status">Pool membership and settings save durably. Issuing remains disabled until the provider write gate, deployment switches and one-owner pilot are reviewed. A valid owner session is still required; unattended refresh is an activation blocker.</p>}
         {oneTimeToken && <div className="coverage-callout license-pass-token-callout" role="status"><ShieldCheck size={16} aria-hidden="true" /><div><strong>Copy this integration token now</strong><p className="panel-note">It is shown once. This browser integration token is visible to visitors. Keep it out of analytics. It authorizes only this pass; domain checks are an additional restriction.</p><code>{oneTimeToken}</code></div></div>}
-        {snippet ? <div className="license-pass-snippet"><div><strong>Website embed</strong><p className="panel-note">Paste this where the dispenser should appear. A visitor requests a lease code and the code is shown in the frame.</p></div><Button size="sm" variant="outline" onClick={copySnippet}><Clipboard size={14} aria-hidden="true" />{copied ? "Copied" : "Copy snippet"}</Button><pre>{snippet}</pre></div> : config?.widget?.hasToken && <p className="panel-note license-pass-snippet-note" role="status">The integration snippet is hidden after the token was issued. Rotate the integration token to generate a replacement snippet.</p>}
+        {snippet ? <div className="license-pass-snippet"><div><strong>Website embed</strong><p className="panel-note">Paste this where the dispenser should appear. A visitor requests a lease code and the code is shown in the frame.</p></div><Button size="sm" variant="outline" onClick={copySnippet}><Clipboard size={14} aria-hidden="true" />{copied ? "Copied" : "Copy snippet"}</Button><pre>{snippet}</pre></div> : config?.widget?.hasToken && <p className="panel-note license-pass-snippet-note" role="status">{scalableControls ? "The embed snippet is hidden after you leave this page. Paste your saved integration token above and choose Bind existing token to show the snippet again without rotating it." : "The integration snippet is hidden after the token was issued. Rotate the integration token to generate a replacement snippet."}</p>}
       </CardContent></Card>
-      </section>
+      </section>}
 
-      {scalableControls && creating && <Card className="license-pass-inventory-panel"><CardHeader><CardTitle>Current wallet inventory</CardTitle></CardHeader><CardContent>
+      {(manageMode || !walletOnboarding) && scalableControls && creating && <Card className="license-pass-inventory-panel"><CardHeader><CardTitle>Current wallet inventory</CardTitle></CardHeader><CardContent>
         <p className="panel-note">The first complete fresh wallet snapshot is read during the paused save. No pool admission, provider allocation, or lease creation occurs until a valid public claim.</p>
         {!config?.walletOptions?.available && <p className="state-callout mt-3" role="status">Wallet groups and current defaults are unavailable from the authenticated read. Refresh owner data before adding group overrides.</p>}
       </CardContent></Card>}
-      {scalableControls && !creating && <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Dynamic wallet inventory</CardTitle><p className="panel-note mt-1">The service selects at most {inventoryStatus?.limit ?? inventoryLimit} currently eligible licenses owned by the authenticated wallet. It does not use a lifetime claim limit. Reserved, issued and ambiguous rows remain locked during refresh.</p></div><Button size="sm" variant="outline" onClick={refreshWalletInventory} disabled={mutationBlocked || config?.walletModeEnabled !== true || !walletOptIn}><RefreshCw size={14} aria-hidden="true" />Refresh inventory</Button></CardHeader><CardContent>
+      {(manageMode || !walletOnboarding) && scalableControls && !creating && <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Dynamic wallet inventory</CardTitle><p className="panel-note mt-1">The service selects at most {inventoryStatus?.limit ?? inventoryLimit} currently eligible licenses owned by the authenticated wallet. It does not use a lifetime claim limit. Reserved, issued and ambiguous rows remain locked during refresh.</p></div><Button size="sm" variant="outline" onClick={refreshWalletInventory} disabled={issuingMutationBlocked || config?.walletModeEnabled !== true || !walletOptIn}><RefreshCw size={14} aria-hidden="true" />Refresh inventory</Button></CardHeader><CardContent>
         <div className="license-pass-config-actions"><Badge variant={inventoryStatus?.ready ? "success" : "warning"}>{inventoryStatus?.ready ? "Fresh snapshot" : "Snapshot unavailable"}</Badge><span className="panel-note">{inventoryStatus?.ready ? `${inventoryStatus.availableCount.toLocaleString()} currently available of a ${inventoryStatus.limit.toLocaleString()} item ceiling` : "No current inventory is advertised until a complete fresh wallet read succeeds."}</span></div>
         <div className="license-pass-config-actions"><span className="panel-note">Available {config?.pool.available ?? 0} · Reserved {config?.pool.reserved ?? 0} · Issued {config?.pool.assigned ?? 0} · Locked/disabled {config?.pool.disabled ?? 0}</span>{inventoryStatus?.refreshedAt && <span className="panel-note">Last snapshot: {formatTimestampUtc(inventoryStatus.refreshedAt)}</span>}</div>
         {poolNotice && <p className="license-pass-handoff-note" role="status" aria-live="polite"><Check size={14} aria-hidden="true" />{poolNotice}</p>}
         {!config?.walletOptions?.available && <p className="state-callout" role="status">Current wallet group list and live defaults are unavailable. New override selections stay disabled until the authenticated read succeeds.</p>}
       </CardContent></Card>}
-      {!scalableControls && <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Pool inventory</CardTitle><p className="panel-note mt-1">Pools are exclusive. A license already in another pass is rejected. Removing an available license releases its pool membership. Reserved, issued and uncertain licenses remain locked. Eligibility is rechecked immediately before issuance.</p></div><div className="license-pass-pool-actions"><Button size="sm" onClick={addToPool} disabled={mutationBlocked || creating || !config?.widget || handoffNeedsSnapshot || addableIds.length === 0}>Add selected to pool</Button><Button size="sm" variant="outline" onClick={removeFromPool} disabled={mutationBlocked || removableIds.length === 0}>Remove selected</Button></div></CardHeader><CardContent>
+      {(manageMode || !walletOnboarding) && !scalableControls && <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Pool inventory</CardTitle><p className="panel-note mt-1">Pools are exclusive. A license already in another pass is rejected. Removing an available license releases its pool membership. Reserved, issued and uncertain licenses remain locked. Eligibility is rechecked immediately before issuance.</p></div><div className="license-pass-pool-actions"><Button size="sm" onClick={addToPool} disabled={issuingMutationBlocked || creating || !config?.widget || handoffNeedsSnapshot || addableIds.length === 0}>Add selected to pool</Button><Button size="sm" variant="outline" onClick={removeFromPool} disabled={issuingMutationBlocked || removableIds.length === 0}>Remove selected</Button></div></CardHeader><CardContent>
         {Boolean(handoff?.licenseIds.length) && !resolution.accountScoped && <p role="alert" className="state-callout p-3 text-sm">These selected licenses came from a different account and were dropped. Select licenses from this account instead.</p>}
         {handoffNeedsSnapshot && <p role="status" className="state-callout p-3 text-sm">The complete account inventory is still being built, so these selections have not been rechecked. Search the provider directory below; no pool change is made until the snapshot is complete.</p>}
         {Boolean(handoff?.licenseIds.length) && resolution.accountScoped && !handoffNeedsSnapshot && <p role="status" className="license-pass-handoff-note"><Check size={14} aria-hidden="true" />{resolution.readyCount} of {resolution.selections.length} selected from Licenses are eligible. Their rows are selected below.</p>}
@@ -514,7 +560,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         {!snapshotAvailable && directoryEnabled ? <LicenseDirectoryPagination label="Pool inventory search" info={directory?.data?.pagination} loading={Boolean(directory?.loading)} onChange={setDirectoryPage} /> : null}
       </CardContent></Card>}
 
-      {!creating && config?.widget && <details className="license-pass-activity-disclosure" onToggle={event => {
+      {(manageMode || !walletOnboarding) && !creating && config?.widget && <details className="license-pass-activity-disclosure" onToggle={event => {
         if (event.currentTarget.open && !working && !activityLoaded && !activityLoading && activityWidgetId.current) void loadActivity();
       }}>
         <summary className="license-pass-activity-summary">

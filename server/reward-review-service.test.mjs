@@ -370,3 +370,17 @@ test("rate limits persist exponential retry availability until the backoff expir
   assert.equal(result.requeued, 1);
   assert.equal(fixture.queued.length, 2);
 });
+
+test("concurrent unrelated preferences cannot undo a saved broadcast pause", async () => {
+  for (const pauseFirst of [true, false]) {
+    const store = createRewardReviewStore({ now: () => START });
+    await store.updatePreferences({ tenantId: TENANT, value: { rewardReviewEnabled: false, messageTriageEnabled: false, grokBroadcastEnabled: true, grokBroadcastPaused: false } });
+    const updates = [{ grokBroadcastPaused: true }, { messageTriageEnabled: true }];
+    if (!pauseFirst) updates.reverse();
+    await Promise.all(updates.map(value => store.updatePreferences({ tenantId: TENANT, value })));
+    const saved = await store.getPreferences({ tenantId: TENANT });
+    assert.equal(saved.grokBroadcastPaused, true);
+    assert.equal(saved.grokBroadcastEnabled, true);
+    assert.equal(saved.messageTriageEnabled, true);
+  }
+});

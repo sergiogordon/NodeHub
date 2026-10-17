@@ -1,0 +1,7 @@
+# NodeHub
+
+> Operator console for UNO node operators. License Pass hands a visitor one lease code from that operator's own inventory.
+
+## Docs
+
+- [License Pass integration](https://manage.unetworknodes.io/docs/license-pass.md): Server API, HTML embed, and hosted request page. The dispenser token is not in this file. The operator copies it from NodeHub into a secret.

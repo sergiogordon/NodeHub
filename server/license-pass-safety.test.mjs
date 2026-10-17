@@ -36,6 +36,19 @@ function harness(kind, options = {}) {
       return options.sessionOverride ? options.sessionOverride(ctx) : sessionFor(ctx.tenantId);
     } },
     readOwnedLicenses: async (session, ids) => { await options.afterOwnedRead?.(); return ids.map(id => rows.get(id)).filter(row => row?.ownerWalletAddress === session.walletAddress); },
+    readWalletPassOptions: options.readWalletPassOptions ?? (async (session, { assertSession } = {}) => {
+      if (typeof assertSession === "function") await assertSession(session);
+      return {
+        owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+        groups: typeof options.groups === "function" ? options.groups(session) : options.groups ?? [],
+        walletSettings: typeof options.walletSettings === "function" ? options.walletSettings(session) : options.walletSettings ?? {
+          licenseLeaseDefaultSharePercentage: 45,
+          licenseLeaseDefaultDurationMonths: 12,
+          licenseLeaseDefaultMinUptimePercentage: 50,
+          licenseMarketplaceOn: false,
+        },
+      };
+    }),
     readWalletInventory: options.readWalletInventory ?? (async (session, { assertSession } = {}) => {
       await options.beforeInventory?.(session);
       if (typeof assertSession === "function") await assertSession(session);
@@ -111,7 +124,12 @@ async function pass(h, name, split, ids, extraPolicy = {}) {
   if (ids.length) await change(h, published.widget, "add-pool", { licenseIds: ids });
   return { widgetId: published.widget.widgetId, token: published.token };
 }
-const request = (h, p, key, feature = h.feature, origin = SITE) => feature.request({ ...p, requestKey: `synthetic-request-${key}` }, { origin, clientKey: key });
+const requestVisitorEmail = key => `visitor-${key}@example.test`;
+const request = (h, p, key, feature = h.feature, origin = SITE) => feature.request({
+  ...p,
+  requestKey: `synthetic-request-${key}`,
+  email: requestVisitorEmail(key),
+}, { origin, clientKey: key });
 async function walletPass(h, { name = "Wallet scoped dispenser", inventoryLimit = 1000, groupOverrides = [], allowedOrigins = [SITE] } = {}) {
   const created = (await h.feature.ownerPassUpdate(context, {
     action: "wallet-create",
@@ -145,7 +163,8 @@ for (const kind of ["memory", "d1"]) test(`${kind}: explicit wallet opt-in opens
     assert.equal(created.widget.passExpiresAt, null);
     assert.equal(created.widget.inventoryLimit, 1000);
     assert.equal(created.widget.state, "closed");
-    assert.equal(created.widget.hasToken, false, "configuration-only creation does not mint an embed capability");
+    assert.equal(created.widget.hasToken, true, "wallet create mints the integration token while the pass stays paused");
+    assert.equal(typeof created.token, "string");
     assert.equal(h.writes.length, 0, "configuration reads and saves do not call provider write routes");
 
     const published = await change(h, created.widget, "publish");
@@ -181,6 +200,18 @@ for (const kind of ["memory", "d1"]) test(`${kind}: explicit wallet opt-in opens
     assert.equal(replay.data.leaseCode, issued.data.leaseCode);
     assert.equal(creates(h).length, 1, "same-key replay does not create a second provider lease");
     assert.equal((await h.store.countPool(ACCOUNT, { widgetId: created.widget.widgetId })).available, 39);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: wallet passes with no allowed origins accept any browser origin`, async () => {
+  const h = harness(kind, { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h, { allowedOrigins: [], name: "Open origin optional" });
+    const anyOrigin = (await h.feature.publicWidget(p.widget.widgetId, { origin: "https://foreign.example" })).data;
+    assert.equal(anyOrigin.available, true);
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "wallet-open-origin", h.feature, "https://foreign.example");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-/);
+    assert.equal(creates(h).length, 1);
   } finally { h.close(); }
 });
 

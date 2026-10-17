@@ -24,6 +24,8 @@ const builtAssets = fakeAssets({
   "/index.html": { body: "<!doctype html><html><body><div id=\"root\"></div><script>boot()</script></body></html>", headers: { "content-type": "text/html" } },
   "/robots.txt": { body: "User-agent: *\nDisallow: /api/", headers: { "content-type": "text/plain" } },
   "/sitemap.xml": { body: "<urlset />", headers: { "content-type": "application/xml" } },
+  "/llms.txt": { body: "# NodeHub\n" },
+  "/docs/license-pass.md": { body: "# NodeHub License Pass\n" },
   "/assets/app-abc123.js": { body: "console.log(1)", headers: { "content-type": "text/javascript" } },
   "/assets/landing/overview-light-v1.webp": { body: new Uint8Array([82, 73, 70, 70]) },
 });
@@ -182,6 +184,11 @@ test("static hosting serves the entry document and build assets with no SPA fall
   assert.equal((await runtime.fetch(new Request(`${ORIGIN}/privacy`))).status, 200);
   assert.equal(await (await runtime.fetch(new Request(`${ORIGIN}/robots.txt`))).text(), "User-agent: *\nDisallow: /api/");
   assert.equal(await (await runtime.fetch(new Request(`${ORIGIN}/sitemap.xml`))).text(), "<urlset />");
+  assert.equal(await (await runtime.fetch(new Request(`${ORIGIN}/llms.txt`))).text(), "# NodeHub\n");
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/llms.txt`))).headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await (await runtime.fetch(new Request(`${ORIGIN}/docs/license-pass.md`))).text(), "# NodeHub License Pass\n");
+  assert.equal(await (await runtime.fetch(new Request(`${ORIGIN}/docs/license-pass`))).text(), "# NodeHub License Pass\n");
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/docs/license-pass.md`))).headers.get("content-type"), "text/markdown; charset=utf-8");
   const head = await runtime.fetch(new Request(`${ORIGIN}/`, { method: "HEAD" }));
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");

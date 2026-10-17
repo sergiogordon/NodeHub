@@ -107,3 +107,23 @@ test("D1 reward review store persists scoped runs, counters, evidence, drafts, a
     db.close();
   }
 });
+
+test("independent D1 preference writers preserve a concurrent broadcast pause", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    await insertAccount(db, TENANT, "a");
+    const first = createD1RewardReviewStore({ db, now: () => NOW });
+    const second = createD1RewardReviewStore({ db, now: () => NOW });
+    for (const pauseFirst of [true, false]) {
+      await first.updatePreferences({ tenantId: TENANT, value: { rewardReviewEnabled: false, messageTriageEnabled: false, grokBroadcastEnabled: true, grokBroadcastPaused: false } });
+      const updates = [{ grokBroadcastPaused: true }, { messageTriageEnabled: true }];
+      if (!pauseFirst) updates.reverse();
+      await Promise.all(updates.map((value, index) => (index === 0 ? first : second).updatePreferences({ tenantId: TENANT, value })));
+      const saved = await first.getPreferences({ tenantId: TENANT });
+      assert.equal(saved.grokBroadcastPaused, true);
+      assert.equal(saved.grokBroadcastEnabled, true);
+      assert.equal(saved.messageTriageEnabled, true);
+    }
+  } finally { db.close(); }
+});

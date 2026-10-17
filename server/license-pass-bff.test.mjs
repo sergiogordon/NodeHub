@@ -54,8 +54,9 @@ describe("License Pass BFF boundary", () => {
     assert.equal((await call(handler, `${route}?widgetId=widget_other_account_1`)).status, 404);
     assert.equal((await call(handler, route, { method: "POST", body: { action: "close", widgetId: "widget_other_account_1", expectedRevision: 1 } })).status, 404);
   });
-  it("does not let deployment flags bypass the source-controlled issuing approval", () => {
-    assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1" }), false);
+  it("enables wallet-inventory issuing only when source approval and every deployment flag agree", () => {
+    assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0" }), true);
+    assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1" }), false);
     assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1" }), false);
     assert.equal(licensePassIssuingEnabledFromEnv({ UNETWORK_LIVE_MUTATIONS: "1" }), false);
   });

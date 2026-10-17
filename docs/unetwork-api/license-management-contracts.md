@@ -1,35 +1,62 @@
 # License management: discovered requests and remaining acceptance
 
-> Approval update (2026-09-22): exactly two provider writes are now approved
-> for live submission — `licenses.update-alias` and
-> `licenses.save-settings`. Their authority is the per-command
+> Approval update (2026-10-16): the direct lease-extension provider path is
+> source-reviewed for live submission alongside `licenses.update-alias` and
+> `licenses.save-settings`. Its authority is the per-command
 > `liveAccepted: true` flag in `server/license-alias.mjs` and
 > `server/lease-actions.mjs` combined with the `UNETWORK_LIVE_MUTATIONS=1`
 > deployment opt-in, and `server/contract-audit.mjs` pins that allowlist so any
-> other command stays `liveAccepted: false`. Both approved paths still confirm
-> once and verify with a fresh owned readback. Every lease lifecycle command
-> (end/extend/request/approve/decline/cancel) and the settings reset remain
-> review-only, and the License Pass generate-lease sequence remains behind its
-> own `LICENSE_PASS_WRITE_APPROVED` gate.
+> other command stays `liveAccepted: false`. The extension is limited to the
+> direct `lease_extension_extend` RPC, an active wallet-owned license, and the
+> provider-observed 1–12 month range. NodeHub requires a second explicit
+> confirmation after disclosing that price is not reported. Its D1 claim is
+> one-use, separates recoverable preflight from the submit fence, and blocks
+> another attempt for the same owner/license/lease-end baseline if the outcome
+> is uncertain. End/request/approve/decline/cancel and
+> settings reset remain review-only; License Pass issuance keeps its separate
+> `LICENSE_PASS_WRITE_APPROVED` gate.
 
 > PR #15 update (2026-09-17): a controlled safe-test lease generation was
 > captured and is documented in
 > [provider-lease-code-contract.md](../provider-lease-code-contract.md). The
 > narrow internal adapter now uses the verified two-write sequence plus the
-> selected-license readback. Public issuing and all other lease mutations remain
-> disabled; the historical read-only observations below predate this capture.
+> selected-license readback. Public issuing and lease mutation paths without
+> their own live approval remain disabled; the historical observations below
+> predate the direct-extension approval recorded above.
 
-Observed 2026-09-13 UTC in the official public JavaScript:
-https://manage.unetwork.io/assets/index-BhQmc21Z.js
+Observed 2026-10-16 UTC in the official public JavaScript:
+https://manage.unetwork.io/assets/index-GQeSp9_f.js
 
-These are request contracts from the shipped client, not successful mutation
-captures. No alias was renamed, lease was revoked or extended, or license
-settings were saved during this investigation; no persistent lease change was
-observed in the controlled read-only checks. NodeHub now has the complete opt-in
-confirmation/readback executor, and the two commands named in the approval
-update above are enabled behind it; every other mutation stays disabled until a
-designated target and the provider-side authorization/side-effect contract have
-been accepted with controlled evidence.
+The contracts below are distinguished by source/runtime evidence. No alias was
+renamed, lease was revoked or extended, or license settings were saved during
+this investigation; no persistent lease change was observed. NodeHub's direct
+extension executor is enabled behind the owner confirmation and deployment
+gates, but no real provider mutation was used to test it.
+
+## Direct extension source and runtime evidence
+
+Read-only inspection of the signed-in provider page and its public JavaScript
+bundle on 2026-10-16 found the owner-facing `Extend Lease` modal. It offers a
+duration control from 1 through 12 months, previews a tentative new lease end,
+and exposes an `EXTEND NOW` action. The page did not show a price. The client
+method submits `POST /rest/v1/rpc/lease_extension_extend` with exactly
+`{ p_licenseId, p_durationMonths }`; it only branches on the returned `error`
+and does not use response data as an updated lease record.
+
+The page's date preview uses JavaScript `Date.setMonth`, which follows the
+browser's local timezone and overflows month-end dates. NodeHub computes a
+deterministic UTC estimate for its review. The provider's persisted date rule
+and whether it matches that estimate remain unverified; NodeHub labels the date
+tentative and requires exact fresh readback before reporting a verified result.
+
+This establishes the request path, body, direct action, and duration bounds.
+It does not establish provider-side role/RLS behavior, price, billing,
+notification or other side effects, provider idempotency, or the exact resulting
+lease date. NodeHub therefore states that the price is not reported and other
+effects remain unverified, asks the owner to check provider pricing and terms,
+and calls the RPC once only after confirmation. A fresh account-scoped lease
+read is required to report success. The provider UI was not submitted during
+inspection and no customer's lease was changed.
 
 ## Implemented lease detail read
 
@@ -59,28 +86,26 @@ lease state.
 | Reset selected-license settings | `licenses_delete_license_settings` | `licenseId` |
 
 The shipped client also exposes the extension-request lifecycle:
-`lease_extension_request` and `lease_extension_extend` accept the selected
-license plus a 1–12 month duration, while `lease_extension_approve`,
-`lease_extension_decline`, and `lease_extension_cancel` accept `requestId`.
-NodeHub records all three lifecycle commands explicitly, but keeps them
-disabled because the provider does not reveal actor authorization, request
-state transitions, notifications, or exact post-action lease semantics in
-the public client.
+`lease_extension_request` accepts the selected license plus a 1–12 month
+duration, while `lease_extension_approve`, `lease_extension_decline`, and
+`lease_extension_cancel` accept `requestId`. NodeHub keeps these request
+lifecycle actions review-only because the provider does not reveal actor
+authorization, request state transitions, notifications, or exact post-action
+semantics in the public client. The direct extension command is handled
+separately above.
 
-The repository keeps these lease commands in an explicit disabled registry in
-`server/lease-actions.mjs`. The registry records the source-derived body keys
-and the portal's 1–12 month extension control bounds. Only
-`licenses.save-settings` is `liveAccepted: true` today; every lifecycle command
-(end/extend/request/approve/decline/cancel) and the settings reset stay
-`liveAccepted: false` until role authorization, side effects, idempotency,
-error behavior, and exact post-write readback are validated against a
-designated account and target.
+The repository keeps these lease commands in an explicit typed registry in
+`server/lease-actions.mjs`. The direct extension entry is `liveAccepted: true`
+after the read-only client/UI contract above was reviewed; the deployment must
+also opt in through `UNETWORK_LIVE_MUTATIONS=1`. End/request/approve/decline/
+cancel and settings reset remain `liveAccepted: false`. This approval does not
+assert provider-side role authorization, cost, or unobserved side effects.
 
 The provider's selected-license settings editor was opened read-only in Comet
 on 2026-09-13. Its visible controls are `Share % (ULO)` with a `0–100` range,
 `Duration of Lease (Months)` with a `1–12` range, `Uptime Requirement
 (Minimum)` with a `0–100` range, and a Marketplace Visibility switch. NodeHub
-now mirrors those bounds in a disabled management preview. The values are
+now mirrors those bounds in the lease-settings preview. The values are
 displayed only when the corresponding upstream settings read succeeds; no
 default is invented when that source is unavailable.
 
@@ -98,8 +123,9 @@ A second read-only selection on the same account showed the complementary live
 case: an active lease ending `Apr 17, 2028`, with a `15% UNO / 85% ULO` split
 and a `15%` minimum uptime requirement. The portal exposed `REVOKE LEASE` for
 that record. NodeHub's management view uses the same current `isLeased` fact to
-make the end/extend review available, but the final write remains disabled
-until authorization, response semantics, and readback are accepted together.
+make the end/extend review available. This historical read did not establish
+the direct extension contract; the later read-only provider UI and client
+inspection are recorded above. Revoke remains review-only.
 
 ### Focused provider detail read (2026-09-13 UTC)
 
@@ -160,8 +186,8 @@ no authoritative changed-license record. A success response alone is
 therefore not proof of the intended resulting state. NodeHub's executor makes
 one attempt and reads the selected license again: an end is verified only when
 the lease is no longer reported, an extension only when the reported end
-advances, and settings only when every requested setting reads back exactly. A
-lost response is never retried.
+exactly matches its tentative preview date, and settings only when every
+requested setting reads back exactly. A lost response is never retried.
 
 ## Implemented alias flow
 
@@ -189,9 +215,14 @@ Three same-origin POST routes exist only in loopback live mode:
 
 The browser never submits an owner, provider token, arbitrary RPC name, or
 replacement payload with its confirmation. Cross-origin requests, non-JSON
-requests, extra fields and query parameters fail closed. Previews and request
-rates are bounded; concurrent edits of one license are serialized locally.
-An expired/replayed confirmation or an intervening alias change cannot write.
+requests, extra fields and query parameters fail closed. Lease-extension
+previews expire after two minutes and require a durable D1 one-use claim. A
+unique owner/license/current-lease baseline prevents parallel previews from
+becoming separate writes across Worker isolates. Preflight claims cannot write
+and can be replaced after expiry; only an atomic transition to `submitting`
+allows the single provider request. A `submitting` or unconfirmed attempt stays
+locked because the upstream method has no idempotency key. An expired or
+replayed confirmation cannot write.
 
 ## Server-bound lease-action previews and opt-in execution
 
@@ -199,27 +230,34 @@ An expired/replayed confirmation or an intervening alias change cannot write.
 `request`, and `settings` preview shapes. The BFF re-reads the selected management record
 through the same fresh membership and explicit owner checks used by the detail
 page, rejects partial or mismatched records, and returns a two-minute opaque
-preview ID bound to the server session and exact target. It returns only
+preview ID bound to the verified Unetwork subject, wallet, and exact target.
+Lease extensions persist their claim in D1; other review actions retain their
+existing in-isolate preview. It returns only
 redacted before/proposed facts; it never returns a provider token or lease code
 and never calls a mutation RPC. The response carries
 `confirmationRequired: true`, `readbackRequired: true`, and an explicit
-`liveAccepted` flag. That flag is per action: it is `true` for `settings` (the
-approved `licenses.save-settings` command) and `false` for `end`, `extend`, and
-`request`, so those three still render a review without implying that the
-provider has been changed.
+`liveAccepted` flag. That flag is per action: it is `true` for `settings` and
+the direct `extend` command when the deployment opt-in is set; it remains
+`false` for `end` and `request`.
 
 `POST /api/licenses/management/confirm` accepts only `{ confirmationId }`.
 The `UNETWORK_LIVE_MUTATIONS=1` value is only a deployment intent flag. It is
 not sufficient to enable the executor: the command itself must also carry a
-source-controlled approval, and only `licenses.save-settings` does today. With
-both gates open, the server consumes the one-use preview, re-reads the exact
-management record, rejects any changed before-state, submits the one typed RPC
-body, and performs one account-scoped readback. The response is `verified` only
-when the requested transition is visible in that readback; otherwise it is
-`unconfirmed`, and the browser is told not to retry automatically. For `end`,
-`extend`, and `request`, the per-command approval is still false, so
-confirmation fails with `LIVE_MUTATION_NOT_ACCEPTED` before an upstream write is
-attempted.
+source-controlled approval. For direct extension, D1 atomically claims the
+opaque confirmation and stores encrypted preview facts bound to the owner,
+license, and lease-end baseline. The server re-reads the exact management
+record, rejects an expired lease or changed before-state, revalidates the
+session, and crosses a durable submit fence immediately before the fixed RPC
+body is sent once. It then performs one account-scoped readback. The response
+is `verified` only when the lease remains active and the reported end matches
+the exact tentative end shown in the preview; otherwise it is `unconfirmed`,
+and the browser shows the latest reported end and directs the owner to check
+Unetwork. If a request may have been sent, NodeHub does not retry; the same
+lease-end baseline stays locked. An expired preflight that did not cross the
+submit fence can be replaced safely. A repeated token replays the stored
+result; an in-progress or uncertain submission cannot make a second provider
+request. For `end` and `request`, confirmation still fails
+with `LIVE_MUTATION_NOT_ACCEPTED` before an upstream write.
 
 The same design is used by the alias confirmation route. The browser requires
 an action-time checkbox before either executor can submit, while the server
@@ -228,28 +266,37 @@ authoritative.
 
 The `settings` preview is labeled as future lease defaults and marketplace
 visibility. It does not claim to change the terms of an already-active lease.
-The `extend` preview calculates a tentative date only from the provider-returned
-lease end and the observed 1–12 month control range; it is not evidence that the
-provider will accept that path. The `request` preview shows the same source-
-observed request body and duration bounds but deliberately reports only a pending
-provider-request state; the current management read has no request ID or pending
-request field, so NodeHub cannot verify that lifecycle from lease facts alone.
-The UI exposes both paths for inspection while both remain disabled for live
-submission.
+The `extend` preview calculates a tentative date from the provider-returned
+lease end and the observed 1–12 month control range. That UTC estimate can
+differ from the provider UI's local-time calculation, and the committed
+provider-side date rule is unknown. The preview says the date is tentative; the
+executor verifies only when a fresh provider read exactly matches it. A
+mismatch remains unconfirmed, even if the provider has changed the date. The
+preview also reports that the provider price is not reported and additional
+effects are unverified; the final checkbox requires the owner to review
+provider pricing/terms outside NodeHub.
+Expired leases are refused both when preparing the preview and immediately
+before the RPC. The UI offers the direct extension path only. The server retains
+the separate `request` path as review-only; its current management read has no
+request ID or pending-request field, so NodeHub cannot verify that lifecycle
+from lease facts alone.
 
 There is no observed upstream atomic compare-and-set argument. Rechecking the
-alias before writing detects earlier changes but cannot eliminate a concurrent
-edit made directly in another client between check and write. NodeHub does not
-claim upstream transactional concurrency control or verified upstream RLS from
-local tests. The Supabase security review informed the explicit owner check and
-the rule that an RPC success is insufficient without readback.
+alias or lease end before writing detects earlier changes but cannot eliminate
+a concurrent change made directly in another client between check and write.
+The D1 claim prevents duplicate NodeHub attempts at one lease baseline; it does
+not serialize writes from the provider portal. NodeHub does not claim upstream
+transactional concurrency control or verified upstream RLS from local tests.
+The Supabase security review informed the explicit owner check and the rule
+that an RPC success is insufficient without readback.
 
 Automated coverage includes the full HTTP wallet-login → preview → confirmation
 → readback path against an isolated simulated provider, changed ownership and
 session, expired/replayed confirmations, no-op success, lost write response,
 missing readback, request injection, rate limiting, and client non-retry behavior.
-These tests do not mutate the user's real licenses. A user-selected alias and
-explicit before/after confirmation are still needed for live acceptance.
+These tests do not mutate the user's real licenses. No real provider extension
+was used for acceptance; source review and mocked readback do not establish
+provider-side role, price, billing, or date-calculation behavior.
 
 ## Required implementation boundary
 
@@ -261,9 +308,11 @@ explicit before/after confirmation are still needed for live acceptance.
 - Validate field ranges from the current portal controls and actual response
   contracts. Do not guess duration limits, percentage units, or cancellation rules.
 - Show an explicit before/after confirmation, including the selected alias/ID,
-  current lease end, proposed end, and financial/access consequences.
-- Bind a one-use confirmation to the server session, exact target, operation,
-  payload, and current record version. Reject changed/expired previews.
+  current lease end, proposed end, and reported or explicitly unknown
+  financial/access consequences. Never imply that an unknown cost is zero.
+- Bind a one-use confirmation to the verified Unetwork subject, wallet, exact
+  target, operation, payload, and current record version. Reject changed or
+  expired previews and use a recoverable preflight plus a durable submit fence.
 - Never automatically retry an ambiguous write. Read back first; extending a
   lease twice is not equivalent to retrying a read.
 - Redact credentials and private holder details from errors and audit records.
@@ -277,10 +326,10 @@ also exist, so the direct-extension path may have role or state restrictions.
 Ending a lease may affect a holder's access and earnings; test it only on an
 explicitly designated license after confirmation of those consequences.
 
-The next controlled mutation should be a user-selected alias change with its
-exact new value, ownership checks, and readback. Lease actions require separate
-selected targets and desired terms. An unfunded wallet with no license inventory
-cannot validate successful license mutation behavior.
+The extension path was not exercised against a real lease. Any live acceptance
+test would require a separately authorized non-customer fixture, confirmed
+provider pricing and effects, and a specific approved action. An unfunded wallet
+with no license inventory cannot validate successful license mutation behavior.
 
 ## Historical earning-license chart research
 

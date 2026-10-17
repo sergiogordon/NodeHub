@@ -3,13 +3,15 @@
  * Import via support-reply-style.mjs for new code; ULO-prefixed exports remain for compatibility.
  */
 
-export const ULO_REPLY_MAX_SENTENCES = 5;
+export const ULO_REPLY_MIN_SENTENCES = 2;
+export const ULO_REPLY_MAX_SENTENCES = 4;
 
 export const ULO_REPLY_TONE_REVIEW_EXTRA = Object.freeze([
   `ULO reply automation tone_review: the final customerDraft must be at most ${ULO_REPLY_MAX_SENTENCES} short sentences.`,
   "Structure: (1) opener per thread position, (2) helpful answer, (3) always end on an encouraging remark.",
-  "First operator reply in the thread: thank them for reaching out and show sympathy or empathy before the answer (plain greetings or empty 'quick question?' threads can skip sympathy). Follow-up: skip the thank-you, use only a brief warm opener; do not repeat uptime % figures the operator already quoted.",
-  "No semicolons. No cold openers like 'Your uptime was…'. Straight ASCII apostrophes in contractions.",
+  `Keep the whole reply to ${ULO_REPLY_MIN_SENTENCES}-${ULO_REPLY_MAX_SENTENCES} short sentences. No em dashes, en dashes, or comma splices.`,
+  "First operator reply in the thread: thank them warmly for reaching out and show sympathy or empathy before the answer (plain greetings or empty 'quick question?' threads can skip sympathy). Follow-up: skip the thank-you; use a quick warm opener with an exclamation (Hey! or Hi!) — never a bare 'Hey,' comma opener.",
+  "No semicolons. No cold openers like 'Your uptime was…'. Straight ASCII apostrophes in contractions. Stay enthusiastic and natural.",
 ].join(" "));
 
 export const ULO_REPLY_STYLE_FEW_SHOTS = Object.freeze(`
@@ -72,10 +74,10 @@ export const ULO_REPLY_STYLE_GUIDE = Object.freeze([
   "Always use contractions (you're, there's, I can't, it's, we'll) with straight apostrophes.",
   "Structure every draft in three beats: opener, helpful answer, encouraging close.",
   "First operator reply in the conversation (no prior operator messages in the thread): open by thanking them for reaching out and showing sympathy or understanding for their issue, then answer, then encourage.",
-  "Follow-up replies (operator has already messaged in this thread): skip the thank-you; use a brief warm opener (Hey!, Hi!), then answer, then encourage.",
+  "Follow-up replies (operator has already messaged in this thread): skip the thank-you; use a quick warm opener with an exclamation (Hey!, Hi!) — never a bare 'Hey,' comma opener — then answer, then encourage.",
   "Always end with an encouraging remark (offer to help, you've got this, glad to walk through it, etc.).",
   "Be genuinely enthusiastic and upbeat. Write like a friendly operator texting.",
-  `About ${ULO_REPLY_MAX_SENTENCES} short sentences max. Never open cold with bare 'Your uptime…' or 'Your withdrawal…'.`,
+  `${ULO_REPLY_MIN_SENTENCES}-${ULO_REPLY_MAX_SENTENCES} short sentences. Never open cold with bare 'Your uptime…' or 'Your withdrawal…'. No comma splices (two full thoughts joined only by a comma).`,
   "Never use em dashes, en dashes, or semicolons.",
   "No hedgy robot lines, 'please email' checklists, or 'please be advised'.",
   "Uptime: verified 7-day (past week) only when supplied; never 30-day uptime figures. Say it like a human ('Looks like you've been at about 35% uptime this past week'), never stiff lines like 'The verified uptime reading for your license was…'.",
@@ -136,6 +138,8 @@ const LIGHT_GREETING_ONLY =
 const ENCOURAGING_CLOSE = /\b(happy to|glad to|want me to|here for you|you've got this|you can do|we can sort|together|rooting|cheer|walk you through|help you|i'm here|let's|you've been patient)\b/i;
 
 const FLAT_OPENER = /^Your (uptime|rewards|withdrawal)\b/i;
+const BARE_HEY_COMMA_OPENER = /^Hey,\s/i;
+const COMMA_SPLICE = /,\s+(?:I|you|we|they|it|there|he|she)\s+(?:am|is|are|was|were|have|has|had|can|will|do|did|would|could|should)\b/i;
 
 const MISSING_CONTRACTION_PATTERNS = [
   /\bI am\b/i,
@@ -218,7 +222,7 @@ export function uloReplyThreadStructureGuidance({ isFirstReply, operatorQuotedPe
     return "Thread position: FIRST operator reply in this conversation. Open with thanks for reaching out plus sympathy or empathy, then answer, then an encouraging close. Plain greetings or vague 'quick question?' messages can skip sympathy if you move straight to a warm helpful answer.";
   }
   let guidance =
-    "Thread position: FOLLOW-UP (operator already replied earlier). Do not repeat a formal thank-you for reaching out; use a brief warm opener, then answer, then an encouraging close.";
+    "Thread position: FOLLOW-UP (operator already replied earlier). Do not repeat a formal thank-you for reaching out; use a quick warm opener with an exclamation (not a bare 'Hey,'), then answer, then an encouraging close.";
   if (operatorQuotedPercents.length) {
     guidance += ` Do not repeat these figures already quoted in the thread: ${operatorQuotedPercents.join(", ")}. Offer a new useful troubleshoot tip instead.`;
   }
@@ -309,14 +313,21 @@ export function lintUloReplyDraft(
   if (text.includes("\u2014") || text.includes("\u2013")) issues.push("contains_em_or_en_dash");
   if (text.includes(";")) issues.push("contains_semicolon");
   if (text.includes("\u2019") || text.includes("\u2018")) issues.push("contains_curly_apostrophe");
-  if (sentenceCount(normalized) > ULO_REPLY_MAX_SENTENCES) issues.push("too_many_sentences");
+  const sentences = sentenceCount(normalized);
+  if (sentences > ULO_REPLY_MAX_SENTENCES) issues.push("too_many_sentences");
+  if (sentences < ULO_REPLY_MIN_SENTENCES) issues.push("too_few_sentences");
+  if (COMMA_SPLICE.test(normalized)) issues.push("comma_splice");
   if (FLAT_OPENER.test(normalized.trim())) issues.push("flat_opener");
   if (isFirstReply) {
     const open = openingText(normalized, 2);
     if (!THANK_YOU.test(open)) issues.push("missing_first_reply_thanks");
     if (!inboundIssueLightweight && !SYMPATHY.test(open)) issues.push("missing_first_reply_sympathy");
-  } else if (draftRepeatsOperatorQuotedPercent(normalized, operatorQuotedPercents)) {
-    issues.push("repeats_operator_quoted_figure");
+  } else {
+    const opener = splitUloReplySentences(normalized)[0] ?? "";
+    if (BARE_HEY_COMMA_OPENER.test(opener)) issues.push("bare_hey_comma_opener");
+    if (draftRepeatsOperatorQuotedPercent(normalized, operatorQuotedPercents)) {
+      issues.push("repeats_operator_quoted_figure");
+    }
   }
   if (!ENCOURAGING_CLOSE.test(closingText(normalized))) issues.push("missing_encouraging_close");
   if (STIFF_UPTIME.test(normalized)) issues.push("stiff_uptime_phrasing");

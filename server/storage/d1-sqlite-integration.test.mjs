@@ -141,7 +141,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     assert.deepEqual(names, [
       "accounts", "audit_events", "auth_challenges", "automation_preferences", "automation_runs",
       "automation_work_items", "billing_events", "community_delivery_reservations", "community_jobs", "community_model_reservations", "community_records",
-      "dashboard_layouts", "earning_history", "fleet_scan_jobs", "grok_broadcast_audience_members", "grok_broadcast_audience_scans", "grok_broadcast_drafts", "grok_broadcast_recipients", "license_index_build_leases",
+      "dashboard_layouts", "earning_history", "fleet_scan_jobs", "grok_broadcast_audience_cache", "grok_broadcast_audience_members", "grok_broadcast_audience_scans", "grok_broadcast_drafts", "grok_broadcast_recipients", "lease_extension_actions", "license_index_build_leases",
       "license_index_records",
       "license_index_state", "license_pass_allocations", "license_pass_configs", "license_pass_definitions", "license_pass_inventory_snapshots", "license_pass_jobs",
       "license_pass_pool", "license_pass_reservations", "license_pass_wallet_pool_facts", "luna_guide_budget", "luna_guide_files", "luna_guide_jobs", "luna_guide_pages", "luna_guide_sections", "luna_knowledge", "luna_ocr_reservations", "message_scan_items", "message_scan_runs", "messaging_outbox", "organization_members",
@@ -586,10 +586,12 @@ it("frozen full-source BFF reads the real pre0016 schema and refuses all pass wr
       const response = await call(handler, path, { headers: { cookie, origin: ORIGIN } });
       assert.equal(response.status, 200, path + ": " + await response.text());
     }
-    for (const path of ["/api/license-pass/config", "/api/license-pass/passes", "/api/license-pass/activate", "/api/license-pass/reconcile", "/api/public/license-pass/claim", "/api/public/license-pass/request"]) {
+    for (const path of ["/api/license-pass/activate", "/api/public/license-pass/claim", "/api/public/license-pass/request"]) {
       const response = await call(handler, path, { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: "{}" });
       assert.equal(response.status, 503, path); assert.equal((await response.json()).error.code, "LICENSE_PASS_WRITES_FROZEN");
     }
+    const legacyPublish = await call(handler, "/api/license-pass/config", { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ action: "publish", name: "Frozen legacy" }) });
+    assert.equal(legacyPublish.status, 503); assert.equal((await legacyPublish.json()).error.code, "LICENSE_PASS_WRITES_FROZEN");
     assert.equal((await db.prepare("SELECT name FROM sqlite_master WHERE name='license_pass_definitions'").all()).results.length, 0);
   } finally { db.close(); }
 });

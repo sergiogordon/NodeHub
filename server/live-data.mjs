@@ -6,13 +6,13 @@ import { parseReadQuery, pageMetadata } from "./read-query.mjs";
 import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory, validateLicenseHistoryRange } from "./license-history.mjs";
 import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
 import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
-import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
+import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement, needsWalletLeaseDefaults } from "./license-management.mjs";
 import { FLEET_PERFORMANCE_ROUTE, projectPerformanceGroups, scanFleetPerformance } from "./fleet-performance.mjs";
 import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, parseDailyAllocationsQuery, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, parseLicenseInventoryBatchQuery, readLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_CATALOG_TTL_MS, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
@@ -27,7 +27,7 @@ export const SESSION_READ_IDS = Object.freeze([
   "rewards.balance", "rewards.allocations", "rewards.pending-allocations", "rewards.allocations-summary", "rewards.withdrawals", "rewards.daily-statistics",
   "licenses.groups", "licenses.list", "licenses.ids", "licenses.activation-credits", "licenses.uno-summary",
   "statistics.incentives-by-hour", "statistics.withdrawals-summary", "statistics.fleet-summary", "statistics.license-performance", "statistics.license-daily", "licenses.settings", "lease.id-by-license",
-  "kyc.status", "wallet.settings", "messaging.conversations", "messaging.conversation", "messaging.conversation-for-lease", "messaging.eligibility", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
+  "kyc.status", "wallet.settings", "messaging.conversations", "messaging.conversation", "messaging.conversation-for-lease", "messaging.eligibility", "messaging.massMessageRecipients", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
@@ -179,6 +179,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       method: contract.method, bridge: route.origin === "bridge",
       accessToken: route.origin === "api" ? session.accessToken : undefined,
       body: built?.body === undefined ? undefined : JSON.parse(built.body),
+      ...(contract.timeoutMs ? { timeoutMs: contract.timeoutMs } : {}),
     });
     // The live zero-license RPC returns JSON null (an empty SQL aggregate).
     // Only this captured source normalizes null to an empty membership list.
@@ -192,6 +193,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       const validated = contract.validate(data);
       if (id === "messaging.conversation-for-lease") data = validated;
     } catch (error) { reportShape(id, data, error?.message); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
+    if (id === "messaging.massMessageRecipients" && Array.isArray(data) && data.length > (contract.maxRows ?? 10_000)) {
+      throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE", 502);
+    }
     if (pagination?.source === id && data.length > pagination.pageSize) throw new ProviderError("PROVIDER_PAGE_SIZE_INVALID");
     // Defense in depth for payloads with explicit owner columns. Missing owner
     // fields fail closed — a row without the binding is not treated as a match.
@@ -475,7 +479,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }
     if (pathname === LICENSE_MANAGEMENT_ROUTE) {
       const selection = parseLicenseManagementQuery(params);
-      const { row } = await readOwnedLicenseRow(session, selection.licenseId);
+      const { row, identity } = await readOwnedLicenseRow(session, selection.licenseId);
       const readOptional = async (id) => {
         try { return { state: "ok", data: await readSource(id, session, undefined, { licenseId: selection.licenseId }) }; }
         catch (error) {
@@ -484,14 +488,30 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         }
       };
       const [settings, lease] = await Promise.all([readOptional("licenses.settings"), readOptional("lease.id-by-license")]);
+      const settingsPayload = settings.state === "ok" ? settings.data : undefined;
+      // Wallet defaults are the portal's own fallback when this license has no
+      // per-license settings row. Skip the extra read when the license row or
+      // the settings RPC already carries them.
+      const wallet = needsWalletLeaseDefaults(selection.licenseId, settingsPayload, row) ? await readOptional("wallet.settings") : null;
       const sources = [
         { id: "licenses.ids", state: "ok" },
         { id: "licenses.list", state: "ok" },
         { id: "licenses.settings", state: settings.state, ...(settings.code ? { code: settings.code } : {}) },
         { id: "lease.id-by-license", state: lease.state, ...(lease.code ? { code: lease.code } : {}) },
       ];
-      const data = normalizeLicenseManagement({ licenseId: selection.licenseId, row, settings: settings.state === "ok" ? settings.data : undefined, lease: lease.state === "ok" ? lease.data : undefined, observedAt: new Date().toISOString() });
-      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: settings.state === "ok" && lease.state === "ok" ? "ok" : "partial", reason: settings.state === "ok" && lease.state === "ok" ? undefined : "some_sources_unavailable", data, sources });
+      const data = normalizeLicenseManagement({
+        licenseId: selection.licenseId,
+        row,
+        identity,
+        settings: settingsPayload,
+        lease: lease.state === "ok" ? lease.data : undefined,
+        walletSettings: wallet?.state === "ok" ? wallet.data : undefined,
+        observedAt: new Date().toISOString(),
+      });
+      const settingsUnresolved = data.settings == null && (settings.state !== "ok" || wallet?.state === "error");
+      const leaseUnresolved = data.lease == null && lease.state !== "ok";
+      const incomplete = settingsUnresolved || leaseUnresolved;
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: incomplete ? "partial" : "ok", reason: incomplete ? "some_sources_unavailable" : undefined, data, sources });
     }
     const pagination = parseReadQuery(pathname, params);
     const definition = APP_READ_ROUTES[pathname];
@@ -787,6 +807,15 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    * decides how to represent an unavailable route; this adapter never falls
    * back to walking every license implicitly.
    */
+  async function readMessagingConversationDirectory(session) {
+    const path = "/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,unoUserId,lastMessageAt,unreadCount,isArchived"
+      + "&order=lastMessageAt.desc&limit=100";
+    const rows = await request(path, { method: "POST", accessToken: session.accessToken, body: {} });
+    try { assertMessagingConversations(rows); } catch { throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502); }
+    if (rows.length > 100) throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502);
+    return rows;
+  }
+
   async function readMessagingConversationSummaries(session) {
     const rows = await readSource("messaging.conversations", session);
     if (!Array.isArray(rows)) throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502);
@@ -803,33 +832,33 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }));
   }
 
-  async function readUnreadMessagingConversationPage(session, { afterId = null } = {}) {
-    // Project only fields needed for discovery. The unbounded account-wide RPC
-    // exceeds the provider response limit for large inboxes. Four candidates
-    // plus one sentinel leave room for conversation reads in this invocation.
-    if (afterId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(afterId)) throw new ProviderError("MESSAGE_SCAN_CURSOR_INVALID", 400);
+  async function readUnreadMessagingConversationPage(session) {
+    // Newest unread threads first; one snapshot per poll tick (no id cursor).
+    const limit = 25;
     const path = "/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived"
-      + "&unreadCount=gt.0&order=id.asc&limit=5" + (afterId ? `&id=gt.${afterId}` : "");
+      + `&unreadCount=gt.0&order=lastMessageAt.desc&limit=${limit}`;
     const rows = await request(path, { method: "POST", accessToken: session.accessToken, body: {} });
     try { assertMessagingConversations(rows); } catch { throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502); }
-    if (rows.length > 5) throw new ProviderError("MESSAGE_SCAN_PAGINATION_UNSUPPORTED", 502);
-    let previous = afterId;
+    if (rows.length > limit) throw new ProviderError("MESSAGE_SCAN_PAGINATION_UNSUPPORTED", 502);
+    let previousAt = null;
     for (const row of rows) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(row.id ?? "") || !/^[A-Za-z0-9_-]{1,128}$/.test(row.licenseId ?? "")
-        || !Number.isSafeInteger(row.unreadCount) || row.unreadCount < 1 || previous !== null && row.id <= previous) {
+        || !Number.isSafeInteger(row.unreadCount) || row.unreadCount < 1) {
         throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502);
       }
-      previous = row.id;
+      const lastMessageAt = typeof row.lastMessageAt === "string" ? row.lastMessageAt : null;
+      if (lastMessageAt !== null && previousAt !== null && lastMessageAt > previousAt) {
+        throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502);
+      }
+      previousAt = lastMessageAt ?? previousAt;
     }
-    const page = rows.slice(0, 4);
     return {
-      candidates: page.filter(row => row.isArchived !== true).map(row => ({
+      candidates: rows.filter(row => row.isArchived !== true).map(row => ({
         conversationId: row.id, licenseId: row.licenseId,
         alias: typeof row.licenseAlias === "string" ? row.licenseAlias : null,
         latestActivityAt: typeof row.lastMessageAt === "string" ? row.lastMessageAt : null,
         unreadCount: row.unreadCount,
       })),
-      nextCursor: rows.length === 5 ? page.at(-1).id : null,
     };
   }
 
@@ -937,37 +966,66 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
+  function freshReplacement(directory, nowMs) {
+    const indexedAt = Date.parse(directory?.coverage?.indexedAt ?? "");
+    return directory?.state === "ready"
+      && directory.coverage?.state === "complete"
+      && !directory.coverage?.indexing
+      && directory.coverage?.detailsComplete !== false
+      && Number.isFinite(indexedAt)
+      && nowMs >= indexedAt
+      && nowMs - indexedAt <= 30_000;
+  }
+
+  // A complete detailed catalog that is not already being rebuilt can answer a
+  // forced pass read for the whole catalog TTL. Claim time still rechecks the
+  // one license that is dispensed. A catalog outside that window, or one whose
+  // replacement is already in progress, advances a single durable segment and
+  // reports indexing so the next request resumes it.
+  function completeNonRebuildingCatalog(directory, nowMs) {
+    const coverage = directory?.coverage ?? {};
+    const indexedAt = Date.parse(coverage.indexedAt ?? "");
+    const licenses = directory?.licenses;
+    return directory?.state === "ready"
+      && coverage.state === "complete"
+      && !coverage.indexing
+      && coverage.detailsComplete !== false
+      && Array.isArray(licenses)
+      && Number.isSafeInteger(coverage.providerTotal)
+      && coverage.indexedCount === coverage.providerTotal
+      && licenses.length === coverage.providerTotal
+      && Number.isFinite(indexedAt)
+      && nowMs >= indexedAt
+      && nowMs - indexedAt <= LICENSE_CATALOG_TTL_MS;
+  }
+
   async function readLicensePassInventory(session, { background = null, assertSession = null, forceRefresh = false } = {}) {
     const walletAddress = normalizedWalletAddress(session?.walletAddress);
     if (!walletAddress || typeof session?.subjectId !== "string" || !session.subjectId) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
-    // Force the supported whole-wallet directory to rebuild. A stale snapshot,
-    // an in-progress replacement, or incomplete details is returned as
-    // unavailable by the pass selector; it is never used as a fallback.
     let directory = await licenseDirectory.snapshot(session, new URLSearchParams(), { background });
-    const indexedAt = Date.parse(directory?.coverage?.indexedAt ?? "");
-    const fresh = Number.isFinite(indexedAt) && Date.now() >= indexedAt && Date.now() - indexedAt <= 30_000;
-    const mustRefresh = forceRefresh || !fresh || directory.coverage?.state !== "complete" || directory.coverage?.indexing || directory.coverage?.detailsComplete === false;
-    if (mustRefresh) {
-      // The License Pass cannot claim from the general inventory UI's
-      // snapshot-and-refresh response: an old index is not an eligible fallback.
-      // Ask the durable directory to await its bounded replacement segment and
-      // accept it only when the detailed whole-wallet walk completes.
+    const nowMs = Date.now();
+    const acceptedCatalog = forceRefresh && completeNonRebuildingCatalog(directory, nowMs);
+    if (!acceptedCatalog && (forceRefresh || !freshReplacement(directory, nowMs))) {
       directory = await licenseDirectory.snapshot(session, new URLSearchParams("refresh=1"), { background, waitForRefresh: true });
+      if (!freshReplacement(directory, Date.now())) throw new ProviderError("LICENSE_PASS_INVENTORY_INDEXING", 503);
     }
     const [groups, walletSettings] = await Promise.all([
       readSource("licenses.groups", session),
       readWalletSettings(session),
     ]);
     if (typeof assertSession === "function") await assertSession(session);
+    const coverage = acceptedCatalog
+      ? { ...directory.coverage, passSnapshotMaxAgeMs: LICENSE_CATALOG_TTL_MS }
+      : directory.coverage;
     return {
       snapshot: {
-        state: directory.state === "ready" && directory.coverage?.state === "complete" && !directory.coverage.indexing && directory.coverage.detailsComplete !== false ? "ready" : "building",
+        state: "ready",
         // The underlying complete licenses.list walk rejects any row whose
         // ownerWalletAddress does not match this authenticated session. Keep
         // that identity private to the pass adapter; the general inventory API
         // projection never receives or emits the wallet field.
-        licenses: Array.isArray(directory.licenses) ? directory.licenses.map(row => ({ ...row, ownerWalletAddress: walletAddress })) : directory.licenses,
-        coverage: directory.coverage,
+        licenses: directory.licenses.map(row => ({ ...row, ownerWalletAddress: walletAddress })),
+        coverage,
       },
       groups,
       walletSettings,
@@ -994,5 +1052,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  async function readMassMessageRecipients(session) {
+    return readSource("messaging.massMessageRecipients", session);
+  }
+
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

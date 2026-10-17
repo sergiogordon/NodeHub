@@ -4,6 +4,14 @@ import { assertCap1PilotPolicy } from "./license-pass-cap1-pilot.mjs";
 
 const fail = (code, status = 400) => { throw new ProviderError(code, status); };
 const WALLET_ADDRESS = /^0x[0-9a-f]{40}$/i;
+const REQUEST_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function normalizeLicensePassRequestEmail(value) {
+  if (typeof value !== "string") fail("LICENSE_PASS_EMAIL_INVALID");
+  const normalized = value.trim().toLowerCase();
+  if (!normalized || normalized.length > 320 || !REQUEST_EMAIL.test(normalized)) fail("LICENSE_PASS_EMAIL_INVALID");
+  return normalized;
+}
 const GROUP_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SUBJECT_ID = /^[^\u0000-\u001F\u007F]{1,320}$/;
 
@@ -44,14 +52,19 @@ export function normalizeWalletInventoryPolicy(input = {}, previous = {}) {
   return { scalableMode, explicitOptIn, inventoryLimit, ownerSubjectId, ownerWalletAddress, groupOverrides };
 }
 
+export function licensePassOriginAllowed(config, origin) {
+  if (!Array.isArray(config?.allowedOrigins) || config.allowedOrigins.length === 0) return true;
+  return typeof origin === "string" && config.allowedOrigins.includes(origin);
+}
+
 export function assertWalletInventoryPolicy(config, { origin, now }) {
   if (config?.policyVersion !== 2 || config.scalableMode !== true || config.explicitOptIn !== true
     || config.hardLimit !== 0 || !config.ownerSubjectId || !normalizedWalletAddress(config.ownerWalletAddress)
     || !Number.isSafeInteger(config.inventoryLimit) || config.inventoryLimit < 1 || config.inventoryLimit > 1000
-    || !Array.isArray(config.allowedOrigins) || config.allowedOrigins.length < 1) fail("LICENSE_PASS_POLICY_REQUIRED", 403);
+    || !Array.isArray(config.allowedOrigins)) fail("LICENSE_PASS_POLICY_REQUIRED", 403);
   if (config.state !== "open") fail("LICENSE_PASS_WIDGET_CLOSED", 403);
   if (config.passExpiresAt && Date.parse(config.passExpiresAt) <= now) fail("LICENSE_PASS_EXPIRED", 403);
-  if (typeof origin !== "string" || !config.allowedOrigins.includes(origin)) fail("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
+  if (!licensePassOriginAllowed(config, origin)) fail("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
   return config;
 }
 

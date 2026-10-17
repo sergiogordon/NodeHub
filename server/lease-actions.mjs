@@ -1,10 +1,9 @@
 /**
  * Explicit policy for the lease mutations that the shipped portal references.
  *
- * These are not enabled routes. They are a typed inventory of the only
- * planned command shapes so a future adapter cannot silently become a generic
- * RPC proxy. Every command needs an action-time confirmation, a fresh owned
- * read, and post-write readback before live enablement.
+ * These are not generic enabled routes. They are a typed inventory of the
+ * bounded commands the lease-action adapter may submit. Each live path needs
+ * an action-time confirmation, a fresh owned read, and post-write readback.
  */
 
 function command(value) {
@@ -34,8 +33,14 @@ export const LEASE_WRITE_COMMANDS = Object.freeze([
     path: "/rest/v1/rpc/lease_extension_extend",
     method: "POST",
     bodyKeys: ["p_licenseId", "p_durationMonths"],
-    effect: "Directly extends the selected lease; role and request-state rules are unverified.",
+    effect: "Directly extends the selected active lease; provider price is not reported and additional side effects remain unverified.",
     durationMonths: { min: 1, max: 12 },
+    // Read-only inspection of the live provider client and the owner-facing
+    // Extend Lease modal confirmed this exact RPC/body, direct action, and
+    // 1-12 month range. NodeHub requires the wallet owner to recheck price and
+    // terms at confirmation because the provider surface does not quote a
+    // price; this gate does not assert free operation or unknown RLS behavior.
+    liveAccepted: true,
   }),
   command({
     id: "lease.extension.request",

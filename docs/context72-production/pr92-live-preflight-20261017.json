@@ -1,0 +1,461 @@
+{
+  "accountId": "02f254b7029867c10f7bd62a56ec8ecc",
+  "production": {
+    "databaseId": "a271f28f-f14a-4ad4-996a-5da42b46418f",
+    "schema": [
+      {
+        "name": "grok_broadcast_audience_members_tenant",
+        "sql": "CREATE INDEX grok_broadcast_audience_members_tenant\n  ON grok_broadcast_audience_members (tenant_id, audience)"
+      },
+      {
+        "name": "grok_broadcast_drafts_active_body",
+        "sql": "CREATE UNIQUE INDEX grok_broadcast_drafts_active_body\n  ON grok_broadcast_drafts (tenant_id, audience, body_hash)\n  WHERE state IN ('pending', 'sending')"
+      },
+      {
+        "name": "grok_broadcast_recipients_pending",
+        "sql": "CREATE INDEX grok_broadcast_recipients_pending\n  ON grok_broadcast_recipients (tenant_id, draft_id, state)"
+      },
+      {
+        "name": "sqlite_autoindex_grok_broadcast_audience_cache_1",
+        "sql": null
+      },
+      {
+        "name": "sqlite_autoindex_grok_broadcast_audience_members_1",
+        "sql": null
+      },
+      {
+        "name": "sqlite_autoindex_grok_broadcast_audience_scans_1",
+        "sql": null
+      },
+      {
+        "name": "sqlite_autoindex_grok_broadcast_drafts_1",
+        "sql": null
+      },
+      {
+        "name": "sqlite_autoindex_grok_broadcast_recipients_1",
+        "sql": null
+      },
+      {
+        "name": "grok_broadcast_audience_cache",
+        "sql": "CREATE TABLE grok_broadcast_audience_cache (\n  tenant_id TEXT NOT NULL PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,\n  source_row_count INTEGER NOT NULL DEFAULT 0,\n  bound_leased_total INTEGER NOT NULL DEFAULT 0,\n  checked_licenses INTEGER NOT NULL DEFAULT 0,\n  fetched_at TEXT NOT NULL,\n  expires_at TEXT NOT NULL,\n  verification_completed INTEGER NOT NULL DEFAULT 0,\n  CONSTRAINT grok_broadcast_audience_cache_counts CHECK (source_row_count >= 0 AND bound_leased_total >= 0 AND checked_licenses >= 0),\n  CONSTRAINT grok_broadcast_audience_cache_timestamps CHECK (fetched_at LIKE '____-__-__T__:__:__.___Z' AND expires_at LIKE '____-__-__T__:__:__.___Z'),\n  CONSTRAINT grok_broadcast_audience_cache_verification CHECK (verification_completed IN (0, 1))\n) STRICT"
+      },
+      {
+        "name": "grok_broadcast_audience_members",
+        "sql": "CREATE TABLE grok_broadcast_audience_members (\n  tenant_id   TEXT NOT NULL,\n  audience    TEXT NOT NULL,\n  license_id  TEXT NOT NULL,\n  alias       TEXT,\n  updated_at  TEXT NOT NULL,\n  PRIMARY KEY (tenant_id, audience, license_id),\n  FOREIGN KEY (tenant_id, audience) REFERENCES grok_broadcast_audience_scans (tenant_id, audience) ON DELETE CASCADE,\n  CONSTRAINT grok_broadcast_audience_members_updated CHECK (updated_at LIKE '____-__-__T__:__:__.___Z')\n) STRICT"
+      },
+      {
+        "name": "grok_broadcast_audience_scans",
+        "sql": "CREATE TABLE grok_broadcast_audience_scans (\n  tenant_id            TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,\n  audience             TEXT NOT NULL,\n  state                TEXT NOT NULL,\n  cursor_license_id    TEXT,\n  bound_leased_total   INTEGER NOT NULL DEFAULT 0,\n  checked_licenses     INTEGER NOT NULL DEFAULT 0,\n  eligible_recipients  INTEGER NOT NULL DEFAULT 0,\n  eligible_ulos        INTEGER NOT NULL DEFAULT 0,\n  selected_ulo_ids     TEXT NOT NULL DEFAULT '[]',\n  updated_at           TEXT NOT NULL,\n  PRIMARY KEY (tenant_id, audience),\n  CONSTRAINT grok_broadcast_audience_scans_state CHECK (state IN ('in_progress', 'complete')),\n  CONSTRAINT grok_broadcast_audience_scans_audience CHECK (length(audience) BETWEEN 1 AND 80),\n  CONSTRAINT grok_broadcast_audience_scans_counts CHECK (\n    bound_leased_total >= 0 AND checked_licenses >= 0\n    AND eligible_recipients >= 0 AND eligible_ulos >= 0\n    AND checked_licenses <= bound_leased_total\n  ),\n  CONSTRAINT grok_broadcast_audience_scans_updated CHECK (updated_at LIKE '____-__-__T__:__:__.___Z')\n) STRICT"
+      },
+      {
+        "name": "grok_broadcast_drafts",
+        "sql": "CREATE TABLE grok_broadcast_drafts (\n  tenant_id       TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,\n  draft_id        TEXT NOT NULL,\n  audience        TEXT NOT NULL,\n  body            TEXT NOT NULL,\n  body_hash       TEXT NOT NULL,\n  recipient_count INTEGER NOT NULL,\n  sent_count      INTEGER NOT NULL DEFAULT 0,\n  failed_count    INTEGER NOT NULL DEFAULT 0,\n  pending_count   INTEGER NOT NULL,\n  state           TEXT NOT NULL,\n  lint_issues     TEXT,\n  created_at      TEXT NOT NULL,\n  updated_at      TEXT NOT NULL, send_confirmed INTEGER NOT NULL DEFAULT 0, auto_send INTEGER NOT NULL DEFAULT 0,\n  PRIMARY KEY (tenant_id, draft_id),\n  CONSTRAINT grok_broadcast_drafts_state CHECK (state IN ('pending', 'sending', 'completed', 'failed', 'cancelled')),\n  CONSTRAINT grok_broadcast_drafts_audience CHECK (length(audience) BETWEEN 1 AND 80),\n  CONSTRAINT grok_broadcast_drafts_body CHECK (length(body) BETWEEN 1 AND 5000),\n  CONSTRAINT grok_broadcast_drafts_counts CHECK (\n    recipient_count >= 0 AND sent_count >= 0 AND failed_count >= 0 AND pending_count >= 0\n    AND sent_count + failed_count + pending_count = recipient_count\n  ),\n  CONSTRAINT grok_broadcast_drafts_timestamps CHECK (\n    created_at LIKE '____-__-__T__:__:__.___Z'\n    AND updated_at LIKE '____-__-__T__:__:__.___Z'\n  )\n) STRICT"
+      },
+      {
+        "name": "grok_broadcast_recipients",
+        "sql": "CREATE TABLE grok_broadcast_recipients (\n  tenant_id    TEXT NOT NULL,\n  draft_id     TEXT NOT NULL,\n  license_id   TEXT NOT NULL,\n  state        TEXT NOT NULL,\n  message_id   TEXT,\n  error_code   TEXT,\n  updated_at   TEXT NOT NULL,\n  PRIMARY KEY (tenant_id, draft_id, license_id),\n  FOREIGN KEY (tenant_id, draft_id) REFERENCES grok_broadcast_drafts (tenant_id, draft_id) ON DELETE CASCADE,\n  CONSTRAINT grok_broadcast_recipients_state CHECK (state IN ('pending', 'sent', 'failed')),\n  CONSTRAINT grok_broadcast_recipients_updated CHECK (updated_at LIKE '____-__-__T__:__:__.___Z')\n) STRICT"
+      }
+    ],
+    "ledger": [
+      {
+        "id": 1,
+        "name": "0001_init.sql",
+        "applied_at": "2026-09-15 05:22:39"
+      },
+      {
+        "id": 2,
+        "name": "0002_fleet_scan_jobs.sql",
+        "applied_at": "2026-09-15 06:39:06"
+      },
+      {
+        "id": 3,
+        "name": "0003_account_foreign_keys.sql",
+        "applied_at": "2026-09-15 07:46:57"
+      },
+      {
+        "id": 4,
+        "name": "0004_license_index.sql",
+        "applied_at": "2026-09-15 09:39:38"
+      },
+      {
+        "id": 5,
+        "name": "0005_license_index_chunk_ceiling.sql",
+        "applied_at": "2026-09-15 09:59:20"
+      },
+      {
+        "id": 6,
+        "name": "0006_license_pass.sql",
+        "applied_at": "2026-09-17 03:20:45"
+      },
+      {
+        "id": 7,
+        "name": "0007_license_pass_operations.sql",
+        "applied_at": "2026-09-18 03:47:23"
+      },
+      {
+        "id": 8,
+        "name": "0008_support_brain.sql",
+        "applied_at": "2026-09-18 03:47:24"
+      },
+      {
+        "id": 9,
+        "name": "0009_support_decision_safety.sql",
+        "applied_at": "2026-09-18 03:47:24"
+      },
+      {
+        "id": 10,
+        "name": "0010_message_scans.sql",
+        "applied_at": "2026-09-18 03:47:24"
+      },
+      {
+        "id": 11,
+        "name": "0011_license_index_coordination.sql",
+        "applied_at": "2026-09-22 16:11:03"
+      },
+      {
+        "id": 12,
+        "name": "0011_dashboard_layouts.sql",
+        "applied_at": "2026-09-22 17:31:50"
+      },
+      {
+        "id": 13,
+        "name": "0012_reward_review_automation.sql",
+        "applied_at": "2026-09-23 22:40:48"
+      },
+      {
+        "id": 14,
+        "name": "0013_automation_message_cursor.sql",
+        "applied_at": "2026-09-23 23:06:13"
+      },
+      {
+        "id": 15,
+        "name": "0014_correct_incomplete_message_scans.sql",
+        "applied_at": "2026-09-23 23:06:14"
+      },
+      {
+        "id": 16,
+        "name": "0015_license_pass_token_lookup.sql",
+        "applied_at": "2026-10-01 22:52:04"
+      },
+      {
+        "id": 17,
+        "name": "0017_support_runs.sql",
+        "applied_at": "2026-10-02 23:13:35"
+      },
+      {
+        "id": 18,
+        "name": "0018_support_ai_settings.sql",
+        "applied_at": "2026-10-02 23:13:36"
+      },
+      {
+        "id": 19,
+        "name": "0019_messaging_outbox.sql",
+        "applied_at": "2026-10-04 03:32:44"
+      },
+      {
+        "id": 20,
+        "name": "0020_luna_knowledge.sql",
+        "applied_at": "2026-10-07 21:05:30"
+      },
+      {
+        "id": 21,
+        "name": "0021_luna_guides.sql",
+        "applied_at": "2026-10-07 21:05:30"
+      },
+      {
+        "id": 22,
+        "name": "0022_google_vision_reservations.sql",
+        "applied_at": "2026-10-07 21:05:30"
+      },
+      {
+        "id": 23,
+        "name": "0023_broadcast_community.sql",
+        "applied_at": "2026-10-07 21:05:31"
+      },
+      {
+        "id": 24,
+        "name": "0024_community_delivery_reservations.sql",
+        "applied_at": "2026-10-07 21:05:31"
+      },
+      {
+        "id": 25,
+        "name": "0016_license_pass_definitions.sql",
+        "applied_at": "2026-10-10 23:59:45"
+      },
+      {
+        "id": 26,
+        "name": "0026_ulo_reply_automation.sql",
+        "applied_at": "2026-10-15 03:48:59"
+      },
+      {
+        "id": 27,
+        "name": "0025_wallet_scoped_license_pass_inventory.sql",
+        "applied_at": "2026-10-15 03:53:06"
+      },
+      {
+        "id": 28,
+        "name": "0026_license_pass_reservation_license_lookup.sql",
+        "applied_at": "2026-10-15 03:53:07"
+      },
+      {
+        "id": 29,
+        "name": "0027_grok_broadcast_automation.sql",
+        "applied_at": "2026-10-15 11:51:25"
+      },
+      {
+        "id": 30,
+        "name": "0028_grok_broadcast_scale.sql",
+        "applied_at": "2026-10-15 15:18:31"
+      },
+      {
+        "id": 31,
+        "name": "0029_grok_broadcast_mass_audience_cache.sql",
+        "applied_at": "2026-10-15 20:15:59"
+      },
+      {
+        "id": 32,
+        "name": "0030_ulo_reply_manual_grok.sql",
+        "applied_at": "2026-10-15 21:27:26"
+      },
+      {
+        "id": 33,
+        "name": "0037_lease_extension_actions.sql",
+        "applied_at": "2026-10-16 23:18:15"
+      }
+    ],
+    "baselineDeployment": {
+      "id": "a24fd8fc-f5ec-4248-b4b3-726229a32d57",
+      "source": "wrangler",
+      "strategy": "percentage",
+      "author_email": "sergio@crowncapitalventures.us",
+      "annotations": {
+        "workers/triggered_by": "deployment"
+      },
+      "versions": [
+        {
+          "version_id": "de24fba8-7b92-44eb-942f-72e318410f85",
+          "percentage": 100
+        }
+      ],
+      "created_on": "2026-10-17T16:22:57.425391Z"
+    }
+  },
+  "staging": {
+    "databaseId": "167f457a-fded-49a3-94ab-2d5b00b95869",
+    "schema": [],
+    "ledger": [
+      {
+        "id": 1,
+        "name": "0001_init.sql",
+        "applied_at": "2026-09-15 04:35:26"
+      },
+      {
+        "id": 2,
+        "name": "0002_fleet_scan_jobs.sql",
+        "applied_at": "2026-09-15 06:39:04"
+      },
+      {
+        "id": 3,
+        "name": "0003_account_foreign_keys.sql",
+        "applied_at": "2026-09-15 07:46:46"
+      },
+      {
+        "id": 4,
+        "name": "0004_license_index.sql",
+        "applied_at": "2026-09-15 09:39:43"
+      },
+      {
+        "id": 5,
+        "name": "0005_license_index_chunk_ceiling.sql",
+        "applied_at": "2026-09-15 09:59:22"
+      },
+      {
+        "id": 6,
+        "name": "0006_license_pass.sql",
+        "applied_at": "2026-09-17 03:19:55"
+      },
+      {
+        "id": 7,
+        "name": "0007_license_pass_operations.sql",
+        "applied_at": "2026-09-18 03:46:37"
+      },
+      {
+        "id": 8,
+        "name": "0008_support_brain.sql",
+        "applied_at": "2026-09-18 03:46:37"
+      },
+      {
+        "id": 9,
+        "name": "0009_support_decision_safety.sql",
+        "applied_at": "2026-09-18 03:46:37"
+      },
+      {
+        "id": 10,
+        "name": "0010_message_scans.sql",
+        "applied_at": "2026-09-18 03:46:37"
+      },
+      {
+        "id": 11,
+        "name": "0011_license_index_coordination.sql",
+        "applied_at": "2026-09-22 16:07:48"
+      },
+      {
+        "id": 12,
+        "name": "0011_dashboard_layouts.sql",
+        "applied_at": "2026-09-22 17:30:51"
+      },
+      {
+        "id": 13,
+        "name": "0012_reward_review_automation.sql",
+        "applied_at": "2026-09-23 22:39:57"
+      },
+      {
+        "id": 14,
+        "name": "0013_automation_message_cursor.sql",
+        "applied_at": "2026-09-23 23:05:56"
+      },
+      {
+        "id": 15,
+        "name": "0014_correct_incomplete_message_scans.sql",
+        "applied_at": "2026-09-23 23:05:57"
+      },
+      {
+        "id": 16,
+        "name": "0015_license_pass_token_lookup.sql",
+        "applied_at": "2026-10-01 22:51:25"
+      },
+      {
+        "id": 17,
+        "name": "0017_support_runs.sql",
+        "applied_at": "2026-10-02 23:12:16"
+      },
+      {
+        "id": 18,
+        "name": "0018_support_ai_settings.sql",
+        "applied_at": "2026-10-02 23:12:16"
+      },
+      {
+        "id": 19,
+        "name": "0019_messaging_outbox.sql",
+        "applied_at": "2026-10-04 03:31:31"
+      },
+      {
+        "id": 20,
+        "name": "0020_luna_knowledge.sql",
+        "applied_at": "2026-10-08 20:44:47"
+      },
+      {
+        "id": 21,
+        "name": "0021_luna_guides.sql",
+        "applied_at": "2026-10-08 20:44:47"
+      },
+      {
+        "id": 22,
+        "name": "0022_google_vision_reservations.sql",
+        "applied_at": "2026-10-08 20:44:48"
+      },
+      {
+        "id": 23,
+        "name": "0023_broadcast_community.sql",
+        "applied_at": "2026-10-08 20:44:48"
+      },
+      {
+        "id": 24,
+        "name": "0024_community_delivery_reservations.sql",
+        "applied_at": "2026-10-08 20:44:48"
+      },
+      {
+        "id": 25,
+        "name": "0025_account_acceptance.sql",
+        "applied_at": "2026-10-08 20:44:48"
+      },
+      {
+        "id": 26,
+        "name": "0026_beta_workflow_tests.sql",
+        "applied_at": "2026-10-08 23:20:11"
+      },
+      {
+        "id": 27,
+        "name": "0027_account_acceptance_action.sql",
+        "applied_at": "2026-10-09 02:02:18"
+      },
+      {
+        "id": 28,
+        "name": "0029_owner_beta_schedules.sql",
+        "applied_at": "2026-10-09 02:02:18"
+      },
+      {
+        "id": 29,
+        "name": "0030_owner_beta_testing.sql",
+        "applied_at": "2026-10-09 12:42:27"
+      },
+      {
+        "id": 30,
+        "name": "0031_message_draft_batches.sql",
+        "applied_at": "2026-10-09 17:41:26"
+      },
+      {
+        "id": 31,
+        "name": "0032_owner_beta_community_tickets.sql",
+        "applied_at": "2026-10-09 17:41:26"
+      },
+      {
+        "id": 32,
+        "name": "0033_owner_beta_ocr_receipts.sql",
+        "applied_at": "2026-10-09 17:41:27"
+      },
+      {
+        "id": 33,
+        "name": "0034_owner_beta_context_consent.sql",
+        "applied_at": "2026-10-09 21:49:51"
+      },
+      {
+        "id": 34,
+        "name": "0035_message_scan_continuation.sql",
+        "applied_at": "2026-10-10 23:46:27"
+      },
+      {
+        "id": 35,
+        "name": "0016_license_pass_definitions.sql",
+        "applied_at": "2026-10-10 23:58:37"
+      },
+      {
+        "id": 36,
+        "name": "0036_broadcast_audience_walk.sql",
+        "applied_at": "2026-10-11 00:45:18"
+      },
+      {
+        "id": 37,
+        "name": "0026_ulo_reply_automation.sql",
+        "applied_at": "2026-10-15 03:48:43"
+      }
+    ],
+    "baselineDeployment": {
+      "id": "2f76c8ab-ccbc-45e1-836a-4b8218d3fb27",
+      "source": "dash",
+      "strategy": "percentage",
+      "author_email": "sergio@crowncapitalventures.us",
+      "annotations": {
+        "workers/message": "Rollback to previous version",
+        "workers/triggered_by": "deployment"
+      },
+      "versions": [
+        {
+          "version_id": "693a4bda-d9be-457e-8f6b-448ca94c7ba0",
+          "percentage": 100
+        }
+      ],
+      "created_on": "2026-10-12T01:10:07.007304Z"
+    }
+  },
+  "scope": "Read-only baseline; no apply or acceptance receipt",
+  "gates": [
+    "No authenticated Wrangler session",
+    "Dispatch drain not proven",
+    "Full live dependency inventory not proven",
+    "Shared staging source/schema compatibility not established",
+    "Standing owner-only recipient/content authorization not established"
+  ],
+  "capturedDuringTaskUtcDate": "2026-10-17",
+  "freshForApply": false
+}

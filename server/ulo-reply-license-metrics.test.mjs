@@ -36,7 +36,7 @@ test("operator guidance stresses natural past-week wording and no 30-day", () =>
 
 test("style few-shot example passes lint and avoids 30-day uptime", () => {
   const sample =
-    "Thanks for reaching out! I know slow weeks are frustrating. You're around 35% uptime this past week, and uptime's a big driver of rewards. Try keeping the app open in the background. Happy to walk through settings if you want!";
+    "Thanks for reaching out! I know slow weeks are frustrating. You're around 35% uptime this past week and uptime's a big driver of rewards. Happy to walk through settings if you want!";
   const lint = lintUloReplyDraft(sample, { isFirstReply: true });
   assert.equal(lint.ok, true);
   assert.equal(formatUptimePercent(0.35), "35%");

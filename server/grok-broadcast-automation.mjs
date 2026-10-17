@@ -1,9 +1,13 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
 import {
   MESSAGING_BROADCAST_AUDIENCES,
   MESSAGING_BROADCAST_CONTRACT,
 } from "./license-broadcast.mjs";
+import {
+  eligibilityMatchesMassRow,
+  pickMassVerificationSample,
+} from "./messaging-mass-recipients.mjs";
 import { GROK_BROADCAST_STORE_MAX_PENDING_BATCH } from "./storage/d1-grok-broadcast-store.mjs";
 import { lintGrokBroadcastBody, polishGrokBroadcastBody } from "./grok-broadcast-style.mjs";
 import { parseGrokBotSecret } from "./ulo-reply-hmac.mjs";
@@ -20,9 +24,9 @@ export const GROK_BROADCAST_ROUTES = new Set([
 ]);
 
 export const GROK_BROADCAST_MAX_RECIPIENTS = GROK_BROADCAST_STORE_MAX_PENDING_BATCH;
-export const GROK_BROADCAST_PAGES_PER_AUDIENCE_TICK = 1;
-export const GROK_BROADCAST_CRON_AUDIENCE_PAGES = 10;
+export const GROK_BROADCAST_AUDIENCE_CACHE_TTL_MS = 15 * 60 * 1000;
 export const GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE = 15;
+export const GROK_MASS_VERIFICATION_SAMPLE_SIZE = 5;
 
 const BATCH_SIZE = MESSAGING_BROADCAST_CONTRACT.concurrency;
 const RATE_LIMIT_CODES = new Set(["MESSAGING_RATE_LIMITED", "MESSAGING_BROADCAST_RATE_LIMITED"]);
@@ -87,7 +91,6 @@ function tenantContext(session, tenantSessions) {
 }
 
 function segmentFromScan(scan, maxRecipients) {
-  const coverageStatus = scan.state === "complete" ? "complete" : "in_progress";
   return {
     audienceId: scan.audience,
     boundLeasedLicenses: scan.boundLeasedTotal,
@@ -96,9 +99,8 @@ function segmentFromScan(scan, maxRecipients) {
     eligibleUlos: scan.eligibleUlos,
     maxRecipients,
     coverage: {
-      status: coverageStatus,
-      state: coverageStatus === "complete" ? "complete" : "partial",
-      ...(coverageStatus === "in_progress" ? { reason: "audience_scan_in_progress" } : {}),
+      status: "complete",
+      state: "complete",
       checkedLicenses: scan.checkedLicenses,
       boundLeasedLicenses: scan.boundLeasedTotal,
     },
@@ -143,6 +145,7 @@ export function createGrokBroadcastAutomation({
   store,
   getPreferences,
   messagingBroadcast,
+  readMessagingEligibility = null,
   messagingForTenantSession,
   requireTenantSession,
   tenantSessions = null,
@@ -151,10 +154,13 @@ export function createGrokBroadcastAutomation({
   auditLog = null,
   config,
   previewPacing = createGrokPreviewPacing(),
+  audienceCacheTtlMs = GROK_BROADCAST_AUDIENCE_CACHE_TTL_MS,
   now = Date.now,
 } = {}) {
   if (!store || typeof store.insertDraft !== "function") throw new Error("GROK_BROADCAST_STORE_INVALID");
-  if (!messagingBroadcast || typeof messagingBroadcast.grokAudiencePageForSession !== "function") throw new Error("GROK_BROADCAST_MESSAGING_INVALID");
+  if (!messagingBroadcast || typeof messagingBroadcast.massAudienceBundleForSession !== "function") {
+    throw new Error("GROK_BROADCAST_MESSAGING_INVALID");
+  }
   if (typeof messagingForTenantSession !== "function") throw new Error("GROK_BROADCAST_MESSAGING_INVALID");
   if (typeof requireTenantSession !== "function") throw new Error("GROK_BROADCAST_SESSION_INVALID");
 
@@ -173,47 +179,61 @@ export function createGrokBroadcastAutomation({
     return previewPacing.remaining(tenantId);
   }
 
-  async function advanceAudienceScanPage(session, tenantId, audienceId) {
-    const scan = await store.getAudienceScan({ tenantId, audience: audienceId });
-    if (!scan || scan.state === "complete") return scan;
-    if (scan.eligibleRecipients >= GROK_BROADCAST_MAX_RECIPIENTS) {
-      return store.updateAudienceScan({ tenantId, audience: audienceId, patch: { state: "complete", cursorLicenseId: null } });
+  async function verifyMassSample(session, massRows, tenantId) {
+    if (typeof readMessagingEligibility !== "function") return;
+    const sample = pickMassVerificationSample(massRows, GROK_MASS_VERIFICATION_SAMPLE_SIZE);
+    const mismatches = [];
+    for (const row of sample) {
+      if (!row.conversationId) continue;
+      let eligibilityRows;
+      try {
+        eligibilityRows = await readMessagingEligibility(session, row.licenseId);
+      } catch (error) {
+        mismatches.push({ licenseId: row.licenseId, reason: error?.code ?? "eligibility_error" });
+        continue;
+      }
+      const match = eligibilityMatchesMassRow(row, eligibilityRows, session.subjectId);
+      if (!match.ok) mismatches.push({ licenseId: row.licenseId, reason: match.reason });
     }
-    const page = await messagingBroadcast.grokAudiencePageForSession(
-      session,
-      audienceId,
-      scan.cursorLicenseId,
-      scan.selectedUloIds,
-    );
-    const room = GROK_BROADCAST_MAX_RECIPIENTS - scan.eligibleRecipients;
-    const recipients = room > 0 ? page.recipients.slice(0, room) : [];
-    const added = recipients.length ? await store.appendAudienceMembers({ tenantId, audience: audienceId, members: recipients }) : 0;
-    const capped = scan.eligibleRecipients + added >= GROK_BROADCAST_MAX_RECIPIENTS;
-    const complete = page.complete || capped;
-    return store.updateAudienceScan({
-      tenantId,
-      audience: audienceId,
-      patch: {
-        state: complete ? "complete" : "in_progress",
-        cursorLicenseId: complete ? null : page.nextCursor,
-        boundLeasedTotal: page.boundLeasedLicenses,
-        checkedLicenses: scan.checkedLicenses + page.checkedThisPage,
-        eligibleRecipients: scan.eligibleRecipients + added,
-        eligibleUlos: page.eligibleUlos,
-        selectedUloIds: page.selectedUloIds,
-      },
-    });
+    if (mismatches.length) {
+      audit(auditLog, "grok_broadcast_mass_audience_mismatch", tenantId, { state: "sample_mismatch", quantity: mismatches.length });
+    } else if (sample.length) {
+      audit(auditLog, "grok_broadcast_mass_audience_verified", tenantId, { state: "sample_ok", quantity: sample.length });
+    }
   }
 
-  async function advanceAudienceScans(session, tenantId, pagesPerAudience) {
+  async function audienceCacheFresh(tenantId) {
+    if (typeof store.getAudienceCache !== "function") return false;
+    const cache = await store.getAudienceCache({ tenantId });
+    if (!cache || !Number.isFinite(cache.expiresAt) || cache.expiresAt <= now()) return false;
     for (const audienceId of MESSAGING_BROADCAST_AUDIENCES) {
-      let scan = await store.getAudienceScan({ tenantId, audience: audienceId });
-      if (!scan) scan = await store.resetAudienceScan({ tenantId, audience: audienceId });
-      if (scan.state === "complete") continue;
-      for (let index = 0; index < pagesPerAudience; index++) {
-        scan = await advanceAudienceScanPage(session, tenantId, audienceId);
-        if (!scan || scan.state === "complete") break;
-      }
+      const scan = await store.getAudienceScan({ tenantId, audience: audienceId });
+      if (!scan || scan.state !== "complete") return false;
+    }
+    return true;
+  }
+
+  async function ensureMassAudienceLoaded(session, tenantId) {
+    if (await audienceCacheFresh(tenantId)) return;
+    const bundle = await messagingBroadcast.massAudienceBundleForSession(session);
+    const cache = typeof store.getAudienceCache === "function" ? await store.getAudienceCache({ tenantId }) : null;
+    const needsVerification = !cache?.verificationCompleted;
+    if (needsVerification) await verifyMassSample(session, bundle.massRows, tenantId);
+    const segmentMap = {};
+    for (const segment of bundle.segments) segmentMap[segment.audienceId] = segment;
+    if (typeof store.replaceAudienceBundle === "function") {
+      await store.replaceAudienceBundle({ tenantId, segments: segmentMap, members: bundle.members });
+    }
+    if (typeof store.setAudienceCache === "function") {
+      await store.setAudienceCache({
+        tenantId,
+        sourceRowCount: bundle.sourceRowCount,
+        boundLeasedTotal: bundle.boundLeasedTotal,
+        checkedLicenses: bundle.checkedLicenses,
+        fetchedAt: bundle.fetchedAt,
+        expiresAt: now() + audienceCacheTtlMs,
+        verificationCompleted: needsVerification || Boolean(cache?.verificationCompleted),
+      });
     }
   }
 
@@ -221,7 +241,7 @@ export function createGrokBroadcastAutomation({
     await assertOperational(tenantId);
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
-    await advanceAudienceScans(session, tenantId, GROK_BROADCAST_PAGES_PER_AUDIENCE_TICK);
+    await ensureMassAudienceLoaded(session, tenantId);
     const segments = [];
     for (const audienceId of MESSAGING_BROADCAST_AUDIENCES) {
       const scan = await store.getAudienceScan({ tenantId, audience: audienceId });
@@ -233,7 +253,7 @@ export function createGrokBroadcastAutomation({
       contract: {
         maxRecipients: GROK_BROADCAST_MAX_RECIPIENTS,
         rateLimitPerMinute: MESSAGING_BROADCAST_CONTRACT.rateLimitPerMinute,
-        pagesPerAudienceTick: GROK_BROADCAST_PAGES_PER_AUDIENCE_TICK,
+        audienceCacheTtlMs,
       },
     };
   }
@@ -241,12 +261,13 @@ export function createGrokBroadcastAutomation({
   async function createDraft({ tenantId, audience, body }) {
     await assertOperational(tenantId);
     if (!MESSAGING_BROADCAST_AUDIENCES.includes(audience)) throw new ProviderError("GROK_BROADCAST_AUDIENCE_INVALID", 400);
+    const session = await requireTenantSession(tenantId);
+    authorizeAccount(session, "account.read");
+    await ensureMassAudienceLoaded(session, tenantId);
     const scan = await store.getAudienceScan({ tenantId, audience });
     if (!scan || scan.state !== "complete") throw new ProviderError("GROK_BROADCAST_AUDIENCE_INCOMPLETE", 409);
     const polished = polishGrokBroadcastBody(body);
     const lint = lintGrokBroadcastBody(polished);
-    const session = await requireTenantSession(tenantId);
-    authorizeAccount(session, "account.read");
     const recipients = await store.listAudienceMembers({ tenantId, audience, limit: GROK_BROADCAST_MAX_RECIPIENTS });
     if (!recipients.length) throw new ProviderError("GROK_BROADCAST_EMPTY_AUDIENCE", 409);
     const draftId = randomBytes(32).toString("base64url");
@@ -279,9 +300,13 @@ export function createGrokBroadcastAutomation({
     const ctx = tenantContext(session, tenantSessions);
     const messaging = messagingForTenantSession(session, ctx.sessions);
     const budget = await previewBudget(tenantId);
-    const recovering = await store.listRecipientsForReconciliation({
-      tenantId, draftId, limit: BATCH_SIZE, staleBefore: now() - RECONCILE_AFTER_MS,
-    });
+    // An unresolved thread must retain its confirmation, while other recipients
+    // can still progress. Leave capacity for a new claim when previews are
+    // available instead of letting one full batch of unknown outcomes starve it.
+    const reconciliationLimit = budget.remaining > 0 ? Math.max(1, BATCH_SIZE - 1) : BATCH_SIZE;
+    const recovering = (await store.listRecipientsForReconciliation({
+      tenantId, draftId, limit: reconciliationLimit, staleBefore: now() - RECONCILE_AFTER_MS,
+    })).filter(recipient => recipient.state !== "unconfirmed" || recipient.confirmationId);
     const claimLimit = Math.min(BATCH_SIZE - recovering.length, budget.remaining, GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE);
     const claimed = claimLimit > 0
       ? await store.claimPendingRecipients({ tenantId, draftId, limit: claimLimit })
@@ -410,33 +435,17 @@ export function createGrokBroadcastAutomation({
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
 
-    let audiencePages = 0;
-    const inProgress = await store.listInProgressAudienceScans({ tenantId });
-    for (const audience of inProgress) {
-      for (let index = 0; index < GROK_BROADCAST_CRON_AUDIENCE_PAGES; index++) {
-        const scan = await store.getAudienceScan({ tenantId, audience });
-        if (!scan || scan.state === "complete") break;
-        try {
-          await advanceAudienceScanPage(session, tenantId, audience);
-          audiencePages += 1;
-        } catch (error) {
-          if (error?.code === "MESSAGING_BROADCAST_RATE_LIMITED") break;
-          throw error;
-        }
-      }
-    }
-
     let sendBatches = 0;
     const draftIds = await store.listAutoSendDrafts({ tenantId });
     for (const draftId of draftIds) {
       const draft = await store.getDraft({ tenantId, draftId });
       if (!draft || !draft.autoSend || !draft.sendConfirmed || draft.pendingCount === 0) continue;
-      const budget = await previewBudget(tenantId);
-      if (budget.remaining === 0) break;
+      // Saved confirmations only reconcile through readback and do not consume
+      // preview capacity. sendBatch applies the budget before claiming new work.
       await sendBatch({ tenantId, draftId, session, draft, confirmSend: false });
       sendBatches += 1;
     }
-    return { audiencePages, sendBatches, scheduledTime };
+    return { audiencePages: 0, sendBatches, scheduledTime };
   }
 
   return Object.freeze({
@@ -448,5 +457,6 @@ export function createGrokBroadcastAutomation({
     dispatchScheduledWork,
     grokBroadcastAllowed: (preferences) => grokBroadcastAllowed(config, preferences),
     previewPacing,
+    ensureMassAudienceLoaded,
   });
 }

@@ -13,6 +13,7 @@ import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, asser
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
 import { createProviderHttp, ProviderError } from "./provider-http.mjs";
+import { automationRouteErrorResponse } from "./automation-route-error.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
@@ -21,6 +22,7 @@ import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-histor
 import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
 import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
 import { createD1LicenseIndexStore } from "./storage/d1-license-index-store.mjs";
+import { createD1LeaseExtensionStore } from "./storage/d1-lease-extension-store.mjs";
 import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
 import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
@@ -43,9 +45,16 @@ import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTO
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
-import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
-import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
+import { licensePassOwnerActivateBlockedDuringIssuingFreeze } from "./license-pass-issuing-freeze.mjs";
+import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassHostedRequestContentSecurityPolicy, licensePassHostedRequestDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
+import {
+  LICENSE_PASS_CREATE_LEASE_COMMAND,
+  LICENSE_PASS_SETTINGS_COMMAND,
+  licensePassWriteGate,
+  walletInventoryLicensePassWriteCommands,
+  walletInventoryLicensePassWriteGate,
+} from "./license-pass-provider.mjs";
 import { cap1PilotIssuingEnabled } from "./license-pass-cap1-pilot.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
@@ -64,7 +73,15 @@ import {
   supportReplyPolicyPackWithExtra,
   wrapBrainWithSupportReplyStyle,
 } from "./support-reply-draft.mjs";
-import { createUloReplyAutomation, ULO_REPLY_DECIDE_ROUTE, ULO_REPLY_PENDING_ROUTE, ULO_REPLY_ROUTES, uloReplyGlobalConfig } from "./ulo-reply-automation.mjs";
+import {
+  createUloReplyAutomation,
+  ULO_REPLY_COMPOSE_ROUTE,
+  ULO_REPLY_DECIDE_ROUTE,
+  ULO_REPLY_PENDING_ROUTE,
+  ULO_REPLY_RESOLVE_ROUTE,
+  ULO_REPLY_ROUTES,
+  uloReplyGlobalConfig,
+} from "./ulo-reply-automation.mjs";
 import {
   createGrokBroadcastAutomation,
   GROK_BROADCAST_AUDIENCE_ROUTE,
@@ -179,9 +196,7 @@ export function createGrokBroadcastContactCallback({ enabled, communityAccess, b
 }
 
 export function licensePassIssuingEnabledFromEnv(env = {}) {
-  return cap1PilotIssuingEnabled(env) || (LICENSE_PASS_WRITE_APPROVED
-    && env.NODEHUB_LICENSE_PASS_ISSUING === "1"
-    && env.UNETWORK_LIVE_MUTATIONS === "1");
+  return cap1PilotIssuingEnabled(env) || walletInventoryLicensePassWriteGate({ env }).enabled === true;
 }
 
 export function licensePassWritesFrozenFromEnv(env = {}) {
@@ -251,6 +266,12 @@ function fleetScanJobStoreFromEnv(env) {
 function licenseIndexStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1LicenseIndexStore({ db, storageKey: requireStorageKey(env) });
+  return null;
+}
+
+function leaseExtensionStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1LeaseExtensionStore({ db, storageKey: requireStorageKey(env) });
   return null;
 }
 
@@ -397,7 +418,8 @@ function isPublicLicensePassRequest(pathname) {
     || pathname === LICENSE_PASS_REQUEST_ROUTE
     || pathname === LICENSE_PASS_REPLAY_ROUTE
     || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
-    || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX);
+    || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX)
+    || pathname.startsWith(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX);
 }
 
 // The Node host's socket address is authoritative there. In the Worker bridge
@@ -1412,10 +1434,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     return liveData.readLicensePassTargets(session, licenseIds);
   }
   const licensePassIssuingEnabled = licensePassIssuingEnabledFromEnv(env);
-  const licensePassSettingsCommand = Object.freeze({ ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: licensePassIssuingEnabled });
-  const licensePassCreateCommand = Object.freeze({ ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: licensePassIssuingEnabled });
-  // General provider approval remains off. The separate cap-one source profile
-  // requires exact runtime pins and is revalidated at both command boundaries.
+  const walletInventoryWrite = walletInventoryLicensePassWriteCommands({ env });
+  const licensePassSettingsCommand = Object.freeze({
+    ...LICENSE_PASS_SETTINGS_COMMAND,
+    liveAccepted: cap1PilotIssuingEnabled(env) || walletInventoryWrite.gate.enabled === true,
+  });
+  const licensePassCreateCommand = Object.freeze({
+    ...LICENSE_PASS_CREATE_LEASE_COMMAND,
+    liveAccepted: cap1PilotIssuingEnabled(env) || walletInventoryWrite.gate.enabled === true,
+  });
+  // Legacy provider approval remains off. Wallet-inventory writes use the
+  // reviewed constant plus deployment flags; cap-one keeps its separate profile.
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
@@ -1439,7 +1468,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return { tenantId: tenant.accountId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress.toLowerCase() };
     },
     readLeaseCode: liveData.readLicensePassLease,
-    writeGate: ({ env: gateEnv } = {}) => licensePassWriteGate({ approved: licensePassIssuingEnabled, env: gateEnv }),
+    writeGate: ({ env: gateEnv, scalable = false } = {}) => (scalable
+      ? walletInventoryLicensePassWriteGate({ env: gateEnv ?? env })
+      : licensePassWriteGate({ approved: cap1PilotIssuingEnabled(gateEnv ?? env), env: gateEnv ?? env })),
     settingsCommand: licensePassSettingsCommand,
     command: licensePassCreateCommand,
   });
@@ -1447,11 +1478,86 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // so a fixture review cannot read or change a real pool. The dashboard demo
   // uses this same safe pool for the public widget contract; its large
   // inventory remains isolated to the read-only demo directory above.
+  // Wallet defaults and inventory are synthetic too: this instance has no
+  // provider request and must not call Unetwork or a real tenant store.
+  const DEMO_LICENSE_PASS_WALLET_SETTINGS = Object.freeze({
+    licenseLeaseDefaultSharePercentage: 50,
+    licenseLeaseDefaultDurationMonths: 2,
+    licenseLeaseDefaultMinUptimePercentage: 30,
+    licenseMarketplaceOn: false,
+  });
+  const DEMO_LICENSE_PASS_GROUP = Object.freeze({
+    id: "demo-group-synthetic",
+    name: "Demo inventory",
+    licenseIds: Object.freeze(["demo-synthetic-license-1", "demo-synthetic-license-2"]),
+  });
+  const fixtureLicensePassOwner = Object.freeze({
+    subjectId: fixtureSession.subjectId,
+    walletAddress: fixtureSession.walletAddress.toLowerCase(),
+  });
+  const fixtureDemoTokens = new Map();
+  let fixtureDemoTokenSerial = 0;
+  function createDemoLicensePassToken() {
+    fixtureDemoTokenSerial += 1;
+    return `demo-fake-not-a-real-secret-${fixtureDemoTokenSerial.toString(36).padStart(4, "0")}`;
+  }
+  function rememberFixtureDemoToken(result) {
+    const token = result?.data?.token;
+    const widgetId = result?.data?.widget?.widgetId;
+    if (typeof token === "string" && token.startsWith("demo-fake-not-a-real-secret-") && typeof widgetId === "string") fixtureDemoTokens.set(widgetId, token);
+    return result;
+  }
+  function revealFixtureDemoToken(result) {
+    const widgetId = result?.data?.widget?.widgetId;
+    const token = typeof widgetId === "string" ? fixtureDemoTokens.get(widgetId) : undefined;
+    if (!token || !result?.data || typeof result.data.token === "string") return result;
+    return { ...result, data: { ...result.data, token } };
+  }
+  function presentFixtureLicensePass(result) {
+    return revealFixtureDemoToken(rememberFixtureDemoToken(result));
+  }
+  async function readFixtureWalletPassOptions() {
+    return {
+      owner: { ...fixtureLicensePassOwner },
+      groups: [{ ...DEMO_LICENSE_PASS_GROUP, licenseIds: [...DEMO_LICENSE_PASS_GROUP.licenseIds] }],
+      walletSettings: { ...DEMO_LICENSE_PASS_WALLET_SETTINGS },
+    };
+  }
+  async function readFixtureWalletInventory() {
+    const licenses = DEMO_LICENSE_PASS_GROUP.licenseIds.map((id, index) => ({
+      id,
+      alias: `Synthetic demo license ${index + 1}`,
+      isBound: false,
+      isLeased: false,
+      flagged: false,
+      inTransit: false,
+      ownerWalletAddress: fixtureLicensePassOwner.walletAddress,
+    }));
+    return {
+      owner: { ...fixtureLicensePassOwner },
+      groups: [{ ...DEMO_LICENSE_PASS_GROUP, licenseIds: [...DEMO_LICENSE_PASS_GROUP.licenseIds] }],
+      walletSettings: { ...DEMO_LICENSE_PASS_WALLET_SETTINGS },
+      snapshot: {
+        state: "ready",
+        licenses,
+        coverage: {
+          state: "complete",
+          indexing: false,
+          detailsComplete: true,
+          indexedCount: licenses.length,
+          providerTotal: licenses.length,
+          indexedAt: new Date().toISOString(),
+        },
+      },
+    };
+  }
   const fixtureLicensePassStore = createInMemoryLicensePassStore();
   const fixtureLicensePass = createLicensePass({
     store: fixtureLicensePassStore,
     sessions: Object.freeze({ requireSession: async () => Object.freeze({ ...fixtureSession, tenantId: FIXTURE_LICENSE_PASS_TENANT_ID }) }),
     readOwnedLicenses: async (_session, licenseIds) => fixtureLicensePassTargets(licenseIds, authenticatedFixture),
+    readWalletPassOptions: readFixtureWalletPassOptions,
+    readWalletInventory: readFixtureWalletInventory,
     request: null,
     auditLog,
     env,
@@ -1462,6 +1568,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       ? { tenantId, subjectId: fixtureSession.subjectId, walletAddress: fixtureSession.walletAddress.toLowerCase() }
       : null,
     readLeaseCode: async () => null,
+    createToken: createDemoLicensePassToken,
   });
   // Served, not generated per request: the script is a constant, and rebuilding
   // it for every embed fetch would make the response size part of the request
@@ -1498,6 +1605,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const leaseActionPreviews = createLeaseActionPreviews({
     sessions: accountSessions,
     request: providerRequest,
+    extensionStore: leaseExtensionStoreFromEnv(env),
     liveAccepted: runtimeConfig.providerWritesOptedIn,
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
@@ -1534,6 +1642,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readMessagingOptIn: liveData.readMessagingOptIn,
     readLicenseIdentities: liveData.readLicenseIdentities,
     readMessagingEligibility: liveData.readMessagingEligibility,
+    readMassMessageRecipients: liveData.readMassMessageRecipients,
   });
   const communityStore = communityReviewEnabled ? createD1BroadcastCommunityStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const assertCommunityOwner = session => {
@@ -1752,11 +1861,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         };
       }
       try {
-        const page = await liveData.readUnreadMessagingConversationPage(session, { afterId: context?.messageCursor ?? null });
+        const page = await liveData.readUnreadMessagingConversationPage(session);
+        const partial = (page.candidates?.length ?? 0) >= 25;
         return {
-          coverage: { state: page.nextCursor ? "partial" : "complete", source: "messaging.conversations", reason: page.nextCursor ? "MORE_UNREAD_CONVERSATIONS" : null },
+          coverage: { state: partial ? "partial" : "complete", source: "messaging.conversations", reason: partial ? "MORE_UNREAD_CONVERSATIONS" : null },
           candidates: page.candidates,
-          nextCursor: page.nextCursor,
         };
       } catch (cause) {
         return { coverage: { state: "unavailable", source: "messaging.conversations", reason: cause?.code ?? "MESSAGING_ACCOUNT_DISCOVERY_UNAVAILABLE" }, candidates: [] };
@@ -1856,6 +1965,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       store: grokBroadcastStore,
       getPreferences: ({ tenantId }) => rewardReviewStore.getPreferences({ tenantId }),
       messagingBroadcast,
+      readMessagingEligibility: liveData.readMessagingEligibility,
       messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
       requireTenantSession: walletSessions.requireTenantSession,
       tenantSessions: walletSessions,
@@ -1964,11 +2074,21 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
     let liveSessionPresent = false;
+    const ownerLicensePassRequest = url.pathname === LICENSE_PASS_LIST_ROUTE
+      || url.pathname === LICENSE_PASS_CONFIG_ROUTE
+      || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE
+      || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE
+      || url.pathname === LICENSE_PASS_RECONCILE_ROUTE;
+    // Demo License Pass stays on the in-memory fixture. Resolving a live wallet
+    // cookie here would refresh provider credentials and could stall the page
+    // before the synthetic dispenser is read. A demo request must not touch a
+    // real tenant or Unetwork.
+    const syntheticDemoLicensePass = publicDemoSession && (ownerLicensePassRequest || publicLicensePassRequest);
     // A replay-only License Pass request is deliberately independent of the
     // browser's dashboard session. In public demo mode, resolving a second
     // session cookie here could refresh provider credentials and persist them
     // before the read-only replay handler runs.
-    if (!publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
+    if (!syntheticDemoLicensePass && !publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
       try { await walletSessions.requireSession(sessionContext); liveSessionPresent = true; publicDemoSession = false; }
       catch (error) {
         if (error.status !== 401) { json(res, error.status ?? 503, errorBody(error.code ?? "AUTHENTICATION_UNAVAILABLE"), requestId, allowedOrigin); return; }
@@ -2183,7 +2303,26 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }
-        if (url.pathname === ULO_REPLY_DECIDE_ROUTE) {
+        if (url.pathname === ULO_REPLY_RESOLVE_ROUTE) {
+          if (req.method !== "GET") {
+            json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+            return;
+          }
+          verifyGrokBotRequest({
+            secret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "GET",
+            path: signPath,
+            rawBody: "",
+          });
+          const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
+          const query = url.searchParams.get("q") ?? url.searchParams.get("query");
+          const data = await uloReplyAutomation.resolveConversationPublic({ tenantId, query });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+          return;
+        }
+        if (url.pathname === ULO_REPLY_COMPOSE_ROUTE || url.pathname === ULO_REPLY_DECIDE_ROUTE) {
           if (req.method !== "POST") {
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
@@ -2205,6 +2344,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           }
           if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
           const tenantId = assertGrokTenantId(body.tenantId);
+          if (url.pathname === ULO_REPLY_COMPOSE_ROUTE) {
+            const result = await uloReplyAutomation.composeManualPublic({ tenantId, body });
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
+            return;
+          }
           if (typeof body.queueId !== "string" || !body.queueId) throw new ProviderError("ULO_REPLY_QUEUE_INVALID", 400);
           const result = await uloReplyAutomation.decide({
             tenantId,
@@ -2216,7 +2360,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           return;
         }
       } catch (error) {
-        json(res, error.status ?? 500, errorBody(error.code ?? "ULO_REPLY_FAILED"), requestId, allowedOrigin);
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "ULO_REPLY_FAILED",
+          internalCode: "ULO_REPLY_INTERNAL",
+          logEvent: "ulo_reply_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
       }
       return;
     }
@@ -2302,7 +2452,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           return;
         }
       } catch (error) {
-        json(res, error.status ?? 500, errorBody(error.code ?? "GROK_BROADCAST_FAILED"), requestId, allowedOrigin);
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "GROK_BROADCAST_FAILED",
+          internalCode: "GROK_BROADCAST_INTERNAL",
+          logEvent: "grok_broadcast_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
       }
       return;
     }
@@ -3119,6 +3275,28 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname.startsWith(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX)) {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      const tokenSegment = url.pathname.slice(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX.length);
+      if (!tokenSegment || tokenSegment.includes("/") || !/^[A-Za-z0-9_-]{16,128}$/.test(tokenSegment)) {
+        json(res, 404, errorBody("LICENSE_PASS_WIDGET_NOT_FOUND"), requestId, allowedOrigin);
+        return;
+      }
+      const hostedDocument = licensePassHostedRequestDocument();
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.setHeader("cache-control", "no-store");
+      res.setHeader("x-content-type-options", "nosniff");
+      res.setHeader("referrer-policy", "no-referrer");
+      res.setHeader("content-security-policy", await licensePassHostedRequestContentSecurityPolicy(hostedDocument.script));
+      res.setHeader("x-request-id", requestId);
+      res.end(req.method === "HEAD" ? undefined : hostedDocument.html);
+      return;
+    }
+
     // The anonymous half of the widget. Pass-scoped token and exact partner
     // Origin policy govern admission; Origin is not visitor authentication.
     // This separate replay route above is read-only and never falls through to
@@ -3188,21 +3366,23 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
         if ([...url.searchParams.keys()].some(key => ![LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE].includes(url.pathname) || req.method !== "GET" || key !== "widgetId") || url.searchParams.getAll("widgetId").length > 1) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
         if (url.pathname === LICENSE_PASS_LIST_ROUTE && req.method === "GET") {
-          const result = await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen } } }, requestId, allowedOrigin);
+          const result = fixtureRequest ? presentFixtureLicensePass(await feature.ownerList(sessionContext, url.searchParams.get("widgetId"))) : await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen, issuingPaused: licensePassWritesFrozen } } }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await feature.ownerActivity(sessionContext, url.searchParams);
           json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_CONFIG_ROUTE && req.method === "GET") {
           const result = await feature.ownerConfig(sessionContext);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, maintenance: { passWritesFrozen: licensePassWritesFrozen } }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, maintenance: { passWritesFrozen: licensePassWritesFrozen, issuingPaused: licensePassWritesFrozen } }, requestId, allowedOrigin);
         } else {
           // One body read for the two commands. Both are same-origin POSTs from
           // the tenant's own dashboard, so the origin equality is required here
           // rather than merely checked.
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          if (licensePassWritesFrozen) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+          if (licensePassOwnerActivateBlockedDuringIssuingFreeze(env) && url.pathname === LICENSE_PASS_ACTIVATE_ROUTE) {
+            throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+          }
           if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
@@ -3213,10 +3393,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             : url.pathname === LICENSE_PASS_RECONCILE_ROUTE
               ? await feature.ownerReconcile(sessionContext, body)
               : await feature.ownerActivate(sessionContext, body);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...(fixtureRequest ? presentFixtureLicensePass(result) : result) }, requestId, allowedOrigin);
         }
       } catch (error) {
-        json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId, allowedOrigin);
+        const status = Number.isInteger(error?.status) ? error.status : 502;
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "LICENSE_PASS_REQUEST_FAILED";
+        if (status >= 500) {
+          // Code and route only. Request bodies, tokens, wallets, and messages
+          // stay out of the log.
+          console.error(JSON.stringify({ event: "license_pass_owner_request_failed", code, status, route: url.pathname }));
+        }
+        json(res, status, errorBody(code), requestId, allowedOrigin);
       }
       return;
     }
@@ -3454,7 +3641,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const grokBroadcast = grokBroadcastAutomation
           ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime: controller.scheduledTime ?? Date.now() })
           : null;
-        return { ...result, uloReply, grokBroadcast };
+        const licensePassInventory = typeof licensePass.scheduledWalletInventoryRefresh === "function"
+          ? await licensePass.scheduledWalletInventoryRefresh()
+          : null;
+        return { ...result, uloReply, grokBroadcast, licensePassInventory };
       }
       finally { await flushStorage(); }
     },

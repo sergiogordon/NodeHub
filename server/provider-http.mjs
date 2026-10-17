@@ -47,7 +47,7 @@ export function assertProviderPath(path) {
 }
 
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
-  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {} } = {}) {
+  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
@@ -64,7 +64,7 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         // with the publishable key attached". workerd refuses that value
         // outright, so the same rule is enforced explicitly below, matching
         // `server/bundle-audit.mjs`.
-        redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
+        redirect: "manual", signal: AbortSignal.timeout(callTimeoutMs ?? timeoutMs),
       });
       if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) throw new ProviderError("PROVIDER_REDIRECT_BLOCKED", 502);
       if (Number(response.headers.get("content-length") ?? 0) > maxBytes) throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE");

@@ -16,6 +16,7 @@
 export const LICENSE_PASS_WIDGET_SCRIPT_PATH = "/api/public/license-pass/widget.js";
 export const LICENSE_PASS_WIDGET_ROOT_PATH = "/widget.js";
 export const LICENSE_PASS_EMBED_PATH = "/api/public/license-pass/embed";
+export const LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX = "/api/public/license-pass/hosted/";
 export const LICENSE_PASS_WIDGET_ATTRIBUTE = "data-nodehub-license-pass";
 export const LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE = "data-nodehub-license-pass-token";
 export const LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE = "data-nodehub-license-pass-target";
@@ -104,6 +105,26 @@ export function licensePassEmbedDocument() {
   return Object.freeze({ html, script });
 }
 
+/** Standalone NodeHub page: email-only public request form for one integration token. */
+export function licensePassHostedRequestScript() {
+  return LICENSE_PASS_HOSTED_REQUEST_SOURCE;
+}
+
+export function licensePassHostedRequestDocument() {
+  const script = licensePassHostedRequestScript();
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Request a license</title><style>${EMBED_STYLE}label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--muted)}input[type=email]{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text)}</style></head><body><div id="nodehub-license-pass-hosted"></div><script>${script}</script></body></html>`;
+  return Object.freeze({ html, script });
+}
+
+export async function licensePassHostedRequestContentSecurityPolicy(script) {
+  const source = typeof script === "string" ? script : licensePassHostedRequestScript();
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  const hash = btoa(binary);
+  return `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+}
+
 /**
  * CSP for the frame document only. `frame-ancestors *` is what lets a partner
  * site frame the dispenser. The operator console keeps `frame-ancestors 'none'`.
@@ -154,7 +175,7 @@ export function licensePassWidgetAssetHeaders() {
   });
 }
 
-const EMBED_STYLE = `:root{color-scheme:light;--bg:#f4f7f4;--text:#0b120d;--muted:#5c6961;--accent:#0b8f4e;--accent-ink:#ffffff;--line:#dde3dc;--code:#eef1ec}html[data-theme="dark"]{color-scheme:dark;--bg:#101612;--text:#e7f2ea;--muted:#9aada1;--accent:#3fe08a;--accent-ink:#06210f;--line:#243028;--code:#18211b}@media (prefers-color-scheme:dark){html[data-theme="auto"]{color-scheme:dark;--bg:#101612;--text:#e7f2ea;--muted:#9aada1;--accent:#3fe08a;--accent-ink:#06210f;--line:#243028;--code:#18211b}}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif}#nodehub-license-pass-embed{display:flex;flex-direction:column;gap:12px;padding:16px}button{font:inherit;border:0;border-radius:6px;padding:12px 16px;background:var(--accent);color:var(--accent-ink);cursor:pointer}button[disabled]{cursor:default;opacity:0.7}button.copy{background:transparent;color:var(--text);border:1px solid var(--line)}p{margin:0;color:var(--muted)}code{display:block;padding:12px;background:var(--code);border:1px solid var(--line);font-family:ui-monospace,monospace;font-size:18px;word-break:break-all}ol{margin:0;padding-left:1.2em}li+li{margin-top:4px}a{color:var(--accent)}.apps{display:flex;flex-wrap:wrap;gap:12px}`;
+const EMBED_STYLE = `:root{color-scheme:light;--bg:#f4f7f4;--text:#0b120d;--muted:#5c6961;--accent:#0b8f4e;--accent-ink:#ffffff;--line:#dde3dc;--code:#eef1ec}html[data-theme="dark"]{color-scheme:dark;--bg:#101612;--text:#e7f2ea;--muted:#9aada1;--accent:#3fe08a;--accent-ink:#06210f;--line:#243028;--code:#18211b}@media (prefers-color-scheme:dark){html[data-theme="auto"]{color-scheme:dark;--bg:#101612;--text:#e7f2ea;--muted:#9aada1;--accent:#3fe08a;--accent-ink:#06210f;--line:#243028;--code:#18211b}}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif}#nodehub-license-pass-embed{display:flex;flex-direction:column;gap:12px;padding:16px}label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--muted)}input[type=email]{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text)}button{font:inherit;border:0;border-radius:6px;padding:12px 16px;background:var(--accent);color:var(--accent-ink);cursor:pointer}button[disabled]{cursor:default;opacity:0.7}button.copy{background:transparent;color:var(--text);border:1px solid var(--line)}p{margin:0;color:var(--muted)}code{display:block;padding:12px;background:var(--code);border:1px solid var(--line);font-family:ui-monospace,monospace;font-size:18px;word-break:break-all}ol{margin:0;padding-left:1.2em}li+li{margin-top:4px}a{color:var(--accent)}.apps{display:flex;flex-wrap:wrap;gap:12px}`;
 
 /**
  * Emitted loader. Contract notes a reviewer should keep true:
@@ -292,9 +313,9 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     iframe.loading = "lazy";
     iframe.setAttribute("scrolling", "no");
     if (iframe.style) {
-      iframe.style.width = "100%";
-      iframe.style.maxWidth = "480px";
-      iframe.style.height = "360px";
+    iframe.style.width = "100%";
+    iframe.style.maxWidth = "480px";
+    iframe.style.height = "440px";
       iframe.style.border = "0";
       iframe.style.display = "block";
       iframe.style.colorScheme = "normal";
@@ -328,9 +349,11 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
         if (!frame.iframe || frame.iframe.contentWindow !== event.source) continue;
         if (type === "nodehub-license-pass-request") {
           var key = event.data.requestKey;
+          var email = typeof event.data.email === "string" ? event.data.email.trim().toLowerCase() : "";
           if (typeof key !== "string" || !/^[A-Za-z0-9_.:-]{16,128}$/.test(key) || frame.busy) return;
+          if (!email || email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return;
           frame.busy = true;
-          var requestPayload = { token: frame.token, requestKey: key };
+          var requestPayload = { token: frame.token, requestKey: key, email: email };
           if (frame.widgetId) requestPayload.widgetId = frame.widgetId;
           // Fetch on the partner page: the browser sends its actual Origin.
           // The frame never asserts a parent origin in an untrusted request body.
@@ -363,8 +386,10 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
 `;
 
 /**
- * Emitted frame program. One visitor click requests one lease code. A second
- * click repeats the same idempotency key, so it cannot spend a second license.
+ * Emitted frame program. The visitor enters an email, then one click requests
+ * one lease code. The idempotency key stays with that normalized email: a
+ * lost response or an unconfirmed 502 repeats it, and a different email is a
+ * different request.
  */
 const LICENSE_PASS_EMBED_SOURCE = `(function () {
   "use strict";
@@ -372,6 +397,7 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
   var READY = "nodehub-license-pass-ready";
   var CONFIG = "nodehub-license-pass-config";
   var HEIGHT = "nodehub-license-pass-height";
+  var EMAIL_PATTERN = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
   var IDLE_LABEL = "Get a lease code";
   var BUSY_LABEL = "Getting a lease code...";
   var DONE_LABEL = "Lease code ready";
@@ -434,6 +460,16 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     try { win.parent.postMessage({ type: HEIGHT, height: height }, "*"); } catch (error) { /* the host page measures the frame itself */ }
   }
 
+  var emailInput = doc.createElement("input");
+  emailInput.type = "email";
+  emailInput.name = "email";
+  emailInput.autocomplete = "email";
+  emailInput.required = true;
+  emailInput.placeholder = "you@example.com";
+  emailInput.disabled = true;
+  var emailLabel = doc.createElement("label");
+  emailLabel.textContent = "Email";
+  emailLabel.appendChild(emailInput);
   var button = doc.createElement("button");
   button.type = "button";
   button.disabled = true;
@@ -446,6 +482,7 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
   copy.className = "copy";
   copy.disabled = true;
   copy.textContent = "Copy code";
+  root.appendChild(emailLabel);
   root.appendChild(button);
   root.appendChild(status);
   root.appendChild(code);
@@ -475,7 +512,8 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     root.appendChild(apps);
   }
 
-  var record = { requestKey: opaqueId(), token: "", widgetId: "", configured: false, busy: false, done: false, stopped: false, relay: false, parentOrigin: "", pending: null };
+  var record = { requestKey: "", email: "", token: "", widgetId: "", configured: false, busy: false, done: false, stopped: false, relay: false, parentOrigin: "", pending: null };
+  var keysByEmail = {};
 
   function setStatus(message) {
     status.textContent = message;
@@ -493,6 +531,7 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     record.busy = false;
     record.done = true;
     button.disabled = true;
+    emailInput.disabled = true;
     button.textContent = DONE_LABEL;
     code.textContent = typeof data.leaseCode === "string" ? data.leaseCode.trim() : "";
     copy.disabled = !code.textContent;
@@ -530,29 +569,55 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     record.busy = false;
     record.stopped = true;
     button.disabled = true;
+    emailInput.disabled = true;
     button.textContent = "Lease code unavailable";
     setStatus(message);
   }
 
+  function canMintKey() {
+    try { return !!(win.crypto && typeof win.crypto.getRandomValues === "function"); }
+    catch (error) { return false; }
+  }
+
+  function normalizedEmail() {
+    var email = (emailInput.value || "").trim().toLowerCase();
+    if (!email || email.length > 320 || !EMAIL_PATTERN.test(email)) return "";
+    return email;
+  }
+
+  function keyFor(email, fresh) {
+    if (!fresh && keysByEmail[email]) return keysByEmail[email];
+    var key = opaqueId();
+    if (key) keysByEmail[email] = key;
+    return key || "";
+  }
+
   function retry(message, freshKey) {
-    if (freshKey) record.requestKey = opaqueId();
+    if (freshKey && record.email) keyFor(record.email, true);
+    emailInput.disabled = false;
     idle(message);
   }
 
   function requestCode() {
     if (record.busy || record.done || record.stopped || !record.configured) return;
-    if (!record.requestKey) { button.disabled = true; setStatus("This browser cannot securely request a lease code."); return; }
+    var email = normalizedEmail();
+    if (!email) { setStatus("Enter a valid email address."); return; }
+    var key = keyFor(email, false);
+    if (!key) { button.disabled = true; emailInput.disabled = true; setStatus("This browser cannot securely request a lease code."); return; }
+    record.email = email;
+    record.requestKey = key;
     record.busy = true;
     button.disabled = true;
+    emailInput.disabled = true;
     button.textContent = BUSY_LABEL;
     setStatus("");
-    var payload = { token: record.token, requestKey: record.requestKey };
+    var payload = { token: record.token, requestKey: key, email: email };
     if (record.widgetId) payload.widgetId = record.widgetId;
     var responsePromise;
     if (record.relay) {
       responsePromise = new Promise(function (resolve) {
         record.pending = resolve;
-        win.parent.postMessage({ type: "nodehub-license-pass-request", requestKey: record.requestKey }, record.parentOrigin);
+        win.parent.postMessage({ type: "nodehub-license-pass-request", requestKey: key, email: email }, record.parentOrigin);
         win.setTimeout(function () { if (record.pending === resolve) { record.pending = null; resolve({ status: 0, body: null }); } }, 90000);
       });
     } else responsePromise = win.fetch(REQUEST_ROUTE, {
@@ -567,14 +632,12 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
         assigned(data);
         return;
       }
-      // A finished request that did not issue a code must not be described as
-      // an empty pool, and it must not be retried with the same key: the
-      // server will not mint a second reservation for that key. A lost or
-      // unconfirmed response keeps the key so a second click can collect the
-      // one code instead of asking U Network for another.
+      // A lost or unconfirmed response keeps this email's key so a second click
+      // collects the one code. A confirmed dead attempt replaces only that
+      // email's key. A different email keeps its own key.
       var name = errorCode(result.body);
       if (name === "LICENSE_PASS_WRITES_FROZEN") {
-        stop("Pass requests are temporarily paused for maintenance. Try again after maintenance finishes.");
+        stop("License issuance is temporarily paused. Try again after maintenance finishes.");
         return;
       }
       if (name === "LICENSE_PASS_GENERATION_DISABLED" || (result.status === 503 && !name)) {
@@ -591,6 +654,11 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
       }
       if (name === "LICENSE_PASS_WIDGET_CLOSED" || (result.status === 403 && !name)) {
         stop("This dispenser is closed.");
+        return;
+      }
+      if (name === "LICENSE_PASS_EMAIL_INVALID") {
+        emailInput.disabled = false;
+        retry("Enter a valid email address.", false);
         return;
       }
       if (name === "LICENSE_PASS_TOKEN_INVALID" || result.status === 401) {
@@ -644,15 +712,135 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     record.configured = true;
     record.token = token;
     record.widgetId = typeof event.data.widgetId === "string" ? event.data.widgetId : "";
-    if (typeof win.fetch !== "function" || !record.requestKey) {
+    if (typeof win.fetch !== "function" || !canMintKey()) {
       button.disabled = true;
+      emailInput.disabled = true;
       setStatus("This browser cannot request a lease code.");
       return;
     }
+    emailInput.disabled = false;
     idle("");
   });
 
   try { win.parent.postMessage({ type: READY }, "*"); } catch (error) { /* a direct visit has no host page */ }
   reportHeight();
+})();
+`;
+
+const LICENSE_PASS_HOSTED_REQUEST_SOURCE = `(function () {
+  "use strict";
+  var doc = document;
+  var win = window;
+  var REQUEST_ROUTE = "/api/public/license-pass/request";
+  var TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+  var EMAIL_PATTERN = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+  var IDLE_LABEL = "Request license";
+  var BUSY_LABEL = "Requesting...";
+  var RETRY_MESSAGE = "Something went wrong. Try again in a moment.";
+  var root = doc.getElementById("nodehub-license-pass-hosted");
+  if (!root) return;
+  var segments = (win.location.pathname || "").split("/").filter(Boolean);
+  var token = segments.length ? segments[segments.length - 1] : "";
+  if (!TOKEN_PATTERN.test(token)) {
+    root.appendChild(doc.createElement("p")).textContent = "This request link is invalid.";
+    return;
+  }
+  function opaqueId() {
+    var bytes = new Uint8Array(16);
+    try { if (win.crypto && win.crypto.getRandomValues) win.crypto.getRandomValues(bytes); } catch (e) { return ""; }
+    var out = "";
+    for (var i = 0; i < bytes.length; i++) out += (bytes[i] + 256).toString(16).slice(1);
+    return out.slice(0, 120);
+  }
+  var requestKey = opaqueId();
+  var emailInput = doc.createElement("input");
+  emailInput.type = "email";
+  emailInput.name = "email";
+  emailInput.autocomplete = "email";
+  emailInput.required = true;
+  emailInput.placeholder = "you@example.com";
+  var emailLabel = doc.createElement("label");
+  emailLabel.textContent = "Email";
+  emailLabel.appendChild(emailInput);
+  var button = doc.createElement("button");
+  button.type = "button";
+  button.textContent = IDLE_LABEL;
+  var status = doc.createElement("p");
+  status.setAttribute("role", "status");
+  var code = doc.createElement("code");
+  var copy = doc.createElement("button");
+  copy.type = "button";
+  copy.className = "copy";
+  copy.textContent = "Copy code";
+  copy.disabled = true;
+  root.appendChild(emailLabel);
+  root.appendChild(button);
+  root.appendChild(status);
+  root.appendChild(code);
+  root.appendChild(copy);
+  var busy = false;
+  var done = false;
+  function setStatus(message) { status.textContent = message || ""; }
+  function readBody(response) {
+    if (!response || typeof response.json !== "function") return Promise.resolve({ status: 0, body: null });
+    return response.json().then(function (body) { return { status: response.status, body: body }; }, function () { return { status: response.status, body: null }; });
+  }
+  function errorCode(body) {
+    var failure = body && body.error;
+    return failure && typeof failure.code === "string" ? failure.code : "";
+  }
+  button.addEventListener("click", function () {
+    if (busy || done || typeof win.fetch !== "function" || !requestKey) return;
+    var email = (emailInput.value || "").trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(email)) { setStatus("Enter a valid email address."); return; }
+    busy = true;
+    button.disabled = true;
+    emailInput.disabled = true;
+    button.textContent = BUSY_LABEL;
+    setStatus("");
+    win.fetch(REQUEST_ROUTE, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ token: token, requestKey: requestKey, email: email })
+    }).then(readBody).then(function (result) {
+      var data = result.status === 200 && result.body ? result.body.data : null;
+      if (data && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
+        done = true;
+        code.textContent = data.leaseCode.trim();
+        copy.disabled = false;
+        button.textContent = "License requested";
+        setStatus("Open the Unetwork app, choose License Operator, and enter this lease code.");
+        return;
+      }
+      var name = errorCode(result.body);
+      if (name === "LICENSE_PASS_RATE_LIMITED" || result.status === 429) {
+        busy = false;
+        button.disabled = false;
+        emailInput.disabled = false;
+        button.textContent = IDLE_LABEL;
+        setStatus("Too many requests. Wait a moment and try again.");
+        return;
+      }
+      if (name === "LICENSE_PASS_POOL_EMPTY") { setStatus("No licenses are available right now."); return; }
+      if (name === "LICENSE_PASS_WIDGET_CLOSED" || name === "LICENSE_PASS_GENERATION_DISABLED") { setStatus("This dispenser is not accepting requests right now."); return; }
+      busy = false;
+      button.disabled = false;
+      emailInput.disabled = false;
+      button.textContent = IDLE_LABEL;
+      setStatus(RETRY_MESSAGE);
+    }).catch(function () {
+      busy = false;
+      button.disabled = false;
+      emailInput.disabled = false;
+      button.textContent = IDLE_LABEL;
+      setStatus(RETRY_MESSAGE);
+    });
+  });
+  copy.addEventListener("click", function () {
+    var value = code.textContent || "";
+    if (!value || !win.navigator || !win.navigator.clipboard) return;
+    win.navigator.clipboard.writeText(value).catch(function () {});
+  });
 })();
 `;

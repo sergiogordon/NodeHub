@@ -185,31 +185,41 @@ test('an unsafe conversation id is not interpolated into the summary filter', as
   assert.equal(listCalls, 0);
 });
 
-test('scheduled unread discovery pages projected provider rows by a durable id cursor', async () => {
+test('unread discovery returns newest threads first without an id cursor', async () => {
   const paths = [];
-  const unread = Array.from({ length: 9 }, (_, index) => ({
-    id: `conversation-${String(index + 1).padStart(2, '0')}`,
-    licenseId: `license-${index + 1}`,
+  const unread = [
+    {
+      id: 'conversation-aa',
+      licenseId: 'license-old-id',
+      licenseAlias: null,
+      lastMessageAt: new Date(NOW).toISOString(),
+      unreadCount: 2,
+      isArchived: false,
+    },
+    {
+      id: 'conversation-zz',
+      licenseId: 'license-high-id',
+      licenseAlias: null,
+      lastMessageAt: new Date(NOW - 60_000).toISOString(),
+      unreadCount: 1,
+      isArchived: false,
+    },
+  ];
+  const live = createLiveData({ request: async path => {
+    paths.push(path);
+    return unread;
+  } });
+  const page = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' });
+  assert.equal(page.candidates.length, 2);
+  assert.equal(page.candidates[0].conversationId, 'conversation-aa');
+  assert.match(paths[0], /unreadCount=gt\.0&order=lastMessageAt\.desc&limit=25/);
+  const ignoredLimit = createLiveData({ request: async () => Array.from({ length: 26 }, (_, index) => ({
+    id: `conversation-${index}`,
+    licenseId: `license-${index}`,
     licenseAlias: null,
     lastMessageAt: new Date(NOW - index * 1000).toISOString(),
     unreadCount: 1,
     isArchived: false,
-  }));
-  const live = createLiveData({ request: async path => {
-    paths.push(path);
-    return path.includes('id=gt.conversation-08') ? unread.slice(8)
-      : path.includes('id=gt.conversation-04') ? unread.slice(4) : unread.slice(0, 5);
-  } });
-  const first = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' });
-  assert.equal(first.candidates.length, 4);
-  assert.equal(first.nextCursor, 'conversation-04');
-  assert.match(paths[0], /select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived&unreadCount=gt\.0&order=id\.asc&limit=5/);
-  const second = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' }, { afterId: first.nextCursor });
-  assert.equal(second.candidates.length, 4);
-  assert.equal(second.nextCursor, 'conversation-08');
-  const third = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' }, { afterId: second.nextCursor });
-  assert.deepEqual(third.candidates.map(item => item.conversationId), ['conversation-09']);
-  assert.equal(third.nextCursor, null);
-  const ignoredLimit = createLiveData({ request: async () => unread.slice(0, 6) });
+  })) });
   await assert.rejects(ignoredLimit.readUnreadMessagingConversationPage({ accessToken: 'test-token' }), { code: 'MESSAGE_SCAN_PAGINATION_UNSUPPORTED' });
 });
