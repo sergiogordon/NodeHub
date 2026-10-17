@@ -17,7 +17,7 @@ for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later
       assert.equal(migrations.some(item => item.name === "0016_support_runs.sql"), false);
       const support = migrations.find(item => item.name === "0017_support_runs.sql");
       const walletInventory = migrations.find(item => item.name === "0025_wallet_scoped_license_pass_inventory.sql");
-      const liveBound = migrations.find(item => item.name === "0039_license_pass_live_bound.sql");
+      const liveBound = migrations.find(item => item.name === "0040_license_pass_live_bound.sql");
       assert.ok(support);
       assert.ok(walletInventory);
       assert.ok(liveBound);
