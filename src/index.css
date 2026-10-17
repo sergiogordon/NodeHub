@@ -2011,11 +2011,13 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-pass-operator-identity h2 { white-space: normal; }
   .license-pass-operator-actions,
   .license-pass-operator-handoff .license-pass-agent-actions { width: 100%; }
+  .license-pass-operator-actions { position: relative; }
   .license-pass-operator-actions > [data-slot="button"],
   .license-pass-more { flex: 1 1 0; }
+  .license-pass-more { position: static; }
   .license-pass-more > summary,
   .license-pass-operator-handoff .license-pass-agent-actions > [data-slot="button"] { width: 100%; }
-  .license-pass-more-panel { position: static; width: 100%; }
+  .license-pass-more-panel { position: absolute; top: calc(100% + 6px); right: auto; left: 0; width: 100%; }
   .license-pass-operator-facts { gap: 10px 16px; }
   .license-pass-operator-facts div + div { margin-left: 0; padding-left: 0; border-left: 0; }
   .license-pass-settings-summary > .panel-note,

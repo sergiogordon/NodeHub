@@ -96,7 +96,7 @@ export function DispenserOperator({
   const issued = config.pool.assigned;
   const reserved = config.pool.reserved;
   const gateNote = config.writeGate && !config.writeGate.enabled
-    ? "Issuing is off until the write gate is reviewed. Copy and pause still work."
+    ? "Issuing is off until the write gate is reviewed. You can still copy the integration."
     : null;
 
   useEffect(() => {
@@ -177,7 +177,6 @@ export function DispenserOperator({
           {docsUrl ? <a className="license-pass-agent-docs" href={docsUrl}>Integration reference</a> : null}
         </div>
         {promptError ? <p role="alert" className="text-xs text-[var(--danger)]">{promptError}</p> : null}
-        <p className="panel-note">The copied prompt includes this token. Store it as a secret.</p>
         {syntheticDemoToken ? <p className="state-callout" role="status">This is a synthetic demo token. It is not a live dispenser credential and cannot issue a lease.</p> : null}
         <div className="license-pass-integration">
           {envBlock ? <CopyField label="Server environment" value={envBlock} masked /> : null}
