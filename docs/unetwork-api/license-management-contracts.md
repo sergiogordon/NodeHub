@@ -96,9 +96,13 @@ separately above.
 
 The repository keeps these lease commands in an explicit typed registry in
 `server/lease-actions.mjs`. The direct extension entry is `liveAccepted: true`
-after the read-only client/UI contract above was reviewed; the deployment must
-also opt in through `UNETWORK_LIVE_MUTATIONS=1`. End/request/approve/decline/
-cancel and settings reset remain `liveAccepted: false`. This approval does not
+after the read-only client/UI contract above was reviewed; on a deployment it
+still submits only when the loopback `providerWritesOptedIn` gate is on.
+Single-license end-lease is also `liveAccepted: true`, and it is the one
+command that may submit in production when `UNETWORK_LIVE_MUTATIONS=1`, the
+session is that tenant's owner wallet, the confirm repeats the preview id, and
+the body contains the exact acknowledgement `REVOKE LEASE`. Request, approve,
+decline, cancel, and settings reset remain review-only. This approval does not
 assert provider-side role authorization, cost, or unobserved side effects.
 
 The provider's selected-license settings editor was opened read-only in Comet
@@ -125,7 +129,10 @@ and a `15%` minimum uptime requirement. The portal exposed `REVOKE LEASE` for
 that record. NodeHub's management view uses the same current `isLeased` fact to
 make the end/extend review available. This historical read did not establish
 the direct extension contract; the later read-only provider UI and client
-inspection are recorded above. Revoke remains review-only.
+inspection are recorded above. A production revoke sends
+`licenses_end_license_lease` once, only after the owner types `REVOKE LEASE`
+on the preview's confirmation, and only when a fresh owner read shows the
+lease is gone.
 
 ### Focused provider detail read (2026-09-13 UTC)
 
