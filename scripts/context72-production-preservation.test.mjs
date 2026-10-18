@@ -75,9 +75,13 @@ assert.equal(issuanceTerms.baselineSource,'799fc3ebe83f82ca319fc43ed7347daf7b4e3
 assert.equal(issuanceTerms.baselineTree,'1b0e51fb7ca903fe1fdd2dc846ab8b566890da42');
 assert.deepEqual(issuanceTerms.allowedPaths,['server/license-pass.mjs','server/license-pass-inventory.mjs','server/license-pass-group-overrides.mjs','server/license-pass-provider.mjs','server/storage/d1-license-pass-store.mjs']);
 const unclaimedRevoke=JSON.parse(readFileSync(new URL('../docs/context72-production/unclaimed-lease-revoke-delta.json',import.meta.url)));
+const earlyMatchResponse=JSON.parse(readFileSync(new URL('../docs/context72-production/early-match-response-shape-delta.json',import.meta.url)));
 assert.equal(unclaimedRevoke.baselineSource,'5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5');
 assert.equal(unclaimedRevoke.baselineTree,'2a4b36144a525caec1942404892d5faa7d7fde2a');
 assert.deepEqual(unclaimedRevoke.allowedPaths,['server/lease-action-preview.mjs']);
+assert.equal(earlyMatchResponse.baselineSource,'4852a9a2620bad6f3bf74223b543d708e81fd4db');
+assert.equal(earlyMatchResponse.baselineTree,'0731f5a7f2862d32a2e17f7caad965664da7e8c9');
+assert.deepEqual(earlyMatchResponse.allowedPaths,['server/early-match-verify.mjs']);
 assert.equal(licenseRevokeProduction.baselineSource,'68c71bf5acaa925b6b506af42f9b574fb4c694d0');
 assert.equal(licenseRevokeProduction.baselineTree,'1985e385751b289c8c0cd1d54d235207d0c66907');
 assert.deepEqual(licenseRevokeProduction.allowedPaths,['server/bff.mjs','server/lease-action-preview.mjs']);
@@ -339,7 +343,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(earlyMatchVerify.graphs[entry]??{})) {
    assert.ok(earlyMatchVerify.allowedPaths.includes(path) || earlyMatchVerify.addedRuntimeFiles.includes(path),'early match verify delta stays within its read-only runtime');
    assert.equal(expected[path]??null,change.before,'early match verify delta binds the exact preserved baseline source graph');
-   if (!pr123Integration.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) if (!publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'early match verify delta binds the exact local source-only candidate bytes');
+   if (!pr123Integration.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path] && !earlyMatchResponse.graphs[entry]?.[path]) if (!publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'early match verify delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licenseRevokePrep.graphs[entry]??{})) {
@@ -382,6 +386,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(grokCronIsolation.allowedPaths.includes(path),'broadcast schedule isolation changes only the cron boundary');
    assert.equal(expected[path]??null,change.before,'broadcast schedule isolation starts from the PR 123 bff graph');
    assert.equal(change.after,localGraph(root,entry)[path],'broadcast schedule isolation binds the exact local source bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(earlyMatchResponse.graphs[entry]??{})) {
+   assert.ok(earlyMatchResponse.allowedPaths.includes(path),'early-match response shape stays inside the verify runtime');
+   assert.equal(expected[path]??null,change.before,'early-match response shape starts from the cached-snapshot verify graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'early-match response shape binds the exact local source bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

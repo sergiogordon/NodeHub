@@ -1,0 +1,16 @@
+{
+  "baselineSource": "4852a9a2620bad6f3bf74223b543d708e81fd4db",
+  "baselineTree": "0731f5a7f2862d32a2e17f7caad965664da7e8c9",
+  "purpose": "Keep the early-match verify body on the source shape CCV already parses. The wallet snapshot stays internal.",
+  "allowedPaths": [
+    "server/early-match-verify.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/early-match-verify.mjs": {
+        "before": "ede7ac224daeb1d4f4d1e98070e0eaf0d7f8646b8de3d22aa465c61bf73a059a",
+        "after": "dca4acbba8a527a22ccabeab5cf97d03dfd8727627c521bff41bf2e6c344e87c"
+      }
+    }
+  }
+}
