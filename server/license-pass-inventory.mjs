@@ -75,12 +75,15 @@ export function prepareWalletInventorySelection({ owner, snapshot, groups, walle
     const selectedGroupId = matchingOverrides[0] ?? null;
     const groupTerms = selectedGroupId ? overrides.get(selectedGroupId) : {};
     const termsSnapshot = validatedPassTerms({ ...walletDefaults, ...groupTerms });
+    const hasLeaseWindow = (typeof row.leaseFrom === "string" && row.leaseFrom.length > 0)
+      || (typeof row.leaseTo === "string" && row.leaseTo.length > 0);
     eligible.push({
       licenseId: row.id,
       alias: typeof row.alias === "string" && row.alias.length > 0 ? row.alias.slice(0, 128) : null,
       leaseState,
       selectedGroupId,
       termsSnapshot,
+      hasLeaseWindow,
     });
   }
   const prepared = Object.freeze({

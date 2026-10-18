@@ -6,15 +6,43 @@ October 18, 2026. The isolated candidate merges main
 `0677c43aec5e2e83d1ce308ad63e5963d70489e2`. It retains the reply poller,
 mass-audience cache, D1 parameter batching, License Pass recovery and issuance,
 Early Match verification and live-bound inventory, and Extend Lease changes.
-The source graph preservation test binds the recovery delta to that exact main
-tree. Only the preservation and migration-inventory tests conflicted; both now
+It also retains active production source `2e25c8cb70aaa6c750e21839e5430927798b0e57`: the 45 UNO License Pass default, never-leased inventory priority and provider error redaction. This source was identified in the successful Cloudflare build for the October18 00:57 release window, after the initial candidate passed CI.
+The source graph preservation test binds the recovery delta to the recorded
+active-production tree, including the main snapshot above. Only the preservation and migration-inventory tests conflicted; both now
 retain main's newer assertions and the recovery assertions.
 
-This preparation does not transfer deployment ownership from rollout task
-`01a14b54-f25b-76b4-ab30-a053a628f0c9`. Its branch, commits and checks are local;
-the parent must explicitly hand off ownership before any shared PR write or
-release action. The October 17 live observations below have not been refreshed
-by this preparation and must not be used as current preflight evidence.
+The parent confirmed the old rollout task
+`01a14b54-f25b-76b4-ab30-a053a628f0c9` archived at October18 00:52 UTC
+and transferred CM rollout ownership. PR123 remains unmerged; deployment and
+application migrations remain gated on compatible private beta packaging,
+scoped migration safety and actual staging acceptance. Earlier CI verified
+`e1a421fc8ba91adb72fa28547ca7bf3b5373dbdc`; preserving the later production
+source requires fresh exact-head checks and review.
+
+On October18, the release owner installed two reviewed, reversible CM-only
+operational triggers: `cm_release_grok_block_draft_insert` at01:16 UTC and
+`cm_release_grok_hold_pause` at01:17 UTC. No application migration, Worker
+deployment, customer send, schedule/queue change or delivery reset occurred.
+The first blocks delayed draft creation; the second keeps an existing pause
+against the old whole-row preference writer while preserving unrelated edits.
+Both remain installed. Primary readback at01:20 UTC found zero drafts,
+recipients, enabled-unpaused preferences and dispatching/unconfirmed outbox
+rows, with the original paused preference timestamp retained. Integrity checks
+passed, the36-row production ledger remained unchanged and a real recovery
+bookmark followed the fenced read. Complete schema/column/FK metadata was
+revalidated using SHA256, with only the two exact operational objects added.
+This proves an operation-specific dispatch drain; audience-cache work may
+finish and no generic zero-active-Worker claim is made.
+
+The standalone reviewed verifier and31 synthetic tests are retained outside the
+checkout in `/workspace/community-manager-evidence/release-tools`. The actual
+receipts and metadata are in `/workspace/community-manager-evidence`. These
+are operational evidence, not permission to apply a stale plan. Refresh them
+before any later live apply. The unavailable old D1 request receipt is no longer
+a generic blocker: the submitter is archived, ordinary REST SQL is bounded by
+30 seconds, and later successful primary reads show exact expected legacy CM
+schema/ledger with no partial rebuild. Do not infer that no request was ever
+submitted or retry an uncertain write.
 
 ## Delivery behavior and synthetic acceptance
 
@@ -108,9 +136,10 @@ ownership, prove dispatch is stopped and drained without changing unrelated
 schedules, obtain the real recovery bookmark, and refresh ledger/schema/data
 evidence immediately. Refuse partial `_next` tables, unexpected columns/indexes,
 unknown dependent foreign keys/triggers, unresolved legacy activity or drift.
-An independent metadata JOIN was denied with `SQLITE_AUTH`; it was stopped.
-Supported earlier `sqlite_master` reads found no additional textual references,
-but the full live dependency inventory remains an explicit gate.
+An October17 metadata JOIN was denied with `SQLITE_AUTH` and stopped.
+October18 documented individual PRAGMAs completed the full dependency inventory
+for66 production and68 staging application tables, with no unknown CM
+dependencies. Refresh that supported inventory before any later apply.
 
 After apply, require exactly one original-name ledger entry, the confirmation
 column, all five recipient states, the four-column pending index, no `_next`
@@ -122,16 +151,20 @@ staging lacks newer unrelated main migrations and still runs an older beta.
 ## Release gates and rollback
 
 The actual `.github/workflows/deploy.yml` is manual source validation only.
-Merge or CI success does not publish a Worker. This task must retain exact-head
-checks and independent review, then collect real migration, staging acceptance,
-production version and acceptance receipts before claiming production success.
+A separate Cloudflare build trigger watches `main` and invokes
+`wrangler deploy --env production`. Coordinate its release path before merging:
+a merge must not bypass compatible private packaging or the staging gate. CI
+success alone is not a runtime receipt. Retain exact-head checks and independent
+review, then collect real migration, staging acceptance, production version and
+acceptance receipts before claiming production success.
 
-The October 17 execution environment reported Wrangler unauthenticated. This
-preparation does not establish current live access. Do not create
+Native Wrangler remained unauthenticated on October18. Existing authorized
+Cloudflare tooling supported the recorded metadata reads and single-statement
+CM operational fence; this is not a native migration receipt. Do not create
 credentials, export secrets, change access or insert ledger rows as a workaround.
 An existing authorized operator session is required for native migration apply.
-No live migration, staging/production release, broadcast, schedule change or customer send has been
-performed by this task. Owner-only live-send acceptance additionally requires
+No application migration, staging/production release, broadcast, schedule change or customer send has been
+performed by this task. The two CM-only operational triggers above are the sole live changes. Owner-only live-send acceptance additionally requires
 verified standing recipient/content authorization; none was established here.
 
 Roll back code only to a reviewed compatible version and retain the migrated
@@ -142,8 +175,8 @@ restore and legacy-row disposition require separate scope approval.
 
 ## Remaining release steps for the deployment owner
 
-1. Confirm the parent has transferred ownership, reconcile any work completed
-   by the original rollout, and compare the current remote main and PR #92 head
+1. Ownership handoff is recorded above. Reconcile any later external work and
+   compare the current remote main and PR #92 head
    against the two source SHAs above. Import the isolated candidate only after
    that comparison; rerun preservation and full checks if either source moved.
    Obtain independent review and CI for the exact resulting shared candidate.
@@ -152,24 +185,37 @@ restore and legacy-row disposition require separate scope approval.
    Do not retrieve secret binding values or export customer/session rows. Resolve
    the previously incomplete dependency inventory. If the fresh schema differs
    from the planner's target prerequisites, stop and review a new plan.
-3. Review the entire candidate's compatibility with staging, including unrelated
-   main migrations 0038, 0039 and 0040. Keep any unrelated schema rollout separate
-   from the Grok-only migration directory. Establish the approved minimal live
-   preservation-evidence capture path; the full snapshot helper is synthetic-only.
-4. For staging, stop only the relevant dispatch producers, prove at least ten
-   minutes of drain and zero active/queued/in-flight work, capture the real D1
-   recovery bookmark, and pin fresh evidence plus candidate/SQL hashes. Run
-   `node scripts/grok-broadcast-recovery-schema.mjs plan staging <evidence.json>
-   <new-directory>`. Review its exact native list/apply commands and execute them
-   through the operator's existing session, then run the planner's `postflight`
-   check against approved fresh readback. The four historical staging migrations
+3. Recover and attest the retained private beta package for active version
+   `693a4bda-d9be-457e-8f6b-448ca94c7ba0`. Complete retained source exists at
+   remote `codex/community-executor-beta-off`, SHA `7bc7f0da73887a76b6a1a8b818db7421ed99d912`,
+   but its exact active-package mapping and sealed config/assets receipt remain
+   unavailable. A generic deploy removes `OwnerBetaContext` and
+   `OwnerCommunityContext`; preserve those handlers, private UI, consent gates,
+   service bindings and scheduling exclusions. Review the entire candidate's
+   staging query paths:0030 reply columns and0038 token schema are needed beyond
+   the four Grok files. Unrestricted Early Match/token and Extend Lease paths
+   additionally need0039 and0037; frozen/scalable-off License Pass reads can defer
+   0025,0026 and0040 only after current configuration/query review. Keep any unrelated schema rollout separate
+   from the Grok-only migration directory. Use the separately reviewed minimal live metadata path; the full snapshot helper remains synthetic-only. Existing live metadata audits passed66 production and68 staging application tables, with no unknown CM dependencies.
+4. For staging, establish a reviewed operation-specific no-Grok-code/empty-schema
+   proof tied to the active package, or measured relevant producer drain. Never
+   manufacture generic activity zeros or rely only on elapsed time. Capture the real D1
+   recovery bookmark, and pin fresh evidence plus candidate/SQL hashes. Use
+   a separately reviewed, exact-candidate metadata verifier and operation-specific
+   drain receipt. The standalone release tools above supply that evidence mode;
+   pin them to the final reviewed candidate before use. Do not feed minimal live
+   metadata into the synthetic snapshot planner or fabricate row digests to
+   satisfy it. Review a new directory containing only approved original-name SQL
+   and its exact native list/apply commands through the existing operator lane;
+   require fresh linked postflight. The four historical staging Grok migrations
    above apply only if fresh preflight still proves those prerequisites.
 5. Release the pinned candidate to staging through the approved operator release
    path and collect actual version and acceptance receipts. The repository's
    `deploy.yml` only validates source. Use synthetic recipients for retry/crash
    acceptance; any real owner-only send requires existing verified authorization
    for that recipient and content.
-6. After staging acceptance, repeat fresh preflight, drain, bookmark, scoped
+6. After staging acceptance, revalidate the installed production fences and
+   zero-target invariant, then repeat fresh preflight, drain, bookmark, scoped
    planning/apply and preservation postflight for production. Historically only
    the recovery SQL was missing; rely on the refreshed ledger. Release the same
    reviewed candidate, verify the active version and owner UI/read paths, and
