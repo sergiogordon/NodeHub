@@ -1,0 +1,35 @@
+{
+  "baselineSource": "ec5bd2c99db3cea27fff50a0a6cc36900d6883b7",
+  "baselineTree": "2882713ff37c82a5814986d57307523c2a49e1ff",
+  "scope": "source-only-ulo-rejected-draft-restore-guard",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "previewConfig": {
+    "path": "wrangler.jsonc",
+    "before": "37de499f5ad01049c6680968f54d3b912ed0d8dd42af295dedbae0704c61bba0",
+    "after": "4a1f88a81d525ea4485e5b0ad2ab438e77c7bec31179b6ae2effe95e7d8dd0bf"
+  },
+  "allowedPaths": [
+    "server/support-brain.mjs",
+    "server/ulo-reply-brain.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/support-brain.mjs": {
+        "before": "9d11b8c4f083e013bb4210bc935f30a6799285c7654a5de24284f6fe07a96291",
+        "after": "88e1fd851c2ab7e1b4c0af47b9bc06049d013a2cedfaa7d57a979210e84f1c22"
+      },
+      "server/ulo-reply-brain.mjs": {
+        "before": "a9436d6be517935c1bd0b23b0c2a2843ec381fb58e134e1f84032a2b52e122e2",
+        "after": "5d8483baa123233a7523ac65648d087cef3990955c549079d8c1a9a3dbed9c25"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/support-brain.mjs": {
+        "before": "9d11b8c4f083e013bb4210bc935f30a6799285c7654a5de24284f6fe07a96291",
+        "after": "88e1fd851c2ab7e1b4c0af47b9bc06049d013a2cedfaa7d57a979210e84f1c22"
+      }
+    }
+  }
+}

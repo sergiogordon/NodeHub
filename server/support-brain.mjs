@@ -698,7 +698,9 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
       generatedAt,
       classification: clone(classification),
       state,
-      originalDraft: generated.draft,
+      // Keep raw provider output only when the post-generation safety gate
+      // accepted it. Rejected text must not be recoverable as a draft later.
+      originalDraft: postDecision.safe === true ? generated.draft : null,
       finalReply: null,
       decision: null,
       safetyDecision: normalizedDecision,

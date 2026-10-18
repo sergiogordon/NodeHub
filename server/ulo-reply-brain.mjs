@@ -99,6 +99,9 @@ export function createUloReplyDraftPreparer({
       messages: annotateOperatorMessages(input.messages ?? baseInput.messages ?? [], operatorSubjectId),
       unansweredMessageIds: Array.isArray(unansweredMessageIds) ? unansweredMessageIds : [],
     });
+    // Preserve the legacy style fallback for outputs that passed the support
+    // brain's post-generation safety gate. Rejected output is stored with a
+    // null originalDraft, so it cannot be restored as a queueable reply.
     if (!result.draft && result.provenance?.draftId) {
       const saved = await store.getDraft(input.tenantId, result.provenance.draftId);
       if (typeof saved?.originalDraft === "string" && saved.originalDraft.trim()) {
