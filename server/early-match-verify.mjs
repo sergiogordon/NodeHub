@@ -452,7 +452,7 @@ function incompleteAmount() {
   };
 }
 
-export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, lease, leaseId = null, allocation, observedAt, origin, inventoryFreshness = "observed", inventoryObservedAt = null }) {
+export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, lease, leaseId = null, allocation, observedAt, origin }) {
   if (!resolution?.row) {
     const reasonCode = resolution?.reasonCode ?? "LICENSE_UNRESOLVED";
     return {
@@ -473,7 +473,7 @@ export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, le
       split: null,
       amount: incompleteAmount(),
       operatorLicenses: operatorLicenses ?? { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" },
-      source: { observedAt, coverage: "incomplete", freshness: inventoryFreshness, inventoryObservedAt: inventoryObservedAt ?? observedAt, earningsThroughAt: null },
+      source: { observedAt, coverage: "incomplete", freshness: "observed", earningsThroughAt: null },
       eligibleRewardCategories: ["license_owner"],
     };
   }
@@ -542,8 +542,7 @@ export function projectEarlyMatchClaim({ claim, resolution, operatorLicenses, le
     source: {
       observedAt,
       coverage: amount.completeness === "complete" ? "complete" : "incomplete",
-      freshness: inventoryFreshness,
-      inventoryObservedAt: inventoryObservedAt ?? observedAt,
+      freshness: "observed",
       earningsThroughAt: allocation?.earningsThroughAt ?? null,
     },
     eligibleRewardCategories: ["license_owner"],
@@ -695,9 +694,9 @@ export function createEarlyMatchIntegration({ store, inventoryStore = null, read
     return next;
   }
 
-  async function verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt, inventoryFreshness, inventoryObservedAt) {
+  async function verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt) {
     const resolved = resolveFromInventory(claim, inventory.rows, inventory.complete);
-    if (!resolved.exactId) return projectEarlyMatchClaim({ claim, resolution: resolved, operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" }, lease: null, leaseId: null, allocation: null, observedAt, origin, inventoryFreshness, inventoryObservedAt });
+    if (!resolved.exactId) return projectEarlyMatchClaim({ claim, resolution: resolved, operatorLicenses: { state: "undetermined", count: null, scope: "tenant_wallet", binding: "unavailable" }, lease: null, leaseId: null, allocation: null, observedAt, origin });
     let listed;
     let leasePrefetch = null;
     try {
@@ -726,8 +725,6 @@ export function createEarlyMatchIntegration({ store, inventoryStore = null, read
         allocation: null,
         observedAt,
         origin,
-        inventoryFreshness,
-        inventoryObservedAt,
       });
     }
     const row = listed[0];
@@ -742,8 +739,6 @@ export function createEarlyMatchIntegration({ store, inventoryStore = null, read
         allocation: null,
         observedAt,
         origin,
-        inventoryFreshness,
-        inventoryObservedAt,
       });
     }
     let leaseUserId = rowLessee(row) || (typeof lessees?.get(row.id) === "string" ? lessees.get(row.id) : null);
@@ -780,8 +775,6 @@ export function createEarlyMatchIntegration({ store, inventoryStore = null, read
       allocation,
       observedAt,
       origin,
-      inventoryFreshness,
-      inventoryObservedAt,
     });
   }
 
@@ -814,9 +807,10 @@ export function createEarlyMatchIntegration({ store, inventoryStore = null, read
       }
       const observedAt = new Date(now()).toISOString();
       const published = inventoryStore ? await inventoryStore.readPublished(request.accountId).catch(() => null) : null;
+      // CCV accepts freshness "observed" and the source fields from before the
+      // snapshot. A newer enum or inventoryObservedAt fails its parser as
+      // NODEHUB_RESPONSE_INVALID, so the snapshot stays internal.
       const cached = published && now() - published.observedAt <= SNAPSHOT_MAX_AGE_MS ? published : null;
-      const inventoryFreshness = cached ? "cached" : "observed";
-      const inventoryObservedAt = cached ? new Date(cached.observedAt).toISOString() : observedAt;
       let inventory;
       let audience;
       let identities;
@@ -848,7 +842,7 @@ export function createEarlyMatchIntegration({ store, inventoryStore = null, read
           }
         }
       }
-      const results = await Promise.all(request.claims.map(claim => verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt, inventoryFreshness, inventoryObservedAt)));
+      const results = await Promise.all(request.claims.map(claim => verifyClaim(session, claim, inventory, audience, identities, lessees, observedAt)));
       return { status: 200, body: { version: 2, accountId: request.accountId, results } };
     },
 

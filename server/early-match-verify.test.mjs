@@ -301,8 +301,9 @@ test("refresh pages at the provider cap and verify serves the snapshot", async (
   const response = await integration.verify({ authorization: `Bearer ${token}`, body: { version: 2, accountId: tenantId, claims: [{ claimId: "claim-cache", licenseId }] } });
   const result = response.body.results[0];
   assert.equal(pagedReads.length, pagesBeforeVerify);
-  assert.equal(result.source.freshness, "cached");
-  assert.equal(result.source.inventoryObservedAt, "2026-10-17T20:00:00.000Z");
+  assert.equal(result.source.freshness, "observed");
+  assert.equal(Object.hasOwn(result.source, "inventoryObservedAt"), false);
+  assert.deepEqual(Object.keys(result.source).sort(), ["coverage", "earningsThroughAt", "freshness", "observedAt"]);
   assert.equal(result.license.inventoryCoverage, "complete");
   assert.equal(result.operatorLicenses.state, "determined");
   assert.equal(result.operatorLicenses.count, 2);
