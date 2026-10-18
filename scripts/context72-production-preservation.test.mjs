@@ -81,6 +81,7 @@ const owaspAudit=JSON.parse(readFileSync(new URL('../docs/context72-production/o
 const billingOrdering=JSON.parse(readFileSync(new URL('../docs/context72-production/stripe-webhook-ordering-remediation-delta.json',import.meta.url)));
 const securityRemediation=JSON.parse(readFileSync(new URL('../docs/context72-production/owasp-2025-security-remediation-delta.json',import.meta.url)));
 const signedAutomation=JSON.parse(readFileSync(new URL('../docs/context72-production/signed-automation-replay-delta.json',import.meta.url)));
+const retrievalScreening=JSON.parse(readFileSync(new URL('../docs/context72-production/retrieval-screening-followup-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 assert.equal(unclaimedRevoke.baselineSource,'5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5');
 assert.equal(unclaimedRevoke.baselineTree,'2a4b36144a525caec1942404892d5faa7d7fde2a');
@@ -124,6 +125,15 @@ assert.equal(signedAutomation.productionPackageSeal,false);
 assert.equal(signedAutomation.productionDeploymentVerified,false);
 assert.equal(signedAutomation.productionMigrationApplied,false);
 assert.deepEqual(signedAutomation.allowedPaths,['server/bff.mjs','server/grok-broadcast-automation.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-hmac.mjs']);
+assert.equal(retrievalScreening.baselineSource,'0d7e6091275982817cd53423e1781d5234487c6d');
+assert.equal(retrievalScreening.baselineTree,'9a082dcf79a9954764d03da7980f4343ad329b9b');
+assert.equal(retrievalScreening.scope,'source-only-bounded-retrieval-screening-follow-up');
+assert.equal(retrievalScreening.productionPackageSeal,false);
+assert.equal(retrievalScreening.productionDeploymentVerified,false);
+assert.equal(retrievalScreening.productionMigrationApplied,false);
+assert.deepEqual(retrievalScreening.allowedPaths,['server/owner-manual-decision.mjs','server/support-brain.mjs','server/typesafe-jev.mjs']);
+assert.deepEqual(retrievalScreening.addedRuntimeFiles,['server/retrieval-screening.mjs']);
+assert.deepEqual(retrievalScreening.addedMigrations,[]);
 assert.equal(licenseRevokeProduction.baselineSource,'68c71bf5acaa925b6b506af42f9b574fb4c694d0');
 assert.equal(licenseRevokeProduction.baselineTree,'1985e385751b289c8c0cd1d54d235207d0c66907');
 assert.deepEqual(licenseRevokeProduction.allowedPaths,['server/bff.mjs','server/lease-action-preview.mjs']);
@@ -472,13 +482,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(securityRemediation.graphs[entry]??{})) {
    assert.ok(securityRemediation.allowedPaths.includes(path),'OWASP 2025 security remediation stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'OWASP 2025 security remediation starts from the exact preserved PR 131 graph');
-   assert.equal(change.after,signedAutomation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'OWASP 2025 security remediation pins the source graph before the signed-automation follow-up');
+   assert.equal(change.after,signedAutomation.graphs[entry]?.[path]?.before??retrievalScreening.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'OWASP 2025 security remediation pins the source graph before the signed-automation follow-up');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(signedAutomation.graphs[entry]??{})) {
    assert.ok(signedAutomation.allowedPaths.includes(path),'signed automation replay stays within the HMAC decide and send runtime');
    assert.equal(expected[path]??null,change.before,'signed automation replay starts from the exact preserved 2025 security graph');
    assert.equal(change.after,localGraph(root,entry)[path],'signed automation replay pins the exact local source bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(retrievalScreening.graphs[entry]??{})) {
+   assert.ok(retrievalScreening.allowedPaths.includes(path)||retrievalScreening.addedRuntimeFiles.includes(path),'retrieval screening changes stay within reviewed support decision files and declared new module');
+   assert.equal(expected[path]??null,change.before,'retrieval screening starts from the exact merged main graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'retrieval screening pins the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

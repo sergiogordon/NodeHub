@@ -66,7 +66,7 @@
       "NODE_ENV": "development",
       "STRIPE_BILLING_MODE": "disabled",
       "BFF_MODE": "disabled",
-      "UNETWORK_ALLOWED_ORIGINS": "https://codex-stripe-billing-readiness-nodehub.nodehub-uno.workers.dev"
+      "UNETWORK_ALLOWED_ORIGINS": "https://codex-security-review-followup-nodehub.nodehub-uno.workers.dev"
     }
   },
   "env": {

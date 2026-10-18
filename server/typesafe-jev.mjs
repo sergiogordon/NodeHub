@@ -9,6 +9,7 @@
 import { classifyUloMessage } from "./message-assist.mjs";
 import { supportCourtesyPrefixLength } from "./support-reply-courtesy.mjs";
 import { isPromptInjection } from "./prompt-injection.mjs";
+import { screenRetrievalPassages } from "./retrieval-screening.mjs";
 
 export const TYPESAFE_JEV_VERSION = "typesafe-jev-v1";
 export const TYPESAFE_JEV_DEFAULT_TIMEOUT_MS = 1_500;
@@ -314,27 +315,7 @@ export function createSupportDecisionLayer({ jev = null, policyVersion = "ccv-un
   }
 
   async function screenRetrieval({ passages = [], currentPolicyVersion = policyVersion } = {}) {
-    const accepted = [], quarantined = [];
-    for (const passage of Array.isArray(passages) ? passages.slice(0, 8) : []) {
-      const text = plain(passage?.text ?? passage?.approvedReply ?? passage?.content, "", 8192);
-      const deterministic = [];
-      if (isPromptInjection(text)) deterministic.push("prompt_injection");
-      if (passage?.policyVersion && passage.policyVersion !== currentPolicyVersion && passage?.isCurrent !== true) deterministic.push("stale_policy");
-      let raw = unavailable("JEV_NOT_CONFIGURED");
-      if (!deterministic.includes("prompt_injection") && jev?.retrieval) { try { raw = await jev.retrieval({ passage: text, source: passage?.source, policyVersion: currentPolicyVersion }); } catch { raw = unavailable("JEV_FAILURE"); } }
-      const judgment = normalizeRetrievalJudgment(raw);
-      const reasons = [...deterministic];
-      // A clean deterministic passage may remain usable when Jev is down;
-      // the routing decision still fails closed to human review. Only explicit
-      // deterministic/positive Jev hazards quarantine retrieval context.
-      if (judgment.promptInjection) reasons.push("prompt_injection");
-      if (judgment.contradictsCurrentPolicy) reasons.push("policy_contradiction");
-      if (judgment.stale) reasons.push("stale_policy");
-      if (judgment.available !== false && judgment.relevant === false) reasons.push("irrelevant");
-      if (reasons.length) quarantined.push({ id: passage?.id ?? null, text: text.slice(0, 240), reasons: [...new Set(reasons)] });
-      else accepted.push({ ...passage, text });
-    }
-    return { accepted, quarantined, policyVersion: currentPolicyVersion };
+    return screenRetrievalPassages({ passages, currentPolicyVersion, jev, isPromptInjection, normalizeRetrievalJudgment, unavailable });
   }
 
   async function postDraft({ draft = "", message = "", evidence = {}, policy = [] } = {}) {

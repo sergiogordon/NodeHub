@@ -103,6 +103,26 @@ Reject or quarantine unsafe context.
 
 Current policy version always wins over historical examples.
 
+The application considers at most 24 selected sources before drafting. Each
+source is scanned in full up to 8,192 characters, then split into overlapping
+windows no longer than 1,200 characters. It preserves the existing singular
+`retrieval` request shape (`passage`, `source`, and `policyVersion`) and sends
+at most eight independent requests concurrently. The aggregate outbound cap
+is 9,600 characters and 24 windows per screening run. A source reaches drafting
+only when every window fits the budget and receives a valid judgment; no
+truncated or partially reviewed tail is used. Sources that exceed the input,
+window-count, or aggregate-character cap are quarantined. Each response must
+contain explicit boolean values for `relevant`, `usable_evidence`,
+`contradicts_current_policy`, `prompt_injection`, and `stale`. A malformed or
+incomplete response quarantines its source. Provider unavailability retains
+the existing deterministic-clean fallback and does not override deterministic
+rejections. An explicit negative `usable_evidence` judgment is also
+quarantined. Explicit provider rejection or malformed response data quarantines
+the affected source; temporary network, timeout, or retryable outages retain
+the deterministic fallback. This change adds no provider batch wire format.
+The supplier's exact judgment semantics still require external contract
+evidence before sensitive or high-impact reliance.
+
 ### 5. Post-draft safety gate
 
 Evaluate the proposed reply for narrow questions:

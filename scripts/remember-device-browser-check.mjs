@@ -65,7 +65,10 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 handler = createBffRequestHandler({ env: {}, config: { mode: "live", allowedOrigins: [origin] }, upstreamFetch });
 let browser;
 try {
-  browser = await chromium.launch({ channel: process.env.PW_CHANNEL ?? "chrome", ...(process.env.BROWSER_CDP_PORT ? { args: [`--remote-debugging-port=${process.env.BROWSER_CDP_PORT}`] } : {}) });
+  browser = await chromium.launch({
+    ...(process.env.PW_EXECUTABLE_PATH ? { executablePath: process.env.PW_EXECUTABLE_PATH } : { channel: process.env.PW_CHANNEL ?? "chrome" }),
+    ...(process.env.BROWSER_CDP_PORT ? { args: [`--remote-debugging-port=${process.env.BROWSER_CDP_PORT}`] } : {}),
+  });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await context.route("**/*", route => {
     const url = route.request().url();
