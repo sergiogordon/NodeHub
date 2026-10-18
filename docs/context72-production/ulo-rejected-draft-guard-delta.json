@@ -5,6 +5,11 @@
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
   "productionMigrationApplied": false,
+  "previewConfig": {
+    "path": "wrangler.jsonc",
+    "before": "37de499f5ad01049c6680968f54d3b912ed0d8dd42af295dedbae0704c61bba0",
+    "after": "4a1f88a81d525ea4485e5b0ad2ab438e77c7bec31179b6ae2effe95e7d8dd0bf"
+  },
   "allowedPaths": [
     "server/support-brain.mjs",
     "server/ulo-reply-brain.mjs"
