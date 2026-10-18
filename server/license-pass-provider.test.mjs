@@ -14,6 +14,7 @@ import {
   buildLicensePassCreateLeaseBody,
   buildLicensePassSettingsBody,
   deriveLicenseLeaseState,
+  endedLeasePoolRelease,
   evaluateLicensePassEligibility,
   licensePassWriteGate,
   resolveLicensePassTerms,
@@ -295,6 +296,16 @@ test("license list rows accept the provider lease vocabulary and reject anything
   assert.equal(assertLicenseList([{ id: "license_1" }])[0].leaseState, undefined);
   assert.deepEqual(assertLicenseList([{ id: "license_1", isLeased: false, isBound: false }])[0].isLeased, false);
   assert.throws(() => assertLicenseList([{ id: "license_1", leaseState: "activated" }]), /INVALID_SCHEMA_LICENSE_LEASE_STATE/);
+});
+
+test("a verified revoke returns only a live-bound pool hold to available", () => {
+  const ended = { id: "license-1", isLeased: false, isBound: false, leaseTo: "2027-06-22T00:00:00.000Z" };
+  const held = { licenseId: "license-1", widgetId: "lpw_test", state: "unavailable_already_leased", reservationId: null };
+  assert.deepEqual(endedLeasePoolRelease({ row: ended, entry: held, nowMs: NOW() }), { widgetId: "lpw_test", licenseId: "license-1" });
+  assert.equal(endedLeasePoolRelease({ row: ended, entry: { ...held, state: "disabled" }, nowMs: NOW() }), null);
+  assert.equal(endedLeasePoolRelease({ row: ended, entry: { ...held, state: "assigned" }, nowMs: NOW() }), null);
+  assert.equal(endedLeasePoolRelease({ row: { ...ended, isBound: true, nodeId: "node-1" }, entry: held, nowMs: NOW() }), null);
+  assert.equal(endedLeasePoolRelease({ row: { ...ended, isLeased: true, leaseUserId: "operator-1" }, entry: held, nowMs: NOW() }), null);
 });
 
 test("the create-lease source route stays disabled with the exact observed body", () => {

@@ -138,6 +138,9 @@ function readbackVerified(selection, before, after, proposed = null) {
 
 function proposedSnapshot(selection, before, nowMs = Date.now()) {
   if (selection.action === "end") {
+    // A second revoke of a lease the owner read already shows as ended does
+    // not call the provider again.
+    if (before.isLeased === false) return { operation: "end-lease-already-absent" };
     if (before.isLeased !== true || !before.leaseEndAt) throw new ProviderError("LEASE_NOT_ACTIVE_OR_UNREPORTED", 409);
     return { operation: "end-lease" };
   }
@@ -158,9 +161,17 @@ function proposedSnapshot(selection, before, nowMs = Date.now()) {
   };
 }
 
-export function createLeaseActionPreviews({ sessions, readManagement, request, extensionStore = null, liveAccepted = false, now = Date.now }) {
+export function createLeaseActionPreviews({ sessions, readManagement, request, extensionStore = null, liveAccepted = false, onLeaseEnded = null, now = Date.now }) {
   const previews = new Map();
   const busy = new Set();
+  // An end whose readback did not show the lease gone. A later confirm in this
+  // isolate must not send `licenses_end_license_lease` again.
+  const revokeUnconfirmed = new Set();
+  async function noteEndedLease(session, licenseId, row) {
+    if (typeof onLeaseEnded !== "function") return;
+    try { await onLeaseEnded({ session, licenseId, row }); }
+    catch { /* Pool release and the audit row must not change the provider result. */ }
+  }
   function cleanup() {
     for (const [id, value] of previews) if (value.expires <= now()) previews.delete(id);
   }
@@ -312,8 +323,16 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         if (!sameSnapshot(currentBefore, preview.before)) throw new ProviderError("LEASE_ACTION_CHANGED_SINCE_PREVIEW", 409);
         if (await sessions.requireSession(context) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
 
+        const licenseId = preview.selection.licenseId;
+        if (preview.selection.action === "end" && currentBefore.isLeased === false) {
+          await noteEndedLease(session, licenseId, current.data);
+          return { state: "verified", action: "end", licenseId, before: preview.before, after: currentBefore, checkedAt: new Date(now()).toISOString() };
+        }
+        if (preview.selection.action === "end" && revokeUnconfirmed.has(licenseId)) throw new ProviderError("LEASE_REVOKE_UNCONFIRMED", 409);
+
         // One upstream attempt only. A lost response may have committed, so
         // the follow-up read is the sole source of truth.
+        if (preview.selection.action === "end") revokeUnconfirmed.add(licenseId);
         try {
           await request(command.path, { method: command.method, accessToken: session.accessToken, body: commandBody(preview.selection) });
         } catch {
@@ -321,16 +340,22 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
           // when the account-scoped state proves the requested transition.
         }
         let after = null;
+        let rereadRow = null;
         try {
           const reread = await readManagement(context, preview.selection);
-          if (reread?.state === "ok" && reread.data?.licenseId === preview.selection.licenseId) after = afterSnapshot(reread.data);
+          if (reread?.state === "ok" && reread.data?.licenseId === licenseId) {
+            after = afterSnapshot(reread.data);
+            rereadRow = reread.data;
+          }
         } catch {
           // No false success when the readback is unavailable.
         }
         if (readbackVerified(preview.selection, preview.before, after)) {
-          return { state: "verified", action: preview.selection.action, licenseId: preview.selection.licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
+          if (preview.selection.action === "end") revokeUnconfirmed.delete(licenseId);
+          if (preview.selection.action === "end") await noteEndedLease(session, licenseId, rereadRow);
+          return { state: "verified", action: preview.selection.action, licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
         }
-        return { state: "unconfirmed", action: preview.selection.action, licenseId: preview.selection.licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
+        return { state: "unconfirmed", action: preview.selection.action, licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
       } finally {
         busy.delete(preview.selection.licenseId);
       }
