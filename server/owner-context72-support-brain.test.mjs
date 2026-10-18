@@ -58,7 +58,7 @@ test("the opt-in 72-hour owner path screens all 24 selected policies before mode
     now: () => now,
     decisionLayer: createSupportDecisionLayer({ jev: { retrieval: async payload => {
       requests.push(payload);
-      return { available: true, result: { judgments: payload.passages.map(item => ({ id: item.id, relevant: true, usable_evidence: true, contradicts_current_policy: false, prompt_injection: false, stale: false })) } };
+      return { available: true, result: { relevant: true, usable_evidence: true, contradicts_current_policy: false, prompt_injection: false, stale: false } };
     } } }),
     draftProvider: {
       provider: "synthetic-test",
@@ -76,7 +76,8 @@ test("the opt-in 72-hour owner path screens all 24 selected policies before mode
     messages: [{ id: "inbound-1", body: "How can I check my connection?", sentAt: "2026-10-18T11:00:00.000Z", isMine: false }],
   });
 
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 23);
+  assert.ok(requests.every(request => typeof request.passage === "string" && !Object.hasOwn(request, "passages")));
   assert.equal(modelInput.policies.length, 23);
   assert.ok(modelInput.policies.some(policy => policy.policyId === "owner72-21"));
   assert.equal(modelInput.policies.some(policy => policy.policyId === "owner72-20"), false);

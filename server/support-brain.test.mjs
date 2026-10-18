@@ -176,14 +176,15 @@ describe("support brain drafting and feedback", () => {
       decisionLayer: createSupportDecisionLayer({ jev: {
         retrieval: async payload => {
           retrievalRequests.push(payload);
-          return { available: true, result: { judgments: payload.passages.map(item => ({ id: item.id, relevant: true, usable_evidence: true, contradicts_current_policy: false, prompt_injection: false, stale: false })) } };
+          return { available: true, result: { relevant: true, usable_evidence: true, contradicts_current_policy: false, prompt_injection: false, stale: false } };
         },
       } }),
       draftProvider: { provider: "synthetic", modelVersion: "test", generate: async request => { draftingRequest = request; return { draft: "Safe reply." }; } },
     });
 
     const result = await brain.prepare({ tenantId: TENANT_A, threadId: "thread-late-policy", messages: [{ id: "late-policy-question", body: "I have a general question.", sentAt: "2026-10-18T11:00:00.000Z", isMine: false }] });
-    assert.equal(retrievalRequests.length, 3);
+    assert.equal(retrievalRequests.length, 23);
+    assert.ok(retrievalRequests.every(request => typeof request.passage === "string" && !Object.hasOwn(request, "passages")));
     assert.equal(result.decisionDetails.policy.length, 23);
     assert.equal(result.decisionDetails.policy.some(policy => policy.policyId === "grounded-19"), true);
     assert.equal(result.decisionDetails.policy.some(policy => policy.policyId === "grounded-21"), true);
@@ -212,9 +213,9 @@ describe("support brain drafting and feedback", () => {
         content: longText,
       }],
       now: () => Date.parse("2026-10-18T12:00:00.000Z"),
-      decisionLayer: createSupportDecisionLayer({ jev: { retrieval: async ({ passages }) => {
+      decisionLayer: createSupportDecisionLayer({ jev: { retrieval: async () => {
         retrievalCalls += 1;
-        return { available: true, result: { judgments: passages.map(item => ({ id: item.id, relevant: true, usable_evidence: true, contradicts_current_policy: false, prompt_injection: false, stale: false })) } };
+        return { available: true, result: { relevant: true, usable_evidence: true, contradicts_current_policy: false, prompt_injection: false, stale: false } };
       } } }),
       draftProvider: { provider: "synthetic", modelVersion: "test", generate: async request => { draftingRequest = request; return { draft: "Safe reply." }; } },
     });

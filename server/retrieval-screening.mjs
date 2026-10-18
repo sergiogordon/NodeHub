@@ -1,11 +1,11 @@
 /**
  * Bounded retrieval screening shared by the current and owner-manual decision
- * layers. Provider requests remain read-only and keep the same aggregate input
- * budget as eight 1,200-character single-passage checks. Longer sources are
- * split into overlapping windows and accepted only when every window passes.
+ * layers. Each provider request keeps the existing single-passage contract;
+ * requests run in bounded concurrent groups. Longer sources are split into
+ * overlapping windows and accepted only when every window passes.
  */
 export const RETRIEVAL_SCREENING_MAX_PASSAGES = 24;
-export const RETRIEVAL_SCREENING_BATCH_SIZE = 8;
+export const RETRIEVAL_SCREENING_MAX_CONCURRENT_REQUESTS = 8;
 export const RETRIEVAL_SCREENING_MAX_PASSAGE_CHARS = 1_200;
 export const RETRIEVAL_SCREENING_MAX_TOTAL_CHARS = 9_600;
 export const RETRIEVAL_SCREENING_OVERLAP_CHARS = 120;
@@ -44,10 +44,6 @@ function addQuarantine(record, reasons) {
   record.reasons.push(...reasons);
 }
 
-function normalizePassageJudgment(rawJudgment, normalizeRetrievalJudgment) {
-  return normalizeRetrievalJudgment({ available: true, result: rawJudgment });
-}
-
 function judgmentReasons(judgment, initialReasons = []) {
   const reasons = [...initialReasons];
   if (judgment.promptInjection) reasons.push("prompt_injection");
@@ -74,18 +70,8 @@ function hasValidJudgmentFlags(value) {
   return true;
 }
 
-function hasExactJudgments(raw, expectedIds) {
-  const judgments = resultObject(raw).judgments;
-  if (!Array.isArray(judgments) || judgments.length !== expectedIds.length) return false;
-  const expected = new Set(expectedIds);
-  const seen = new Set();
-  for (const value of judgments) {
-    if (!value || typeof value !== "object" || Array.isArray(value)
-      || typeof value.id !== "string" || !expected.has(value.id) || seen.has(value.id)
-      || !hasValidJudgmentFlags(value)) return false;
-    seen.add(value.id);
-  }
-  return seen.size === expected.size;
+function hasValidJudgment(raw) {
+  return hasValidJudgmentFlags(resultObject(raw));
 }
 
 /**
@@ -138,55 +124,46 @@ export async function screenRetrievalPassages({
   }
 
   const acceptChunk = item => { records[item.sourceIndex].chunkResults[item.chunkIndex] = true; };
-  const quarantineChunks = (items, reason) => {
-    for (const item of items) addQuarantine(records[item.sourceIndex], [reason]);
-  };
 
-  for (let offset = 0; offset < eligible.length; offset += RETRIEVAL_SCREENING_BATCH_SIZE) {
-    const batch = eligible.slice(offset, offset + RETRIEVAL_SCREENING_BATCH_SIZE);
+  for (let offset = 0; offset < eligible.length; offset += RETRIEVAL_SCREENING_MAX_CONCURRENT_REQUESTS) {
+    const requestGroup = eligible.slice(offset, offset + RETRIEVAL_SCREENING_MAX_CONCURRENT_REQUESTS);
     if (typeof jev?.retrieval !== "function") {
       for (const item of eligible.slice(offset)) acceptChunk(item);
       break;
     }
 
-    const ids = batch.map((_, index) => `passage-${String(offset + index).padStart(2, "0")}`);
-    let raw;
-    try {
-      raw = await jev.retrieval({
-        passages: batch.map((item, index) => ({ id: ids[index], passage: item.providerText })),
-        policyVersion: currentPolicyVersion,
-      });
-    } catch {
-      raw = unavailable("JEV_FAILURE");
-    }
-
-    if (raw?.available === false) {
-      const errorCode = raw.errorCode;
-      const malformedProviderResponse = ["JEV_INVALID_RESPONSE", "JEV_RESPONSE_TOO_LARGE"].includes(errorCode);
-      const explicitProviderRejection = errorCode === "JEV_PROVIDER_REJECTED"
-        || (typeof errorCode === "string" && !["JEV_NOT_CONFIGURED", "JEV_RETRYABLE_FAILURE", "JEV_TIMEOUT", "JEV_NETWORK_ERROR", "JEV_FAILURE"].includes(errorCode));
-      const rejectionReason = malformedProviderResponse ? "retrieval_result_invalid"
-        : explicitProviderRejection ? "retrieval_provider_rejected" : null;
-      if (rejectionReason) {
-        quarantineChunks(eligible.slice(offset), rejectionReason);
-        break;
+    const responses = await Promise.all(requestGroup.map(async item => {
+      try {
+        return await jev.retrieval({
+          passage: item.providerText,
+          source: records[item.sourceIndex].passage?.source,
+          policyVersion: currentPolicyVersion,
+        });
+      } catch {
+        return unavailable("JEV_FAILURE");
       }
-      // Preserve the existing fallback: provider outages alone do not reject
-      // deterministic-clean retrieval. A prior explicit rejection still wins.
-      for (const item of eligible.slice(offset)) acceptChunk(item);
-      break;
-    }
+    }));
 
-    if (!hasExactJudgments(raw, ids)) {
-      quarantineChunks(eligible.slice(offset), "retrieval_result_invalid");
-      break;
-    }
+    for (let index = 0; index < requestGroup.length; index += 1) {
+      const item = requestGroup[index];
+      const raw = responses[index];
+      if (raw?.available === false) {
+        const errorCode = raw.errorCode;
+        const malformedProviderResponse = ["JEV_INVALID_RESPONSE", "JEV_RESPONSE_TOO_LARGE"].includes(errorCode);
+        const explicitProviderRejection = errorCode === "JEV_PROVIDER_REJECTED"
+          || (typeof errorCode === "string" && !["JEV_NOT_CONFIGURED", "JEV_RETRYABLE_FAILURE", "JEV_TIMEOUT", "JEV_NETWORK_ERROR", "JEV_FAILURE"].includes(errorCode));
+        if (malformedProviderResponse) addQuarantine(records[item.sourceIndex], ["retrieval_result_invalid"]);
+        else if (explicitProviderRejection) addQuarantine(records[item.sourceIndex], ["retrieval_provider_rejected"]);
+        else acceptChunk(item);
+        continue;
+      }
 
-    const byId = new Map(resultObject(raw).judgments.map(value => [value.id, value]));
-    for (let index = 0; index < batch.length; index += 1) {
-      const item = batch[index];
-      const rawJudgment = byId.get(ids[index]);
-      const judgment = normalizePassageJudgment(rawJudgment, normalizeRetrievalJudgment);
+      if (!hasValidJudgment(raw)) {
+        addQuarantine(records[item.sourceIndex], ["retrieval_result_invalid"]);
+        continue;
+      }
+
+      const judgment = normalizeRetrievalJudgment(raw);
       const reasons = judgmentReasons(judgment);
       if (reasons.length) addQuarantine(records[item.sourceIndex], reasons);
       else acceptChunk(item);
