@@ -1,0 +1,82 @@
+{
+  "baselineSource": "4ad34e35dde69a7a68a33b98a9cecdfde58004c5",
+  "baselineTree": "367f7dc9a89d8ff0d4211abc3446160e93ca0bd8",
+  "purpose": "Reconcile one lost License Pass create from a completed lease read. A confirmed absence returns the license to the pool. The create is not repeated.",
+  "allowedPaths": [
+    "server/license-pass-provider.mjs",
+    "server/license-pass.mjs",
+    "server/live-data.mjs",
+    "server/provider-http.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0",
+        "after": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481"
+      },
+      "server/license-pass.mjs": {
+        "before": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c",
+        "after": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0"
+      },
+      "server/live-data.mjs": {
+        "before": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db",
+        "after": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662"
+      },
+      "server/provider-http.mjs": {
+        "before": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1",
+        "after": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "126c1e83a702090cd0fd7dde57f768335ff1365657399dae88bc7075e6d0ceca",
+        "after": "5468953d7b80cb524f30496c9816a4a3f30e6e40d7673799855e1bdec867fb9f"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0",
+        "after": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481"
+      },
+      "server/license-pass.mjs": {
+        "before": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c",
+        "after": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0"
+      },
+      "server/live-data.mjs": {
+        "before": "85117afcde285da0d0b8541ec6eefaffd0fe43b63b4831027e5d8e793e90a0db",
+        "after": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662"
+      },
+      "server/provider-http.mjs": {
+        "before": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1",
+        "after": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0",
+        "after": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481"
+      },
+      "server/license-pass.mjs": {
+        "before": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c",
+        "after": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0"
+      },
+      "server/provider-http.mjs": {
+        "before": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1",
+        "after": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "a70ce06e21d79a310c7a61b58b41169f98aa4b4fd84974af41dcf83b0dcb0bd0",
+        "after": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481"
+      },
+      "server/license-pass.mjs": {
+        "before": "1541d3587554a1220781f2bd12b535b7ae8b389fc808770192625585968efe3c",
+        "after": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0"
+      },
+      "server/provider-http.mjs": {
+        "before": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1",
+        "after": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d"
+      }
+    }
+  }
+}

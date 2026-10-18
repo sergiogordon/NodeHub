@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BffClientError, getAccountStatus, saveAccountSettings, type AccountLeaseSettings, type AccountStatus, type WalletSettings } from "../lib/bff-client";
 import { DEFAULT_ACCENT } from "../lib/theme";
 import { AccentColorSettings } from "./accent-color-settings";
+import { IntegrationTokensSettings } from "./integration-tokens-settings";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
@@ -30,7 +31,7 @@ function errorMessage(cause: unknown) {
   return "The save could not be confirmed. Refresh preferences before trying again.";
 }
 
-export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAccentColorChange = () => {}, onAccentColorReset = () => {}, onSaved = () => {}, onUnauthorized = () => {} }: { data: AccountStatus; missing: string[]; accent?: string; onAccentColorChange?: (value: string) => void; onAccentColorReset?: () => void; onSaved?: () => void; onUnauthorized?: () => void }) {
+export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, demo = false, onAccentColorChange = () => {}, onAccentColorReset = () => {}, onSaved = () => {}, onUnauthorized = () => {} }: { data: AccountStatus; missing: string[]; accent?: string; demo?: boolean; onAccentColorChange?: (value: string) => void; onAccentColorReset?: () => void; onSaved?: () => void; onUnauthorized?: () => void }) {
   const wallet = data.wallet;
   const [observedWallet, setObservedWallet] = useState(wallet);
   const current = useMemo(() => draftFromSettings(observedWallet), [observedWallet?.licenseLeaseDefaultSharePercentage, observedWallet?.licenseLeaseDefaultDurationMonths, observedWallet?.licenseLeaseDefaultMinUptimePercentage, observedWallet?.licenseMarketplaceOn]);
@@ -80,6 +81,7 @@ export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAc
   }
   return <div className="space-y-5">
     <AccentColorSettings value={accent} onChange={onAccentColorChange} onReset={onAccentColorReset} />
+    <IntegrationTokensSettings demo={demo} onUnauthorized={onUnauthorized} />
     <Card className="settings-workspace">
       <CardHeader className="settings-workspace-header">
         <div><div className="flex flex-wrap items-center gap-2"><CardTitle>Lease preferences</CardTitle><Badge variant="muted">Account defaults</Badge></div><p className="panel-note mt-1">Set the account defaults used for new leases. Review the changes, then save them to your Unetwork account.</p></div>

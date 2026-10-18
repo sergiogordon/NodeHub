@@ -1,0 +1,60 @@
+{
+  "baselineSource": "4ad34e35dde69a7a68a33b98a9cecdfde58004c5",
+  "baselineTree": "367f7dc9a89d8ff0d4211abc3446160e93ca0bd8",
+  "scope": "source-and-additive-index-unsealed",
+  "productionPackageSeal": false,
+  "allowedPaths": [
+    "migrations/0038_integration_tokens.sql",
+    "migrations/0039_early_match_inventory.sql",
+    "server/bff.mjs",
+    "server/early-match-verify.mjs",
+    "server/live-data.mjs",
+    "server/storage/d1-early-match-inventory-store.mjs",
+    "server/storage/d1-integration-token-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/early-match-verify.mjs",
+    "server/storage/d1-early-match-inventory-store.mjs",
+    "server/storage/d1-integration-token-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0038_integration_tokens.sql",
+      "sha256": "89a69023a6db257e3214290273de59317827f741664ccc74a19f40e5780671e1"
+    },
+    {
+      "path": "migrations/0039_early_match_inventory.sql",
+      "sha256": "288cb859dd3969306499b5f1f1e7ccf2a867f4145db14a0be5abe6da85f5ca8a"
+    }
+  ],
+  "graphs": {
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
+        "after": "05e0aeb0f15c5c6452d55b6e7af17375c4221a69a7571ee7413088c71b4a6e09"
+      }
+    },
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "73d5a3e64c091fd20fed2e2baed76b789f85d275e966c0236e1af9db58d7b6e3",
+        "after": "73ae9f78e25dd052d0ab10aac0b4bc39bd2ce515bad3ffda37e7a0fb5766ebf5"
+      },
+      "server/early-match-verify.mjs": {
+        "before": null,
+        "after": "ede7ac224daeb1d4f4d1e98070e0eaf0d7f8646b8de3d22aa465c61bf73a059a"
+      },
+      "server/live-data.mjs": {
+        "before": "195feffd3ffe294ddea832d27d4f63261c7759bd4a14a952004f323e4102f662",
+        "after": "05e0aeb0f15c5c6452d55b6e7af17375c4221a69a7571ee7413088c71b4a6e09"
+      },
+      "server/storage/d1-early-match-inventory-store.mjs": {
+        "before": null,
+        "after": "99bb5d3764d2a592c43bcadb422c33f131c9a6efe8ecdaa606abc2af3b608db6"
+      },
+      "server/storage/d1-integration-token-store.mjs": {
+        "before": null,
+        "after": "424976e9c9aa8c7c3fd66e51c2c15186556e768486abf318a49251c049deced0"
+      }
+    }
+  }
+}

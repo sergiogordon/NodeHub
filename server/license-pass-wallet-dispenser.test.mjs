@@ -15,8 +15,7 @@ const WALLET_A = `0x${"c".repeat(40)}`;
 const WALLET_B = `0x${"d".repeat(40)}`;
 const START = Date.parse("2026-10-15T12:00:00.000Z");
 
-function featureFor(tenantId, walletAddress, origin, { licenseCount = 4, env = {}, writeGate = null, useDeploymentCommands = false } = {}) {
-  const store = createInMemoryLicensePassStore();
+function featureFor(tenantId, walletAddress, origin, { licenseCount = 4, env = {}, writeGate = null, useDeploymentCommands = false, store = createInMemoryLicensePassStore() } = {}) {
   const rows = new Map(Array.from({ length: licenseCount }, (_, index) => [
     `license-${tenantId}-${index}`,
     { id: `license-${tenantId}-${index}`, ownerWalletAddress: walletAddress, isLeased: false, isBound: false, flagged: false, inTransit: false },
@@ -123,6 +122,59 @@ const ARMED_ENV = {
 const deploymentWriteGate = ({ env, scalable = false } = {}) => scalable
   ? walletInventoryLicensePassWriteGate({ env })
   : { enabled: false, reason: "WRITE_NOT_APPROVED" };
+
+test("owner list selects the wallet dispenser when an older manual pass is also stored", async () => {
+  const store = createInMemoryLicensePassStore();
+  const olderWidgetId = "lpw_older_manual_pass";
+  await store.writeDefinition({
+    tenantId: TENANT_A,
+    widgetId: olderWidgetId,
+    name: "Older manual pass",
+    terms: "One manual pass.",
+    sharePercentage: 50,
+    durationMonths: 2,
+    minUptimePercentage: 30,
+    marketplaceOn: false,
+    policyVersion: 2,
+    hardLimit: 1,
+    allowedOrigins: [SITE_A],
+    passExpiresAt: null,
+    scalableMode: false,
+    explicitOptIn: false,
+    inventoryLimit: 1000,
+    inventoryRevision: 1,
+    groupOverrides: [],
+    state: "closed",
+    tokenHash: "ab".repeat(32),
+    tokenIssuedAt: "2026-10-13T02:18:22.112Z",
+    createdAt: "2026-10-13T02:18:22.112Z",
+    updatedAt: "2026-10-13T18:12:06.121Z",
+    legacy: false,
+  }, 0);
+  const feature = featureFor(TENANT_A, WALLET_A, SITE_A, { store, env: ARMED_ENV, writeGate: deploymentWriteGate, useDeploymentCommands: true });
+  const created = await feature.ownerPassUpdate({ tenantId: TENANT_A }, {
+    action: "wallet-create",
+    name: "License dispenser",
+    explicitOptIn: true,
+    inventoryLimit: 1000,
+    policy: { hardLimit: 0, allowedOrigins: [], passExpiresAt: null },
+  });
+  const dispenserId = created.data.widget.widgetId;
+  const before = await store.readConfigByWidget(dispenserId);
+  const listed = await feature.ownerList({ tenantId: TENANT_A });
+  const after = await store.readConfigByWidget(dispenserId);
+  const older = await feature.ownerList({ tenantId: TENANT_A }, olderWidgetId);
+  assert.equal(listed.data.walletModeEnabled, true);
+  assert.equal(listed.data.passes.filter(pass => pass.scalableMode === true).length, 1);
+  assert.equal(listed.data.widget.widgetId, dispenserId);
+  assert.equal(listed.data.widget.scalableMode, true);
+  assert.equal(listed.data.widget.state, "closed");
+  assert.equal(older.data.widget.widgetId, olderWidgetId);
+  assert.equal(older.data.widget.scalableMode, false);
+  assert.equal(after.state, before.state);
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.tokenHash, before.tokenHash);
+});
 
 test("an empty origin list accepts a server-side request once issuance is armed", async () => {
   const feature = featureFor(TENANT_A, WALLET_A, CCV_ORIGIN, {

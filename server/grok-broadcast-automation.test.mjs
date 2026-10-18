@@ -608,6 +608,56 @@ test("concurrent manual and cron services use one durable claim, one POST and on
   assert.equal((await h.store().status({ tenantId: TENANT, draftId: draft.draftId })).pending, 0);
 });
 
+test("simultaneous manual approvals and cron recover an interrupted atomic approval without reopening the draft", async t => {
+  const h = await durableHarness(t);
+  const draft = await h.createDraft();
+  const store = h.store();
+  const interrupted = {
+    ...store,
+    setDraftState: async () => { throw new Error("Synthetic crash after atomic approval"); },
+  };
+  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }), /Synthetic crash/);
+  const approved = await h.store().getDraft({ tenantId: TENANT, draftId: draft.draftId });
+  assert.deepEqual([approved.state, approved.sendConfirmed, approved.autoSend], ["sending", true, true]);
+  assert.equal(h.state.sends, 0);
+  await Promise.all([
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
+    h.service().dispatchScheduledWork(),
+  ]);
+  const status = await h.store().status({ tenantId: TENANT, draftId: draft.draftId });
+  assert.deepEqual([status.state, status.sent, status.failed, status.pending, status.autoSend], ["completed", 1, 0, 0, false]);
+  assert.equal(h.state.previews, 1);
+  assert.equal(h.state.sends, 1);
+  assert.equal(h.state.contacts.length, 1);
+});
+
+test("concurrent recovery of one verified outbox receipt commits one recipient and contact callback", async t => {
+  const h = await durableHarness(t);
+  const draft = await h.createDraft();
+  const store = h.store();
+  const interrupted = {
+    ...store,
+    markRecipient: async args => {
+      if (args.state === "sent") throw new Error("Synthetic crash before recipient commit");
+      return store.markRecipient(args);
+    },
+  };
+  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }), /Synthetic crash/);
+  assert.equal((await h.db.prepare("SELECT state FROM messaging_outbox").first()).state, "verified");
+  await Promise.all([
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
+    h.service().dispatchScheduledWork(),
+  ]);
+  const status = await h.store().status({ tenantId: TENANT, draftId: draft.draftId });
+  assert.deepEqual([status.state, status.sent, status.failed, status.pending, status.autoSend], ["completed", 1, 0, 0, false]);
+  assert.equal(h.state.previews, 1);
+  assert.equal(h.state.sends, 1);
+  assert.equal(new Set(h.state.confirms).size, 1);
+  assert.equal(h.state.contacts.length, 1);
+});
+
 test("a crash after the durable dispatch claim never authorizes a replacement POST", async t => {
   const h = await durableHarness(t);
   const draft = await h.createDraft();

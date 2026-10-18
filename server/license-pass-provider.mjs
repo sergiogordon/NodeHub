@@ -126,6 +126,69 @@ export function evaluateLicensePassEligibility({ licenseId, row, ownerWalletAddr
 }
 
 /**
+ * A license stays dispensable unless it currently has a live lease that is
+ * bound or claimed by an operator, or assigned to another user, and that lease
+ * is neither revoked nor expired.
+ *
+ * A lease record by itself is history. Serg revokes leases (for example when
+ * uptime falls to zero) and the historical record stays on the license. Unbound,
+ * revoked, expired, and unclaimed-but-reclaimable leases stay available.
+ *
+ * Fields, all from the owner-session license row, with `lease.endAt` used only
+ * as an expiry fallback: `isBound`, `isLeased`, `leaseState`, `leaseUserId`
+ * (presence), `nodeId` (presence), `leaseTo`, and an explicit revoked flag.
+ * The lease code is never an occupancy fact.
+ */
+const ACTIVE_ASSIGNED_STATES = new Set(["leased", "leased_no_device", "leased_device"]);
+
+function occupancyText(value) {
+  return typeof value === "string" && value.length > 0;
+}
+
+function occupancyInstant(value) {
+  if (typeof value !== "string") return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function classifyLicenseOccupancy({ row, lease = null, nowMs = Date.now() } = {}) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) {
+    return Object.freeze({ occupancy: "unknown", reason: "ROW_MISSING", fields: Object.freeze({}) });
+  }
+  const isBound = row.isBound === true ? true : row.isBound === false ? false : null;
+  const isLeased = row.isLeased === true ? true : row.isLeased === false ? false : null;
+  const leaseState = isRequestableLicenseLeaseState(row.leaseState) ? row.leaseState : null;
+  const hasLeaseUser = occupancyText(row.leaseUserId);
+  const hasNode = occupancyText(row.nodeId);
+  const revoked = row.revoked === true || row.leaseRevoked === true || lease?.revoked === true || lease?.leaseRevoked === true;
+  const leaseTo = typeof row.leaseTo === "string" ? row.leaseTo : null;
+  const endAt = typeof lease?.endAt === "string" ? lease.endAt : null;
+  const endMs = occupancyInstant(leaseTo) ?? occupancyInstant(endAt);
+  const expired = endMs !== null && Number.isFinite(nowMs) && endMs <= nowMs;
+  const fields = Object.freeze({ isBound, isLeased, leaseState, hasLeaseUser, hasNode, revoked, expired, leaseTo, endAt });
+  if (revoked) return Object.freeze({ occupancy: "available", reason: "REVOKED", fields });
+  if (expired) return Object.freeze({ occupancy: "available", reason: "EXPIRED", fields });
+  if (leaseState === "awaiting_claim" && isBound !== true && !hasLeaseUser) {
+    return Object.freeze({ occupancy: "available", reason: "UNCLAIMED", fields });
+  }
+  const deviceBound = isBound === true || leaseState === "leased_device";
+  const assigned = hasLeaseUser && (isLeased === true || ACTIVE_ASSIGNED_STATES.has(leaseState) || hasNode);
+  if (deviceBound || assigned) {
+    return Object.freeze({ occupancy: "bound", reason: deviceBound ? "DEVICE_BOUND" : "ASSIGNED", fields });
+  }
+  if ((leaseState === "leased" || leaseState === "leased_no_device") && !hasLeaseUser && isBound !== true) {
+    return Object.freeze({ occupancy: "available", reason: "UNCLAIMED", fields });
+  }
+  if (isLeased === true && isBound !== true && !hasLeaseUser && leaseState === null) {
+    return Object.freeze({ occupancy: "unknown", reason: "LEASE_UNATTRIBUTED", fields });
+  }
+  if (isBound === null && isLeased === null && leaseState === null && !hasLeaseUser) {
+    return Object.freeze({ occupancy: "unknown", reason: "FACTS_MISSING", fields });
+  }
+  return Object.freeze({ occupancy: "available", reason: "NOT_LIVE", fields });
+}
+
+/**
  * Provider defaults for a new lease.
  *
  * The portal pre-fills its generate-lease form from per-license settings when
@@ -232,6 +295,14 @@ export const LICENSE_PASS_CREATE_LEASE_COMMAND = Object.freeze({
   readbackRequired: true,
   liveAccepted: false,
 });
+
+/**
+ * Issuance settings, create, and the code readback. Longer than the 10s
+ * catalog default: a slow create used to abort, and the following read could
+ * not tell a lost response from a missing lease. This does not raise the
+ * global upstream timeout.
+ */
+export const LICENSE_PASS_ISSUANCE_TIMEOUT_MS = 20_000;
 
 /** The code-bearing read the official portal performs after generation. */
 export const LICENSE_PASS_LEASE_READ_COMMAND = Object.freeze({
@@ -458,15 +529,16 @@ export async function issueLeaseCode({
   const terms = resolveLicensePassTerms({ requested: selection });
   const settingsBody = buildLicensePassSettingsBody({ ...selection, ...terms });
   const createBody = buildLicensePassCreateLeaseBody({ ...selection, ...terms });
+  const issuanceTimeout = { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS };
   try {
-    await request(settingsCommand.path, { method: settingsCommand.method, accessToken: session.accessToken, body: settingsBody });
+    await request(settingsCommand.path, { method: settingsCommand.method, accessToken: session.accessToken, body: settingsBody, ...issuanceTimeout });
   } catch {
     throw new ProviderError("LEASE_CODE_SETTINGS_WRITE_FAILED", 502);
   }
 
   let createFailed = false;
   try {
-    await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody });
+    await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody, ...issuanceTimeout });
   } catch {
     createFailed = true;
   }
@@ -478,10 +550,16 @@ export async function issueLeaseCode({
       session,
       command: readbackCommand,
       body: { licenseid: licenseId },
+      ...issuanceTimeout,
     });
-  } catch {
-    throw new ProviderError(createFailed ? "LEASE_CODE_GENERATION_UNCONFIRMED" : "LEASE_CODE_READBACK_FAILED", 502);
+  } catch (error) {
+    const wrapped = new ProviderError(createFailed ? "LEASE_CODE_GENERATION_UNCONFIRMED" : "LEASE_CODE_READBACK_FAILED", 502);
+    if (typeof error?.code === "string" && /^[A-Z0-9_]{1,80}$/.test(error.code)) wrapped.providerCode = error.code;
+    throw wrapped;
   }
+  // A completed `get_lease_id_by_license` returns JSON null when that license
+  // has no lease. That is a confirmed absence, distinct from a thrown read.
+  if (readbackValue == null) throw new ProviderError("LEASE_CODE_NOT_PRESENT", 409);
   const lease = normalizeIssuedLeaseReadback(readbackValue, licenseId, terms);
   return Object.freeze({
     licenseId,

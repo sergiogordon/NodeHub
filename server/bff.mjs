@@ -23,6 +23,9 @@ import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
 import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
 import { createD1LicenseIndexStore } from "./storage/d1-license-index-store.mjs";
 import { createD1LeaseExtensionStore } from "./storage/d1-lease-extension-store.mjs";
+import { createD1IntegrationTokenStore, createMemoryIntegrationTokenStore } from "./storage/d1-integration-token-store.mjs";
+import { createD1EarlyMatchInventoryStore, createMemoryEarlyMatchInventoryStore } from "./storage/d1-early-match-inventory-store.mjs";
+import { EARLY_MATCH_VERIFY_ROUTE, INTEGRATION_TOKENS_REVOKE_ROUTE, INTEGRATION_TOKENS_ROUTE, createEarlyMatchIntegration } from "./early-match-verify.mjs";
 import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
 import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
@@ -273,6 +276,24 @@ function leaseExtensionStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1LeaseExtensionStore({ db, storageKey: requireStorageKey(env) });
   return null;
+}
+
+function integrationTokenStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1IntegrationTokenStore({ db });
+  return createMemoryIntegrationTokenStore();
+}
+
+/**
+ * Owner license identity for early-match verify. The Worker keeps the snapshot
+ * in D1 so a request never pages `licenses_get_licenses`. The Node profile
+ * keeps the same shape in memory; verify still falls back to a bounded live
+ * read when nothing has been published.
+ */
+function earlyMatchInventoryStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1EarlyMatchInventoryStore({ db });
+  return createMemoryEarlyMatchInventoryStore();
 }
 
 /**
@@ -1408,6 +1429,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     licenseDirectorySubrequestBudget: runtimeConfig.mode === "live" && licenseIndexStore === null ? 100 : undefined,
   });
   const accountSettings = createAccountSettings({ sessions: accountSessions, readWallet: liveData.readWalletSettings, request: providerRequest, enabled: runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true, auditLog });
+  const earlyMatch = createEarlyMatchIntegration({
+    store: integrationTokenStoreFromEnv(env),
+    inventoryStore: earlyMatchInventoryStoreFromEnv(env),
+    read: (session, source, pagination, extra) => liveData.readAuthenticatedSource(session, source, pagination, extra),
+    requireTenantSession: accountSessions.requireTenantSession,
+    origin: runtimeConfig.allowedOrigins[0] ?? "https://manage.unetworknodes.io",
+  });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
     walletAddress: DEMO_SESSION_WALLET_ADDRESS,
@@ -1449,6 +1477,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
+    readLicenseIdentities: liveData.readLicenseIdentities,
     readWalletInventory: liveData.readLicensePassInventory,
     readWalletPassOptions: liveData.readLicensePassWalletOptions,
     validateWalletSelection: liveData.validateLicensePassSelection,
@@ -2049,7 +2078,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       && hasPublicDemoCookie(hostOrigin, req.headers.cookie);
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
 
-    if (requestOrigin && !allowedOrigin && !publicLicensePassRequest) {
+    const earlyMatchVerify = url.pathname === EARLY_MATCH_VERIFY_ROUTE;
+    if (requestOrigin && !allowedOrigin && !publicLicensePassRequest && !earlyMatchVerify) {
       json(res, 403, errorBody("CORS_ORIGIN_NOT_ALLOWED"), requestId);
       return;
     }
@@ -2541,6 +2571,43 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_ACTION_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === INTEGRATION_TOKENS_ROUTE || url.pathname === INTEGRATION_TOKENS_REVOKE_ROUTE) {
+      try {
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (fixtureRequest) {
+          if (url.pathname === INTEGRATION_TOKENS_ROUTE && req.method === "GET") {
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { tokens: [] } }, requestId, allowedOrigin);
+          } else if (req.method !== "POST") {
+            throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          } else {
+            throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+          }
+          return;
+        }
+        const session = await walletSessions.requireSession(sessionContext);
+        if (typeof session?.tenantId !== "string" || !/^acct_[A-Za-z0-9_-]{32,64}$/.test(session.tenantId)) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+        if (url.pathname === INTEGRATION_TOKENS_ROUTE && req.method === "GET") {
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { tokens: await earlyMatch.list(session.tenantId) } }, requestId, allowedOrigin);
+        } else if (req.method !== "POST") {
+          throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        } else {
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 4096);
+          const data = url.pathname === INTEGRATION_TOKENS_REVOKE_ROUTE
+            ? await earlyMatch.revoke(session.tenantId, body?.id)
+            : await earlyMatch.create(session.tenantId, body?.label);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        const status = Number.isInteger(error?.status) ? error.status : 502;
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "INTEGRATION_TOKEN_REQUEST_FAILED";
+        if (status >= 500) console.error(JSON.stringify({ event: "integration_token_request_failed", code, status }));
+        json(res, status, errorBody(code), requestId, allowedOrigin);
       }
       return;
     }
@@ -3354,6 +3421,23 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === EARLY_MATCH_VERIFY_ROUTE) {
+      try {
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("EARLY_MATCH_REQUEST_INVALID", 400);
+        const body = await readJsonBody(req, 65536);
+        const result = await earlyMatch.verify({ body, authorization: req.headers.authorization });
+        json(res, result.status, result.body, requestId);
+      } catch (error) {
+        const status = Number.isInteger(error?.status) ? error.status : 502;
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "EARLY_MATCH_VERIFY_FAILED";
+        if (status >= 500) console.error(JSON.stringify({ event: "early_match_verify_failed", code, status }));
+        json(res, status, errorBody(code), requestId);
+      }
+      return;
+    }
+
     // The owner half. Same origin, method, and content-type gates as the other
     // account-scoped commands, because these read and change the tenant's own
     // pool. In fixture mode only the demo session may reach them, and it reaches
@@ -3644,7 +3728,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const licensePassInventory = typeof licensePass.scheduledWalletInventoryRefresh === "function"
           ? await licensePass.scheduledWalletInventoryRefresh()
           : null;
-        return { ...result, uloReply, grokBroadcast, licensePassInventory };
+        const earlyMatchInventory = typeof earlyMatch.scheduledRefresh === "function"
+          ? await earlyMatch.scheduledRefresh()
+          : null;
+        return { ...result, uloReply, grokBroadcast, licensePassInventory, earlyMatchInventory };
       }
       finally { await flushStorage(); }
     },

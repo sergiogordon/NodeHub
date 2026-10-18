@@ -46,6 +46,23 @@ export function assertProviderPath(path) {
   if (query && /[%\\/#]/.test(query)) throw new ProviderError("PROVIDER_PATH_INVALID", 500);
 }
 
+const PROVIDER_USER_AGENT = "NodeHub";
+
+function providerOperation(path) {
+  if (typeof path !== "string") return "request";
+  return path.split("?")[0].split("/").filter(Boolean).pop() || "request";
+}
+
+/** Operation name and error code only. Never the body, token, or response text. */
+function logProviderFailure(path, code) {
+  console.error(JSON.stringify({ event: "provider_request_failed", operation: providerOperation(path), code }));
+}
+
+function failProvider(path, code, status) {
+  logProviderFailure(path, code);
+  throw new ProviderError(code, status);
+}
+
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
   return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs } = {}) {
     assertProviderPath(path);
@@ -53,6 +70,10 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
     const safeExtra = sanitizeExtraHeaders(extraHeaders);
     const headers = { accept: "application/json", ...safeExtra };
+    // Cloudflare error 1010 rejects an empty Worker user-agent. Identify the
+    // product honestly; never copy a browser signature, and never let a caller
+    // replace this header.
+    headers["user-agent"] = PROVIDER_USER_AGENT;
     if (!bridge) headers.apikey = UNETWORK_PUBLISHABLE_KEY;
     if (accessToken) headers.authorization = `Bearer ${accessToken}`;
     if (body !== undefined) headers["content-type"] = "application/json";
@@ -66,31 +87,29 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         // `server/bundle-audit.mjs`.
         redirect: "manual", signal: AbortSignal.timeout(callTimeoutMs ?? timeoutMs),
       });
-      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) throw new ProviderError("PROVIDER_REDIRECT_BLOCKED", 502);
-      if (Number(response.headers.get("content-length") ?? 0) > maxBytes) throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE");
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) failProvider(path, "PROVIDER_REDIRECT_BLOCKED", 502);
+      if (Number(response.headers.get("content-length") ?? 0) > maxBytes) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
       const chunks = [];
       let bytes = 0;
       if (response.body) for await (const chunk of response.body) {
         bytes += chunk.byteLength;
-        if (bytes > maxBytes) { throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE"); }
+        if (bytes > maxBytes) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
         chunks.push(Buffer.from(chunk));
       }
       const text = Buffer.concat(chunks).toString("utf8");
       let result;
-      try { result = text ? JSON.parse(text) : null; } catch { throw new ProviderError("PROVIDER_INVALID_JSON"); }
+      try { result = text ? JSON.parse(text) : null; } catch { failProvider(path, "PROVIDER_INVALID_JSON", 502); }
       if (!response.ok) {
         const detail = `${result?.error_description ?? ""} ${result?.msg ?? ""} ${result?.message ?? ""}`;
-        if (/URI.*not allowed|domain.*not allowed/i.test(detail)) throw new ProviderError("UNETWORK_ORIGIN_NOT_ALLOWED", 403);
-        if (/captcha/i.test(detail)) throw new ProviderError("UNETWORK_CAPTCHA_REQUIRED", 403);
-        throw new ProviderError(`PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502);
+        if (/URI.*not allowed|domain.*not allowed/i.test(detail)) failProvider(path, "UNETWORK_ORIGIN_NOT_ALLOWED", 403);
+        if (/captcha/i.test(detail)) failProvider(path, "UNETWORK_CAPTCHA_REQUIRED", 403);
+        failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502);
       }
       return result;
     } catch (error) {
       if (error instanceof ProviderError) throw error;
-      if (["TimeoutError", "AbortError"].includes(error?.name)) throw new ProviderError("PROVIDER_TIMEOUT", 504);
-      // The transport error is the only clue when an outbound call fails, and
-      // the codes are generic enough that the cause has to be visible somewhere.
-      console.error("provider_fetch_failed", { path, name: error?.name, message: error?.message, cause: error?.cause?.code ?? error?.cause?.message });
+      if (["TimeoutError", "AbortError"].includes(error?.name)) failProvider(path, "PROVIDER_TIMEOUT", 504);
+      logProviderFailure(path, "PROVIDER_NETWORK_ERROR");
       throw new ProviderError("PROVIDER_NETWORK_ERROR");
     }
   };

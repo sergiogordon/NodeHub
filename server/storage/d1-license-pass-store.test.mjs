@@ -709,6 +709,89 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.equal((await store.readAllocation(reservation.reservationId)).state, "issued");
     const raw = await db.prepare("SELECT lease_code FROM license_pass_reservations WHERE reservation_id = ?").bind(reservation.reservationId).first();
     assert.doesNotMatch(raw.lease_code, /reconciled-code/);
+    assert.equal(await store.confirmLeaseAbsent({
+      tenantId: TENANT_A,
+      entryId: claim.entry.entryId,
+      reservationId: reservation.reservationId,
+      reason: "RECONCILE_NO_LEASE",
+      updatedAt: fixedStamp(3000),
+      claimHash: "ab".repeat(32),
+    }), false, "a confirmed lease is not released by a later absence");
+    assert.equal((await store.readReservationById(reservation.reservationId)).state, "assigned");
+  });
+
+  it("returns a confirmed-absent license to the pool and frees its claim hash", async () => {
+    const { db, store } = freshStore();
+    await store.addPoolEntries([poolEntry("absent")]);
+    const reservation = reservationOf(TENANT_A, "reservation_absent", "widget_alpha_1", { entryId: "entry-absent", licenseId: licenseOf("absent") });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, "job_absent", reservation.reservationId) });
+    assert.equal(claim.reserved, true);
+    const originalHash = (await store.readReservationById(reservation.reservationId)).claimHash;
+    const tombstone = "ab".repeat(32);
+    assert.notEqual(tombstone, originalHash);
+    assert.equal(await store.retirePoolEntry({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.updateReservation({ reservationId: reservation.reservationId, state: "released", leaseCode: null, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.updateAllocation({ tenantId: TENANT_A, reservationId: reservation.reservationId, state: "ambiguous", reason: "PROVIDER_OUTCOME_AMBIGUOUS", updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.confirmLeaseAbsent({
+      tenantId: TENANT_A,
+      entryId: claim.entry.entryId,
+      reservationId: reservation.reservationId,
+      reason: "RECONCILE_NO_LEASE",
+      updatedAt: fixedStamp(2000),
+      claimHash: tombstone,
+    }), true);
+    const settled = await store.readReservationById(reservation.reservationId);
+    assert.equal(settled.state, "released");
+    assert.equal(settled.leaseCode, null);
+    assert.equal(settled.claimHash, tombstone);
+    assert.equal(await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: reservation.widgetId, claimHash: originalHash }), null);
+    assert.equal((await store.listPool(TENANT_A)).find((row) => row.entryId === claim.entry.entryId).state, "available");
+    const allocation = await store.readAllocation(reservation.reservationId);
+    assert.equal(allocation.state, "released");
+    assert.equal(allocation.reason, "RECONCILE_NO_LEASE");
+    assert.equal((await store.listJobs(TENANT_A, { limit: 10 }))[0].status, "refused");
+    assert.equal(await store.confirmLeaseAbsent({
+      tenantId: TENANT_A,
+      entryId: claim.entry.entryId,
+      reservationId: reservation.reservationId,
+      reason: "RECONCILE_NO_LEASE",
+      updatedAt: fixedStamp(3000),
+      claimHash: tombstone,
+    }), true);
+    assert.equal(await store.reconcileReservation({
+      tenantId: TENANT_A,
+      entryId: claim.entry.entryId,
+      reservationId: reservation.reservationId,
+      leaseCode: "should-not-land",
+      updatedAt: fixedStamp(4000),
+    }), false);
+    const raw = await db.prepare("SELECT lease_code, claim_hash FROM license_pass_reservations WHERE reservation_id = ?").bind(reservation.reservationId).first();
+    assert.equal(raw.lease_code, null);
+    assert.equal(raw.claim_hash, tombstone);
+  });
+
+  it("releases an in-flight reservation when absence is confirmed before retirement", async () => {
+    const { store } = freshStore();
+    await store.addPoolEntries([poolEntry("inflight-absent")]);
+    const reservation = reservationOf(TENANT_A, "reservation_inflight_absent", "widget_alpha_1", { entryId: "entry-inflight-absent", licenseId: licenseOf("inflight-absent") });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, "job_inflight_absent", reservation.reservationId) });
+    assert.equal(claim.reserved, true);
+    const originalHash = (await store.readReservationById(reservation.reservationId)).claimHash;
+    const tombstone = "cd".repeat(32);
+    assert.equal(await store.confirmLeaseAbsent({
+      tenantId: TENANT_A,
+      entryId: claim.entry.entryId,
+      reservationId: reservation.reservationId,
+      reason: "PROVIDER_LEASE_ABSENT",
+      updatedAt: fixedStamp(1000),
+      claimHash: tombstone,
+    }), true);
+    assert.equal((await store.readReservationById(reservation.reservationId)).state, "released");
+    assert.equal((await store.readReservationById(reservation.reservationId)).claimHash, tombstone);
+    assert.equal(await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: reservation.widgetId, claimHash: originalHash }), null);
+    assert.equal((await store.listPool(TENANT_A)).find((row) => row.entryId === claim.entry.entryId).state, "available");
+    assert.equal((await store.readAllocation(reservation.reservationId)).reason, "PROVIDER_LEASE_ABSENT");
+    assert.equal((await store.listJobs(TENANT_A, { limit: 10 }))[0].status, "refused");
   });
 
   it("never claims a row whose lease state is not not_leased", async () => {
@@ -1085,7 +1168,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
 it("explicit frozen reads preserve populated legacy rows and switch after 0016 without hiding failures", { skip: sqliteUnavailable }, async () => {
   const db = createSqliteD1();
   try {
-    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_")).map(row => row.sql).join("\n"));
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_") && !row.name.startsWith("0040_")).map(row => row.sql).join("\n"));
     const store = createD1LicensePassStore({ db, storageKey: STORAGE_KEY, allowLegacyFrozenReads: true });
     const strict = createD1LicensePassStore({ db, storageKey: STORAGE_KEY });
     const config = configOf(TENANT_A, "widget_legacy_freeze");
