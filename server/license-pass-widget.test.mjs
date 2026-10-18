@@ -502,6 +502,22 @@ test("the frame tells the truth about a closed dispenser, a bad token, and an un
   }
 });
 
+test("a busy published inventory keeps the same request key", async () => {
+  const page = createEmbedPage({
+    respond: () => ({ status: 503, body: { error: { code: "LICENSE_PASS_BUSY" } } }),
+  });
+  new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
+  page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
+  useEmail(page.root);
+  requestButton(page.root).click();
+  await flush();
+  requestButton(page.root).click();
+  await flush();
+  assert.equal(page.requests.length, 2);
+  assert.equal(JSON.parse(page.requests[0].options.body).requestKey, JSON.parse(page.requests[1].options.body).requestKey);
+  assert.equal(statusLine(page.root).textContent, "Inventory is still publishing. Try again in a moment.");
+});
+
 test("an unconfirmed issuance keeps the same request key, and a failed one starts a new request", async () => {
   const unconfirmed = createEmbedPage({
     respond: () => ({ status: 502, body: { error: { code: "LICENSE_PASS_GENERATION_UNCONFIRMED" } } }),

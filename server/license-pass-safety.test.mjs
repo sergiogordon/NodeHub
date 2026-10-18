@@ -108,6 +108,12 @@ function harness(kind, options = {}) {
     settingsCommand: options.disabled ? undefined : { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
     command: options.disabled ? undefined : { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
     rateLimit: options.rateLimit,
+    readPublishedInventory: options.readPublishedInventory === null
+      ? async () => null
+      : options.readPublishedInventory ?? (async () => ({
+        generation: 1,
+        licenseIds: [...rows.values()].filter(row => row.isLeased !== true && row.isBound !== true).map(row => row.id),
+      })),
   });
   const feature = makeFeature(store);
   const secondStore = db ? makeStore() : store;
@@ -427,21 +433,21 @@ for (const kind of ["memory", "d1"]) test(`${kind}: refresh preserves reserved, 
   } finally { finishFirstCreate.resolve(); if (pending) await pending; h.close(); }
 });
 
-for (const kind of ["memory", "d1"]) test(`${kind}: incomplete wallet snapshot never falls back to tenant-global pool inventory`, async () => {
-  let stale = false;
-  const current = {
-    state: "ready",
-    licenses: [{ id: "synthetic-0", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false, leaseState: "not_leased" }],
-    coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt: new Date(START).toISOString() },
-  };
+for (const kind of ["memory", "d1"]) test(`${kind}: issuance uses the published generation and does not wait on a fresh catalog`, async () => {
+  let requestStarted = false;
   const h = harness(kind, {
     licenseCount: 1,
     env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
     readWalletInventory: async (session, { assertSession } = {}) => {
+      if (requestStarted) throw Object.assign(new Error("LICENSE_PASS_INVENTORY_INDEXING"), { code: "LICENSE_PASS_INVENTORY_INDEXING", status: 503 });
       if (typeof assertSession === "function") await assertSession();
       return {
         owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
-        snapshot: stale ? { ...current, coverage: { ...current.coverage, indexedAt: new Date(START - 60_000).toISOString() } } : current,
+        snapshot: {
+          state: "ready",
+          licenses: [{ id: "synthetic-0", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false, leaseState: "not_leased" }],
+          coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt: new Date(START).toISOString() },
+        },
         groups: [],
         walletSettings: {
           licenseLeaseDefaultSharePercentage: 45,
@@ -451,6 +457,7 @@ for (const kind of ["memory", "d1"]) test(`${kind}: incomplete wallet snapshot n
         },
       };
     },
+    readPublishedInventory: async () => ({ generation: 7, licenseIds: ["synthetic-0", "global-only-license"] }),
   });
   try {
     const p = await walletPass(h, { inventoryLimit: 1 });
@@ -464,13 +471,106 @@ for (const kind of ["memory", "d1"]) test(`${kind}: incomplete wallet snapshot n
       addedAt: new Date(START).toISOString(),
       updatedAt: new Date(START).toISOString(),
     }]);
-    stale = true;
-    await assert.rejects(() => request(h, { widgetId: p.widget.widgetId, token: p.token }, "no-global-fallback"), error => error.code === "LICENSE_PASS_INVENTORY_SNAPSHOT_UNAVAILABLE");
-    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 0);
+    h.advance(60_000);
+    requestStarted = true;
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "published-generation");
+    assert.equal(creates(h).length, 1);
+    assert.equal(creates(h)[0].body.licenseId, "synthetic-0");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-synthetic-0$/);
     const globalEntry = (await h.store.listPool(ACCOUNT, { limit: 10 })).find(row => row.licenseId === "global-only-license");
     assert.equal(globalEntry.widgetId ?? null, null, "the legacy tenant-global row remains outside the wallet-scoped pass");
-    assert.equal(globalEntry.state, "available", "no fallback claim consumed the legacy row");
-    assert.equal(creates(h).length, 0, "an incomplete wallet read fails before provider writes");
+    assert.equal(globalEntry.state, "available", "a published id without a wallet pool row is not claimed");
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: no published generation is a retryable busy and creates nothing`, async () => {
+  let inventoryReads = 0;
+  const h = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    beforeInventory: () => { inventoryReads += 1; },
+    readPublishedInventory: null,
+  });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    const readsAfterOpen = inventoryReads;
+    await h.store.addPoolEntries([{
+      tenantId: ACCOUNT,
+      entryId: "global-only-entry",
+      licenseId: "global-only-license",
+      alias: null,
+      leaseState: "not_leased",
+      state: "available",
+      addedAt: new Date(START).toISOString(),
+      updatedAt: new Date(START).toISOString(),
+    }]);
+    await assert.rejects(
+      () => request(h, { widgetId: p.widget.widgetId, token: p.token }, "published-busy"),
+      error => error.code === "LICENSE_PASS_BUSY" && error.status === 503,
+    );
+    assert.equal(inventoryReads, readsAfterOpen, "a missing generation does not start a catalog read");
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 0);
+    assert.equal((await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId })).length, 0);
+    const globalEntry = (await h.store.listPool(ACCOUNT, { limit: 10 })).find(row => row.licenseId === "global-only-license");
+    assert.equal(globalEntry.state, "available");
+    assert.equal(creates(h).length, 0);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: a published read failure stays busy and an empty generation is pool empty`, async () => {
+  const failed = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    readPublishedInventory: async () => { throw new Error("catalog unavailable"); },
+  });
+  const empty = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    readPublishedInventory: async () => ({ generation: 3, licenseIds: [] }),
+  });
+  try {
+    const failedPass = await walletPass(failed);
+    await assert.rejects(
+      () => request(failed, { widgetId: failedPass.widget.widgetId, token: failedPass.token }, "published-read-failed"),
+      error => error.code === "LICENSE_PASS_BUSY" && error.status === 503,
+    );
+    assert.equal((await failed.store.listReservations(ACCOUNT, { widgetId: failedPass.widget.widgetId })).length, 0);
+    assert.equal(creates(failed).length, 0);
+    const opened = await walletPass(empty);
+    await assert.rejects(
+      () => request(empty, { widgetId: opened.widget.widgetId, token: opened.token }, "published-empty"),
+      error => error.code === "LICENSE_PASS_POOL_EMPTY" && error.status === 409,
+    );
+    assert.equal(creates(empty).length, 0);
+    assert.equal((await empty.store.listReservations(ACCOUNT, { widgetId: opened.widget.widgetId })).length, 0);
+  } finally { failed.close(); empty.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: a live-bound published candidate falls through before create`, async () => {
+  let inventoryReads = 0;
+  const h = harness(kind, {
+    licenseCount: 2,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    beforeInventory: () => { inventoryReads += 1; },
+    readPublishedInventory: async () => ({ generation: 4, licenseIds: ["synthetic-0", "synthetic-1"] }),
+  });
+  try {
+    const p = await walletPass(h);
+    const readsAfterOpen = inventoryReads;
+    const ordered = (await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 }))
+      .sort((left, right) => left.addedAt === right.addedAt ? left.entryId.localeCompare(right.entryId) : left.addedAt.localeCompare(right.addedAt));
+    const first = ordered[0].licenseId;
+    const second = ordered[1].licenseId;
+    h.rows.get(first).isLeased = true;
+    h.rows.get(first).isBound = true;
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "live-bound-fallthrough");
+    assert.equal(inventoryReads, readsAfterOpen);
+    assert.equal(creates(h).length, 1);
+    assert.equal(creates(h)[0].body.licenseId, second);
+    assert.equal(issued.data.leaseCode, `SYNTHETIC-CODE-${second}`);
+    const pool = await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(pool.find(row => row.licenseId === first).state, "unavailable_already_leased");
+    assert.equal(pool.find(row => row.licenseId === second).state, "assigned");
   } finally { h.close(); }
 });
 
