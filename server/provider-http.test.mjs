@@ -99,6 +99,84 @@ test("outbound calls send a product user-agent and log a timeout by operation on
   }
 });
 
+test("an upstream error logs only local classifications and HTTP status", async () => {
+  const lines = [];
+  const original = console.error;
+  console.error = (line) => lines.push(String(line));
+  const leaseCode = "LEASECODEABCDEFGHIJKLMNOPQRSTUV";
+  try {
+    const request = createProviderHttp({
+      fetchImpl: async () => json({
+        code: "P0001",
+        message: `lease already exists ${leaseCode}`,
+        hint: "check the license",
+        leaseCode,
+      }, { status: 409 }),
+    });
+    await assert.rejects(() => request("/rest/v1/rpc/licenses_create_license_lease", { accessToken: "secret-token" }), { code: "PROVIDER_HTTP_409" });
+    const logged = JSON.parse(lines[0]);
+    assert.deepEqual(logged, {
+      event: "provider_request_failed",
+      operation: "licenses_create_license_lease",
+      code: "PROVIDER_HTTP_409",
+      status: 409,
+    });
+  } finally {
+    console.error = original;
+  }
+});
+
+test("short lease codes and arbitrary error fields never enter provider logs", async () => {
+  const lines = [];
+  const original = console.error;
+  console.error = (line) => lines.push(String(line));
+  try {
+    for (const value of ["x", "TEST-LEASE-CODE-001", "LEASE-CODE-1", "synthetic code with spaces", "synthetic/credential+value=", "合成コード", "x".repeat(256)]) {
+      const request = createProviderHttp({
+        fetchImpl: async () => json({
+          code: value,
+          error_code: value,
+          message: `request rejected ${value}`,
+          msg: value,
+          error_description: value,
+          hint: value,
+          [value]: value,
+        }, { status: 409 }),
+      });
+      await assert.rejects(() => request("/rest/v1/rpc/licenses_create_license_lease"), { code: "PROVIDER_HTTP_409", status: 502 });
+    }
+    assert.equal(lines.length, 7);
+    for (const line of lines) assert.deepEqual(JSON.parse(line), {
+      event: "provider_request_failed",
+      operation: "licenses_create_license_lease",
+      code: "PROVIDER_HTTP_409",
+      status: 409,
+    });
+  } finally {
+    console.error = original;
+  }
+});
+
+test("special error classification does not log its upstream message", async () => {
+  const lines = [];
+  const original = console.error;
+  console.error = (line) => lines.push(String(line));
+  try {
+    for (const { body, code } of [
+      { body: { error_description: "URI not allowed: LEASE-CODE-1" }, code: "UNETWORK_ORIGIN_NOT_ALLOWED" },
+      { body: { msg: "captcha rejected: LEASE-CODE-1" }, code: "UNETWORK_CAPTCHA_REQUIRED" },
+    ]) {
+      const request = createProviderHttp({ fetchImpl: async () => json(body, { status: 400 }) });
+      await assert.rejects(() => request("/auth/v1/token?grant_type=web3", { accessToken: "synthetic-access-token" }), { code, status: 403 });
+      assert.deepEqual(JSON.parse(lines.at(-1)), {
+        event: "provider_request_failed", operation: "token", code, status: 400,
+      });
+    }
+  } finally {
+    console.error = original;
+  }
+});
+
 test("a timeout and a transport failure stay distinct", async () => {
   const timedOut = createProviderHttp({ fetchImpl: async () => { const error = new Error("timed out"); error.name = "TimeoutError"; throw error; } });
   await assert.rejects(() => timedOut("/auth/v1/user"), { code: "PROVIDER_TIMEOUT", status: 504 });

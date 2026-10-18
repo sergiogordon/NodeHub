@@ -72,6 +72,19 @@ async function enableRewardReview(service) {
   } });
 }
 
+test("unrelated preference updates preserve the saved broadcast flags", async () => {
+  const { service } = makeService();
+  await service.updatePreferences({ tenantId: TENANT, value: {
+    rewardReviewEnabled: false, messageTriageEnabled: false,
+    grokBroadcastEnabled: true, grokBroadcastPaused: true,
+  } });
+  const updated = await service.updatePreferences({ tenantId: TENANT, value: {
+    rewardReviewEnabled: true, messageTriageEnabled: false,
+  } });
+  assert.equal(updated.grokBroadcastEnabled, true);
+  assert.equal(updated.grokBroadcastPaused, true);
+});
+
 test("completed scans persist exact cases, draft edits, corrections, and marked-sent snapshots", async () => {
   const ids = ["license_qualifies", "license_exact_uptime", "license_exact_reward", "license_sparse"].map((id, index) => ({ id, alias: "License " + index }));
   const rows = new Map();
@@ -356,4 +369,18 @@ test("rate limits persist exponential retry availability until the backoff expir
   const result = await fixture.service.dispatchDueWorkFromCron({ scheduledTime: "2026-09-23T15:00:00.000Z" });
   assert.equal(result.requeued, 1);
   assert.equal(fixture.queued.length, 2);
+});
+
+test("concurrent unrelated preferences cannot undo a saved broadcast pause", async () => {
+  for (const pauseFirst of [true, false]) {
+    const store = createRewardReviewStore({ now: () => START });
+    await store.updatePreferences({ tenantId: TENANT, value: { rewardReviewEnabled: false, messageTriageEnabled: false, grokBroadcastEnabled: true, grokBroadcastPaused: false } });
+    const updates = [{ grokBroadcastPaused: true }, { messageTriageEnabled: true }];
+    if (!pauseFirst) updates.reverse();
+    await Promise.all(updates.map(value => store.updatePreferences({ tenantId: TENANT, value })));
+    const saved = await store.getPreferences({ tenantId: TENANT });
+    assert.equal(saved.grokBroadcastPaused, true);
+    assert.equal(saved.grokBroadcastEnabled, true);
+    assert.equal(saved.messageTriageEnabled, true);
+  }
 });

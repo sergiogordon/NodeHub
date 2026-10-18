@@ -267,7 +267,11 @@ export function createMessagingBroadcast({
 
   async function resolveAudience(context, audienceId, communityPage = null, options = {}) {
     const session = communityPage?.session ?? options.session ?? await currentSession(context);
-    if (!options.skipLimit) limit(session);
+    // Internal server pagination is a single logical read. Charging every
+    // four-recipient page against the caller's preview/audience limit makes a
+    // sufficiently large audience impossible to inspect or draft. Public
+    // audience, preview, confirm, and community routes remain rate limited.
+    if (!options.skipLimit && !communityPage?.internal) limit(session);
     const optedIn = await readMessagingOptIn(session);
     if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
     const identities = await readLicenseIdentities(session);
@@ -496,7 +500,7 @@ export function createMessagingBroadcast({
   }
   async function communityAudienceForSession(session, afterLicenseId = null) {
     if (afterLicenseId !== null && (typeof afterLicenseId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(afterLicenseId))) throw new ProviderError('COMMUNITY_CURSOR_INVALID', 400);
-    const resolved = await resolveAudience(null, MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, { afterLicenseId, session });
+    const resolved = await resolveAudience(null, MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, { afterLicenseId, session, internal: true });
     return { recipients: resolved.recipients, excluded: resolved.excluded, unresolved: resolved.audience.unresolvedLicenses, nextCursor: resolved.nextCursor,
       checked: resolved.audience.checkedLicenses, total: resolved.audience.boundLeasedLicenses };
   }

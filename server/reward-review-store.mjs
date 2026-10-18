@@ -55,7 +55,15 @@ export function createRewardReviewStore({ now = Date.now } = {}) {
       return safeCopy(preferences.get(tenantId));
     },
     async updatePreferences({ tenantId, value } = {}) {
-      const validated = validateAutomationPreferences(value);
+      if (typeof tenantId !== "string" || !tenantId) throw new Error("AUTOMATION_TENANT_INVALID");
+      // Merge and commit without yielding so a concurrent pause cannot be lost.
+      const current = preferences.get(tenantId) ?? DEFAULT_PREFERENCES;
+      const validated = validateAutomationPreferences({
+        ...current,
+        ...value,
+        grokBroadcastEnabled: value?.grokBroadcastEnabled === undefined ? current.grokBroadcastEnabled : value.grokBroadcastEnabled,
+        grokBroadcastPaused: value?.grokBroadcastPaused === undefined ? current.grokBroadcastPaused : value.grokBroadcastPaused,
+      });
       const next = { tenantId, ...validated, updatedAt: iso(now()) };
       preferences.set(tenantId, next);
       return safeCopy(next);

@@ -25,10 +25,14 @@ test("D1 reward review store persists scoped runs, counters, evidence, drafts, a
     assert.equal(defaults.rewardReviewEnabled, false);
     assert.equal(defaults.messageTriageEnabled, false);
     const preferences = await store.updatePreferences({ tenantId: TENANT, value: {
-      rewardReviewEnabled: true, messageTriageEnabled: true,
+      rewardReviewEnabled: true, messageTriageEnabled: true, grokBroadcastEnabled: true, grokBroadcastPaused: true,
       uptimeThresholdBasisPoints: 9050, rewardThresholdMicros: "9500",
     } });
     assert.equal(preferences.uptimeThresholdBasisPoints, 9050);
+    const unrelatedUpdate = await store.updatePreferences({ tenantId: TENANT, value: { rewardReviewEnabled: false, messageTriageEnabled: false } });
+    assert.equal(unrelatedUpdate.grokBroadcastEnabled, true);
+    assert.equal(unrelatedUpdate.grokBroadcastPaused, true);
+    assert.equal(unrelatedUpdate.uptimeThresholdBasisPoints, 9050);
 
     const run = await store.createRun({
       tenantId: TENANT, runId: "run-review-0001", kind: "reward_review", scheduleKey: "daily-reward:2026-09-22",
@@ -102,4 +106,24 @@ test("D1 reward review store persists scoped runs, counters, evidence, drafts, a
   } finally {
     db.close();
   }
+});
+
+test("independent D1 preference writers preserve a concurrent broadcast pause", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    await insertAccount(db, TENANT, "a");
+    const first = createD1RewardReviewStore({ db, now: () => NOW });
+    const second = createD1RewardReviewStore({ db, now: () => NOW });
+    for (const pauseFirst of [true, false]) {
+      await first.updatePreferences({ tenantId: TENANT, value: { rewardReviewEnabled: false, messageTriageEnabled: false, grokBroadcastEnabled: true, grokBroadcastPaused: false } });
+      const updates = [{ grokBroadcastPaused: true }, { messageTriageEnabled: true }];
+      if (!pauseFirst) updates.reverse();
+      await Promise.all(updates.map((value, index) => (index === 0 ? first : second).updatePreferences({ tenantId: TENANT, value })));
+      const saved = await first.getPreferences({ tenantId: TENANT });
+      assert.equal(saved.grokBroadcastPaused, true);
+      assert.equal(saved.grokBroadcastEnabled, true);
+      assert.equal(saved.messageTriageEnabled, true);
+    }
+  } finally { db.close(); }
 });

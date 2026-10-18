@@ -1,0 +1,40 @@
+{
+  "baselineSource": "39f1c49d0da2493172dec2d40b8a3451541de414",
+  "baselineTree": "1dec9254521a9efa39fbba66ee9195ee4e728b9c",
+  "scope": "source-only-candidate-unsealed",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "purpose": "Address PR124 P1 by logging only application-owned operation/error classifications and numeric HTTP status. Arbitrary upstream messages, codes and key names are excluded; no change to request behavior, provider retries, License Pass selection or CM recovery.",
+  "reviewFinding": "https://github.com/sergiogordon/unetwork-uno-dashboard/pull/124#discussion_r4305198213",
+  "allowedPaths": [
+    "server/provider-http.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/provider-http.mjs": {
+        "before": "96ad663d10883119afaf5f849ac46c334d7a5147ef735e121efe230d9972a437",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/provider-http.mjs": {
+        "before": "96ad663d10883119afaf5f849ac46c334d7a5147ef735e121efe230d9972a437",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/provider-http.mjs": {
+        "before": "96ad663d10883119afaf5f849ac46c334d7a5147ef735e121efe230d9972a437",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/provider-http.mjs": {
+        "before": "96ad663d10883119afaf5f849ac46c334d7a5147ef735e121efe230d9972a437",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      }
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "baselineSource": "b59b184c847f4dc72d5920dbb819ca85e8ed21de",
+  "baselineTree": "9c18f00c9fb2b8b14170918e6feb060afbe8d02c",
+  "scope": "source-only-candidate-unsealed",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "purpose": "PR 90 recovery integrated with main: canonical tenant-session confirmations, atomic recipient/counter and approval transitions, crash-safe reconciliation, legacy uncertainty quarantine, concurrency-safe preference patches, internal audience pagination, and retained mass-audience/License Pass/Extend Lease/reply-poller changes. Hosted Grok contact reservations remain bound to the original pre-dispatch target without a second post-send lookup. Also integrates PR124 source2e25c8c without asserting its exact active-production mapping. A separate provider logging delta addresses P1; the never-leased selection limitation P2 remains open.",
+  "allowedPaths": [
+    "migrations/0041_grok_broadcast_delivery_recovery.sql",
+    "server/bff.mjs",
+    "server/grok-broadcast-automation.mjs",
+    "server/license-broadcast.mjs",
+    "server/reward-review-store.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs",
+    "server/storage/d1-reward-review-store.mjs",
+    "server/wallet-session.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [
+    {
+      "path": "migrations/0041_grok_broadcast_delivery_recovery.sql",
+      "sha256": "b8e4cf6343303da10ff03de1be601e4e76dc8eea4764a2f9e6c4995d42bbf4f9"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "73ae9f78e25dd052d0ab10aac0b4bc39bd2ce515bad3ffda37e7a0fb5766ebf5",
+        "after": "f508bcc5b53620283c99166d4aca652fd2ae67770fc57167597f5d1603e4e910"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "dbc0f6740ddaf790aee4e15132eb5d858a9c1964be17befd05343540d04aff96",
+        "after": "b43210936233ad978e31898cc4d11cdddd8e98ef545d89c6064d41a39b5124d5"
+      },
+      "server/license-broadcast.mjs": {
+        "before": "e3abbc844eb115af383cf498282f05e13d33af8322579d4707393a2f3f4b42f5",
+        "after": "3d98319532f51a9390fe19579487d13d8dcdd25c01795780a1bc8e05d611cce2"
+      },
+      "server/reward-review-store.mjs": {
+        "before": "5640833ed2c8dc9df3de142ab30ca4180540bd9610568b1a4d0b92ea71449e5e",
+        "after": "147ffbf632588c19badc1c9c015fd01d4623d44722ca7e95b1568e4f3749b7ef"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "c37b9a7b0d9234a3b7c2896709a74f591bd63ba943557e8cf9b500defd40c7f4",
+        "after": "c508203a514485ee79346d7fc34e4c21e3f7b72e8ea0bd8bdae51058d8726af4"
+      },
+      "server/storage/d1-reward-review-store.mjs": {
+        "before": "6e76e470cec972be7649531bf725378c6097e496f14f87b18748c2841fb62a8f",
+        "after": "e6570d4d9e1bb036285b5fa3536bf9cd4b76cbc77cfed4f78a0961157412766e"
+      },
+      "server/wallet-session.mjs": {
+        "before": "fc6a31a635cba9690b52e90bbdc59679c68f670c42f37def895aa4e1d7630090",
+        "after": "65f6bbeb622ff544cbf08eebb3e87948cd7a540f8d87d95860192fdfb6f7142a"
+      }
+    }
+  },
+  "integrationBaseSource": "2e25c8cb70aaa6c750e21839e5430927798b0e57",
+  "integrationBaseTree": "65e0c167c53b8251430e42d205301b65d9421a47"
+}

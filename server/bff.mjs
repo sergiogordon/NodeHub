@@ -187,6 +187,21 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
  * enabled here only after the source-controlled approval boundary in the
  * provider contract has been flipped as part of a reviewed change.
  */
+export function createGrokBroadcastContactCallback({ enabled, contactReservedBeforeDispatch = false, communityAccess, broadcastCommunity, readOwnedMessagingTarget }) {
+  // Hosted messaging already reserves the verified target's contact before its
+  // sole provider POST. A second lookup after delivery could resolve a new lease
+  // and record contact against a different ULO, or fail after the sent commit.
+  if (enabled !== true || contactReservedBeforeDispatch || typeof communityAccess?.allows !== "function"
+    || typeof broadcastCommunity?.recordContact !== "function" || typeof readOwnedMessagingTarget !== "function") return undefined;
+  return async (session, { licenseId }) => {
+    if (!communityAccess.allows(session)) return;
+    const target = await readOwnedMessagingTarget(session, { licenseId });
+    const uloUserId = target?.eligibility?.uloUserId;
+    if (typeof uloUserId !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(uloUserId)) return;
+    await broadcastCommunity.recordContact(session, target);
+  };
+}
+
 export function licensePassIssuingEnabledFromEnv(env = {}) {
   return cap1PilotIssuingEnabled(env) || walletInventoryLicensePassWriteGate({ env }).enabled === true;
 }
@@ -1251,6 +1266,31 @@ function isAuthorizationDenial(error) {
   return error instanceof TenantDirectoryError && [401, 402, 429].includes(error.status);
 }
 
+export async function runGrokBroadcastThenInventory({
+  grokBroadcastAutomation = null,
+  licensePass = null,
+  earlyMatch = null,
+  scheduledTime = Date.now(),
+} = {}) {
+  let grokBroadcast;
+  try {
+    grokBroadcast = grokBroadcastAutomation
+      ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime })
+      : null;
+  } catch (error) {
+    const code = typeof error?.code === "string" && error.code ? error.code : "GROK_BROADCAST_SCHEDULE_FAILED";
+    console.error(JSON.stringify({ event: "grok_broadcast_schedule_failed", code }));
+    grokBroadcast = { error: code };
+  }
+  const licensePassInventory = typeof licensePass?.scheduledWalletInventoryRefresh === "function"
+    ? await licensePass.scheduledWalletInventoryRefresh()
+    : null;
+  const earlyMatchInventory = typeof earlyMatch?.scheduledRefresh === "function"
+    ? await earlyMatch.scheduledRefresh()
+    : null;
+  return { grokBroadcast, licensePassInventory, earlyMatchInventory };
+}
+
 export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
   const licensePassWritesFrozen = licensePassWritesFrozenFromEnv(env);
   // Checked before any store is constructed: with a D1 binding present, any
@@ -2034,14 +2074,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       readMessagingEligibility: liveData.readMessagingEligibility,
       messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
       requireTenantSession: walletSessions.requireTenantSession,
+      tenantSessions: walletSessions,
       authorizeAccount,
-      onRecipientDispatched: communityReviewEnabled
-        ? async (session, { licenseId }) => {
-          if (communityAccess.allows(session)) {
-            await broadcastCommunity.recordContact(session, { licenseId });
-          }
-        }
-        : undefined,
+      onRecipientDispatched: createGrokBroadcastContactCallback({
+        enabled: communityReviewEnabled,
+        contactReservedBeforeDispatch: runtimeConfig.hostedMessagingEnabled,
+        communityAccess,
+        broadcastCommunity,
+        readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
+      }),
       auditLog,
       config: grokBroadcastConfig,
     })
@@ -3759,16 +3800,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const uloReply = uloReplyAutomation
           ? await uloReplyAutomation.dispatchScheduledPoll({ scheduledTime: controller.scheduledTime ?? Date.now() })
           : null;
-        const grokBroadcast = grokBroadcastAutomation
-          ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime: controller.scheduledTime ?? Date.now() })
-          : null;
-        const licensePassInventory = typeof licensePass.scheduledWalletInventoryRefresh === "function"
-          ? await licensePass.scheduledWalletInventoryRefresh()
-          : null;
-        const earlyMatchInventory = typeof earlyMatch.scheduledRefresh === "function"
-          ? await earlyMatch.scheduledRefresh()
-          : null;
-        return { ...result, uloReply, grokBroadcast, licensePassInventory, earlyMatchInventory };
+        const isolated = await runGrokBroadcastThenInventory({
+          grokBroadcastAutomation,
+          licensePass,
+          earlyMatch,
+          scheduledTime: controller.scheduledTime ?? Date.now(),
+        });
+        return { ...result, uloReply, ...isolated };
       }
       finally { await flushStorage(); }
     },

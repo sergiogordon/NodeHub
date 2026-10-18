@@ -72,6 +72,8 @@ import {
   normalizeWalletInventoryPolicy,
   assertWalletInventoryPolicy,
   normalizedWalletAddress,
+  licensePassTermsForNewPass,
+  licensePassWalletSettingsForIssuance,
 } from "./license-pass-policy.mjs";
 import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT, prepareWalletInventorySelection, selectPreparedWalletInventory } from "./license-pass-inventory.mjs";
 import { LICENSE_PASS_GROUP_OVERRIDE_REVALIDATION, revalidateLicensePassGroupOverride } from "./license-pass-group-overrides.mjs";
@@ -206,8 +208,12 @@ export function createLicensePassToken() {
   return randomValue(24);
 }
 
-function createId(prefix) {
+function createId(prefix, { preferFirst = false } = {}) {
   const raw = crypto.getRandomValues(new Uint8Array(16));
+  // A license with no recorded lease window sorts ahead of one that already
+  // has leaseFrom/leaseTo, so the claim's entry-id order dispenses a
+  // never-leased license first. Both shapes stay `prefix_` plus 32 hex chars.
+  if (prefix === "lpe") raw[0] = preferFirst ? (raw[0] & 0x7f) : (raw[0] | 0x80);
   let hex = "";
   for (const byte of raw) hex += byte.toString(16).padStart(2, "0");
   return `${prefix}_${hex}`;
@@ -1233,7 +1239,7 @@ export function createLicensePass({
       owner,
       snapshot: inventory.snapshot,
       groups: inventory.groups,
-      walletSettings: inventory.walletSettings,
+      walletSettings: licensePassWalletSettingsForIssuance(inventory.walletSettings, config),
       groupOverrides,
       passTerms,
       inventoryLimit,
@@ -1314,7 +1320,7 @@ export function createLicensePass({
       refreshedAt,
       entries: selected.entries.map(entry => ({
         ...entry,
-        entryId: createId("lpe"),
+        entryId: createId("lpe", { preferFirst: entry.hasLeaseWindow !== true }),
         leaseState: "not_leased",
       })),
     });
@@ -1377,7 +1383,7 @@ export function createLicensePass({
         minUptimePercentage: config.minUptimePercentage,
         marketplaceOn: config.marketplaceOn,
       },
-      walletSettings: verified.walletSettings,
+      walletSettings: licensePassWalletSettingsForIssuance(verified.walletSettings, config),
       reservation: {
         selectedGroupId: reservation.selectedGroupId ?? null,
         terms: reservation.termsSnapshot,
@@ -2292,7 +2298,7 @@ export function createLicensePass({
           widgetId: createId("lpw"),
           name,
           terms,
-          ...options.defaults,
+          ...licensePassTermsForNewPass(options.defaults),
           policyVersion: 2,
           hardLimit: 0,
           allowedOrigins: policy.allowedOrigins,

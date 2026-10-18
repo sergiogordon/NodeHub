@@ -155,22 +155,27 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
       return preferencesOf(row);
     },
     async updatePreferences({ tenantId, value } = {}) {
-      const normalized = validateAutomationPreferences(value);
+      const current = await this.getPreferences({ tenantId });
+      const normalized = validateAutomationPreferences({
+        ...current,
+        ...value,
+        grokBroadcastEnabled: value?.grokBroadcastEnabled === undefined ? current.grokBroadcastEnabled : value.grokBroadcastEnabled,
+        grokBroadcastPaused: value?.grokBroadcastPaused === undefined ? current.grokBroadcastPaused : value.grokBroadcastPaused,
+      });
       const updatedAt = stamp();
+      // Only supplied fields participate in the conflict update. Reading a
+      // snapshot for validation must never overwrite a concurrently saved pause.
+      const columns = {"rewardReviewEnabled": "reward_review_enabled", "messageTriageEnabled": "message_triage_enabled", "uptimeThresholdBasisPoints": "uptime_threshold_basis_pts", "rewardThresholdMicros": "reward_threshold_micros", "uloReplyEnabled": "ulo_reply_enabled", "uloReplyPaused": "ulo_reply_paused", "grokBroadcastEnabled": "grok_broadcast_enabled", "grokBroadcastPaused": "grok_broadcast_paused"};
+      const updates = Object.entries(columns)
+        .filter(([key]) => value?.[key] !== undefined)
+        .map(([, column]) => `${column} = excluded.${column}`);
+      updates.push("updated_at = excluded.updated_at");
       await run(`INSERT INTO automation_preferences (
         tenant_id, reward_review_enabled, message_triage_enabled,
         uptime_threshold_basis_pts, reward_threshold_micros,
         ulo_reply_enabled, ulo_reply_paused, grok_broadcast_enabled, grok_broadcast_paused, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET
-        reward_review_enabled = excluded.reward_review_enabled,
-        message_triage_enabled = excluded.message_triage_enabled,
-        uptime_threshold_basis_pts = excluded.uptime_threshold_basis_pts,
-        reward_threshold_micros = excluded.reward_threshold_micros,
-        ulo_reply_enabled = excluded.ulo_reply_enabled,
-        ulo_reply_paused = excluded.ulo_reply_paused,
-        grok_broadcast_enabled = excluded.grok_broadcast_enabled,
-        grok_broadcast_paused = excluded.grok_broadcast_paused,
-        updated_at = excluded.updated_at`,
+        ${updates.join(", ")}`,
       tenantId, Number(normalized.rewardReviewEnabled), Number(normalized.messageTriageEnabled),
       normalized.uptimeThresholdBasisPoints, normalized.rewardThresholdMicros,
       Number(normalized.uloReplyEnabled), Number(normalized.uloReplyPaused),

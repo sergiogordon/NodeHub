@@ -1,0 +1,124 @@
+{
+  "baselineSource": "41fb8c9ff43a0bc36f34fb1447741f5f994749c5",
+  "baselineTree": "c2332b61b70fae5122fc7fd65e043594f551d4fe",
+  "purpose": "Exact source integration of PR 123 onto current main; not a production package seal or deployment receipt.",
+  "scope": "source-only-current-main-overlay-unsealed",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/grok-broadcast-automation.mjs",
+    "server/license-broadcast.mjs",
+    "server/license-pass-inventory.mjs",
+    "server/license-pass-policy.mjs",
+    "server/license-pass.mjs",
+    "server/provider-http.mjs",
+    "server/reward-review-store.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs",
+    "server/storage/d1-reward-review-store.mjs",
+    "server/wallet-session.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "aebef2f78c8964b1113f8d35556de252fe5738b6e194d65b68ab75854f2d9da2",
+        "after": "5410d7c2339d36f8a22501577f25948babc2770b0842c9074455eb09c78fa779"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "dbc0f6740ddaf790aee4e15132eb5d858a9c1964be17befd05343540d04aff96",
+        "after": "b43210936233ad978e31898cc4d11cdddd8e98ef545d89c6064d41a39b5124d5"
+      },
+      "server/license-broadcast.mjs": {
+        "before": "e3abbc844eb115af383cf498282f05e13d33af8322579d4707393a2f3f4b42f5",
+        "after": "3d98319532f51a9390fe19579487d13d8dcdd25c01795780a1bc8e05d611cce2"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978",
+        "after": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "4e48a8428a8236ba3bc38d94f14ac2a18335c4e2084a8fd2cf2beed27c4f8dfb",
+        "after": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7"
+      },
+      "server/license-pass.mjs": {
+        "before": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58",
+        "after": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500"
+      },
+      "server/provider-http.mjs": {
+        "before": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      },
+      "server/reward-review-store.mjs": {
+        "before": "5640833ed2c8dc9df3de142ab30ca4180540bd9610568b1a4d0b92ea71449e5e",
+        "after": "147ffbf632588c19badc1c9c015fd01d4623d44722ca7e95b1568e4f3749b7ef"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "c37b9a7b0d9234a3b7c2896709a74f591bd63ba943557e8cf9b500defd40c7f4",
+        "after": "c508203a514485ee79346d7fc34e4c21e3f7b72e8ea0bd8bdae51058d8726af4"
+      },
+      "server/storage/d1-reward-review-store.mjs": {
+        "before": "6e76e470cec972be7649531bf725378c6097e496f14f87b18748c2841fb62a8f",
+        "after": "e6570d4d9e1bb036285b5fa3536bf9cd4b76cbc77cfed4f78a0961157412766e"
+      },
+      "server/wallet-session.mjs": {
+        "before": "fc6a31a635cba9690b52e90bbdc59679c68f670c42f37def895aa4e1d7630090",
+        "after": "65f6bbeb622ff544cbf08eebb3e87948cd7a540f8d87d95860192fdfb6f7142a"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978",
+        "after": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "4e48a8428a8236ba3bc38d94f14ac2a18335c4e2084a8fd2cf2beed27c4f8dfb",
+        "after": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7"
+      },
+      "server/license-pass.mjs": {
+        "before": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58",
+        "after": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500"
+      },
+      "server/provider-http.mjs": {
+        "before": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978",
+        "after": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "4e48a8428a8236ba3bc38d94f14ac2a18335c4e2084a8fd2cf2beed27c4f8dfb",
+        "after": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7"
+      },
+      "server/license-pass.mjs": {
+        "before": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58",
+        "after": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500"
+      },
+      "server/provider-http.mjs": {
+        "before": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978",
+        "after": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "4e48a8428a8236ba3bc38d94f14ac2a18335c4e2084a8fd2cf2beed27c4f8dfb",
+        "after": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7"
+      },
+      "server/license-pass.mjs": {
+        "before": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58",
+        "after": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500"
+      },
+      "server/provider-http.mjs": {
+        "before": "ffb7ddc4bebc60801ef1522087a24502547e6efe0d97eb7eea6e2e213d94b06d",
+        "after": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516"
+      }
+    }
+  }
+}

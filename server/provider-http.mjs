@@ -53,13 +53,15 @@ function providerOperation(path) {
   return path.split("?")[0].split("/").filter(Boolean).pop() || "request";
 }
 
-/** Operation name and error code only. Never the body, token, or response text. */
-function logProviderFailure(path, code) {
-  console.error(JSON.stringify({ event: "provider_request_failed", operation: providerOperation(path), code }));
+// Provider bodies, including error codes and key names, may echo credentials of
+// any length. Log only our operation/error classification and numeric status.
+function logProviderFailure(path, code, status) {
+  const facts = Number.isInteger(status) ? { status } : {};
+  console.error(JSON.stringify({ event: "provider_request_failed", operation: providerOperation(path), code, ...facts }));
 }
 
-function failProvider(path, code, status) {
-  logProviderFailure(path, code);
+function failProvider(path, code, status, upstreamStatus) {
+  logProviderFailure(path, code, upstreamStatus);
   throw new ProviderError(code, status);
 }
 
@@ -98,12 +100,12 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
       }
       const text = Buffer.concat(chunks).toString("utf8");
       let result;
-      try { result = text ? JSON.parse(text) : null; } catch { failProvider(path, "PROVIDER_INVALID_JSON", 502); }
+      try { result = text ? JSON.parse(text) : null; } catch { failProvider(path, "PROVIDER_INVALID_JSON", 502, response.status); }
       if (!response.ok) {
         const detail = `${result?.error_description ?? ""} ${result?.msg ?? ""} ${result?.message ?? ""}`;
-        if (/URI.*not allowed|domain.*not allowed/i.test(detail)) failProvider(path, "UNETWORK_ORIGIN_NOT_ALLOWED", 403);
-        if (/captcha/i.test(detail)) failProvider(path, "UNETWORK_CAPTCHA_REQUIRED", 403);
-        failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502);
+        if (/URI.*not allowed|domain.*not allowed/i.test(detail)) failProvider(path, "UNETWORK_ORIGIN_NOT_ALLOWED", 403, response.status);
+        if (/captcha/i.test(detail)) failProvider(path, "UNETWORK_CAPTCHA_REQUIRED", 403, response.status);
+        failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502, response.status);
       }
       return result;
     } catch (error) {
