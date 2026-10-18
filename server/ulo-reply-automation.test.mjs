@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   createUloReplyAutomation,
   uloReplyAutomationAllowed,
@@ -11,6 +12,7 @@ import {
 } from "./ulo-reply-automation.mjs";
 import { dueCentralScheduleSlot } from "./reward-review.mjs";
 import { signGrokBotRequest, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
+import { grokBroadcastGlobalConfig, createGrokBroadcastAutomation } from "./grok-broadcast-automation.mjs";
 import { ProviderError } from "./provider-http.mjs";
 
 const TENANT = "acct_" + "a".repeat(32);
@@ -155,6 +157,78 @@ test("HMAC tenant scope is empty by default and refuses any tenant outside the e
   await assert.rejects(h.service.listPendingPublic({ tenantId: "acct_" + "z".repeat(32) }), {
     code: "ULO_REPLY_TENANT_FORBIDDEN", status: 403,
   });
+});
+
+function productionVar(name) {
+  const config = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const prod = config.slice(config.indexOf('"production":'));
+  const match = prod.match(new RegExp('"' + name + '":\\s*("(?:\\\\.|[^"\\\\])*")'));
+  assert.ok(match, `${name} is set on the production Worker`);
+  return JSON.parse(match[1]);
+}
+
+test("production signed routes allow the community tenant and still reject every other tenant", async () => {
+  const tenant = productionVar("NODEHUB_COMMUNITY_DEFAULT_TENANT_ID");
+  const other = "acct_" + "e".repeat(32);
+  assert.equal(productionVar("NODEHUB_ULO_REPLY_HMAC_TENANT_IDS"), tenant);
+  assert.equal(productionVar("NODEHUB_GROK_BROADCAST_TENANT_ID"), tenant);
+  const secret = "secret-" + "x".repeat(40);
+  const uloConfig = uloReplyGlobalConfig({
+    NODEHUB_ULO_REPLY_AUTOMATION: "1",
+    NODEHUB_GROK_BOT_HMAC_SECRET: secret,
+    NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: productionVar("NODEHUB_ULO_REPLY_HMAC_TENANT_IDS"),
+  });
+  assert.deepEqual(uloConfig.allowedHmacTenantIds, [tenant]);
+  const store = memoryStore();
+  const service = createUloReplyAutomation({
+    store,
+    getPreferences: async () => ({ uloReplyEnabled: true, uloReplyPaused: false }),
+    listPollTenants: async () => [],
+    liveData: {
+      readUnreadMessagingConversationPage: async () => ({ candidates: [] }),
+      readMessagingConversationDirectory: async () => [],
+    },
+    prepareDraft: async () => ({ draft: "Draft reply", summary: "summary", decision: { route: "ready" }, state: "ready" }),
+    requireTenantSession: async () => { throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503); },
+    authorizeAccount: () => {},
+    messagingForTenantSession: () => { throw new Error("messaging must not run"); },
+    auditLog: { record() {} },
+    config: uloConfig,
+    now: () => NOW,
+  });
+  assert.deepEqual(await service.listPendingPublic({ tenantId: tenant }), []);
+  await assert.rejects(service.listPendingPublic({ tenantId: other }), { code: "ULO_REPLY_TENANT_FORBIDDEN", status: 403 });
+  await assert.rejects(
+    service.decide({ tenantId: tenant, queueId: "missing-queue", decision: "approve", hmacAuthorized: true }),
+    { code: "ULO_REPLY_QUEUE_NOT_FOUND", status: 404 },
+  );
+  await assert.rejects(
+    service.decide({ tenantId: other, queueId: "missing-queue", decision: "approve", hmacAuthorized: true }),
+    { code: "ULO_REPLY_TENANT_FORBIDDEN", status: 403 },
+  );
+
+  const broadcast = createGrokBroadcastAutomation({
+    store: { async insertDraft() {}, async getDraft() { return null; } },
+    getPreferences: async () => ({ grokBroadcastEnabled: true, grokBroadcastPaused: false }),
+    messagingBroadcast: { massAudienceBundleForSession() { throw new Error("audience must not run"); } },
+    messagingForTenantSession: () => { throw new Error("messaging must not run"); },
+    requireTenantSession: async () => { throw new Error("session must not run"); },
+    authorizeAccount: () => {},
+    config: grokBroadcastGlobalConfig({
+      NODEHUB_GROK_BROADCASTS: "1",
+      NODEHUB_GROK_BOT_HMAC_SECRET: secret,
+      NODEHUB_GROK_BROADCAST_TENANT_ID: productionVar("NODEHUB_GROK_BROADCAST_TENANT_ID"),
+      NODEHUB_COMMUNITY_DEFAULT_TENANT_ID: other,
+    }),
+  });
+  await assert.rejects(
+    broadcast.sendDraft({ tenantId: other, draftId: "d".repeat(43), confirm: true, hmacAuthorized: true }),
+    { code: "GROK_BROADCAST_TENANT_FORBIDDEN", status: 403 },
+  );
+  await assert.rejects(
+    broadcast.sendDraft({ tenantId: tenant, draftId: "d".repeat(43), confirm: true, hmacAuthorized: true }),
+    { code: "GROK_BROADCAST_DRAFT_NOT_FOUND", status: 404 },
+  );
 });
 
 test("approve uses preview then confirm once", async () => {
