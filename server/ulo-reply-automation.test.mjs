@@ -138,6 +138,16 @@ test("session expiry skips poll without send", async () => {
   assert.equal(h.sendCount(), 0);
 });
 
+test("public HMAC queue reads respect the tenant automation opt-in and pause", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  h.preferences.uloReplyEnabled = false;
+  await assert.rejects(
+    () => h.service.listPendingPublic({ tenantId: TENANT }),
+    { code: "ULO_REPLY_DISABLED", status: 403 },
+  );
+});
+
 test("approve uses preview then confirm once", async () => {
   const h = harness();
   await h.service.pollTenant(TENANT);
@@ -151,6 +161,39 @@ test("approve uses preview then confirm once", async () => {
     (error) => error?.code === "ULO_REPLY_QUEUE_NOT_FOUND",
   );
   assert.equal(h.sendCount(), 1);
+});
+
+test("paused automation cannot approve or send a pending ULO reply", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  h.preferences.uloReplyEnabled = false;
+  await assert.rejects(
+    () => h.service.decide({ tenantId: TENANT, queueId: pending.queueId, decision: "approve" }),
+    { code: "ULO_REPLY_DISABLED", status: 403 },
+  );
+  assert.equal(h.sendCount(), 0);
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
+});
+
+test("a pause set during preview is rechecked before confirm and leaves the draft pending", async () => {
+  let h;
+  let sends = 0;
+  h = harness({ deps: { messagingForTenantSession: () => ({
+    preview: async () => {
+      h.preferences.uloReplyPaused = true;
+      return { confirmationId: "conf-1234567890123456789012345678901234567890123" };
+    },
+    confirm: async () => { sends += 1; return { state: "verified", messageId: "sent-1" }; },
+  }) } });
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  await assert.rejects(
+    () => h.service.decide({ tenantId: TENANT, queueId: pending.queueId, decision: "approve" }),
+    { code: "ULO_REPLY_DISABLED", status: 403 },
+  );
+  assert.equal(sends, 0);
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
 });
 
 test("approve returns queue to pending when messaging fence rejects authorization", async () => {

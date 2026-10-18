@@ -67,6 +67,8 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   message_scan_discovered: Object.freeze(["state", "quantity"]),
   message_scan_completed: Object.freeze(["state"]),
   billing_event_processed: Object.freeze(["eventId", "state"]),
+  billing_webhook_rejected: Object.freeze(["reason"]),
+  billing_action: Object.freeze(["action", "state", "reason"]),
   authorization_denied: Object.freeze(["capability", "reason"]),
   license_pass_published: Object.freeze(["state"]),
   license_pass_pool_updated: Object.freeze(["route", "quantity"]),
@@ -184,6 +186,7 @@ const FIELD_KINDS = Object.freeze({
   quantity: "count",
   capability: "code",
   conversationId: "identifier",
+  action: "code",
 });
 
 function byteLength(value) {

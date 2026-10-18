@@ -1,0 +1,39 @@
+{
+  "baselineSource": "18989983b264dfc044283abff3182d4a58ebeead",
+  "baselineTree": "ed2513ad2e93c781bee28ec5fcec5a7447eb64fb",
+  "scope": "source-only-owasp-audit-remediations",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/bff.mjs",
+    "server/support-brain.mjs",
+    "server/ulo-reply-automation.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "cd9a807d9c2d163536e9e447d52c50f360f459f1a94ef645542bf27944d4f485",
+        "after": "10354e7d4b55eb8ca151ac1422f153fe2c35eacfbccd73fa8c125634244abfdc"
+      },
+      "server/bff.mjs": {
+        "before": "7b8a92073543beca03a5f7c7153bc19b2d417ed13ef105aecb0c8a8ea6461c05",
+        "after": "e0a13d85f59a8cadbc42e5f365ab00e92f1bf6cf29e2f508778b1c145a01ab22"
+      },
+      "server/support-brain.mjs": {
+        "before": "977cb113100a2f32125e816ca77d8bc13fb4deaad7ac700deb7bd25aa34e37d4",
+        "after": "b2935068b048e55f61c6ab1d39238fb52765b3fdc61d990128a681f5b3c59958"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "1ef42caca74d8bd612cf91bd034884aa7bc57780ce5871345f5dc9b1f58089bf",
+        "after": "052be4c1eab33d7cd6f83948bd5b93f1fb11f5b0f71deb14f70b2f881b3cac61"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/support-brain.mjs": {
+        "before": "977cb113100a2f32125e816ca77d8bc13fb4deaad7ac700deb7bd25aa34e37d4",
+        "after": "b2935068b048e55f61c6ab1d39238fb52765b3fdc61d990128a681f5b3c59958"
+      }
+    }
+  }
+}

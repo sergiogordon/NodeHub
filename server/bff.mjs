@@ -1037,6 +1037,13 @@ function errorBody(code, message = code) {
   return { version: 1, error: { code, message } };
 }
 
+function billingAuditReason(error) {
+  const code = error?.code;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(code)
+    ? code
+    : "BILLING_REQUEST_FAILED";
+}
+
 function boundedInteger(value, { fallback, min, max, errorCode }) {
   if (value === undefined || value === null || value === "") return fallback;
   const parsed = typeof value === "number" ? value : Number(value);
@@ -2407,12 +2414,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         // identifier in a response body for no operational gain.
         json(res, 200, { version: 1, route: BILLING_WEBHOOK_ROUTE, state: "ok", data: { state: result.state, eventId: result.eventId } }, requestId, allowedOrigin);
       } catch (error) {
+        auditLog.record({ eventType: "billing_webhook_rejected", accountId: null, metadata: { reason: billingAuditReason(error) } });
         json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_WEBHOOK_FAILED"), requestId, allowedOrigin);
       }
       return;
     }
 
     if ([BILLING_STATUS_ROUTE, BILLING_INVOICES_ROUTE, BILLING_CHECKOUT_ROUTE, BILLING_PORTAL_ROUTE].includes(url.pathname)) {
+      const billingAction = url.pathname === BILLING_STATUS_ROUTE ? "status"
+        : url.pathname === BILLING_INVOICES_ROUTE ? "invoices"
+          : url.pathname === BILLING_CHECKOUT_ROUTE ? "checkout" : "portal";
+      let billingSession = null;
       try {
         if (runtimeConfig.mode !== "live") throw new StripeBillingError("BILLING_LIVE_MODE_REQUIRED", 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new StripeBillingError("BILLING_ORIGIN_REQUIRED", 403);
@@ -2422,6 +2434,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (!isRead && requestOrigin !== hostOrigin) throw new StripeBillingError("BILLING_ORIGIN_REQUIRED", 403);
         if (!isRead && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new StripeBillingError("JSON_CONTENT_TYPE_REQUIRED", 415);
         const session = await walletSessions.requireSession(sessionContext);
+        billingSession = session;
         let data;
         if (url.pathname === BILLING_STATUS_ROUTE) data = await stripeBilling.status(session);
         else if (url.pathname === BILLING_INVOICES_ROUTE) data = await stripeBilling.invoices(session);
@@ -2440,8 +2453,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           }
         }
         walletSessions.assertCurrentSession(sessionContext, session);
+        if (!isRead) auditLog.record({ eventType: "billing_action", accountId: session.tenantId, metadata: { action: billingAction, state: "completed" } });
         json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
       } catch (error) {
+        auditLog.record({
+          eventType: "billing_action",
+          accountId: billingSession?.tenantId ?? null,
+          metadata: { action: billingAction, state: "failed", reason: billingAuditReason(error) },
+        });
         json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_REQUEST_FAILED"), requestId, allowedOrigin);
       }
       return;

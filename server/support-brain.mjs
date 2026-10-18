@@ -83,8 +83,29 @@ function clone(value) {
   return value === undefined ? value : structuredClone(value);
 }
 
+function luhnValid(value) {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  let double = false;
+  for (let index = digits.length - 1; index >= 0; index -= 1) {
+    let digit = Number(digits[index]);
+    if (double) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+    double = !double;
+  }
+  return sum % 10 === 0;
+}
+
 function redactSensitive(text) {
   return text
+    .replace(/\b(?:\d[ -]?){12,18}\d\b/g, value => luhnValid(value) ? "[REDACTED PAYMENT CARD]" : value)
+    .replace(/\b(?:social security(?: number)?|ssn)\s*(?::|=|is)?\s*\d{3}[- ]?\d{2}[- ]?\d{4}\b/gi, "[REDACTED SSN]")
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED SSN]")
+    .replace(/\b(?:date of birth|birth date|dob)\s*(?::|=|is)?\s*(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b/gi, "[REDACTED DATE OF BIRTH]")
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => email.toLowerCase() === "support@unetwork.io" ? email : "[REDACTED EMAIL]")
     .replace(/\b(?:please\s+)?(?:send|share|provide|give)\b[^.!?\n]{0,80}\b(?:private key|password|otp|seed phrase|secret phrase)\b[^.!?\n]{0,80}/gi, "[REDACTED CREDENTIAL REQUEST]")
     .replace(/\b(?:seed|secret)\s+phrase\s*(?::|=|is)\s*[^.!?\n]{4,160}/gi, "[REDACTED CREDENTIAL]")

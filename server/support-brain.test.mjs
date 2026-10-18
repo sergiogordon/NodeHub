@@ -10,6 +10,7 @@ import {
   selectRelevantEvidence,
 } from "./support-brain.mjs";
 import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
+import { createOpenAIResponsesProvider } from "./support-providers/openai-responses.mjs";
 
 const TENANT_A = "acct_support_a";
 const TENANT_B = "acct_support_b";
@@ -70,6 +71,20 @@ describe("support brain context and retrieval", () => {
     assert.equal(context.tenantId, TENANT_A);
   });
 
+  it("redacts common payment and identity numbers before support data reaches an external provider", () => {
+    const card = ["4242", "4242", "4242", "4242"].join(" ");
+    const ssn = ["123", "45", "6789"].join("-");
+    const birthDate = "07/14/1988";
+    const context = normalizeSupportMessages(messages(`Card ${card}; SSN: ${ssn}; DOB: ${birthDate}`));
+    const serialized = JSON.stringify(context);
+    assert.match(serialized, /REDACTED PAYMENT CARD/);
+    assert.match(serialized, /REDACTED SSN/);
+    assert.match(serialized, /REDACTED DATE OF BIRTH/);
+    assert.equal(serialized.includes(card), false);
+    assert.equal(serialized.includes(ssn), false);
+    assert.equal(serialized.includes(birthDate), false);
+  });
+
   it("keeps the serialized durable summary inside the D1 column bound", () => {
     const long = `I tried ${"x".repeat(1190)}`;
     const context = buildSupportThreadContext({
@@ -109,6 +124,54 @@ describe("support brain context and retrieval", () => {
 });
 
 describe("support brain drafting and feedback", () => {
+  it("redacts synthetic payment and identity values from token-count and generation requests", async () => {
+    const card = ["4242", "4242", "4242", "4242"].join(" ");
+    const ssn = ["123", "45", "6789"].join("-");
+    const birthDate = "07/14/1988";
+    const requests = [];
+    const modelOutput = {
+      replyNeeded: true,
+      intent: "general",
+      issueSummary: "Support request",
+      customerDraft: "Thanks for sharing that detail.",
+      escalationRecommended: false,
+      escalationReason: null,
+      missingFacts: [],
+      usedPolicyIds: [],
+      claimSupport: [],
+      toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
+    };
+    const provider = createOpenAIResponsesProvider({
+      apiKey: "synthetic-key",
+      fetchImpl: async (url, options) => {
+        const body = JSON.parse(options.body);
+        requests.push({ url: String(url), body });
+        if (String(url).endsWith("/input_tokens")) return Response.json({ input_tokens: 100 });
+        return Response.json({ status: "completed", usage: { input_tokens: 100, output_tokens: 20 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(modelOutput) }] }] });
+      },
+    });
+    const brain = createSupportBrain({
+      now: () => Date.parse("2026-10-18T12:00:00.000Z"),
+      draftProvider: provider,
+    });
+
+    await brain.prepare({
+      tenantId: TENANT_A,
+      threadId: "thread-redaction-provider-boundary",
+      messages: [{ id: "message-pii", body: `Card ${card}; SSN: ${ssn}; DOB: ${birthDate}`, sentAt: "2026-10-18T11:00:00.000Z", isMine: false }],
+    });
+
+    assert.equal(requests.length, 2, "token count and model generation both use normalized support context");
+    for (const { url, body } of requests) {
+      const serialized = JSON.stringify(body);
+      assert.doesNotMatch(serialized, /4242 4242 4242 4242|123-45-6789|07\/14\/1988/);
+      assert.match(serialized, /REDACTED PAYMENT CARD/);
+      assert.match(serialized, /REDACTED SSN/);
+      assert.match(serialized, /REDACTED DATE OF BIRTH/);
+      assert.ok(url.endsWith("/input_tokens") || url.endsWith("/responses"));
+    }
+  });
+
   it("persists a normalized human-review decision when Jev is unavailable", async () => {
     const store = createInMemorySupportBrainStore();
     const brain = createSupportBrain({ store, decisionLayer: createSupportDecisionLayer({ now: () => Date.parse("2026-09-17T12:00:00.000Z") }), now: () => Date.parse("2026-09-17T12:00:00.000Z") });

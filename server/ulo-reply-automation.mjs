@@ -125,6 +125,12 @@ export function createUloReplyAutomation({
     return session;
   }
 
+  async function assertTenantAutomationAllowed(tenantId) {
+    if (!uloReplyAutomationAllowed(config, await getPreferences({ tenantId }))) {
+      throw new ProviderError("ULO_REPLY_DISABLED", 403);
+    }
+  }
+
   async function bindMessagingTarget(session, { conversationId, licenseId }) {
     const target = await liveData.readOwnedMessagingTarget(session, { licenseId, conversationId: conversationId ?? undefined, page: 1 });
     if (!target?.leaseId || !target.licenseId) throw new ProviderError("ULO_REPLY_TARGET_INVALID", 400);
@@ -308,12 +314,14 @@ export function createUloReplyAutomation({
 
   async function listPendingPublic({ tenantId }) {
     if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
+    await assertTenantAutomationAllowed(tenantId);
     const items = await store.listPending({ tenantId });
     return items.map(queueItemPublicFields);
   }
 
   async function resolveConversationPublic({ tenantId, query }) {
     if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
+    await assertTenantAutomationAllowed(tenantId);
     if (typeof query !== "string" || !query.trim()) throw new ProviderError("ULO_REPLY_RESOLVE_QUERY_INVALID", 400);
     const session = await requireAutomationSession(tenantId);
     const rows = await liveData.readMessagingConversationDirectory(session);
@@ -324,7 +332,7 @@ export function createUloReplyAutomation({
 
   async function composeManualPublic({ tenantId, body }) {
     if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
-    if (!uloReplyAutomationAllowed(config, await getPreferences({ tenantId }))) throw new ProviderError("ULO_REPLY_DISABLED", 403);
+    await assertTenantAutomationAllowed(tenantId);
     const pacing = composePacing.reserve(tenantId, 1);
     if (!pacing.allowed) throw new ProviderError("MESSAGING_RATE_LIMITED", 429);
     const targetSelector = parseComposeTarget(body);
@@ -366,6 +374,11 @@ export function createUloReplyAutomation({
       return { state: "rejected", queueId };
     }
 
+    // The signed decision route is not a bypass for the same opt-in/kill
+    // controls that govern polling and compose. Recheck at the send boundary,
+    // then again after preview immediately before confirmation.
+    await assertTenantAutomationAllowed(tenantId);
+
     const outboundRaw = decision === "edit" ? body : item.draftBody;
     if (typeof outboundRaw !== "string" || !outboundRaw.trim()) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
     const outbound = polishUloReplyDraft(outboundRaw.trim());
@@ -393,17 +406,20 @@ export function createUloReplyAutomation({
 
     let preview;
     let confirmed;
+    let safeToReturnToPending = true;
     try {
       preview = await messaging.preview(ctx, { licenseId: item.licenseId, page: item.page, body: outbound.trim() });
+      await assertTenantAutomationAllowed(tenantId);
+      safeToReturnToPending = false;
       confirmed = await messaging.confirm(ctx, { confirmationId: preview.confirmationId });
     } catch (error) {
-      if (error?.code === "MESSAGING_AUTHORIZATION_CHANGED" && error?.status === 409) {
+      if (safeToReturnToPending || error?.code === "MESSAGING_AUTHORIZATION_CHANGED" && error?.status === 409) {
         const current = await store.getQueue({ tenantId, queueId });
         if (current?.state === "sending" && (current.sentMessageId == null || current.sentMessageId === "")) {
           await store.updateQueue({ tenantId, queueId, patch: { state: "pending" } });
         }
-        audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error.code });
       }
+      audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error?.code ?? "ULO_REPLY_SEND_FAILED" });
       throw error;
     }
     if (confirmed.state !== "verified") {

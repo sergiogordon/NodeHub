@@ -100,6 +100,8 @@ describe("audit boundary", () => {
       "message_scan_discovered",
       "message_scan_completed",
       "billing_event_processed",
+      "billing_webhook_rejected",
+      "billing_action",
       "authorization_denied",
       "license_pass_published",
       "license_pass_pool_updated",
@@ -182,6 +184,8 @@ describe("audit boundary", () => {
       ["authorization_denied", { capability: "account.read", reason: SIWE }],
       ["login_success", { origin: `${ORIGIN}/?token=${JWT}` }],
       ["billing_event_processed", { eventId: HMAC_KEY, state: "applied" }],
+      ["billing_webhook_rejected", { reason: SIGNATURE }],
+      ["billing_action", { action: "checkout", state: JWT }],
       ["message_assist_used", { route: "draft", quantity: -1 }],
       ["message_assist_used", { route: "draft", quantity: 1.5 }],
       ["login_success", { chainId: 0 }],
@@ -248,12 +252,14 @@ describe("audit boundary", () => {
     // A single over-long value is dropped at the field, not accepted and
     // truncated: half an error code is not an error code.
     assert.deepEqual(normalizeAuditEvent({ eventType: "billing_event_processed", accountId: null, metadata: { eventId: "e".repeat(4096) } }).metadata, {});
+    assert.deepEqual(normalizeAuditEvent({ eventType: "billing_webhook_rejected", accountId: null, metadata: { reason: "BILLING_SIGNATURE_INVALID", rawBody: "payload" } }).metadata, { reason: "BILLING_SIGNATURE_INVALID" });
+    assert.deepEqual(normalizeAuditEvent({ eventType: "billing_action", accountId: ACCOUNT_A, metadata: { action: "checkout", state: "failed", reason: "BILLING_REQUEST_INVALID", signature: SIGNATURE } }).metadata, { action: "checkout", state: "failed", reason: "BILLING_REQUEST_INVALID" });
 
     // And the column bound holds by construction: the longest value each field
     // kind accepts, in every event, still encodes far inside `MAX_METADATA_BYTES`.
     // Deliberately not hex-only: a 64-character hex string is refused as a key
     // shape, which is the behaviour the case above relies on.
-    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
+    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), action: "x".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
     for (const eventType of AUDIT_EVENT_TYPES) {
       const metadata = Object.fromEntries(AUDIT_METADATA_FIELDS[eventType].map(field => [field, longest[field]]));
       const normalized = normalizeAuditEvent({ eventType, accountId: ACCOUNT_A, metadata });
@@ -628,6 +634,44 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     assert.equal(denied.account_id, accountRow.id);
     assert.deepEqual(JSON.parse(denied.metadata), { capability: "account.read", reason: "SUBSCRIPTION_INACTIVE" });
     assert.equal(countOf(rows, "subscription_changed"), 2);
+  });
+
+  it("records rejected webhook and billing-action failures without storing request data", async () => {
+    const rawBody = subscriptionBody("evt_audit_rejected", `acct_${"r".repeat(32)}`);
+    const badSignature = `t=${Math.floor(Date.now() / 1000)},v1=${"ab".repeat(32)}`;
+    const rejected = await call(handler, "/api/billing/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "stripe-signature": badSignature },
+      body: rawBody,
+    });
+    assert.equal(rejected.status, 400);
+
+    const verified = await signIn(handler);
+    assert.equal(verified.status, 200);
+    const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
+    const failedAction = await call(handler, "/api/billing/checkout", {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        cookie: verified.headers.getSetCookie()[0].split(";")[0],
+        "content-type": "application/json",
+        "idempotency-key": "audit_checkout_failure_12345",
+      },
+      body: JSON.stringify({ planId: "not-configured" }),
+    });
+    assert.equal(failedAction.status, 400);
+
+    const rows = await auditRows();
+    const webhook = rows.find(row => row.event_type === "billing_webhook_rejected");
+    assert.equal(webhook.account_id, null, "an unverified payload never establishes an account scope");
+    assert.deepEqual(JSON.parse(webhook.metadata), { reason: "BILLING_SIGNATURE_INVALID" });
+    const action = rows.find(row => row.event_type === "billing_action");
+    assert.equal(action.account_id, accountRow.id, "the action scope comes only from the authenticated session");
+    assert.equal(JSON.parse(action.metadata).action, "checkout");
+    assert.equal(JSON.parse(action.metadata).state, "failed");
+    assert.match(JSON.parse(action.metadata).reason, /^BILLING_/);
+    const serialized = JSON.stringify(rows);
+    for (const value of [rawBody, badSignature, "not-configured", "audit_checkout_failure_12345"]) assert.equal(serialized.includes(value), false);
   });
 
   it("records a metered message-assist request, and the denial when the meter refuses", async () => {
