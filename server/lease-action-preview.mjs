@@ -137,7 +137,10 @@ function commandBody(selection) {
 
 function readbackVerified(selection, before, after, proposed = null) {
   if (!after) return false;
-  if (selection.action === "end") return after.isLeased === false;
+  // Identity `isLeased` stays false until a ULO binds. A fresh lease still has
+  // a window, and that window is what a revoke has to clear. A flag that was
+  // already false is not proof the lease is gone.
+  if (selection.action === "end") return after.isLeased !== true && !after.leaseEndAt;
   // The current management read has no request-id or pending-request state,
   // so an extension request cannot be reported as committed from lease facts
   // alone. Keep this path review-only until that read contract is captured.
@@ -160,8 +163,8 @@ function proposedSnapshot(selection, before, nowMs = Date.now()) {
   if (selection.action === "end") {
     // A second revoke of a lease the owner read already shows as ended does
     // not call the provider again.
-    if (before.isLeased === false) return { operation: "end-lease-already-absent" };
-    if (before.isLeased !== true || !before.leaseEndAt) throw new ProviderError("LEASE_NOT_ACTIVE_OR_UNREPORTED", 409);
+    if (before.isLeased !== true && !before.leaseEndAt) return { operation: "end-lease-already-absent" };
+    if (!before.leaseEndAt) throw new ProviderError("LEASE_NOT_ACTIVE_OR_UNREPORTED", 409);
     return { operation: "end-lease" };
   }
   if (selection.action === "extend" || selection.action === "request") {
@@ -368,7 +371,7 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         if (await sessions.requireSession(context) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
 
         const licenseId = preview.selection.licenseId;
-        if (preview.selection.action === "end" && currentBefore.isLeased === false) {
+        if (preview.selection.action === "end" && currentBefore.isLeased !== true && !currentBefore.leaseEndAt) {
           await noteEndedLease(session, licenseId, current.data);
           return { state: "verified", action: "end", licenseId, before: preview.before, after: currentBefore, checkedAt: new Date(now()).toISOString() };
         }

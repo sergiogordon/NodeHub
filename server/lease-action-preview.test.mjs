@@ -101,7 +101,7 @@ function executionHarness({ liveAccepted = true, endLeaseLiveAccepted = false, d
       if (writeMode !== "no-change") {
         if (Object.hasOwn(options.body, "marketplaceOn")) state.data = { ...state.data, settings: { leaseDefaultDurationMonths: options.body.leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage: options.body.leaseDefaultMinUptimePercentage, leaseDefaultSharePercentage: options.body.leaseDefaultSharePercentage, marketplaceOn: options.body.marketplaceOn } };
         else if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: writeMode === "wrong-extension-date" ? "2027-10-09T00:00:00.000Z" : "2027-11-09T00:00:00.000Z" } };
-        else state.data = { ...state.data, isLeased: false };
+        else state.data = { ...state.data, isLeased: false, isBound: false, lease: null };
       }
       if (writeMode === "lost-response") throw new Error("response lost after commit");
       return null;
@@ -337,12 +337,41 @@ test("owner revoke sends the portal end body once and verifies the lease is gone
 });
 
 test("a revoke of an already ended lease does not call the provider", async () => {
-  const h = executionHarness({ data: { ...structuredClone(baseData), isLeased: false } });
+  const h = executionHarness({ data: { ...structuredClone(baseData), isLeased: false, isBound: false, lease: null } });
   const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
   assert.equal(preview.proposed.operation, "end-lease-already-absent");
   const result = await h.confirm(endConfirm(preview.confirmationId));
   assert.equal(result.state, "verified");
   assert.equal(h.state.writes, 0);
+});
+
+test("an unclaimed lease with a window is revoked once even when the identity flag is not leased", async () => {
+  const h = executionHarness({
+    data: { ...structuredClone(baseData), isLeased: false, isBound: false },
+  });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.proposed.operation, "end-lease");
+  assert.equal(preview.before.isLeased, false);
+  assert.equal(preview.before.leaseEndAt, "2027-09-09T00:00:00.000Z");
+  const result = await h.confirm(endConfirm(preview.confirmationId));
+  assert.equal(result.state, "verified");
+  assert.equal(result.after.isLeased, false);
+  assert.equal(result.after.leaseEndAt, null);
+  assert.equal(h.state.writes, 1);
+  assert.deepEqual(h.state.bodies[0].options.body, { licenseId: "owned-license" });
+
+  const stuck = executionHarness({
+    data: { ...structuredClone(baseData), isLeased: false, isBound: false },
+    writeMode: "no-change",
+  });
+  const held = await stuck.run({ action: "end", licenseId: "owned-license", page: 1 });
+  const unresolved = await stuck.confirm(endConfirm(held.confirmationId));
+  assert.equal(unresolved.state, "unconfirmed");
+  assert.equal(unresolved.after.leaseEndAt, "2027-09-09T00:00:00.000Z");
+  assert.equal(stuck.state.writes, 1);
+  const retry = await stuck.run({ action: "end", licenseId: "owned-license", page: 1 });
+  await assert.rejects(stuck.confirm(endConfirm(retry.confirmationId)), { code: "LEASE_REVOKE_UNCONFIRMED" });
+  assert.equal(stuck.state.writes, 1);
 });
 
 test("an unconfirmed revoke is not sent again", async () => {

@@ -1,0 +1,16 @@
+{
+  "baselineSource": "5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5",
+  "baselineTree": "2a4b36144a525caec1942404892d5faa7d7fde2a",
+  "purpose": "Revoke a lease that still has a window when the identity leased flag is false, and verify the window is gone.",
+  "allowedPaths": [
+    "server/lease-action-preview.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/lease-action-preview.mjs": {
+        "before": "e528f8445918c45bb07254efbf0219119ddd82edc65f3bc10f91c072bb04eef3",
+        "after": "ad51f298869832fe006f51bc14bdb3a59074bb22dda37a71a32711bd0d95331a"
+      }
+    }
+  }
+}
