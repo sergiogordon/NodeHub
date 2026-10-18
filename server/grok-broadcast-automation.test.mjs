@@ -22,6 +22,7 @@ import { readMigrations } from "./storage/migration-fixtures.mjs";
 
 const TENANT = "acct_" + "b".repeat(32);
 const OTHER = "acct_" + "c".repeat(32);
+const testOwnerApproval = { tenantId: TENANT, assertCurrent: async () => {} };
 const NOW = Date.parse("2026-10-15T12:00:00.000Z");
 const BODY = "Hey team, we're sharing a quick heads up about tonight's maintenance window. Thanks for staying with us, and reach out anytime you need a hand.";
 
@@ -331,13 +332,43 @@ test("createDraft loads mass audience when cache is cold", async () => {
   assert.equal(mass.callCount(), 1);
 });
 
+test("manual send requires owner approval before previewing or confirming", async () => {
+  const { service, store, sendCount, previewCalls } = harness();
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  await assert.rejects(service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }), {
+    code: "GROK_BROADCAST_OWNER_APPROVAL_REQUIRED", status: 403,
+  });
+  assert.equal(previewCalls.length, 0);
+  assert.equal(sendCount(), 0);
+  assert.equal((await store.getDraft({ tenantId: TENANT, draftId: draft.draftId })).sendConfirmed, false);
+});
+
+test("expired owner session after preview cannot persist send authorization or reach provider confirm", async () => {
+  const { service, store, sendCount, previewCalls } = harness();
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  let checks = 0;
+  const ownerApproval = {
+    tenantId: TENANT,
+    assertCurrent: async () => {
+      checks += 1;
+      if (checks === 2) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    },
+  };
+  await assert.rejects(service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval }), {
+    code: "SIGN_IN_REQUIRED", status: 401,
+  });
+  assert.equal(previewCalls.length, 1);
+  assert.equal(sendCount(), 0);
+  assert.equal((await store.getDraft({ tenantId: TENANT, draftId: draft.draftId })).sendConfirmed, false);
+});
+
 test("send confirms auto-continue and cron finishes pending recipients", async () => {
   let clock = NOW;
   const previewPacing = createGrokPreviewPacing({ limitPerMinute: 1, now: () => clock });
   const { service } = harness({ deps: { previewPacing, now: () => clock } });
   await service.listAudiences({ tenantId: TENANT });
   const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
-  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   assert.equal(first.sent, 1);
   assert.equal(first.pending, 1);
   assert.equal(first.nextAllowedAt, new Date(NOW + 60000).toISOString());
@@ -354,7 +385,7 @@ test("rate limited preview leaves recipient pending", async () => {
   const { service, store } = harness({ previewError: new ProviderError("MESSAGING_RATE_LIMITED", 429) });
   await service.listAudiences({ tenantId: TENANT });
   const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
-  const result = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  const result = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   assert.equal(result.sent, 0);
   assert.equal(result.pending, 2);
   assert.equal(store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`).state, "pending");
@@ -380,7 +411,7 @@ test("uncertain recipient reuses its confirmation and records dispatch once afte
   });
   await service.listAudiences({ tenantId: TENANT });
   const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
-  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   assert.equal(first.sent, 0);
   assert.equal(first.pending, 1);
   assert.equal(first.unconfirmed, 1);
@@ -388,14 +419,14 @@ test("uncertain recipient reuses its confirmation and records dispatch once afte
   const savedConfirmationId = store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`).confirmationId;
   assert.equal(savedConfirmationId?.length, 43);
 
-  const recovered = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  const recovered = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   assert.equal(recovered.sent, 1);
   assert.equal(recovered.pending, 0);
   assert.deepEqual(confirmationIds, [savedConfirmationId, savedConfirmationId]);
   assert.equal(previewCalls.length, 1, "recovery must not create a second provider confirmation");
   assert.deepEqual(callbackCalls, [{ session, licenseId: "lic-1" }]);
 
-  await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   assert.deepEqual(callbackCalls, [{ session, licenseId: "lic-1" }], "an already-sent recipient must not record contact again");
 });
 
@@ -414,7 +445,7 @@ test("cron reconciles a saved confirmation even when the preview budget is exhau
     },
   });
   const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
-  assert.equal((await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true })).unconfirmed, 1);
+  assert.equal((await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval })).unconfirmed, 1);
   const cron = await service.dispatchScheduledWork();
   assert.equal(cron.sendBatches, 1);
   const status = await service.draftStatus({ tenantId: TENANT, draftId: draft.draftId });
@@ -437,9 +468,9 @@ test("unknown confirmations remain uncertain and never create a replacement prev
     deps: { onRecipientDispatched: async () => contacts.push("contact") },
   });
   const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
-  await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   await service.dispatchScheduledWork();
-  await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   const row = store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`);
   assert.equal(row.state, "unconfirmed");
   assert.equal(row.errorCode, "MESSAGING_CONFIRMATION_INVALID");
@@ -458,7 +489,7 @@ test("a full batch of uncertain confirmations cannot starve an untouched recipie
     deps: { onRecipientDispatched: async (_session, { licenseId }) => contacts.push(licenseId) },
   });
   const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
-  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   assert.equal(first.unconfirmed, 4);
   assert.equal(first.pending, 5);
   await service.dispatchScheduledWork();
@@ -476,7 +507,7 @@ test("durable Grok delivery reconciles response loss and unknown outcomes across
       const h = await durableHarness(t);
       h.state.mode = mode;
       const draft = await h.createDraft();
-      const first = await h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+      const first = await h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
       assert.equal(first.sent, mode === "lost-response" ? 1 : 0);
       assert.equal(h.state.sends, 1);
       const canonical = h.state.confirms[0];
@@ -499,7 +530,7 @@ test("durable Grok delivery reconciles response loss and unknown outcomes across
       assert.equal(h.state.sends, 1);
       assert.ok(h.state.confirms.every(id => id === canonical));
       assert.deepEqual(h.state.contacts, [{ tenantId: TENANT, licenseId: "lic-1" }]);
-      await h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+      await h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
       assert.equal(h.state.contacts.length, 1);
       assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM messaging_outbox").first()).count, 1);
     });
@@ -518,7 +549,7 @@ test("a durable verified receipt repairs a crashed recipient update without repl
       return store.markRecipient(args);
     },
   };
-  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }), /Synthetic crash/);
+  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }), /Synthetic crash/);
   assert.equal((await h.db.prepare("SELECT state FROM messaging_outbox").first()).state, "verified");
   assert.equal((await h.db.prepare("SELECT state FROM grok_broadcast_recipients").first()).state, "sending");
   assert.equal(h.state.sends, 1);
@@ -533,9 +564,9 @@ test("a durable verified receipt repairs a crashed recipient update without repl
   assert.equal(h.state.contacts.length, 1);
 });
 
-test("a lost acknowledgement after saving the canonical preview can only resume that same confirmation", async t => {
-  for (const delay of [0, 120001]) {
-    await t.test(delay === 0 ? "unexpired" : "expired", async t => {
+test("a lost preview acknowledgement cannot authorize cron sends or create a replacement provider confirmation", async t => {
+  for (const delay of [0, 360001]) {
+    await t.test(delay === 0 ? "still fresh" : "stale recovery", async t => {
       const h = await durableHarness(t);
       const draft = await h.createDraft();
       const store = h.store();
@@ -546,7 +577,7 @@ test("a lost acknowledgement after saving the canonical preview can only resume 
           throw new Error("Synthetic acknowledgement loss after confirmation commit");
         },
       };
-      const first = await h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+      const first = await h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
       assert.equal(first.pending, 1);
       assert.equal(first.failed, 0);
       assert.equal(h.state.sends, 0);
@@ -555,13 +586,21 @@ test("a lost acknowledgement after saving the canonical preview can only resume 
       h.state.now += delay;
       await h.service().dispatchScheduledWork();
       await h.service().dispatchScheduledWork();
-      const status = await h.store().status({ tenantId: TENANT, draftId: draft.draftId });
-      assert.equal(status.sent, delay === 0 ? 1 : 0);
-      assert.equal(status.unconfirmed, delay === 0 ? 0 : 1);
-      assert.equal(h.state.sends, delay === 0 ? 1 : 0);
-      assert.equal(h.state.contacts.length, delay === 0 ? 1 : 0);
+      let status = await h.store().status({ tenantId: TENANT, draftId: draft.draftId });
+      assert.equal(status.sent, 0, "cron cannot continue a send whose owner check did not reach the provider boundary");
+      assert.equal(h.state.sends, 0);
+      assert.equal(h.state.contacts.length, 0);
+      assert.equal((await h.store().getDraft({ tenantId: TENANT, draftId: draft.draftId })).sendConfirmed, false);
+      if (delay > 0) {
+        await h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
+        status = await h.store().status({ tenantId: TENANT, draftId: draft.draftId });
+        assert.equal(status.sent, 0, "an expired/ambiguous provider confirmation remains unconfirmed");
+        assert.equal(status.unconfirmed, 1);
+        assert.equal(h.state.sends, 0);
+        assert.equal(h.state.contacts.length, 0);
+      }
       assert.equal(h.state.previews, 1);
-      assert.ok(h.state.confirms.every(id => id === canonical));
+      assert.ok(h.state.confirms.every(id => id === canonical), "retry never creates a new provider confirmation");
     });
   }
 });
@@ -590,7 +629,7 @@ test("concurrent manual and cron services use one durable claim, one POST and on
   const entered = new Promise(resolve => { enter = resolve; });
   const released = new Promise(resolve => { release = resolve; });
   h.state.beforeSend = async () => { enter(); await released; };
-  const first = h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  const first = h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   await entered;
   try {
     await h.service().dispatchScheduledWork();
@@ -616,13 +655,13 @@ test("simultaneous manual approvals and cron recover an interrupted atomic appro
     ...store,
     setDraftState: async () => { throw new Error("Synthetic crash after atomic approval"); },
   };
-  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }), /Synthetic crash/);
+  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }), /Synthetic crash/);
   const approved = await h.store().getDraft({ tenantId: TENANT, draftId: draft.draftId });
-  assert.deepEqual([approved.state, approved.sendConfirmed, approved.autoSend], ["sending", true, true]);
+  assert.deepEqual([approved.state, approved.sendConfirmed, approved.autoSend], ["pending", false, false]);
   assert.equal(h.state.sends, 0);
   await Promise.all([
-    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
-    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }),
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }),
     h.service().dispatchScheduledWork(),
   ]);
   const status = await h.store().status({ tenantId: TENANT, draftId: draft.draftId });
@@ -643,11 +682,11 @@ test("concurrent recovery of one verified outbox receipt commits one recipient a
       return store.markRecipient(args);
     },
   };
-  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }), /Synthetic crash/);
+  await assert.rejects(h.service({ store: interrupted }).sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }), /Synthetic crash/);
   assert.equal((await h.db.prepare("SELECT state FROM messaging_outbox").first()).state, "verified");
   await Promise.all([
-    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
-    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true }),
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }),
+    h.service().sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }),
     h.service().dispatchScheduledWork(),
   ]);
   const status = await h.store().status({ tenantId: TENANT, draftId: draft.draftId });
@@ -679,7 +718,7 @@ test("a crash after the durable dispatch claim never authorizes a replacement PO
       },
     };
   } });
-  assert.equal((await firstService.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true })).unconfirmed, 1);
+  assert.equal((await firstService.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval })).unconfirmed, 1);
   await h.service().dispatchScheduledWork();
   h.state.now += 300001;
   await h.service().dispatchScheduledWork();

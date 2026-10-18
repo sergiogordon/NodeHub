@@ -99,6 +99,7 @@ const SUBSCRIPTION_SELECT = `SELECT account_id, provider, provider_customer_id, 
 const LEGACY_SUBSCRIPTION_SELECT = `SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, 0 AS cancel_at_period_end, updated_at FROM subscriptions ORDER BY account_id LIMIT ${MAX_TENANTS + 1}`;
 const USAGE_SELECT = `SELECT account_id, period, feature, usage_count, updated_at FROM usage_counters ORDER BY account_id, period LIMIT ${MAX_USAGE_ROWS + 1}`;
 const BILLING_EVENT_SELECT = `SELECT event_id, account_id, event_type, payload_hash, processed_at FROM billing_events ORDER BY event_id LIMIT ${MAX_BILLING_EVENTS + 1}`;
+const BILLING_EVENT_FIND = "SELECT event_id, account_id, event_type, payload_hash, processed_at FROM billing_events WHERE event_id = ? LIMIT 1";
 
 // The read-through counterparts of the wide selects above: one account's whole
 // row set, reached by the columns the schema indexes it on. Each reads one row
@@ -578,6 +579,17 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     // that reaches this needs a retention policy, not a silent eviction.
     if (billingEvents.size >= MAX_BILLING_EVENTS) throw new TenantDirectoryError("BILLING_EVENT_CAPACITY", 503);
     const timestamp = nowIso(now);
+    const replaceableSubscriptionStates = new Set(["not_configured", "canceled", "incomplete_expired"]);
+    if (tenant.subscription.subscriptionId && subscriptionId !== tenant.subscription.subscriptionId
+      && !replaceableSubscriptionStates.has(tenant.subscription.status)) {
+      return withRecordUndo(tenant, () => {
+        // Keep the replay ledger even when a delayed event belongs to a prior
+        // subscription, while preserving the currently linked subscription.
+        billingEvents.set(eventId, { accountId: targetAccountId, eventType, processedAt: timestamp, digest });
+        persist();
+        return { state: "stale", eventId, accountId: targetAccountId, subscriptionId: tenant.subscription.subscriptionId };
+      });
+    }
     const providerValue = typeof provider === "string" && provider ? provider : null;
     const statusValue = typeof status === "string" && status ? status : "unknown";
     // Validated before anything is mutated, and before `tenantRecord` sees the
@@ -1431,6 +1443,54 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     return tenants.get(targetAccountId) ?? null;
   }
 
+  /**
+   * Re-read the billing-owned columns while the durable webhook account lock is
+   * held. A warm isolate may have hydrated before another isolate committed a
+   * subscription change; applying an event against that old snapshot could
+   * restore stale entitlements.
+   */
+  async function refreshBillingState(targetAccountId) {
+    if (typeof targetAccountId !== "string" || !ACCOUNT_ID.test(targetAccountId)) throw new TenantDirectoryError("BILLING_TENANT_ID_INVALID", 400);
+    const tenant = tenants.get(targetAccountId);
+    if (!tenant) throw new TenantDirectoryError("BILLING_TENANT_NOT_FOUND", 404);
+    if (pending || inFlight || dirty) throw new Error("BILLING_STATE_REFRESH_WITH_PENDING_WRITES");
+    const [accountResult, subscriptionResult] = await Promise.all([
+      db.prepare(LOADED_ACCOUNT_SELECT).bind(targetAccountId).all(),
+      loadSubscriptionRows(targetAccountId),
+    ]);
+    const accountRows = rowsOf(accountResult);
+    const subscriptionRows = rowsOf(subscriptionResult);
+    if (accountRows.length !== 1 || subscriptionRows.length > 1) throw new Error("BILLING_STATE_REFRESH_INVALID");
+    const account = storedAccount(accountRows[0]);
+    const stored = subscriptionRows.length ? storedSubscription(subscriptionRows[0]) : null;
+    if (account.subjectId !== tenant.owner.subjectId || account.walletAddress !== tenant.owner.walletAddress) throw new Error("BILLING_STATE_REFRESH_IDENTITY_MISMATCH");
+    tenant.status = account.status;
+    tenant.plan = account.planId;
+    tenant.updatedAt = account.updatedAt;
+    tenant.subscription = stored ? {
+      provider: stored.provider,
+      status: stored.status,
+      customerId: stored.providerCustomerId,
+      subscriptionId: stored.providerSubscriptionId,
+      currentPeriodEnd: stored.currentPeriodEnd,
+      cancelAtPeriodEnd: stored.cancelAtPeriodEnd,
+      updatedAt: stored.updatedAt,
+    } : { provider: null, status: "not_configured", customerId: null, subscriptionId: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, updatedAt: account.updatedAt };
+    accepted.accounts.set(targetAccountId, accountRow(tenant));
+    accepted.subscriptions.set(targetAccountId, subscriptionRow(tenant));
+    return structuredClone(tenant);
+  }
+
+  async function findBillingEventDurable(eventId) {
+    if (typeof eventId !== "string" || !BILLING_EVENT_ID.test(eventId)) throw new TenantDirectoryError("BILLING_EVENT_ID_INVALID", 400);
+    const result = await db.prepare(BILLING_EVENT_FIND).bind(eventId).all();
+    const rows = rowsOf(result);
+    if (rows.length > 1) throw new Error("BILLING_EVENT_LOOKUP_INVALID");
+    if (!rows.length) return null;
+    const stored = storedBillingEvent(rows[0]);
+    return Object.freeze({ eventId: stored.eventId, accountId: stored.accountId, digest: stored.payloadHash });
+  }
+
   return Object.freeze({
     tenants,
     bindings,
@@ -1440,6 +1500,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     hydrate,
     flush,
     loadTenant,
+    refreshBillingState,
     provisionForIdentity: identity => transaction(() => provisionForIdentity(identity)),
     // A session that already carries a tenant is a pure read; only the
     // provisioning path mutates, so only that path pays for a snapshot.
@@ -1455,6 +1516,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       const record = billingEvents.get(eventId);
       return record ? Object.freeze({ eventId, accountId: record.accountId, digest: record.digest ?? null }) : null;
     },
+    findBillingEventDurable,
     getTenant,
     size: () => tenants.size,
     unreadable: () => ({ ...unreadable }),

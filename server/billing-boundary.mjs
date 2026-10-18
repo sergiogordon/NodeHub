@@ -89,11 +89,30 @@ function legacyBillingDigest(event) {
   }
 }
 
-export function createBillingWebhookBoundary({ tenantDirectory, verifySignature, reconcileEvent, expectedLivemode = false, legacyLiveCompatibility = false, reconciliationLockStore, persistSubscriptionChanges = async () => {}, now = Date.now } = {}) {
+export function createBillingWebhookBoundary({ tenantDirectory, verifySignature, reconcileEvent, reconcileLegacyLiveEvent, expectedLivemode = false, legacyLiveCompatibility = false, reconciliationLockStore, refreshBillingState, persistSubscriptionChanges = async () => {}, now = Date.now } = {}) {
   if (!tenantDirectory || typeof tenantDirectory.applySubscriptionEvent !== "function" || typeof tenantDirectory.findBillingEvent !== "function") throw new Error("BILLING_TENANT_DIRECTORY_INVALID");
   reconciliationLockStore ??= createMemoryBillingReconciliationLockStore({ now });
   if (typeof reconciliationLockStore.claim !== "function" || typeof reconciliationLockStore.release !== "function") throw new Error("BILLING_RECONCILIATION_LOCK_STORE_INVALID");
   if (typeof persistSubscriptionChanges !== "function") throw new Error("BILLING_PERSIST_CALLBACK_INVALID");
+
+  async function findPreviousEvent(eventId) {
+    const local = tenantDirectory.findBillingEvent(eventId);
+    if (local || typeof tenantDirectory.findBillingEventDurable !== "function") return local;
+    try { return await tenantDirectory.findBillingEventDurable(eventId); }
+    catch { throw new BillingBoundaryError("BILLING_EVENT_LEDGER_UNAVAILABLE", 503); }
+  }
+
+  function assertDuplicateMatches(previous, event, legacyLiveEvent, signedPayloadHash, legacyPayloadHash) {
+    const normalized = (() => {
+      try { return normalizeBillingEvent(legacyLiveEvent ? { ...event, livemode: false } : event); }
+      catch { return null; }
+    })();
+    if ((normalized && previous.accountId !== normalized.accountId)
+      || (previous.digest !== signedPayloadHash && previous.digest !== legacyPayloadHash)) {
+      throw new TenantDirectoryError("BILLING_EVENT_CONFLICT", 409);
+    }
+    return { state: "duplicate", eventId: event.id, accountId: previous.accountId };
+  }
 
   async function receive({ rawBody, signature } = {}) {
     if (typeof verifySignature !== "function") throw new BillingBoundaryError("BILLING_SIGNATURE_VERIFIER_NOT_CONFIGURED", 503);
@@ -111,32 +130,10 @@ export function createBillingWebhookBoundary({ tenantDirectory, verifySignature,
     if (expectedLivemode !== false && !legacyLiveEvent) throw new BillingBoundaryError("BILLING_LIVEMODE_NOT_ACCEPTED", 503);
     const signedPayloadHash = hashBillingPayload(rawBody);
     const legacyPayloadHash = legacyBillingDigest(event);
-    const previous = tenantDirectory.findBillingEvent(event.id);
-    if (previous) {
-      const legacyEvent = (() => {
-        try { return normalizeBillingEvent(legacyLiveEvent ? { ...event, livemode: false } : event); }
-        catch { return null; }
-      })();
-      if ((legacyEvent && previous.accountId !== legacyEvent.accountId)
-        || (previous.digest !== signedPayloadHash && previous.digest !== legacyPayloadHash)) {
-        throw new TenantDirectoryError("BILLING_EVENT_CONFLICT", 409);
-      }
-      return { state: "duplicate", eventId: event.id, accountId: previous.accountId };
-    }
-    if (legacyLiveEvent) {
-      // Compatibility bridge for origin/main's already-configured live webhook.
-      // New live Checkout, portal, and invoice actions remain hard-disabled; the
-      // signed legacy event path is retained only to avoid silently stopping
-      // existing subscriptions while their deployment state is reviewed.
-      const normalized = normalizeBillingEvent({ ...event, livemode: false });
-      try {
-        return tenantDirectory.applySubscriptionEvent({ ...normalized, signedPayloadHash, legacyPayloadHash });
-      } catch (error) {
-        if (error instanceof TenantDirectoryError) throw error;
-        throw new BillingBoundaryError("BILLING_EVENT_APPLY_FAILED", 500);
-      }
-    }
-    if (typeof reconcileEvent !== "function") throw new BillingBoundaryError("BILLING_RECONCILIATION_NOT_CONFIGURED", 503);
+    const previous = await findPreviousEvent(event.id);
+    if (previous) return assertDuplicateMatches(previous, event, legacyLiveEvent, signedPayloadHash, legacyPayloadHash);
+    const reconcile = legacyLiveEvent ? reconcileLegacyLiveEvent : reconcileEvent;
+    if (typeof reconcile !== "function") throw new BillingBoundaryError(legacyLiveEvent ? "BILLING_LIVE_RECONCILIATION_NOT_CONFIGURED" : "BILLING_RECONCILIATION_NOT_CONFIGURED", 503);
     const eventMetadata = event.data?.object?.metadata;
     const lockAccountId = requiredString(event.data?.object?.accountId ?? eventMetadata?.nodehubAccountId, "BILLING_TENANT_ID_INVALID", ACCOUNT_ID);
     try { tenantDirectory.getTenant(lockAccountId); }
@@ -148,21 +145,36 @@ export function createBillingWebhookBoundary({ tenantDirectory, verifySignature,
     let acquired;
     try { acquired = await reconciliationLockStore.claim({ accountId: lockAccountId, eventId: event.id, nowSeconds: Math.floor(now() / 1000) }); }
     catch { throw new BillingBoundaryError("BILLING_RECONCILIATION_LOCK_UNAVAILABLE", 503); }
-    if (!acquired) throw new BillingBoundaryError("BILLING_RECONCILIATION_BUSY", 503);
+    if (!acquired) {
+      const racedEvent = await findPreviousEvent(event.id);
+      if (racedEvent) return assertDuplicateMatches(racedEvent, event, legacyLiveEvent, signedPayloadHash, legacyPayloadHash);
+      throw new BillingBoundaryError("BILLING_RECONCILIATION_BUSY", 503);
+    }
     let retainLock = false;
     try {
-      const afterLock = tenantDirectory.findBillingEvent(event.id);
+      // Flush this isolate's pending writes, then re-read billing state under
+      // the shared account lock. D1 isolates can outlive the cache snapshot
+      // another isolate used when it committed a subscription event.
+      try { await persistSubscriptionChanges(); }
+      catch { throw new BillingBoundaryError("BILLING_EVENT_PERSIST_FAILED", 503); }
+      if (typeof refreshBillingState === "function") {
+        try { await refreshBillingState(lockAccountId); }
+        catch { throw new BillingBoundaryError("BILLING_STATE_REFRESH_FAILED", 503); }
+      }
+      const afterLock = await findPreviousEvent(event.id);
       if (afterLock) {
-        if (afterLock.accountId !== lockAccountId || (afterLock.digest && afterLock.digest !== signedPayloadHash && afterLock.digest !== legacyPayloadHash)) throw new TenantDirectoryError("BILLING_EVENT_CONFLICT", 409);
-        return { state: "duplicate", eventId: event.id, accountId: afterLock.accountId };
+        return assertDuplicateMatches(afterLock, event, legacyLiveEvent, signedPayloadHash, legacyPayloadHash);
       }
     let subscription;
-    try { subscription = await reconcileEvent(event); }
+    try { subscription = await reconcile(event); }
     catch (error) {
       if (error instanceof BillingBoundaryError) throw error;
       throw new BillingBoundaryError("BILLING_SUBSCRIPTION_RECONCILIATION_FAILED", 502);
     }
-    const normalized = normalizeBillingEvent(event, subscription);
+    // Legacy live deliveries use a separate read-only Stripe GET reconciler,
+    // but the same tenant lock, event ledger, atomic subscription write, and
+    // durable flush as test-mode deliveries. Never apply a signed snapshot.
+    const normalized = normalizeBillingEvent(legacyLiveEvent ? { ...event, livemode: false } : event, subscription);
     if (normalized.accountId !== lockAccountId) throw new BillingBoundaryError("BILLING_TENANT_MISMATCH", 409);
     try {
       const result = tenantDirectory.applySubscriptionEvent({ ...normalized, signedPayloadHash, legacyPayloadHash });

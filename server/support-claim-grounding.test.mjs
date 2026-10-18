@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { validateClaimGrounding } from "./support-claim-grounding.mjs";
 import { SUPPORT_COURTESY_PHRASES } from "./support-reply-courtesy.mjs";
 
-const packet = { policies: [{ policyId: "device-rule" }], evidence: [{ id: "evidence:onlineState", key: "onlineState", value: true }], transcript: [{ id: "m2", body: "Tecno Pop 20, Android 15" }], examples: [{ exampleId: "prior-example" }] };
+const packet = { policies: [{ policyId: "device-rule", content: "One license is used per device. Verify the customer's device before advising." }], evidence: [{ id: "evidence:onlineState", key: "onlineState", value: true }], transcript: [{ id: "m2", body: "Tecno Pop 20, Android 15" }], examples: [{ exampleId: "prior-example" }] };
 const draft = "Thanks for sharing the model and Android version. One license is used per device. Is this a separate device?\n\nRegards";
 const output = { customerDraft: draft, usedPolicyIds: ["device-rule"], claimSupport: [{ claim: "One license is used per device. Is this a separate device?", sourceIds: ["device-rule"] }] };
 
@@ -30,6 +30,47 @@ test("policy and customer reports cannot establish an unknown current ULO accoun
   assert.equal(validateClaimGrounding({ customerDraft: "Your withdrawal is queued.", usedPolicyIds: ["device-rule"], claimSupport: [{ claim: "Your withdrawal", sourceIds: ["device-rule"] }, { claim: "is queued.", sourceIds: ["m2"] }] }, packet), false, "splitting the assertion cannot hide its account scope");
 });
 
+test("a legitimate citation ID is insufficient when its source text does not overlap the substantive claim", () => {
+  const customerDraft = "Reinstalling the app keeps your license and saved data.";
+  const value = {
+    customerDraft,
+    usedPolicyIds: [],
+    claimSupport: [{ claim: customerDraft, sourceIds: ["m2"] }],
+  };
+  assert.equal(validateClaimGrounding(value, packet), false);
+  assert.equal(validateClaimGrounding({
+    ...value,
+    customerDraft: "Tecno Pop 20 is the model you shared.",
+    claimSupport: [{ claim: "Tecno Pop 20 is the model you shared.", sourceIds: ["m2"] }],
+  }, packet), true, "lexical source overlap permits a supported claim while leaving entailment to human review");
+});
+
+test("status questions and claims contradicted by source negation fail closed", () => {
+  const unsupportedQuestion = "Is this account verified?";
+  assert.equal(validateClaimGrounding({
+    customerDraft: unsupportedQuestion,
+    usedPolicyIds: [],
+    claimSupport: [{ claim: unsupportedQuestion, sourceIds: ["m2"] }],
+  }, { ...packet, transcript: [{ id: "m2", body: "Customer asks about a phone restart." }] }), false);
+
+  for (const [claim, source] of [
+    ["The app is working.", "The app is not working."],
+    ["The customer paid 20 USD.", "The customer did not pay 20 USD."],
+  ]) {
+    assert.equal(validateClaimGrounding({
+      customerDraft: claim,
+      usedPolicyIds: [],
+      claimSupport: [{ claim, sourceIds: ["m2"] }],
+    }, { ...packet, transcript: [{ id: "m2", body: source }] }), false, claim);
+  }
+  const supportedNegative = "The app is not working.";
+  assert.equal(validateClaimGrounding({
+    customerDraft: supportedNegative,
+    usedPolicyIds: [],
+    claimSupport: [{ claim: supportedNegative, sourceIds: ["m2"] }],
+  }, { ...packet, transcript: [{ id: "m2", body: "The app is not working." }] }), true);
+});
+
 test("source coverage handles multiline text, punctuation, repeated spans and partial omissions", () => {
   const customerDraft = "Your phone model is Tecno Pop 20.\n\nWhat do you see in the app?\n\nRegards";
   const value = { customerDraft, usedPolicyIds: [], claimSupport: [{ claim: "Your phone model is Tecno Pop 20.", sourceIds: ["m2"] }, { claim: "What do you see in the app?", sourceIds: ["m2"] }] };
@@ -54,7 +95,7 @@ test("reviewed courtesy phrases and bounded greeting prefixes do not exempt subs
 test("claim matching tolerates quote typography only and preserves account evidence scope", () => {
   const customerDraft = 'Hi there, it’s showing “Loading”. Best';
   const value = { customerDraft, usedPolicyIds: [], claimSupport: [{ claim: 'it\'s showing "Loading".', sourceIds: ["m2"] }] };
-  assert.equal(validateClaimGrounding(value, packet), true);
+  assert.equal(validateClaimGrounding(value, { ...packet, transcript: [{ id: "m2", body: 'The app is showing "Loading".' }] }), true);
   assert.equal(value.customerDraft, customerDraft, "matching never edits the displayed draft");
   for (const [draftText, claim] of [["𝟏 license per device.", "1 license per device."], ["The app—shows Loading.", "The app-shows Loading."], ["The app is working.", "The app is not working."], ["The app is working.", "A paraphrase"]]) {
     assert.equal(validateClaimGrounding({ customerDraft: draftText, usedPolicyIds: [], claimSupport: [{ claim, sourceIds: ["m2"] }] }, packet), false, draftText);

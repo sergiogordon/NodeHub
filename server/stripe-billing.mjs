@@ -434,6 +434,48 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     return mapped;
   }
 
+  // Legacy live webhooks are retained only so existing subscriptions can be
+  // reconciled. This path is intentionally GET-only and does not depend on the
+  // live billing enablement gate: it cannot create sessions, change a portal,
+  // or issue any financial operation. The signed event identifies the object;
+  // Stripe's current subscription and configured live Price mapping determine
+  // the state that NodeHub stores.
+  async function reconcileLegacyLiveWebhook(event) {
+    const eventObject = event?.data?.object;
+    const subscriptionId = typeof eventObject?.id === "string" ? eventObject.id : "";
+    if (event?.livemode !== true || !SUBSCRIPTION_ID.test(subscriptionId)) throw new StripeBillingError("BILLING_LIVE_EVENT_INVALID", 400);
+    if (!config.secretKey.startsWith("sk_live_") || config.duplicatePrices || config.prices.size === 0) {
+      throw new StripeBillingError("BILLING_LIVE_RECONCILIATION_NOT_CONFIGURED", 503);
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), STRIPE_TIMEOUT_MS);
+    let current;
+    try {
+      const url = new URL(`${STRIPE_API}/subscriptions/${encodeURIComponent(subscriptionId)}`);
+      const response = await stripeFetch(url, {
+        method: "GET",
+        headers: { authorization: `Bearer ${config.secretKey}`, accept: "application/json" },
+        signal: controller.signal,
+      });
+      current = await readBoundedJson(response, controller);
+      if (!response.ok || !current || typeof current !== "object" || Array.isArray(current)) {
+        throw new StripeBillingError(response.status === 404 ? "STRIPE_RESOURCE_NOT_FOUND" : "STRIPE_REQUEST_REJECTED", response.status === 404 ? 404 : 502);
+      }
+    } catch (error) {
+      if (error instanceof StripeBillingError) throw error;
+      throw new StripeBillingError("BILLING_LIVE_RECONCILIATION_FAILED", 502);
+    } finally { clearTimeout(timeout); }
+
+    if (current.id !== subscriptionId || current.livemode !== true) throw new StripeBillingError("BILLING_LIVE_SUBSCRIPTION_MISMATCH", 409);
+    const eventCustomer = typeof eventObject.customer === "string" ? eventObject.customer : eventObject.customer?.id;
+    if (eventCustomer && current.customer !== eventCustomer) throw new StripeBillingError("BILLING_LIVE_CUSTOMER_MISMATCH", 409);
+    const eventAccount = eventObject.accountId ?? eventObject.metadata?.nodehubAccountId;
+    const mapped = planForSubscription(current);
+    if (typeof eventAccount === "string" && mapped.accountId !== eventAccount) throw new StripeBillingError("BILLING_LIVE_TENANT_MISMATCH", 409);
+    return mapped;
+  }
+
   return Object.freeze({
     status,
     invoices,
@@ -441,6 +483,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     portal,
     releaseCheckoutReservationForSubscription,
     receiveWebhook,
+    reconcileLegacyLiveWebhook,
     configuration: Object.freeze({ mode: config.mode, active: config.active, livemode: config.livemode }),
   });
 }

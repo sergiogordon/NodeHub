@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { createBillingWebhookBoundary, normalizeBillingEvent } from "./billing-boundary.mjs";
 import { createTenantDirectory } from "./tenant-directory.mjs";
+import { createMemoryBillingReconciliationLockStore } from "./storage/stripe-checkout-reservation-store.mjs";
 
 const wallet = `0x${"a".repeat(40)}`;
 
@@ -135,7 +136,7 @@ test("signature, live-mode, and reconciliation gates fail closed", async () => {
   await assert.rejects(liveEvent.receive({ rawBody: "{}", signature: "signed" }), { code: "BILLING_LIVEMODE_MISMATCH", status: 400 });
 });
 
-test("legacy signed live webhook updates remain compatible while test mode stays separate", async () => {
+test("legacy signed live webhook reconciles current Stripe state and keeps test mode separate", async () => {
   const directory = createTenantDirectory();
   const tenant = directory.provisionForIdentity({ subjectId: "provider-live-legacy", walletAddress: wallet });
   const signedLiveEvent = {
@@ -154,7 +155,11 @@ test("legacy signed live webhook updates remain compatible while test mode stays
   const boundary = createBillingWebhookBoundary({
     tenantDirectory: directory,
     verifySignature: async () => signedLiveEvent,
-    reconcileEvent: async () => { reconciliations += 1; throw new Error("legacy live webhook should keep the origin/main payload path"); },
+    reconcileLegacyLiveEvent: async received => {
+      reconciliations += 1;
+      assert.equal(received.livemode, true);
+      return reconciled(tenant.accountId, { cancelAtPeriodEnd: true });
+    },
     legacyLiveCompatibility: true,
   });
   const first = await boundary.receive({ rawBody, signature: "valid-live-signature" });
@@ -163,10 +168,88 @@ test("legacy signed live webhook updates remain compatible while test mode stays
   assert.equal(retry.state, "duplicate");
   assert.equal(directory.getTenant(tenant.accountId).subscription.status, "active");
   assert.equal(directory.getTenant(tenant.accountId).subscription.cancelAtPeriodEnd, true);
-  assert.equal(reconciliations, 0);
+  assert.equal(reconciliations, 1, "an identical signed replay is rejected before another Stripe read");
 
   const testOnlyBoundary = createBillingWebhookBoundary({ tenantDirectory: directory, verifySignature: async () => signedLiveEvent });
   await assert.rejects(testOnlyBoundary.receive({ rawBody: JSON.stringify({ ...signedLiveEvent, id: "evt_live_blocked" }), signature: "valid-live-signature" }), { code: "BILLING_LIVEMODE_MISMATCH", status: 400 });
+});
+
+test("legacy live events never apply signed snapshots and serialize out-of-order retries", async () => {
+  const directory = createTenantDirectory();
+  const tenant = directory.provisionForIdentity({ subjectId: "provider-live-ordering", walletAddress: wallet });
+  const activeSnapshot = event(tenant.accountId, {
+    id: "sub_123",
+    customer: "cus_123",
+    status: "active",
+    current_period_end: Date.parse("2027-01-15T00:00:00.000Z") / 1000,
+    metadata: { nodehubAccountId: tenant.accountId, nodehubPlanId: "operator" },
+  });
+  const staleActiveEvent = { ...activeSnapshot, id: "evt_old_active", created: 1_800_000_000, livemode: true };
+  const cancellationEvent = {
+    ...event(tenant.accountId, { ...activeSnapshot.data.object, status: "canceled", cancel_at_period_end: false }),
+    id: "evt_new_canceled",
+    created: 1_800_000_001,
+    livemode: true,
+  };
+  let currentStripeState = reconciled(tenant.accountId, { status: "active" });
+  let startFirstRead;
+  let releaseFirstRead;
+  const firstReadStarted = new Promise(resolve => { startFirstRead = resolve; });
+  const firstReadGate = new Promise(resolve => { releaseFirstRead = resolve; });
+  let reconciliations = 0;
+  const lockStore = createMemoryBillingReconciliationLockStore();
+  const makeBoundary = () => createBillingWebhookBoundary({
+    tenantDirectory: directory,
+    verifySignature: async raw => JSON.parse(raw),
+    reconcileLegacyLiveEvent: async signedEvent => {
+      reconciliations += 1;
+      if (signedEvent.id === staleActiveEvent.id) {
+        startFirstRead();
+        await firstReadGate;
+      }
+      return currentStripeState;
+    },
+    legacyLiveCompatibility: true,
+    reconciliationLockStore: lockStore,
+  });
+  const firstIsolate = makeBoundary();
+  const secondIsolate = makeBoundary();
+  const staleBody = JSON.stringify(staleActiveEvent);
+  const cancelBody = JSON.stringify(cancellationEvent);
+  const delayedOldDelivery = firstIsolate.receive({ rawBody: staleBody, signature: "synthetic-live-signature" });
+  await firstReadStarted;
+
+  // A later event cannot race the in-flight Stripe read in a second Worker
+  // isolate. It receives a retryable response while the durable lease is held.
+  currentStripeState = reconciled(tenant.accountId, { status: "canceled", cancelAtPeriodEnd: false });
+  await assert.rejects(secondIsolate.receive({ rawBody: cancelBody, signature: "synthetic-live-signature" }), { code: "BILLING_RECONCILIATION_BUSY", status: 503 });
+  releaseFirstRead();
+
+  const appliedFromCurrentState = await delayedOldDelivery;
+  assert.equal(appliedFromCurrentState.subscriptionStatus, "canceled", "an older active event stores Stripe's current canceled state");
+  const retriedCancellation = await secondIsolate.receive({ rawBody: cancelBody, signature: "synthetic-live-signature" });
+  assert.equal(retriedCancellation.subscriptionStatus, "canceled");
+  assert.equal(directory.getTenant(tenant.accountId).subscription.status, "canceled");
+  assert.equal(reconciliations, 2, "the busy event was not reconciled until its retry");
+
+  const replay = await firstIsolate.receive({ rawBody: staleBody, signature: "synthetic-live-signature" });
+  assert.equal(replay.state, "duplicate");
+  assert.equal(directory.getTenant(tenant.accountId).subscription.status, "canceled", "replaying the old active body cannot restore access");
+  assert.equal(reconciliations, 2, "replay protection avoids an unnecessary live Stripe request");
+});
+
+test("legacy live compatibility has no snapshot-only fallback when the read-only reconciler is missing", async () => {
+  const directory = createTenantDirectory();
+  const tenant = directory.provisionForIdentity({ subjectId: "provider-live-missing-reconciler", walletAddress: wallet });
+  const signedLiveEvent = { ...event(tenant.accountId), livemode: true };
+  const boundary = createBillingWebhookBoundary({
+    tenantDirectory: directory,
+    verifySignature: async () => signedLiveEvent,
+    legacyLiveCompatibility: true,
+  });
+  await assert.rejects(boundary.receive({ rawBody: JSON.stringify(signedLiveEvent), signature: "valid-live-signature" }), { code: "BILLING_LIVE_RECONCILIATION_NOT_CONFIGURED", status: 503 });
+  assert.equal(directory.getTenant(tenant.accountId).plan, "pilot");
+  assert.equal(directory.getTenant(tenant.accountId).subscription.status, "not_configured");
 });
 
 test("reconciliation is serialized per tenant until the subscription snapshot is durable", async () => {

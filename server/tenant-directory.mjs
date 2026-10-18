@@ -254,6 +254,17 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
     // database migration is required once this single-process store is full.
     if (billingEvents.size >= MAX_BILLING_EVENTS) throw new TenantDirectoryError("BILLING_EVENT_CAPACITY", 503);
     const timestamp = nowIso(now);
+    const replaceableSubscriptionStates = new Set(["not_configured", "canceled", "incomplete_expired"]);
+    if (tenant.subscription.subscriptionId && subscriptionId !== tenant.subscription.subscriptionId
+      && !replaceableSubscriptionStates.has(tenant.subscription.status)) {
+      // Checkout is only offered after a prior subscription is terminal. If a
+      // delayed event from that old subscription arrives after a new one is
+      // linked, record the event for replay safety without replacing the newer
+      // subscription or its entitlements.
+      billingEvents.set(normalizedEventId, { accountId: targetAccountId, eventType, processedAt: timestamp, digest });
+      persist();
+      return { state: "stale", eventId: normalizedEventId, accountId: targetAccountId, subscriptionId: tenant.subscription.subscriptionId };
+    }
     tenant.plan = planId;
     tenant.subscription = { provider, status: typeof status === "string" && status ? status : "unknown", customerId, subscriptionId, currentPeriodEnd, cancelAtPeriodEnd: cancelAtPeriodEnd === true, updatedAt: timestamp };
     tenant.updatedAt = timestamp;

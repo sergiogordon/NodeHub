@@ -6,7 +6,9 @@ import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
+import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
 import { LUNA_TERMS } from "./support-ai-settings.mjs";
+import { signGrokBotRequest } from "./ulo-reply-hmac.mjs";
 
 const origin = "http://localhost:5173";
 const route = "/api/licenses/messaging/support-brain/runs";
@@ -89,11 +91,97 @@ async function harness(t, gates = {}) {
   const challenge = await call("/api/auth/challenge", { address: account.address, chainId: 1 }); assert.equal(challenge.status, 200);
   const verified = await call("/api/auth/verify", { message: challenge.body.message, signature: await account.signMessage({ message: challenge.body.message }) }); assert.equal(verified.status, 200);
   const row = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind("uno-one").first();
-  const restart = () => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env }, upstreamFetch }); };
+  const restart = (additionalEnv = {}) => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env, ...additionalEnv }, upstreamFetch }); };
+  const callRaw = async (path, { method = "GET", body, headers = {}, withSession = true } = {}) => runNodeHandler(handler, new Request(origin + path, {
+    method,
+    headers: { origin, ...(withSession ? { cookie: state.cookie } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+    body,
+  }));
   restart();
   state.logout = () => call("/api/auth/logout", {});
-  return { call, state, db, restart, tenantId: row.id, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
+  return { call, callRaw, state, db, restart, tenantId: row.id, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
 }
+
+test("legacy HMAC cannot approve a reply or confirm a broadcast; signed read requests are one-time", async t => {
+  const h = await harness(t);
+  const secret = "synthetic-grok-hmac-" + "x".repeat(40);
+  h.restart({
+    NODEHUB_GROK_BOT_HMAC_SECRET: secret,
+    NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: h.tenantId,
+  });
+
+  const decidePath = "/api/automation/ulo-reply/decide";
+  const decideBody = JSON.stringify({ queueId: "q".repeat(32), decision: "approve" });
+  const decideTimestamp = Date.now();
+  const decideSignature = signGrokBotRequest({ secret, timestamp: decideTimestamp, method: "POST", path: decidePath, rawBody: decideBody });
+  const legacyDecision = await h.callRaw(decidePath, {
+    method: "POST", body: decideBody, withSession: false,
+    headers: { "x-grok-timestamp": String(decideTimestamp), "x-grok-signature": decideSignature },
+  });
+  assert.equal(legacyDecision.status, 401);
+  assert.equal((await legacyDecision.json()).error.code, "SIGN_IN_REQUIRED");
+  assert.equal(h.state.sends ?? 0, 0);
+
+  const sendPath = "/api/automation/grok-broadcast/send";
+  const sendBody = JSON.stringify({ draftId: "d".repeat(43), confirm: true });
+  const sendTimestamp = Date.now();
+  const sendSignature = signGrokBotRequest({ secret, timestamp: sendTimestamp, method: "POST", path: sendPath, rawBody: sendBody });
+  const legacySend = await h.callRaw(sendPath, {
+    method: "POST", body: sendBody, withSession: false,
+    headers: { "x-grok-timestamp": String(sendTimestamp), "x-grok-signature": sendSignature },
+  });
+  assert.equal(legacySend.status, 401);
+  assert.equal((await legacySend.json()).error.code, "SIGN_IN_REQUIRED");
+  assert.equal(h.state.sends ?? 0, 0);
+
+  const pendingPath = `/api/automation/ulo-reply/pending?tenantId=${encodeURIComponent(h.tenantId)}`;
+  const readTimestamp = Date.now();
+  const readSignature = signGrokBotRequest({ secret, timestamp: readTimestamp, method: "GET", path: pendingPath, rawBody: "" });
+  const readHeaders = { "x-grok-timestamp": String(readTimestamp), "x-grok-signature": readSignature };
+  const firstRead = await h.callRaw(pendingPath, { headers: readHeaders, withSession: false });
+  assert.equal(firstRead.status, 403, "the default tenant automation preference is closed after a valid signature is claimed");
+  const replayedRead = await h.callRaw(pendingPath, { headers: readHeaders, withSession: false });
+  assert.equal(replayedRead.status, 409);
+  assert.equal((await replayedRead.json()).error.code, "ULO_REPLY_GROK_REPLAY");
+});
+
+test("tenant admins cannot approve ULO replies or send Grok broadcasts", async t => {
+  const h = await harness(t);
+  const organization = await h.db.prepare("SELECT id FROM organizations WHERE account_id = ?").bind(h.tenantId).first();
+  const adminWallet = `0x${"bc".repeat(20)}`;
+  const adminSubject = "synthetic-billing-admin";
+  await h.db.prepare("INSERT INTO organization_members (organization_id, account_id, subject_id, wallet_address, role, created_at) VALUES (?, ?, ?, ?, 'admin', ?)")
+    .bind(organization.id, h.tenantId, adminSubject, adminWallet, new Date().toISOString()).run();
+  const sessionHandle = "q".repeat(43);
+  const sessionStore = createD1WalletSessionStore({ db: h.db, storageKey: "ab".repeat(32) });
+  await sessionStore.hydrate();
+  sessionStore.sessions.set(sessionHandle, {
+    tenantId: h.tenantId,
+    organizationId: organization.id,
+    subjectId: adminSubject,
+    walletAddress: adminWallet,
+    chainId: 1,
+    origin,
+    accessToken: "synthetic-admin-access",
+    refreshToken: "synthetic-admin-refresh",
+    accessExpires: Date.now() + 3_600_000,
+    expires: Date.now() + 3_600_000,
+  });
+  sessionStore.persist();
+  await sessionStore.flush();
+  h.restart();
+
+  const adminCookie = `nodehub_session=${sessionHandle}`;
+  for (const [path, body] of [
+    ["/api/automation/ulo-reply/decide", { queueId: "q".repeat(32), decision: "approve" }],
+    ["/api/automation/grok-broadcast/send", { draftId: "d".repeat(43), confirm: true }],
+  ]) {
+    const response = await h.callRaw(path, { method: "POST", body: JSON.stringify(body), withSession: false, headers: { cookie: adminCookie } });
+    assert.equal(response.status, 403, `${path} must check the tenant's exact owner identity before creating an approval`);
+    assert.equal((await response.json()).error.code, "ACCOUNT_OWNER_REQUIRED");
+  }
+  assert.equal(h.state.sends ?? 0, 0);
+});
 
 const lunaKey = "sk-" + "synthetic-personal-settings-key";
 

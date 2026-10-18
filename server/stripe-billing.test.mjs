@@ -277,3 +277,75 @@ test("webhook reconciliation maps the retrieved Stripe Price, not metadata", asy
   await assert.rejects(billing.receiveWebhook({ id: "evt_live", type: "customer.subscription.updated", livemode: true, data: { object: { id: "sub_testcurrent" } } }), { code: "BILLING_LIVEMODE_MISMATCH", status: 400 });
   assert.equal(read, 1);
 });
+
+test("legacy live webhook reconciliation uses one read-only current Stripe GET while billing stays disabled", async () => {
+  const tenantDirectory = createTenantDirectory();
+  const tenant = tenantDirectory.provisionForIdentity({ subjectId: "legacy-live-reconcile", walletAddress });
+  const calls = [];
+  const env = {
+    STRIPE_BILLING_MODE: "disabled",
+    STRIPE_SECRET_KEY: "sk_live_synthetic_only",
+    STRIPE_PRICE_OPERATOR: "price_liveoperator",
+    STRIPE_PRICE_PRO: "price_livepro",
+  };
+  const current = {
+    id: "sub_livecurrent",
+    livemode: true,
+    customer: "cus_livecustomer",
+    status: "canceled",
+    current_period_end: Date.parse("2027-01-15T00:00:00.000Z") / 1000,
+    cancel_at_period_end: false,
+    metadata: { nodehubAccountId: tenant.accountId, nodehubPlanId: "pro" },
+    items: { data: [{ quantity: 1, price: { id: "price_liveoperator" } }] },
+  };
+  const billing = createStripeBilling({ env, tenantDirectory, stripeFetch: async (input, init) => {
+    const url = new URL(input);
+    calls.push({ method: init.method, path: url.pathname, authorization: init.headers.authorization });
+    return Response.json(current);
+  } });
+  const signedEvent = {
+    id: "evt_live_old_active",
+    type: "customer.subscription.updated",
+    livemode: true,
+    created: 1_800_000_000,
+    data: { object: {
+      id: current.id,
+      customer: current.customer,
+      status: "active",
+      metadata: { nodehubAccountId: tenant.accountId, nodehubPlanId: "pro" },
+    } },
+  };
+
+  const state = await billing.reconcileLegacyLiveWebhook(signedEvent);
+  assert.deepEqual(state, {
+    accountId: tenant.accountId,
+    planId: "operator",
+    status: "canceled",
+    provider: "stripe",
+    customerId: "cus_livecustomer",
+    subscriptionId: "sub_livecurrent",
+    currentPeriodEnd: "2027-01-15T00:00:00.000Z",
+    cancelAtPeriodEnd: false,
+  });
+  assert.deepEqual(calls.map(({ method, path }) => ({ method, path })), [{ method: "GET", path: "/v1/subscriptions/sub_livecurrent" }]);
+  assert.equal(calls[0].authorization, "Bearer sk_live_synthetic_only");
+  assert.equal(billing.configuration.mode, "disabled");
+  assert.equal(billing.configuration.active, false);
+  assert.equal(billing.configuration.livemode, false);
+});
+
+test("legacy live reconciliation refuses missing live credentials without making a request", async () => {
+  const tenantDirectory = createTenantDirectory();
+  const tenant = tenantDirectory.provisionForIdentity({ subjectId: "legacy-live-no-key", walletAddress });
+  let calls = 0;
+  const billing = createStripeBilling({
+    env: { STRIPE_BILLING_MODE: "disabled", STRIPE_SECRET_KEY: "sk_test_synthetic", STRIPE_PRICE_OPERATOR: "price_testop" },
+    tenantDirectory,
+    stripeFetch: async () => { calls += 1; throw new Error("unexpected request"); },
+  });
+  await assert.rejects(billing.reconcileLegacyLiveWebhook({
+    livemode: true,
+    data: { object: { id: "sub_livecurrent", metadata: { nodehubAccountId: tenant.accountId } } },
+  }), { code: "BILLING_LIVE_RECONCILIATION_NOT_CONFIGURED", status: 503 });
+  assert.equal(calls, 0);
+});

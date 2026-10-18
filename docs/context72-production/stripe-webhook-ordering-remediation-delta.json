@@ -1,0 +1,84 @@
+{
+  "baselineSource": "e5c90c2a67d24206464c18994036be9419c84ed8",
+  "baselineTree": "9667cfc84edb0ba8f20bdda32b921827f630790d",
+  "scope": "source-only-stripe-webhook-ordering-and-owner-approval-remediation",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/billing-boundary.mjs",
+    "server/grok-broadcast-automation.mjs",
+    "server/storage/d1-tenant-store.mjs",
+    "server/storage/grok-hmac-replay-store.mjs",
+    "server/stripe-billing.mjs",
+    "server/support-claim-grounding.mjs",
+    "server/tenant-directory.mjs",
+    "server/ulo-reply-automation.mjs",
+    "server/ulo-reply-hmac.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/storage/grok-hmac-replay-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0044_grok_hmac_replay_guard.sql",
+      "sha256": "9a1a99aa6b0a00171169a458a0f4e036bcf63bdfcc7a7a0328f6dca46a2e4eca"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "e0a13d85f59a8cadbc42e5f365ab00e92f1bf6cf29e2f508778b1c145a01ab22",
+        "after": "222a882285bc7a14bbd781d4e880963a2df9cbdca61ca00cfd8fedbe114ec55e"
+      },
+      "server/billing-boundary.mjs": {
+        "before": "d243538803ee78571ac7e328c4fcc7f716dbc9cc10c3b10957fc44870fb49bee",
+        "after": "3228bbb98e8ebdc430419b5692cdfab397eb7bb39a65e7098b61c389bacf7a9c"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "b43210936233ad978e31898cc4d11cdddd8e98ef545d89c6064d41a39b5124d5",
+        "after": "282b4976c031f6ca7282022fd25676ec300c40893d211e810a3b54ddb8fc9f45"
+      },
+      "server/storage/d1-tenant-store.mjs": {
+        "before": "dc3f6a1d5a22ec6acf3d947e3d0e01eb58c17aa9c1934b8904e70121d8f2a149",
+        "after": "bccffec90069965bb3309b90b113e664ee960a413e244ca9bc864a3fe1b0a9bc"
+      },
+      "server/stripe-billing.mjs": {
+        "before": "5027d435873785c20c46537c4e991deb483a7a7599759277d267a4fb512d3255",
+        "after": "1ea1bd77d3aeeda8296c4b4cfaaa21f9f7771412a976358638a565ccd4bd9368"
+      },
+      "server/support-claim-grounding.mjs": {
+        "before": "dc7c384b7f5478cc31fd4a3dad13b3cb867f4dff19e0770085c7fd600da3818c",
+        "after": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1"
+      },
+      "server/tenant-directory.mjs": {
+        "before": "2bb788c02625e8bb1f6fc168defdd0c35817c71aaadf6abbc9dc89d9f9fea8c8",
+        "after": "c55be1f925d45b43318d01ff232d16fa7337ed1970e32763e5104c560b8d2aac"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "052be4c1eab33d7cd6f83948bd5b93f1fb11f5b0f71deb14f70b2f881b3cac61",
+        "after": "4bb89be28d82394a3ea464cf4d9edeb8099d55052ec8e8c8f482e08c0cf4b511"
+      },
+      "server/ulo-reply-hmac.mjs": {
+        "before": "084cb1b09c870432a403f59f0d4971b0e44b19dfe2ef875f6dce6ee5f8136c48",
+        "after": "473f97b1a06579109bba51f33c473d8145fbaf40ee423aea9e8b011e7d22f503"
+      },
+      "server/storage/grok-hmac-replay-store.mjs": {
+        "before": null,
+        "after": "eb0d41500ee2b7a395f61e5cbc7388d492261dbe57511494aec7475492129852"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/support-claim-grounding.mjs": {
+        "before": "dc7c384b7f5478cc31fd4a3dad13b3cb867f4dff19e0770085c7fd600da3818c",
+        "after": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/support-claim-grounding.mjs": {
+        "before": "dc7c384b7f5478cc31fd4a3dad13b3cb867f4dff19e0770085c7fd600da3818c",
+        "after": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1"
+      }
+    }
+  }
+}

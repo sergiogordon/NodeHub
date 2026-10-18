@@ -113,6 +113,7 @@ import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESS
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
 import { createD1BillingReconciliationLockStore, createD1StripeCheckoutReservationStore, createMemoryBillingReconciliationLockStore, createMemoryStripeCheckoutReservationStore } from "./storage/stripe-checkout-reservation-store.mjs";
+import { createD1GrokHmacReplayStore, createMemoryGrokHmacReplayStore } from "./storage/grok-hmac-replay-store.mjs";
 import { COMMUNITY_ROUTE } from './broadcast-community-policy.mjs';
 import { createBroadcastCommunity } from './broadcast-community.mjs';
 import { communityReviewAccess } from './broadcast-community-access.mjs';
@@ -1382,6 +1383,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const billingReconciliationLockStore = env.DB
     ? createD1BillingReconciliationLockStore({ db: env.DB })
     : createMemoryBillingReconciliationLockStore();
+  const grokHmacReplayStore = env.DB
+    ? createD1GrokHmacReplayStore({ db: env.DB })
+    : createMemoryGrokHmacReplayStore();
   const stripeBilling = createStripeBilling({ env, tenantDirectory, stripeFetch, checkoutReservationStore });
   const sessionStore = walletSessionStoreFromEnv(env);
   const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
@@ -1417,11 +1421,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       ? createStripeSignatureVerifier({ secret: env.STRIPE_WEBHOOK_SECRET })
       : undefined,
     reconcileEvent: stripeBilling.receiveWebhook,
+    reconcileLegacyLiveEvent: stripeBilling.reconcileLegacyLiveWebhook,
     expectedLivemode: false,
-    // Keep origin/main's signed live webhook handler operating for existing
-    // subscriptions while the new live Checkout/portal flow remains closed.
+    // Keep existing live subscriptions synchronized only from Stripe's current
+    // read-only API state; live Checkout/portal/invoice operations remain closed.
     legacyLiveCompatibility: stripeBilling.configuration.mode !== "test",
     reconciliationLockStore: billingReconciliationLockStore,
+    refreshBillingState: typeof tenantDirectory.refreshBillingState === "function"
+      ? async accountId => {
+        await flushBillingStorage();
+        return tenantDirectory.refreshBillingState(accountId);
+      }
+      : undefined,
     persistSubscriptionChanges: () => flushBillingStorage(),
   });
   // The trail is handed to the broker so a token rotation can be recorded by the
@@ -1780,6 +1791,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const tenant = tenantDirectory.resolveSession(session);
     if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('COMMUNITY_OWNER_REQUIRED', 403);
     if (communityReviewEnabled && !communityAccess.allows(session)) throw new ProviderError('COMMUNITY_REVIEW_UNAVAILABLE', 403);
+  };
+  const assertTenantOwner = session => {
+    authorizeAccount(session, "account.read");
+    const tenant = tenantDirectory.resolveSession(session);
+    if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== String(session.walletAddress ?? "").toLowerCase()) {
+      throw new ProviderError("ACCOUNT_OWNER_REQUIRED", 403);
+    }
+    return tenant;
   };
   const createFixtureMessagingBroadcast = (fixture) => createMessagingBroadcast({
     sessions: { requireSession: async () => fixtureSession },
@@ -2161,6 +2180,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     persistEvent: "license_directory_refresh_persist_failed",
   });
 
+  async function verifyAndClaimGrokRequest({ secret, timestampHeader, signatureHeader, method, path, rawBody }) {
+    // A process-local cache is sufficient for local synthetic work, but it
+    // cannot enforce one-time delivery across Worker isolates. Live HMAC
+    // integrations fail closed unless the shared D1 replay table is present.
+    if (runtimeConfig.mode === "live" && !env.DB) throw new ProviderError("ULO_REPLY_GROK_REPLAY_UNAVAILABLE", 503);
+    const now = Date.now();
+    const proof = verifyGrokBotRequest({
+      secret, timestampHeader, signatureHeader, method, path, rawBody, now: () => now,
+    });
+    let claimed;
+    try { claimed = await grokHmacReplayStore.claim({ ...proof, now }); }
+    catch { throw new ProviderError("ULO_REPLY_GROK_REPLAY_UNAVAILABLE", 503); }
+    if (!claimed) throw new ProviderError("ULO_REPLY_GROK_REPLAY", 409);
+    return proof;
+  }
+
   const handleRequest = async function bffRequestHandler(req, res) {
     if (refreshDemoFixture()) demoLicenseDirectory.invalidate(fixtureSession);
     const requestId = randomUUID();
@@ -2466,6 +2501,55 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === ULO_REPLY_DECIDE_ROUTE) {
+      if (!uloReplyAutomation) {
+        json(res, 503, errorBody("ULO_REPLY_UNAVAILABLE"), requestId, allowedOrigin);
+        return;
+      }
+      try {
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") {
+          throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        }
+        if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+          throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+        }
+        const body = await readJsonBody(req, ULO_REPLY_MAX_BODY_BYTES);
+        if (!body || typeof body !== "object" || Array.isArray(body)
+          || Object.keys(body).some(key => !["queueId", "decision", "body"].includes(key))
+          || typeof body.queueId !== "string" || !body.queueId) {
+          throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+        }
+        const session = await walletSessions.requireSession(sessionContext);
+        assertTenantOwner(session);
+        const result = await uloReplyAutomation.decide({
+          tenantId: session.tenantId,
+          queueId: body.queueId,
+          decision: body.decision,
+          body: body.body ?? null,
+          ownerApproval: {
+            tenantId: session.tenantId,
+            assertCurrent: async () => {
+              await walletSessions.assertCurrentSession(sessionContext, session);
+              assertTenantOwner(session);
+            },
+          },
+        });
+        await walletSessions.assertCurrentSession(sessionContext, session);
+        assertTenantOwner(session);
+        json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "ULO_REPLY_FAILED",
+          internalCode: "ULO_REPLY_INTERNAL",
+          logEvent: "ulo_reply_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     if (ULO_REPLY_ROUTES.has(url.pathname)) {
       if (!uloReplyAutomation) {
         json(res, 503, errorBody("ULO_REPLY_UNAVAILABLE"), requestId, allowedOrigin);
@@ -2479,7 +2563,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
           }
-          verifyGrokBotRequest({
+          if (url.searchParams.size !== 1 || url.searchParams.getAll("tenantId").length !== 1) throw new ProviderError("ULO_REPLY_REQUEST_INVALID", 400);
+          await verifyAndClaimGrokRequest({
             secret,
             timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
             signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
@@ -2497,7 +2582,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
           }
-          verifyGrokBotRequest({
+          const queryKeys = [...url.searchParams.keys()];
+          if (url.searchParams.size !== 2 || url.searchParams.getAll("tenantId").length !== 1
+            || queryKeys.some(key => !["tenantId", "q", "query"].includes(key))
+            || (url.searchParams.has("q") && url.searchParams.has("query"))) throw new ProviderError("ULO_REPLY_REQUEST_INVALID", 400);
+          await verifyAndClaimGrokRequest({
             secret,
             timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
             signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
@@ -2511,13 +2600,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }
-        if (url.pathname === ULO_REPLY_COMPOSE_ROUTE || url.pathname === ULO_REPLY_DECIDE_ROUTE) {
+        if (url.pathname === ULO_REPLY_COMPOSE_ROUTE) {
           if (req.method !== "POST") {
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
           }
           const rawBody = await readRawBody(req, ULO_REPLY_MAX_BODY_BYTES);
-          verifyGrokBotRequest({
+          await verifyAndClaimGrokRequest({
             secret,
             timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
             signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
@@ -2531,20 +2620,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           } catch {
             throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
           }
-          if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+          if (!body || typeof body !== "object" || Array.isArray(body)
+            || Object.keys(body).some(key => !["tenantId", "body", "conversationId", "licenseId", "licenseAlias"].includes(key))) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
           const tenantId = assertGrokTenantId(body.tenantId);
-          if (url.pathname === ULO_REPLY_COMPOSE_ROUTE) {
-            const result = await uloReplyAutomation.composeManualPublic({ tenantId, body });
-            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
-            return;
-          }
-          if (typeof body.queueId !== "string" || !body.queueId) throw new ProviderError("ULO_REPLY_QUEUE_INVALID", 400);
-          const result = await uloReplyAutomation.decide({
-            tenantId,
-            queueId: body.queueId,
-            decision: body.decision,
-            body: body.body ?? null,
-          });
+          const result = await uloReplyAutomation.composeManualPublic({ tenantId, body });
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
           return;
         }
@@ -2553,6 +2632,55 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           defaultCode: "ULO_REPLY_FAILED",
           internalCode: "ULO_REPLY_INTERNAL",
           logEvent: "ulo_reply_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === GROK_BROADCAST_SEND_ROUTE) {
+      if (!grokBroadcastAutomation) {
+        json(res, 503, errorBody("GROK_BROADCAST_UNAVAILABLE"), requestId, allowedOrigin);
+        return;
+      }
+      try {
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") {
+          throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        }
+        if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+          throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
+        }
+        const body = await readJsonBody(req, ULO_REPLY_MAX_BODY_BYTES);
+        if (!body || typeof body !== "object" || Array.isArray(body)
+          || Object.keys(body).some(key => !["draftId", "confirm"].includes(key))
+          || typeof body.draftId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.draftId)
+          || body.confirm !== true) {
+          throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
+        }
+        const session = await walletSessions.requireSession(sessionContext);
+        assertTenantOwner(session);
+        const result = await grokBroadcastAutomation.sendDraft({
+          tenantId: session.tenantId,
+          draftId: body.draftId,
+          confirm: body.confirm,
+          ownerApproval: {
+            tenantId: session.tenantId,
+            assertCurrent: async () => {
+              await walletSessions.assertCurrentSession(sessionContext, session);
+              assertTenantOwner(session);
+            },
+          },
+        });
+        await walletSessions.assertCurrentSession(sessionContext, session);
+        assertTenantOwner(session);
+        json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "GROK_BROADCAST_FAILED",
+          internalCode: "GROK_BROADCAST_INTERNAL",
+          logEvent: "grok_broadcast_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
@@ -2573,7 +2701,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
           }
-          verifyGrokBotRequest({
+          if (url.searchParams.size !== 1 || url.searchParams.getAll("tenantId").length !== 1) throw new ProviderError("GROK_BROADCAST_REQUEST_INVALID", 400);
+          await verifyAndClaimGrokRequest({
             secret,
             timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
             signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
@@ -2591,7 +2720,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
           }
-          verifyGrokBotRequest({
+          if (url.searchParams.size !== 2 || url.searchParams.getAll("tenantId").length !== 1 || url.searchParams.getAll("draftId").length !== 1) throw new ProviderError("GROK_BROADCAST_REQUEST_INVALID", 400);
+          await verifyAndClaimGrokRequest({
             secret,
             timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
             signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
@@ -2606,13 +2736,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }
-        if (url.pathname === GROK_BROADCAST_CREATE_ROUTE || url.pathname === GROK_BROADCAST_SEND_ROUTE) {
+        if (url.pathname === GROK_BROADCAST_CREATE_ROUTE) {
           if (req.method !== "POST") {
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
           }
           const rawBody = await readRawBody(req, ULO_REPLY_MAX_BODY_BYTES);
-          verifyGrokBotRequest({
+          await verifyAndClaimGrokRequest({
             secret,
             timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
             signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
@@ -2626,17 +2756,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           } catch {
             throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
           }
-          if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
+          if (!body || typeof body !== "object" || Array.isArray(body)
+            || Object.keys(body).some(key => !["tenantId", "audience", "body"].includes(key))) throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
           const tenantId = assertGrokTenantId(body.tenantId);
-          if (url.pathname === GROK_BROADCAST_CREATE_ROUTE) {
-            if (typeof body.audience !== "string" || !body.audience) throw new ProviderError("GROK_BROADCAST_AUDIENCE_INVALID", 400);
-            if (typeof body.body !== "string" || !body.body.trim()) throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
-            const data = await grokBroadcastAutomation.createDraft({ tenantId, audience: body.audience, body: body.body });
-            json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
-            return;
-          }
-          if (typeof body.draftId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.draftId)) throw new ProviderError("GROK_BROADCAST_DRAFT_INVALID", 400);
-          const data = await grokBroadcastAutomation.sendDraft({ tenantId, draftId: body.draftId, confirm: body.confirm });
+          if (typeof body.audience !== "string" || !body.audience) throw new ProviderError("GROK_BROADCAST_AUDIENCE_INVALID", 400);
+          if (typeof body.body !== "string" || !body.body.trim()) throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
+          const data = await grokBroadcastAutomation.createDraft({ tenantId, audience: body.audience, body: body.body });
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }

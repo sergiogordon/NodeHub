@@ -208,7 +208,16 @@ test("decide approves after tenant refresh lands access expiry in D1 before fenc
     now,
   });
 
-  const result = await service.decide({ tenantId: tenant.accountId, queueId, decision: "approve" });
+  await assert.rejects(
+    service.decide({ tenantId: tenant.accountId, queueId, decision: "approve" }),
+    { code: "ULO_REPLY_OWNER_APPROVAL_REQUIRED", status: 403 },
+  );
+  const result = await service.decide({
+    tenantId: tenant.accountId,
+    queueId,
+    decision: "approve",
+    ownerApproval: { tenantId: tenant.accountId, assertCurrent: async () => {} },
+  });
   assert.equal(result.state, "sent");
   assert.equal(refreshes, 1);
   const durable = await db.prepare("SELECT access_expires_at FROM sessions WHERE id = ?").bind(handle).first();
