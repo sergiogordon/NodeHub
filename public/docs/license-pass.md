@@ -42,7 +42,7 @@ JSON body:
 - `requestKey` is required (`LICENSE_PASS_REQUEST_KEY_REQUIRED`, 400 when it is missing or the wrong shape). It is an idempotency key. On a wallet-inventory dispenser (Create my dispenser) the key is the pair of `requestKey` and the normalized email: the same pair returns the same lease code and does not issue a second license. A different email is a different request. Use 32 random hex characters for a new visitor.
 - `email` is required. Trim and lowercase it before sending. It must match `^[^\s@]+@[^\s@]+\.[^\s@]+$` and be at most 320 characters. A missing or invalid email is `LICENSE_PASS_EMAIL_INVALID` (400).
 - Allowed site origins are optional. An empty list accepts a request that has no `Origin` header, which is the normal server-to-server call. If the operator later saves an allow-list, send `Origin` set to exactly one of those `https` origins. A mismatch is `LICENSE_PASS_DOMAIN_NOT_ALLOWED` (403).
-- Callers are limited to 2 requests in 10 seconds and 6 requests in a minute. The dispenser accepts at most 500 issuance attempts in a minute. Over the limit is `LICENSE_PASS_RATE_LIMITED` (429). When a response is lost or `LICENSE_PASS_GENERATION_UNCONFIRMED` (502), retry the same `requestKey` and email. Do not mint a new key for that visitor.
+- Callers are limited to 2 requests in 10 seconds and 6 requests in a minute. The dispenser accepts at most 500 issuance attempts in a minute. Over the limit is `LICENSE_PASS_RATE_LIMITED` (429). When a response is lost, `LICENSE_PASS_BUSY` (503), or `LICENSE_PASS_GENERATION_UNCONFIRMED` (502), retry the same `requestKey` and email. Do not mint a new key for that visitor.
 
 Success is HTTP 200:
 
