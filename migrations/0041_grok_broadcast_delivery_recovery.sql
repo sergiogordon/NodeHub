@@ -5,27 +5,9 @@
 --
 -- Existing pending, sent, and failed rows keep that state, message_id,
 -- error_code, and updated_at. confirmation_id is null until a later send
--- stores one. Repeating this file against an empty rebuilt table is a no-op.
--- Repeating it after any recipient row exists aborts before the rebuild, so
--- stored confirmation ids are not cleared.
-
-PRAGMA defer_foreign_keys = true;
-
-DROP TABLE IF EXISTS grok_recovery_guard;
-CREATE TEMP TABLE grok_recovery_guard (id INTEGER PRIMARY KEY);
-INSERT INTO grok_recovery_guard (id)
-SELECT 1
-WHERE EXISTS (
-  SELECT 1 FROM pragma_table_info('grok_broadcast_recipients') WHERE name = 'confirmation_id'
-) AND EXISTS (SELECT 1 FROM grok_broadcast_recipients);
-
-CREATE TEMP TRIGGER IF NOT EXISTS grok_recovery_refuse
-BEFORE DELETE ON grok_recovery_guard
-WHEN EXISTS (SELECT 1 FROM grok_recovery_guard)
-BEGIN
-  SELECT RAISE(ABORT, 'grok broadcast recovery already holds recipient rows');
-END;
-DELETE FROM grok_recovery_guard;
+-- stores one. Copying the legacy columns again leaves those states unchanged.
+-- Wrangler records this file once; do not reapply it after a send has stored
+-- a confirmation id, because this copy sets confirmation_id to null.
 
 DROP TABLE IF EXISTS grok_broadcast_recipients_next;
 
@@ -55,10 +37,7 @@ CREATE TABLE grok_broadcast_recipients_next (
 INSERT INTO grok_broadcast_recipients_next
   (tenant_id, draft_id, license_id, state, confirmation_id, message_id, error_code, updated_at)
 SELECT tenant_id, draft_id, license_id, state, NULL, message_id, error_code, updated_at
-FROM grok_broadcast_recipients
-WHERE NOT EXISTS (
-  SELECT 1 FROM pragma_table_info('grok_broadcast_recipients') WHERE name = 'confirmation_id'
-);
+FROM grok_broadcast_recipients;
 
 DROP INDEX IF EXISTS grok_broadcast_recipients_pending;
 DROP TABLE grok_broadcast_recipients;

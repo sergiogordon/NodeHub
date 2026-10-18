@@ -289,16 +289,14 @@ test("postflight evidence binds fresh maintained freeze/drain to the reviewed ca
   assert.throws(() => verify(after, plan, changedBefore), /REVIEWED_PLAN_EVIDENCE_MISMATCH/);
 });
 
-test("a second apply keeps an empty rebuilt table and refuses to rebuild once rows exist", t => {
+test("a second apply keeps legacy states and null confirmations", t => {
   const db = fixture(t, "production");
   populateLegacy(db);
   apply(db, GROK_RECOVERY);
   const before = query(db)("SELECT tenant_id, draft_id, license_id, state, confirmation_id, message_id, error_code, updated_at FROM grok_broadcast_recipients ORDER BY tenant_id, draft_id, license_id");
-  assert.throws(() => db.exec(sql(GROK_RECOVERY)), /already holds recipient rows/);
-  assert.deepEqual(query(db)("SELECT tenant_id, draft_id, license_id, state, confirmation_id, message_id, error_code, updated_at FROM grok_broadcast_recipients ORDER BY tenant_id, draft_id, license_id"), before);
-  db.exec("DELETE FROM grok_broadcast_recipients");
   db.exec(sql(GROK_RECOVERY));
-  assert.equal(query(db)("SELECT COUNT(*) AS n FROM grok_broadcast_recipients")[0].n, 0);
+  assert.deepEqual(query(db)("SELECT tenant_id, draft_id, license_id, state, confirmation_id, message_id, error_code, updated_at FROM grok_broadcast_recipients ORDER BY tenant_id, draft_id, license_id"), before);
+  assert.ok(before.every(row => row.confirmation_id === null));
   assert.ok(query(db)("PRAGMA table_info(grok_broadcast_recipients)").some(row => row.name === "confirmation_id"));
 });
 

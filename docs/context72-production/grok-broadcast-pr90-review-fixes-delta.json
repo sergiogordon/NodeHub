@@ -19,7 +19,7 @@
   "addedMigrations": [
     {
       "path": "migrations/0041_grok_broadcast_delivery_recovery.sql",
-      "sha256": "a29b961a39297a1cb1082272346da2eb6a3f20f1d0f288893844310aa7f0aeab"
+      "sha256": "b8e4cf6343303da10ff03de1be601e4e76dc8eea4764a2f9e6c4995d42bbf4f9"
     }
   ],
   "graphs": {

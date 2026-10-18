@@ -88,8 +88,8 @@ At the October 17 inspection, the recovery migration had not been applied to
 the inspected live databases.
 Its revised copy step preserves all legacy rows, messages, timestamps, and
 states. `pending`, `sent`, and `failed` stay those states, and `confirmation_id`
-is null until a later send stores one. A repeat against an empty rebuilt table
-is a no-op. A repeat after any recipient row exists aborts before the rebuild.
+is null until a later send stores one. Applying the copy again keeps those
+states and a null confirmation.
 Historical provider commitment cannot be reconstructed from an outbox hash.
 Never reset these rows, infer failure, or replace them with new confirmations.
 Any disposition requires evidence and separate explicit operator approval.
