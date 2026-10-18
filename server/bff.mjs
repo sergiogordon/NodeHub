@@ -17,6 +17,7 @@ import { automationRouteErrorResponse } from "./automation-route-error.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { createD1AuthSecurityStore } from "./storage/d1-auth-security-store.mjs";
 import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
 import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
@@ -413,6 +414,11 @@ function walletSessionStoreFromEnv(env) {
     throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
   }
   return createEncryptedFileWalletSessionStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
+}
+
+function walletAuthSecurityStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  return db ? createD1AuthSecurityStore({ db, storageKey: requireStorageKey(env) }) : null;
 }
 
 function tenantDirectoryFromEnv(env) {
@@ -1388,6 +1394,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     : createMemoryGrokHmacReplayStore();
   const stripeBilling = createStripeBilling({ env, tenantDirectory, stripeFetch, checkoutReservationStore });
   const sessionStore = walletSessionStoreFromEnv(env);
+  const authSecurityStore = walletAuthSecurityStoreFromEnv(env);
   const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
   // Registered with the durable set only in the `cloudflare-workers` shape: the
   // in-memory store exposes no lifecycle to drive, so the Node profile is
@@ -1437,7 +1444,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   // The trail is handed to the broker so a token rotation can be recorded by the
   // code path that owns it; the broker calls `record()`, which never throws.
-  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory, auditLog });
+  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, authSecurityStore, tenantDirectory, auditLog });
   /**
    * A denial is audited with the capability and the directory's own code, and
    * with the account the session was bound to when it had one. Never the
@@ -2324,7 +2331,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           const body = await readJsonBody(req, LOCAL_AUTH_MAX_BODY_BYTES);
           let result;
-          if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId, rememberDevice: body.rememberDevice });
+          if (url.pathname === "/api/auth/challenge") result = await walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId, rememberDevice: body.rememberDevice });
           else if (url.pathname === "/api/auth/verify") {
             result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
             if (result.accountId) {

@@ -598,7 +598,16 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
       .map(message => message.body).join("\n").slice(0, 2400);
     const classification = latestInbound ? classifyUloMessage(issueText || latestInbound.body) : { intent: "general", risk: "review", confidence: "none", reasonCode: "NO_INBOUND_MESSAGE" };
     const categories = categoriesFor(classification, issueText || latestInbound?.body || "");
-    const policies = await policiesFor(tenantId, categories);
+    const selectedPolicies = await policiesFor(tenantId, categories);
+    // Tenant-authored knowledge is retrieval input too. Even reviewed/published
+    // text is not allowed to carry instructions into a model context; retain the
+    // source in storage and provenance only when it passes the deterministic
+    // boundary.
+    const policyScreened = typeof decisionLayer?.screenRetrieval === "function"
+      ? await decisionLayer.screenRetrieval({ passages: selectedPolicies.map(policy => ({ ...policy, id: `${policy.policyId}:${policy.version}`, text: policy.content })), currentPolicyVersion: SUPPORT_BRAIN_POLICY_VERSION })
+      : { accepted: selectedPolicies, quarantined: [] };
+    const acceptedPolicyIds = new Set((policyScreened.accepted ?? []).map(policy => `${policy.policyId}:${policy.version}`));
+    const policies = selectedPolicies.filter(policy => acceptedPolicyIds.has(`${policy.policyId}:${policy.version}`));
     const rawEvidence = typeof readEvidence === "function"
       ? await readEvidence({ tenantId, threadId: context.threadId, licenseId: context.licenseId, intent: categories[0], context: clone(context) })
       : input.evidence ?? {};
@@ -727,7 +736,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
         policy: policies,
         evidence,
         examples: examples.map(({ approvedReply: _approvedReply, text: _retrievalText, ...example }) => example),
-        retrievalQuarantined: screened.quarantined ?? [],
+        retrievalQuarantined: [...(screened.quarantined ?? []), ...(policyScreened.quarantined ?? [])],
       },
     };
   }

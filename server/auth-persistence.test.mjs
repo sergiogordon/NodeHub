@@ -19,7 +19,7 @@ test("a failed exchange cannot resurrect a consumed challenge after restart", as
   const request = async () => { calls++; throw new Error("provider unavailable"); };
   const broker = () => createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore(options), tenantDirectory: createEncryptedFileTenantDirectory(tenantOptions) });
   const first = broker();
-  const challenge = first.challenge({ origin, address: wallet.address, chainId: 1 });
+  const challenge = await first.challenge({ origin, address: wallet.address, chainId: 1 });
   const input = { origin, message: challenge.message, signature: await wallet.signMessage({ message: challenge.message }), cookieHeader: challenge.setCookie.split(";")[0] };
   await assert.rejects(first.verify(input), /provider unavailable/);
   await assert.rejects(broker().verify(input), { code: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" });
@@ -45,7 +45,7 @@ test("failed identity verification after token rotation stays revoked after rest
   };
   const broker = () => createWalletSessions({ origins: [origin], request, now: () => now, store: createEncryptedFileWalletSessionStore(options), tenantDirectory: createEncryptedFileTenantDirectory({ ...tenantOptions, now: () => now }) });
   const first = broker();
-  const challenge = first.challenge({ origin, address: wallet.address, chainId: 1 });
+  const challenge = await first.challenge({ origin, address: wallet.address, chainId: 1 });
   const verified = await first.verify({ origin, message: challenge.message, signature: await wallet.signMessage({ message: challenge.message }), cookieHeader: challenge.setCookie.split(";")[0] });
   const context = { origin, cookieHeader: verified.setCookies[0].split(";")[0] };
   now += 3550000;

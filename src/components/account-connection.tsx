@@ -47,7 +47,7 @@ export function ConnectAccountCard({ state, onSignIn, rememberDevice = false, on
         <input type="checkbox" checked={rememberDevice} disabled={state.busy} onChange={event => onRememberDeviceChange(event.target.checked)} aria-describedby="remember-device-description" className="h-4 w-4 accent-[var(--accent-strong)]" />
         Remember this device for 30 days
       </label>
-      <p id="remember-device-description" className="mt-2 text-xs leading-5 text-[var(--text-subtle)]">Use only on a device you trust. Unchecked, your session lasts eight hours. Unetwork may require sign-in sooner.</p>
+      <p id="remember-device-description" className="mt-2 text-xs leading-5 text-[var(--text-subtle)]">Use only on a device you trust. Remembered sessions expire after seven days of inactivity or 30 days total. Unchecked, your session lasts eight hours. Unetwork may require sign-in sooner.</p>
     </div>}
     {!unsupported && <div className="mt-6 flex flex-wrap items-center gap-5">
       {blocked ? <>

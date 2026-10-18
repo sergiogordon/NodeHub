@@ -1,6 +1,7 @@
 import { PROTECTED_KNOWLEDGE_RULES, SHARED_REVISION } from "../luna-knowledge.mjs";
 import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 import { deterministicRules } from "../owner-manual-decision.mjs";
+import { isPromptInjection } from "../prompt-injection.mjs";
 import { validateClaimGrounding } from "../support-claim-grounding.mjs";
 import { SUPPORT_COURTESY_INSTRUCTIONS } from "../support-reply-courtesy.mjs";
 
@@ -85,6 +86,7 @@ function outputFailure(value, policyIds, sourceIds) {
 function customerTextSafetyFailure(draft, packet) {
   const rule = deterministicRules({ draft }).find(rule => rule !== "send_requires_operator_authorization");
   const reasons = {
+    prompt_injection: "PROMPT_INJECTION",
     credential_or_otp_request: "CREDENTIAL_REQUEST",
     prohibited_guarantee: "PROHIBITED_GUARANTEE",
     unsupported_timeline: "UNSUPPORTED_TIMELINE",
@@ -118,6 +120,15 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         return fail(code);
       };
       if (JSON.stringify(packet).length + PROTECTED_KNOWLEDGE_RULES.length > 64_000) return fail("MODEL_INPUT_TOO_LARGE");
+      const untrustedInputs = [
+        packet.latestMessage?.body,
+        ...(Array.isArray(packet.transcript) ? packet.transcript.map(item => item?.body) : []),
+        ...(Array.isArray(packet.policies) ? packet.policies.map(item => item?.content) : []),
+        ...(Array.isArray(packet.examples) ? packet.examples.map(item => item?.approvedReply) : []),
+        packet.guidance,
+        ...(Array.isArray(packet.evidence) ? packet.evidence.map(item => typeof item?.value === "string" ? item.value : JSON.stringify(item?.value)) : []),
+      ];
+      if (untrustedInputs.some(isPromptInjection)) return fail("MODEL_PROMPT_INJECTION_BLOCKED");
       let controller, timer, stage, activeReceipt;
       // Count, guarded dispatch and response-body reads share one deadline per
       // mandatory phase. A completed draft must not consume tone review's entire

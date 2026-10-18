@@ -79,6 +79,7 @@ const earlyMatchResponse=JSON.parse(readFileSync(new URL('../docs/context72-prod
 const stripeBilling=JSON.parse(readFileSync(new URL('../docs/context72-production/stripe-billing-readiness-delta.json',import.meta.url)));
 const owaspAudit=JSON.parse(readFileSync(new URL('../docs/context72-production/owasp-audit-remediations-delta.json',import.meta.url)));
 const billingOrdering=JSON.parse(readFileSync(new URL('../docs/context72-production/stripe-webhook-ordering-remediation-delta.json',import.meta.url)));
+const securityRemediation=JSON.parse(readFileSync(new URL('../docs/context72-production/owasp-2025-security-remediation-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 assert.equal(unclaimedRevoke.baselineSource,'5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5');
 assert.equal(unclaimedRevoke.baselineTree,'2a4b36144a525caec1942404892d5faa7d7fde2a');
@@ -102,6 +103,19 @@ assert.equal(billingOrdering.scope,'source-only-stripe-webhook-ordering-and-owne
 assert.equal(billingOrdering.productionPackageSeal,false);
 assert.equal(billingOrdering.productionDeploymentVerified,false);
 assert.deepEqual(billingOrdering.allowedPaths,['server/bff.mjs','server/billing-boundary.mjs','server/grok-broadcast-automation.mjs','server/storage/d1-tenant-store.mjs','server/storage/grok-hmac-replay-store.mjs','server/stripe-billing.mjs','server/support-claim-grounding.mjs','server/tenant-directory.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-hmac.mjs']);
+assert.equal(securityRemediation.baselineSource,'d396c17c5f7f5d9a9e473327d09287eda63a76d9');
+assert.equal(securityRemediation.baselineTree,'27f51e9b0b77f0a3b1d76e1db87acca5a898c0cc');
+assert.equal(securityRemediation.scope,'source-only-owasp-web-and-llm-security-remediation');
+assert.equal(securityRemediation.productionPackageSeal,false);
+assert.equal(securityRemediation.productionDeploymentVerified,false);
+assert.equal(securityRemediation.productionMigrationApplied,false);
+assert.deepEqual(securityRemediation.allowedPaths,['server/bff.mjs','server/luna-knowledge.mjs','server/owner-manual-decision.mjs','server/prompt-injection.mjs','server/storage/cloudflare-crypto.mjs','server/storage/d1-auth-security-store.mjs','server/support-brain.mjs','server/support-providers/openai-responses.mjs','server/support-providers/owner-manual-openai-responses.mjs','server/typesafe-jev.mjs','server/wallet-session-store.mjs','server/wallet-session.mjs']);
+assert.deepEqual(securityRemediation.addedRuntimeFiles,['server/prompt-injection.mjs','server/storage/d1-auth-security-store.mjs']);
+assert.deepEqual(securityRemediation.addedMigrations,[{path:'migrations/0045_wallet_auth_security.sql',sha256:'e2473ebb6a7921426f5ffd88fab24e0954b75ebcdfe333df1baac2587a0a3001'}]);
+for(const migration of securityRemediation.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'wallet auth migration is pinned by exact bytes');
+}
 assert.equal(licenseRevokeProduction.baselineSource,'68c71bf5acaa925b6b506af42f9b574fb4c694d0');
 assert.equal(licenseRevokeProduction.baselineTree,'1985e385751b289c8c0cd1d54d235207d0c66907');
 assert.deepEqual(licenseRevokeProduction.allowedPaths,['server/bff.mjs','server/lease-action-preview.mjs']);
@@ -438,13 +452,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(owaspAudit.graphs[entry]??{})) {
    assert.ok(owaspAudit.allowedPaths.includes(path),'OWASP audit remediation stays within its four reviewed runtime files');
    assert.equal(expected[path]??null,change.before,'OWASP audit remediation starts from the exact tested PR head graph');
-   assert.equal(change.after,billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'OWASP audit remediation pins the source graph before the follow-up remediation');
+   assert.equal(change.after,billingOrdering.graphs[entry]?.[path]?.before??securityRemediation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'OWASP audit remediation pins the source graph before the follow-up remediation');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(billingOrdering.graphs[entry]??{})) {
    assert.ok(billingOrdering.allowedPaths.includes(path),'webhook ordering and owner-approval remediation stays within its exact reviewed runtime');
    assert.equal(expected[path]??null,change.before,'follow-up remediation starts from the exact preserved OWASP audit source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'follow-up remediation pins the exact local source bytes');
+   assert.equal(change.after,securityRemediation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'follow-up remediation pins the exact source bytes before the 2025 security overlay');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(securityRemediation.graphs[entry]??{})) {
+   assert.ok(securityRemediation.allowedPaths.includes(path),'OWASP 2025 security remediation stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'OWASP 2025 security remediation starts from the exact preserved PR 131 graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'OWASP 2025 security remediation pins the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

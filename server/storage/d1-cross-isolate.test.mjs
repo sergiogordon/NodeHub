@@ -41,6 +41,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createBffRequestHandler } from "../bff.mjs";
 import { runNodeHandler } from "../runtime/http-bridge.mjs";
 import { createD1WalletSessionStore } from "./d1-session-store.mjs";
+import { createD1AuthSecurityStore } from "./d1-auth-security-store.mjs";
 import { createD1TenantDirectory } from "./d1-tenant-store.mjs";
 import { readMigrationSql } from "./migration-fixtures.mjs";
 
@@ -208,6 +209,17 @@ async function writeSession(db, id, accountId, organizationId) {
     .run();
 }
 
+async function writeRememberedSession(db, id, { now, accountId, organizationId }) {
+  const timestamp = new Date(now).toISOString();
+  await db.prepare("INSERT INTO accounts (id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at) VALUES (?, ?, ?, 'active', 'pilot', ?, ?)")
+    .bind(accountId, "auth-security-subject", owner.address.toLowerCase(), timestamp, timestamp).run();
+  await db.prepare("INSERT INTO organizations (id, account_id, name, created_at) VALUES (?, ?, 'Test org', ?)")
+    .bind(organizationId, accountId, timestamp).run();
+  await db.prepare(`INSERT INTO sessions (id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id, accountId, organizationId, "auth-security-subject", owner.address.toLowerCase(), 8453, ORIGIN, 1, GARBAGE_ENVELOPE, GARBAGE_ENVELOPE, now + 3600000, now + 30 * 24 * 3600000, timestamp, timestamp).run();
+}
+
 /**
  * The account row a hand-written session points at. `0003_account_foreign_keys.sql`
  * makes `sessions.account_id` a real reference, so a fixture that writes a
@@ -299,6 +311,41 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
       const account = await isolates.first.prepare("SELECT id, unetwork_subject FROM accounts").first();
       assert.equal(account.unetwork_subject, "subject-one");
       assert.equal((await isolates.first.prepare("SELECT count(*) AS n FROM accounts").first()).n, 1);
+    } finally {
+      isolates.close();
+    }
+  });
+
+  it("shares an HMAC-pseudonymized login throttle and idle session expiry across D1 isolates", async () => {
+    const isolates = openIsolates("auth-security");
+    try {
+      const securityA = createD1AuthSecurityStore({ db: isolates.first, storageKey: STORAGE_KEY });
+      const securityB = createD1AuthSecurityStore({ db: isolates.second, storageKey: STORAGE_KEY });
+      const start = 1_800_000_000_000;
+      const networkId = "203.0.113.41";
+
+      for (let attempt = 1; attempt <= 15; attempt += 1) {
+        const store = attempt % 2 ? securityA : securityB;
+        assert.equal(await store.consumeLoginAttempt(networkId, start + attempt), attempt);
+      }
+      assert.equal(await securityB.consumeLoginAttempt(networkId, start + 16), 16);
+      const rateRow = await isolates.first.prepare("SELECT client_hash, attempt_count, expires_at FROM auth_login_attempts").first();
+      assert.equal(rateRow.attempt_count, 16);
+      assert.equal(rateRow.client_hash.length, 64);
+      assert.equal(rateRow.client_hash.includes(networkId), false);
+      assert.equal(await securityA.consumeLoginAttempt(networkId, start + 60_001), 1);
+
+      const sessionId = handle();
+      const accountId = `acct_${"a".repeat(32)}`;
+      const organizationId = `org_${"b".repeat(32)}`;
+      await writeRememberedSession(isolates.first, sessionId, { now: start, accountId, organizationId });
+      assert.equal(await securityA.touchSession(sessionId, start + 1, 7 * 24 * 3600000), true);
+      assert.equal(await securityB.touchSession(sessionId, start + 6 * 24 * 3600000, 7 * 24 * 3600000), true);
+      const beforeIdleExpiry = await isolates.first.prepare("SELECT expires_at FROM sessions WHERE id = ?").bind(sessionId).first();
+      assert.equal(await securityA.touchSession(sessionId, start + 13 * 24 * 3600000, 7 * 24 * 3600000), false);
+      const afterIdleExpiry = await isolates.first.prepare("SELECT expires_at FROM sessions WHERE id = ?").bind(sessionId).first();
+      assert.equal(afterIdleExpiry.expires_at, beforeIdleExpiry.expires_at);
+      assert.equal((await isolates.first.prepare("SELECT last_activity_at FROM auth_session_activity WHERE session_id = ?").bind(sessionId).first()).last_activity_at, start + 6 * 24 * 3600000);
     } finally {
       isolates.close();
     }
@@ -910,6 +957,7 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
       assert.equal(verified.status, 200, await verified.clone().text());
       const cookie = verified.headers.getSetCookie()[0].split(";")[0];
       time += 30 * 24 * 3600000 - 1;
+      await isolates.first.prepare("INSERT INTO auth_session_activity (session_id, last_activity_at) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET last_activity_at = excluded.last_activity_at").bind(cookie.split("=")[1], time - 1000).run();
       expireDuringFlush = true;
       const expired = await call(handler, "/api/session", { headers: { origin: ORIGIN, cookie } });
       assert.equal(expired.status, 401, await expired.clone().text());

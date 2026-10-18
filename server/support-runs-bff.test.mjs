@@ -54,7 +54,10 @@ async function harness(t, gates = {}) {
       state.calls.push(body);
       assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, `Bearer ${state.settingsKey ?? "synthetic-test-key"}`);
       if (gates.onModel) await gates.onModel(state);
-      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. Use verified account and license facts only.\n\nRegards", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["shared-0"], claimSupport: [{ claim: "Use verified account and license facts only.", sourceIds: ["shared-0"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false, ...(JSON.parse(body.input).phase === "tone_review" ? gates.toneReviewCheck : {}) } }) }] }] });
+      const modelInput = JSON.parse(body.input);
+      const source = modelInput.transcript?.find(message => message.role === "ulo") ?? modelInput.transcript?.[0];
+      const draft = source?.body ?? "Thanks for the update.";
+      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: draft, escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: [], claimSupport: source ? [{ claim: draft, sourceIds: [source.id] }] : [], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false, ...(modelInput.phase === "tone_review" ? gates.toneReviewCheck : {}) } }) }] }] });
     }
     assert.notEqual(parsed.hostname, "judge.example.test", "Luna must not transmit to a separately configured judge");
     if (parsed.pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
@@ -311,7 +314,7 @@ test("a private draft with a publishing warning does not block shared-guidance M
   assert.equal(h.state.calls.length, 2);
   for (const call of h.state.calls) {
     assert.doesNotMatch(call.input, /PRIVATE UNPUBLISHED MEETING|45\/55/);
-    assert.ok(call.text.format.schema.properties.usedPolicyIds.items.enum.includes("shared-0"));
+    assert.ok(call.text.format.schema.properties.usedPolicyIds.items.enum.includes("ccv-runtime-skill-1"));
   }
   assert.equal(h.state.sends ?? 0, 0);
   assert.equal((await h.call("/api/settings/luna/knowledge")).body.data.active, null);

@@ -56,6 +56,7 @@ function persistedSession(value) {
   assertString(value.refreshToken, "WALLET_SESSION_STORAGE_INVALID", 16 * 1024);
   assertFiniteExpiry(value.accessExpires, "WALLET_SESSION_STORAGE_INVALID");
   assertFiniteExpiry(value.expires, "WALLET_SESSION_STORAGE_INVALID");
+  if (value.lastActivityAt !== undefined) assertFiniteExpiry(value.lastActivityAt, "WALLET_SESSION_STORAGE_INVALID");
   if (value.tenantId !== undefined && value.tenantId !== null && !TENANT_PATTERN.test(value.tenantId)) throw new Error("WALLET_SESSION_STORAGE_INVALID");
   if (value.organizationId !== undefined && value.organizationId !== null && !ORGANIZATION_PATTERN.test(value.organizationId)) throw new Error("WALLET_SESSION_STORAGE_INVALID");
   return {
@@ -69,6 +70,7 @@ function persistedSession(value) {
     tenantId: value.tenantId ?? null,
     organizationId: value.organizationId ?? null,
     expires: value.expires,
+    ...(Number.isFinite(value.lastActivityAt) ? { lastActivityAt: value.lastActivityAt } : {}),
     refreshing: null,
   };
 }
@@ -122,6 +124,7 @@ function persist(filePath, encryptionKey, challenges, sessions) {
       tenantId: value.tenantId ?? null,
       organizationId: value.organizationId ?? null,
       expires: value.expires,
+      ...(Number.isFinite(value.lastActivityAt) ? { lastActivityAt: value.lastActivityAt } : {}),
     }]),
   };
   const iv = randomBytes(12);

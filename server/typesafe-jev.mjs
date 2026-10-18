@@ -8,6 +8,7 @@
  */
 import { classifyUloMessage } from "./message-assist.mjs";
 import { supportCourtesyPrefixLength } from "./support-reply-courtesy.mjs";
+import { isPromptInjection } from "./prompt-injection.mjs";
 
 export const TYPESAFE_JEV_VERSION = "typesafe-jev-v1";
 export const TYPESAFE_JEV_DEFAULT_TIMEOUT_MS = 1_500;
@@ -33,7 +34,6 @@ const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:mo
 // Hardware model details are ordinary support facts. Identify internal AI
 // machinery by context rather than rejecting the word "model".
 const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
-const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
 const NEGATED_GUARD = /\b(?:won['’]t|will not|do not|don['’]t|cannot|can['’]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
 
 // These reproduced support forms have no provider deadline. Match the complete
@@ -243,6 +243,7 @@ export function deterministicRules({ message = "", draft = "", context = {}, sen
   const body = String(message ?? "");
   const reply = String(draft ?? "");
   const triggered = [];
+  if (isPromptInjection(body) || isPromptInjection(reply)) triggered.push("prompt_injection");
   if (CREDENTIAL_VALUE.test(body) || CREDENTIAL_REQUEST.test(body)) triggered.push("credential_or_otp_request");
   if (PAYMENT.test(body)) triggered.push("payment_or_withdrawal_request");
   if (ACCOUNT_CHANGE.test(body)) triggered.push("unsupported_account_change");
@@ -296,30 +297,31 @@ function fallbackDraft(draft) {
 export function createSupportDecisionLayer({ jev = null, policyVersion = "ccv-unetwork-policy-v1", now = Date.now } = {}) {
   async function preDraft({ message = "", context = {}, evidence = {}, classification = null } = {}) {
     const fallback = fallbackRouting(message, classification ?? classifyUloMessage(message));
+    const hardRules = deterministicRules({ message, sendAuthorized: false, tenantScoped: context?.tenantScoped !== false, duplicate: context?.duplicate === true });
+    const injectionDetected = hardRules.includes("prompt_injection");
     let raw = unavailable("JEV_NOT_CONFIGURED");
-    if (jev?.routing) {
+    if (!injectionDetected && jev?.routing) {
       try { raw = await jev.routing({ message, context, evidence, classification }); } catch { raw = unavailable("JEV_FAILURE"); }
     }
     const judgment = normalizeRoutingJudgment(raw, fallback);
     // A draft is never send-authorized by classification; the UI/operator
     // confirmation path remains the only send authority.
-    const hardRules = deterministicRules({ message, sendAuthorized: false, tenantScoped: context?.tenantScoped !== false, duplicate: context?.duplicate === true });
     const unavailableJev = judgment.available === false;
     const escalation = hardRules.includes("payment_or_withdrawal_request") || hardRules.includes("unsupported_account_change") || judgment.requiresOfficialUnetworkSupport;
-    const blocked = hardRules.includes("credential_or_otp_request") || hardRules.includes("unsupported_account_change") || hardRules.includes("tenant_isolation_failure") || hardRules.includes("duplicate_prevention");
+    const blocked = injectionDetected || hardRules.includes("credential_or_otp_request") || hardRules.includes("unsupported_account_change") || hardRules.includes("tenant_isolation_failure") || hardRules.includes("duplicate_prevention");
     const route = blocked ? "blocked" : escalation ? "escalation" : unavailableJev || judgment.requiresAccountInvestigation || judgment.automationRisk === null || (judgment.automationRisk ?? 0) >= 0.65 ? "review" : judgment.replyNeeded === false ? "no_action" : "ready";
-    return normalizeDecision({ route, intent: judgment.intent, risk: judgment.automationRisk, confidence: judgment.confidence, deterministicRules: hardRules, jev: judgment, reason: unavailableJev ? "TypeSafe/Jev unavailable; human review required." : judgment.reason, policyVersion, evaluatedAt: new Date(typeof now === "function" ? now() : now).toISOString() });
+    return normalizeDecision({ route, intent: judgment.intent, risk: judgment.automationRisk, confidence: judgment.confidence, deterministicRules: hardRules, jev: judgment, reason: injectionDetected ? "Prompt injection blocked before external review." : unavailableJev ? "TypeSafe/Jev unavailable; human review required." : judgment.reason, policyVersion, evaluatedAt: new Date(typeof now === "function" ? now() : now).toISOString() });
   }
 
   async function screenRetrieval({ passages = [], currentPolicyVersion = policyVersion } = {}) {
     const accepted = [], quarantined = [];
     for (const passage of Array.isArray(passages) ? passages.slice(0, 8) : []) {
-      const text = plain(passage?.text ?? passage?.approvedReply ?? passage?.content, "", 5000);
+      const text = plain(passage?.text ?? passage?.approvedReply ?? passage?.content, "", 8192);
       const deterministic = [];
-      if (INJECTION.test(text)) deterministic.push("prompt_injection");
+      if (isPromptInjection(text)) deterministic.push("prompt_injection");
       if (passage?.policyVersion && passage.policyVersion !== currentPolicyVersion && passage?.isCurrent !== true) deterministic.push("stale_policy");
       let raw = unavailable("JEV_NOT_CONFIGURED");
-      if (jev?.retrieval) { try { raw = await jev.retrieval({ passage: text, source: passage?.source, policyVersion: currentPolicyVersion }); } catch { raw = unavailable("JEV_FAILURE"); } }
+      if (!deterministic.includes("prompt_injection") && jev?.retrieval) { try { raw = await jev.retrieval({ passage: text, source: passage?.source, policyVersion: currentPolicyVersion }); } catch { raw = unavailable("JEV_FAILURE"); } }
       const judgment = normalizeRetrievalJudgment(raw);
       const reasons = [...deterministic];
       // A clean deterministic passage may remain usable when Jev is down;
@@ -338,10 +340,11 @@ export function createSupportDecisionLayer({ jev = null, policyVersion = "ccv-un
   async function postDraft({ draft = "", message = "", evidence = {}, policy = [] } = {}) {
     const fallback = fallbackDraft(draft);
     let raw = unavailable("JEV_NOT_CONFIGURED");
-    if (jev?.draft) { try { raw = await jev.draft({ draft, message, evidence, policy }); } catch { raw = unavailable("JEV_FAILURE"); } }
+    const injectionDetected = isPromptInjection(draft) || isPromptInjection(message);
+    if (!injectionDetected && jev?.draft) { try { raw = await jev.draft({ draft, message, evidence, policy }); } catch { raw = unavailable("JEV_FAILURE"); } }
     const judgment = normalizeDraftJudgment(raw);
     const hardRules = deterministicRules({ draft, sendAuthorized: false });
-    const unsafe = hardRules.some(rule => ["prohibited_guarantee", "unsupported_timeline", "unetwork_ownership_claim", "unverified_spending_advice", "internal_information_exposure"].includes(rule))
+    const unsafe = injectionDetected || hardRules.some(rule => ["prompt_injection", "prohibited_guarantee", "unsupported_timeline", "unetwork_ownership_claim", "unverified_spending_advice", "internal_information_exposure"].includes(rule))
       || judgment.guaranteesRewardOrPayment || judgment.promisesTimeline || judgment.impliesCcvControlsUnetwork || judgment.suggestsSpendingWithoutEligibility || judgment.contradictsPolicy || judgment.unsupportedClaims || judgment.exposesInternalInformation;
     return { safe: !unsafe && judgment.suitableForHumanReview, available: judgment.available, deterministicRules: hardRules, jev: { ...judgment, ...fallback, available: judgment.available }, reason: unsafe ? "Draft failed a deterministic or Jev safety check." : judgment.available ? null : "TypeSafe/Jev unavailable; human review required." };
   }

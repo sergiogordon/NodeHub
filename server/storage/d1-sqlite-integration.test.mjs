@@ -139,7 +139,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     const tables = await schemaDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
     const names = tables.results.map((row) => row.name).filter((name) => !name.startsWith("sqlite_"));
     assert.deepEqual(names, [
-      "accounts", "audit_events", "auth_challenges", "automation_hmac_replays", "automation_preferences", "automation_runs",
+      "accounts", "audit_events", "auth_challenges", "auth_login_attempts", "auth_session_activity", "automation_hmac_replays", "automation_preferences", "automation_runs",
       "automation_work_items", "billing_events", "community_delivery_reservations", "community_jobs", "community_model_reservations", "community_records",
       "dashboard_layouts", "early_match_audience_rows", "early_match_license_rows", "early_match_snapshots", "earning_history", "fleet_scan_jobs", "grok_broadcast_audience_cache", "grok_broadcast_audience_members", "grok_broadcast_audience_scans", "grok_broadcast_drafts", "grok_broadcast_recipients", "integration_tokens", "lease_extension_actions", "license_index_build_leases",
       "license_index_records",

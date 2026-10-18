@@ -83,6 +83,7 @@ test("decide approves after tenant refresh lands access expiry in D1 before fenc
     refreshToken: "tenant-refresh",
     expires: current + 30 * 24 * 3600000,
     accessExpires: current - 60_000,
+    lastActivityAt: current,
     refreshing: null,
   };
   sessionStore.sessions.set(handle, session);

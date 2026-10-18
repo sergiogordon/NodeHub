@@ -133,7 +133,7 @@ export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal
   const message = challenge.message;
   if (typeof message !== "string" || !message.startsWith("unitynodes.io wants you to sign in with your Ethereum account:\n")
     || !message.includes("\nURI: https://unitynodes.io\n")
-    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.${rememberDevice ? " Remember this device for up to 30 days." : ""}\n`)
+    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.${rememberDevice ? " Remember this device for up to 30 days. Sessions expire after 7 days of inactivity." : ""}\n`)
     || !message.endsWith(`\nResources:\n- ${window.location.origin}/`)
     || !/\nNonce: [a-f0-9]{32}\n/.test(message)
     || !message.toLowerCase().includes(`\n${wallet.address.toLowerCase()}\n`)

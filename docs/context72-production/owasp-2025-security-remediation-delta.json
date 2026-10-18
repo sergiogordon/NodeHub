@@ -1,0 +1,120 @@
+{
+  "baselineSource": "d396c17c5f7f5d9a9e473327d09287eda63a76d9",
+  "baselineTree": "27f51e9b0b77f0a3b1d76e1db87acca5a898c0cc",
+  "scope": "source-only-owasp-web-and-llm-security-remediation",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/luna-knowledge.mjs",
+    "server/owner-manual-decision.mjs",
+    "server/prompt-injection.mjs",
+    "server/storage/cloudflare-crypto.mjs",
+    "server/storage/d1-auth-security-store.mjs",
+    "server/support-brain.mjs",
+    "server/support-providers/openai-responses.mjs",
+    "server/support-providers/owner-manual-openai-responses.mjs",
+    "server/typesafe-jev.mjs",
+    "server/wallet-session-store.mjs",
+    "server/wallet-session.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/prompt-injection.mjs",
+    "server/storage/d1-auth-security-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0045_wallet_auth_security.sql",
+      "sha256": "e2473ebb6a7921426f5ffd88fab24e0954b75ebcdfe333df1baac2587a0a3001"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "222a882285bc7a14bbd781d4e880963a2df9cbdca61ca00cfd8fedbe114ec55e",
+        "after": "790356ddaab7ca1a48ed5068ffea289b5af6739ada1b41e95b32a1c9b3accb39"
+      },
+      "server/luna-knowledge.mjs": {
+        "before": "6d33f412d28a86110b86ece7b4395bcb7ef2f03630acfa7002248184caa32e60",
+        "after": "da5086c2973e3791277a2e775207e37cdf63564454ec52a5b4ee2618733cdb15"
+      },
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "cac372da219ac84a128c5aa356775c97cd221dafc625cd3fde8abf6de6aeb7d4",
+        "after": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161"
+      },
+      "server/support-brain.mjs": {
+        "before": "b2935068b048e55f61c6ab1d39238fb52765b3fdc61d990128a681f5b3c59958",
+        "after": "db0068f2384b76bf2ae0379918609f4daac78079f5931f2202fe6b5a77c0496f"
+      },
+      "server/support-providers/openai-responses.mjs": {
+        "before": "307447f690f7e8c1980478f8cf2f671aee39d26eb7ec0610d44a8be43c4c9535",
+        "after": "376646c4287647cb22b94a36939ddb09db4f80d89d94c28c65ab52fbdff1b364"
+      },
+      "server/typesafe-jev.mjs": {
+        "before": "f0b2c011d7d70eec1c9ae9edd76390ee18c62066bc04602ca9300ed962329277",
+        "after": "dc18c1206e37b4d8a2b11da42e8cbfb7c00371e3a339baef2d20683eca97338f"
+      },
+      "server/wallet-session-store.mjs": {
+        "before": "fa1140c1896d9fe7525617c77e73d55a450c16192a42ef186164512d2285d48d",
+        "after": "e82b6be2b0cb79580cda828a706ced6953ba5e1ebfbec78f6c9e2eb27997edca"
+      },
+      "server/wallet-session.mjs": {
+        "before": "65f6bbeb622ff544cbf08eebb3e87948cd7a540f8d87d95860192fdfb6f7142a",
+        "after": "e775845e867d90202028b6179b3d362f43780ccfee40dcdacf91f85bb40d1b10"
+      },
+      "server/prompt-injection.mjs": {
+        "before": null,
+        "after": "c7d1b3cdb6d8433e80214a88acd3b38a0123ad7d386a4d7b3e2b2cff419b382a"
+      },
+      "server/storage/d1-auth-security-store.mjs": {
+        "before": null,
+        "after": "332d24c3d2b1083a9e09d50c5faab4dd5bbc8cb145db26bbadd943e44db32780"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/luna-knowledge.mjs": {
+        "before": "6d33f412d28a86110b86ece7b4395bcb7ef2f03630acfa7002248184caa32e60",
+        "after": "da5086c2973e3791277a2e775207e37cdf63564454ec52a5b4ee2618733cdb15"
+      },
+      "server/owner-manual-decision.mjs": {
+        "before": "6b4070ef6b3795f3d32af7b7a9babee7e76e1fc7615d41e1bd19d86f0f47d1d6",
+        "after": "8a798d50ad72a40155ac5c6e20c5cff3681b88d59145e13051e89683b8e593aa"
+      },
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "cac372da219ac84a128c5aa356775c97cd221dafc625cd3fde8abf6de6aeb7d4",
+        "after": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161"
+      },
+      "server/support-brain.mjs": {
+        "before": "b2935068b048e55f61c6ab1d39238fb52765b3fdc61d990128a681f5b3c59958",
+        "after": "db0068f2384b76bf2ae0379918609f4daac78079f5931f2202fe6b5a77c0496f"
+      },
+      "server/support-providers/owner-manual-openai-responses.mjs": {
+        "before": "15e577866ac87d0e253127b041c07b093376b3649acb9e1695e161c7f0714a9d",
+        "after": "0a83d0b7aa8a24e473f8b0ad789660bb4e960523b4a0d7adbf7d7cb5d658e2a6"
+      },
+      "server/prompt-injection.mjs": {
+        "before": null,
+        "after": "c7d1b3cdb6d8433e80214a88acd3b38a0123ad7d386a4d7b3e2b2cff419b382a"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/luna-knowledge.mjs": {
+        "before": "6d33f412d28a86110b86ece7b4395bcb7ef2f03630acfa7002248184caa32e60",
+        "after": "da5086c2973e3791277a2e775207e37cdf63564454ec52a5b4ee2618733cdb15"
+      },
+      "server/owner-manual-decision.mjs": {
+        "before": "6b4070ef6b3795f3d32af7b7a9babee7e76e1fc7615d41e1bd19d86f0f47d1d6",
+        "after": "8a798d50ad72a40155ac5c6e20c5cff3681b88d59145e13051e89683b8e593aa"
+      },
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "cac372da219ac84a128c5aa356775c97cd221dafc625cd3fde8abf6de6aeb7d4",
+        "after": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161"
+      },
+      "server/prompt-injection.mjs": {
+        "before": null,
+        "after": "c7d1b3cdb6d8433e80214a88acd3b38a0123ad7d386a4d7b3e2b2cff419b382a"
+      }
+    }
+  }
+}

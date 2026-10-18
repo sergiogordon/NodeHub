@@ -1,6 +1,7 @@
 import { PROTECTED_KNOWLEDGE_RULES, SHARED_REVISION } from "../luna-knowledge.mjs";
 import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 import { deterministicRules } from "../typesafe-jev.mjs";
+import { isPromptInjection } from "../prompt-injection.mjs";
 import { validateClaimGrounding } from "../support-claim-grounding.mjs";
 import { SUPPORT_COURTESY_INSTRUCTIONS } from "../support-reply-courtesy.mjs";
 
@@ -108,6 +109,15 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         return fail(code);
       };
       if (JSON.stringify(packet).length + PROTECTED_KNOWLEDGE_RULES.length > 64_000) return fail("MODEL_INPUT_TOO_LARGE");
+      const untrustedInputs = [
+        packet.latestMessage?.body,
+        ...(Array.isArray(packet.transcript) ? packet.transcript.map(item => item?.body) : []),
+        ...(Array.isArray(packet.policies) ? packet.policies.map(item => item?.content) : []),
+        ...(Array.isArray(packet.examples) ? packet.examples.map(item => item?.approvedReply) : []),
+        packet.guidance,
+        ...(Array.isArray(packet.evidence) ? packet.evidence.map(item => typeof item?.value === "string" ? item.value : JSON.stringify(item?.value)) : []),
+      ];
+      if (untrustedInputs.some(isPromptInjection)) return fail("MODEL_PROMPT_INJECTION_BLOCKED");
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const suppliedPolicyIds = new Set((packet.policies ?? []).map(item => item.policyId));

@@ -62,12 +62,19 @@ test('partial migrations fail closed without provider calls; legacy authenticate
   assert.equal(h.state.calls.length,0);
 });
 
-for(const last of [19,20,21,22,23,24])test(`schema through migration ${last} keeps legacy session usable and missing features closed`,async t=>{
+for(const last of [19,20,21,22,23,24])test(`schema through migration ${last} retains compatibility with wallet auth controls`,async t=>{
   const db=createSqliteD1();t.after(()=>db.close());
   const migrations=readMigrations();
   const added=migrations.filter(m=>Number(m.name.slice(0,4))>=20);
   assert.equal(new Set(added.map(m=>m.name)).size,added.length,'each migration file name is unique');
   for(const m of migrations.filter(m=>Number(m.name.slice(0,4))<=last))db.exec(m.sql);
+  // These cases focus on older feature migrations, while BFF auth now requires
+  // the independent shared-rate-limit and inactivity tables. Apply that additive
+  // migration in the isolated fixture so the legacy rows are exercised through
+  // the current authentication boundary.
+  const walletAuthMigration=migrations.find(m=>m.name==='0045_wallet_auth_security.sql');
+  assert.ok(walletAuthMigration,'wallet auth security migration is present');
+  db.exec(walletAuthMigration.sql);
   const h=await knowledgeHarness({db,imageGate:false});
   h.env.SUPPORT_KNOWLEDGE_TEXT_ONLY='1';h.env.NODEHUB_COMMUNITY_REVIEW='1';h.env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID=h.tenantId;h.restart();
   assert.equal((await h.call('/api/session')).status,200);
