@@ -82,6 +82,7 @@ const billingOrdering=JSON.parse(readFileSync(new URL('../docs/context72-product
 const securityRemediation=JSON.parse(readFileSync(new URL('../docs/context72-production/owasp-2025-security-remediation-delta.json',import.meta.url)));
 const signedAutomation=JSON.parse(readFileSync(new URL('../docs/context72-production/signed-automation-replay-delta.json',import.meta.url)));
 const retrievalScreening=JSON.parse(readFileSync(new URL('../docs/context72-production/retrieval-screening-followup-delta.json',import.meta.url)));
+const uloRejectedDraft=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-rejected-draft-guard-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 assert.equal(unclaimedRevoke.baselineSource,'5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5');
 assert.equal(unclaimedRevoke.baselineTree,'2a4b36144a525caec1942404892d5faa7d7fde2a');
@@ -134,6 +135,13 @@ assert.equal(retrievalScreening.productionMigrationApplied,false);
 assert.deepEqual(retrievalScreening.allowedPaths,['server/owner-manual-decision.mjs','server/support-brain.mjs','server/typesafe-jev.mjs']);
 assert.deepEqual(retrievalScreening.addedRuntimeFiles,['server/retrieval-screening.mjs']);
 assert.deepEqual(retrievalScreening.addedMigrations,[]);
+assert.equal(uloRejectedDraft.baselineSource,'ec5bd2c99db3cea27fff50a0a6cc36900d6883b7');
+assert.equal(uloRejectedDraft.baselineTree,'2882713ff37c82a5814986d57307523c2a49e1ff');
+assert.equal(uloRejectedDraft.scope,'source-only-ulo-rejected-draft-restore-guard');
+assert.equal(uloRejectedDraft.productionPackageSeal,false);
+assert.equal(uloRejectedDraft.productionDeploymentVerified,false);
+assert.equal(uloRejectedDraft.productionMigrationApplied,false);
+assert.deepEqual(uloRejectedDraft.allowedPaths,['server/support-brain.mjs','server/ulo-reply-brain.mjs']);
 assert.equal(licenseRevokeProduction.baselineSource,'68c71bf5acaa925b6b506af42f9b574fb4c694d0');
 assert.equal(licenseRevokeProduction.baselineTree,'1985e385751b289c8c0cd1d54d235207d0c66907');
 assert.deepEqual(licenseRevokeProduction.allowedPaths,['server/bff.mjs','server/lease-action-preview.mjs']);
@@ -301,7 +309,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(uloReplyPollerFixes.allowedPaths.includes(path) || uloReplyPollerFixes.addedRuntimeFiles.includes(path),'ulo reply poller fixes delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'ulo reply poller fixes delta binds the exact merged source graph');
    if (!uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
-    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localSourceGraphBeforeAudit(entry,path),'ulo reply poller fixes delta binds the exact local source-only candidate bytes');
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path] && !uloRejectedDraft.graphs[entry]?.[path]) assert.equal(change.after,localSourceGraphBeforeAudit(entry,path),'ulo reply poller fixes delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
@@ -494,7 +502,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(retrievalScreening.graphs[entry]??{})) {
    assert.ok(retrievalScreening.allowedPaths.includes(path)||retrievalScreening.addedRuntimeFiles.includes(path),'retrieval screening changes stay within reviewed support decision files and declared new module');
    assert.equal(expected[path]??null,change.before,'retrieval screening starts from the exact merged main graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'retrieval screening pins the exact local source bytes');
+   if(!uloRejectedDraft.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'retrieval screening pins the exact local source bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(uloRejectedDraft.graphs[entry]??{})) {
+   assert.ok(uloRejectedDraft.allowedPaths.includes(path),'ULO rejected-draft guard stays within the reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'ULO rejected-draft guard starts from the exact merged main graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'ULO rejected-draft guard pins the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
