@@ -6,9 +6,9 @@ October 18, 2026. The isolated candidate merges main
 `0677c43aec5e2e83d1ce308ad63e5963d70489e2`. It retains the reply poller,
 mass-audience cache, D1 parameter batching, License Pass recovery and issuance,
 Early Match verification and live-bound inventory, and Extend Lease changes.
-It also retains active production source `2e25c8cb70aaa6c750e21839e5430927798b0e57`: the 45 UNO License Pass default, never-leased inventory priority and provider error redaction. This source was identified in the successful Cloudflare build for the October18 00:57 release window, after the initial candidate passed CI.
+It also integrates PR124 source `2e25c8cb70aaa6c750e21839e5430927798b0e57`, retaining the 45 UNO License Pass default and existing inventory selection behavior. Cloudflare build metadata records that source in a successful build near the October18 00:57 deployment, but no immutable build-to-active-version link has been established. Production version `18a686af-c72b-4595-8e69-921c9d3aea60` was independently observed active at01:34 UTC; its exact source SHA remains unproven. The public PR124 bot receipt establishes a preview only. Do not describe2e25 as verified live source based on timing.
 The source graph preservation test binds the recovery delta to the recorded
-active-production tree, including the main snapshot above. Only the preservation and migration-inventory tests conflicted; both now
+integrated PR124 source tree, including the main snapshot above; this is source preservation, not a live deployment attestation. Only the preservation and migration-inventory tests conflicted; both now
 retain main's newer assertions and the recovery assertions.
 
 The parent confirmed the old rollout task
@@ -16,8 +16,8 @@ The parent confirmed the old rollout task
 and transferred CM rollout ownership. PR123 remains unmerged; deployment and
 application migrations remain gated on compatible private beta packaging,
 scoped migration safety and actual staging acceptance. Earlier CI verified
-`e1a421fc8ba91adb72fa28547ca7bf3b5373dbdc`; preserving the later production
-source requires fresh exact-head checks and review.
+`e1a421fc8ba91adb72fa28547ca7bf3b5373dbdc`; integrating PR124
+source and the provider logging fix below require fresh exact-head checks and review. Earlier39f CI does not attest the amended candidate.
 
 On October18, the release owner installed two reviewed, reversible CM-only
 operational triggers: `cm_release_grok_block_draft_insert` at01:16 UTC and
@@ -43,6 +43,21 @@ a generic blocker: the submitter is archived, ordinary REST SQL is bounded by
 30 seconds, and later successful primary reads show exact expected legacy CM
 schema/ledger with no partial rebuild. Do not infer that no request was ever
 submitted or retry an uncertain write.
+
+PR124 review P1 identified that the prior length-based redaction could retain
+short lease codes in arbitrary upstream error messages. The combined candidate
+now excludes upstream message text, provider code values and arbitrary key
+names from transport logs. Logs retain only the local operation, local error
+classification and numeric HTTP status. Synthetic regressions first failed on
+the old code and pass on the fix, including short, spaced, Unicode and long
+values and the origin/captcha classifications. No actual exposure has been
+established. This is a source fix, not a deployed remediation receipt.
+
+PR124 P2 remains open: never-leased priority encoded in newly generated entry
+IDs does not reliably reorder preserved pool rows or overcome claim ordering
+by `added_at`. Existing selection behavior is preserved here. Do not claim
+that refreshed dispensers always serve never-leased inventory first; fixing
+that needs an explicit persistent-priority/claim-order change and review.
 
 ## Delivery behavior and synthetic acceptance
 

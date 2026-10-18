@@ -4,7 +4,7 @@
   "scope": "source-only-candidate-unsealed",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
-  "purpose": "PR 90 recovery integrated with main: canonical tenant-session confirmations, atomic recipient/counter and approval transitions, crash-safe reconciliation, legacy uncertainty quarantine, concurrency-safe preference patches, internal audience pagination, and retained mass-audience/License Pass/Extend Lease/reply-poller changes. Hosted Grok contact reservations remain bound to the original pre-dispatch target without a second post-send lookup. Also retains the active production 45 UNO License Pass default, never-leased inventory priority, and provider error redaction from2e25c8c.",
+  "purpose": "PR 90 recovery integrated with main: canonical tenant-session confirmations, atomic recipient/counter and approval transitions, crash-safe reconciliation, legacy uncertainty quarantine, concurrency-safe preference patches, internal audience pagination, and retained mass-audience/License Pass/Extend Lease/reply-poller changes. Hosted Grok contact reservations remain bound to the original pre-dispatch target without a second post-send lookup. Also integrates PR124 source2e25c8c without asserting its exact active-production mapping. A separate provider logging delta addresses P1; the never-leased selection limitation P2 remains open.",
   "allowedPaths": [
     "migrations/0028_grok_broadcast_delivery_recovery.sql",
     "server/bff.mjs",

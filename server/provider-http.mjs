@@ -53,43 +53,15 @@ function providerOperation(path) {
   return path.split("?")[0].split("/").filter(Boolean).pop() || "request";
 }
 
-const PROVIDER_OPAQUE_TOKEN = /\b(?:bearer\s+)?[A-Za-z0-9_~+/=.-]{24,}\b/gi;
-
-/** Drop bearer tokens, lease codes, and other long opaque strings. */
-export function redactProviderText(value) {
-  if (typeof value !== "string") return null;
-  const cleaned = value.replace(PROVIDER_OPAQUE_TOKEN, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 160);
-  return cleaned.length > 0 ? cleaned : null;
-}
-
-/**
- * Status, a short provider code, a redacted message, and response key names.
- * Values that can carry a lease code or credential are never logged.
- */
-export function providerFailureFacts(result, status) {
-  const facts = {};
-  if (Number.isInteger(status)) facts.status = status;
-  const rawCode = result && typeof result === "object" ? result.code ?? result.error_code ?? null : null;
-  if (typeof rawCode === "string" && /^[A-Za-z0-9_.-]{1,40}$/.test(rawCode)) facts.providerCode = rawCode;
-  const messageSource = result && typeof result === "object"
-    ? [result.message, result.msg, result.error_description, result.hint].find(value => typeof value === "string")
-    : null;
-  const providerMessage = redactProviderText(messageSource ?? null);
-  if (providerMessage) facts.providerMessage = providerMessage;
-  if (result && typeof result === "object" && !Array.isArray(result)) {
-    const responseKeys = Object.keys(result).filter(key => /^[A-Za-z0-9_]{1,40}$/.test(key)).slice(0, 12);
-    if (responseKeys.length > 0) facts.responseKeys = responseKeys;
-  }
-  return facts;
-}
-
-/** Operation, status, and a redacted provider message. Never the body, token, or lease code. */
-function logProviderFailure(path, code, facts = {}) {
+// Provider bodies, including error codes and key names, may echo credentials of
+// any length. Log only our operation/error classification and numeric status.
+function logProviderFailure(path, code, status) {
+  const facts = Number.isInteger(status) ? { status } : {};
   console.error(JSON.stringify({ event: "provider_request_failed", operation: providerOperation(path), code, ...facts }));
 }
 
-function failProvider(path, code, status, facts) {
-  logProviderFailure(path, code, facts);
+function failProvider(path, code, status, upstreamStatus) {
+  logProviderFailure(path, code, upstreamStatus);
   throw new ProviderError(code, status);
 }
 
@@ -128,13 +100,12 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
       }
       const text = Buffer.concat(chunks).toString("utf8");
       let result;
-      try { result = text ? JSON.parse(text) : null; } catch { failProvider(path, "PROVIDER_INVALID_JSON", 502, { status: response.status }); }
+      try { result = text ? JSON.parse(text) : null; } catch { failProvider(path, "PROVIDER_INVALID_JSON", 502, response.status); }
       if (!response.ok) {
-        const facts = providerFailureFacts(result, response.status);
         const detail = `${result?.error_description ?? ""} ${result?.msg ?? ""} ${result?.message ?? ""}`;
-        if (/URI.*not allowed|domain.*not allowed/i.test(detail)) failProvider(path, "UNETWORK_ORIGIN_NOT_ALLOWED", 403, facts);
-        if (/captcha/i.test(detail)) failProvider(path, "UNETWORK_CAPTCHA_REQUIRED", 403, facts);
-        failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502, facts);
+        if (/URI.*not allowed|domain.*not allowed/i.test(detail)) failProvider(path, "UNETWORK_ORIGIN_NOT_ALLOWED", 403, response.status);
+        if (/captcha/i.test(detail)) failProvider(path, "UNETWORK_CAPTCHA_REQUIRED", 403, response.status);
+        failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502, response.status);
       }
       return result;
     } catch (error) {

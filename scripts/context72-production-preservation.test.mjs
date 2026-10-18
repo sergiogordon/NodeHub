@@ -55,6 +55,14 @@ const licensePassOwnerCard=JSON.parse(readFileSync(new URL('../docs/context72-pr
 const licensePassAmbiguousReconcile=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-ambiguous-reconcile-delta.json',import.meta.url)));
 const earlyMatchVerify=JSON.parse(readFileSync(new URL('../docs/context72-production/early-match-verify-delta.json',import.meta.url)));
 const licensePassShare45=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-share-45-delta.json',import.meta.url)));
+const providerErrorLogging=JSON.parse(readFileSync(new URL('../docs/context72-production/provider-error-logging-delta.json',import.meta.url)));
+assert.equal(providerErrorLogging.baselineSource,'39f1c49d0da2493172dec2d40b8a3451541de414');
+assert.equal(providerErrorLogging.baselineTree,'1dec9254521a9efa39fbba66ee9195ee4e728b9c');
+assert.deepEqual(providerErrorLogging.allowedPaths,['server/provider-http.mjs']);
+assert.deepEqual(providerErrorLogging.addedRuntimeFiles,[]);
+assert.deepEqual(providerErrorLogging.addedMigrations,[]);
+assert.equal(providerErrorLogging.productionPackageSeal,false);
+assert.equal(providerErrorLogging.productionDeploymentVerified,false);
 assert.equal(licensePassShare45.baselineSource,'2c210054e9d08b89894728f3e54fb8ba0acbef25');
 assert.equal(licensePassShare45.baselineTree,'ab88153148cb7e1e57ac5bfad39787ff87d0e9b1');
 assert.deepEqual(licensePassShare45.allowedPaths,['server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/provider-http.mjs']);
@@ -332,14 +340,21 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(licensePassShare45.graphs[entry]??{})) {
    assert.ok(licensePassShare45.allowedPaths.includes(path),'share 45 delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'share 45 delta binds the exact preserved baseline source graph');
-   assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'share 45 delta binds the exact local source-only candidate bytes');
+   assert.equal(change.after,providerErrorLogging.graphs[entry]?.[path]?.before??broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'share 45 delta binds the exact preserved source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(broadcastFixes.graphs[entry]??{})) {
    assert.ok(broadcastFixes.allowedPaths.includes(path),'broadcast recovery stays within its reviewed runtime');
-   assert.equal(expected[path]??null,change.before,'broadcast recovery binds the preserved live source graph');
+   assert.equal(expected[path]??null,change.before,'broadcast recovery binds the preserved source graph');
    assert.equal(change.after,localGraph(root,entry)[path],'broadcast recovery binds the local candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(providerErrorLogging.graphs[entry]??{})) {
+   assert.ok(providerErrorLogging.allowedPaths.includes(path),'provider logging changes only its reviewed transport');
+   assert.equal(expected[path]??null,change.before,'provider logging binds the exact preceding combined candidate bytes');
+   assert.match(change.after,/^[0-9a-f]{64}$/);
+   assert.equal(change.after,localGraph(root,entry)[path],'provider logging binds the exact local candidate bytes');
+   expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });
