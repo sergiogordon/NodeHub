@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowLeftRight, ChevronLeft, CircleDot, FileKey2, Gift, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquare, Network, PackageOpen, RefreshCw, Settings2, ShieldCheck, Ticket, TrendingUp, WalletCards, UsersRound, X } from "lucide-react";
+import { Activity, ArrowLeftRight, ChevronLeft, CircleDot, FileKey2, Gift, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquare, Network, PackageOpen, ReceiptText, RefreshCw, Settings2, ShieldCheck, Ticket, TrendingUp, UserRound, WalletCards, UsersRound, X } from "lucide-react";
 import { BrandMark } from "./brand-mark";
 import { Button } from "./ui/button";
 import { ConnectionStatus } from "./account-connection";
@@ -10,7 +10,7 @@ import { operatorContextHref, useOperatorContext, type OperatorContext } from ".
 import { OperatorContextBar } from "./operator-context-bar";
 import type { Theme } from "../lib/theme";
 
-const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Community Manager": UsersRound, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
+const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Community Manager": UsersRound, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Account: UserRound, Billing: ReceiptText, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
 function NavigationLinks({ active, onNavigate, collapsed = false, context, communityAvailable = false }: { communityAvailable?: boolean; active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
@@ -150,7 +150,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
               <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
-          {!["Settings", "Security", "Bridge", "Licenses", "License Pass", "Messages", "Community Manager"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
+          {!["Settings", "Security", "Account", "Billing", "Bridge", "Licenses", "License Pass", "Messages", "Community Manager"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
           {children}
           <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{demoMode ? "Synthetic fixture data · Local demo" : authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>

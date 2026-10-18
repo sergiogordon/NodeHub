@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { isValidOperatorContextQuery, parseOperatorContext, type OperatorContext } from "./operator-context.ts";
 
-export type DashboardPage = "Overview" | "Nodes" | "Licenses" | "Insights" | "Trends" | "Rewards" | "Messages" | "Community Manager" | "License Pass" | "Tasks" | "Bridge" | "Security" | "Settings";
+export type DashboardPage = "Overview" | "Nodes" | "Licenses" | "Insights" | "Trends" | "Rewards" | "Messages" | "Community Manager" | "License Pass" | "Tasks" | "Bridge" | "Account" | "Billing" | "Security" | "Settings";
 export type DashboardPageDefinition = { name: DashboardPage; href: string; description: string };
 export type DashboardNavigationGroup = { label: "Operate" | "Analyze" | "Support & distribution" | "System"; pages: readonly DashboardPageDefinition[] };
 
@@ -23,6 +23,8 @@ const SUPPORT_PAGES = [
 ] as const satisfies readonly DashboardPageDefinition[];
 const SYSTEM_PAGES = [
   { name: "Bridge", href: "#/bridge", description: "Transfers and assets moving between networks." },
+  { name: "Account", href: "#/account", description: "Your NodeHub account, current plan, and usage." },
+  { name: "Billing", href: "#/billing", description: "Subscription status, invoices, and secure billing actions." },
   { name: "Security", href: "#/security", description: "Verification status and account messages." },
   { name: "Settings", href: "#/settings", description: "Your current leasing and marketplace preferences." },
 ] as const satisfies readonly DashboardPageDefinition[];

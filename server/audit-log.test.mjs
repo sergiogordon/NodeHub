@@ -40,6 +40,9 @@ const ACCOUNT_B = `acct_${"3".repeat(32)}`;
 const ORIGIN = "http://localhost:5173";
 const STORAGE_KEY = "9d".repeat(32);
 const WEBHOOK_SECRET = "whsec_audit_boundary_test";
+const TEST_STRIPE_KEY = "sk_test_audit_boundary";
+const TEST_OPERATOR_PRICE = "price_auditoperator";
+const TEST_PRO_PRICE = "price_auditpro";
 // Every migration, in order: the BFF builds every durable adapter for this
 // deployment shape, so a fixture that stops at `0001` is missing a table the
 // request path now reads and fails on `no such table: fleet_scan_jobs`.
@@ -376,6 +379,7 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
 
   let db;
   let handler;
+  let currentStripeSubscription = null;
 
   function upstream() {
     return async (url) => {
@@ -398,12 +402,27 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
       UNETWORK_ALLOWED_ORIGINS: ORIGIN,
       NODEHUB_STORAGE_KEY: STORAGE_KEY,
       STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      STRIPE_BILLING_MODE: "test",
+      STRIPE_SECRET_KEY: TEST_STRIPE_KEY,
+      STRIPE_PRICE_OPERATOR: TEST_OPERATOR_PRICE,
+      STRIPE_PRICE_PRO: TEST_PRO_PRICE,
       DB: database,
     };
   }
 
+  async function billingStripeFetch(url, init) {
+    assert.equal(init.headers.authorization, `Bearer ${TEST_STRIPE_KEY}`);
+    assert.equal(new URL(url).pathname, "/v1/subscriptions/sub_audit");
+    if (!currentStripeSubscription) throw new Error("missing test subscription state");
+    return Response.json(currentStripeSubscription);
+  }
+
   function build(database = db) {
-    return createBffRequestHandler({ env: envFor(database), upstreamFetch: upstream() });
+    return createBffRequestHandler({
+      env: envFor(database),
+      upstreamFetch: upstream(),
+      stripeFetch: billingStripeFetch,
+    });
   }
 
   // A sign-in that hands out a token expiring in one second, so the very next
@@ -484,6 +503,7 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     return JSON.stringify({
       id: eventId,
       type: "customer.subscription.updated",
+      livemode: false,
       data: {
         object: {
           id: "sub_audit",
@@ -491,12 +511,15 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
           status,
           current_period_end: 1_900_000_000,
           metadata: { nodehubAccountId: accountId, nodehubPlanId: planId },
+          items: { data: [{ quantity: 1, price: { id: planId === "pro" ? TEST_PRO_PRICE : TEST_OPERATOR_PRICE } }] },
         },
       },
     });
   }
 
   async function deliver(body, target = handler) {
+    const object = JSON.parse(body).data.object;
+    currentStripeSubscription = { ...object, cancel_at_period_end: object.cancel_at_period_end === true };
     return call(target, "/api/billing/webhook", {
       method: "POST",
       headers: { "content-type": "application/json", "stripe-signature": stripeSignature(body) },
@@ -589,7 +612,7 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     });
     const deliveries = rows.filter(row => row.event_type === "billing_event_processed").map(row => JSON.parse(row.metadata).state);
     assert.deepEqual(deliveries, ["applied", "duplicate"]);
-    assert.equal(rows.filter(row => row.event_type === "billing_event_processed")[1].account_id, null);
+    assert.equal(rows.filter(row => row.event_type === "billing_event_processed")[1].account_id, accountRow.id, "a duplicate delivery remains bound to the account stored for the original event");
 
     // A past-due subscription then refuses an authorized read, and the refusal is
     // what the trail records — with the account the session was bound to, not the
@@ -648,7 +671,7 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
       }
       throw new Error(`unexpected upstream call: ${url}`);
     };
-    const metered = createBffRequestHandler({ env: envFor(), upstreamFetch: messagingFetch });
+    const metered = createBffRequestHandler({ env: envFor(), upstreamFetch: messagingFetch, stripeFetch: billingStripeFetch });
     const verified = await signIn(metered);
     assert.equal(verified.status, 200, await verified.clone().text());
     const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
@@ -664,15 +687,15 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     assert.equal(rows.find(row => row.event_type === "message_assist_used").account_id, accountRow.id);
     assert.deepEqual(JSON.parse(rows.find(row => row.event_type === "message_assist_used").metadata), { route: "draft", quantity: 1 });
 
-    // `trial` carries a 100-unit monthly limit. The plan moves through the
+    // Operator carries a 5,000-unit monthly limit. The plan moves through the
     // webhook, the counter is written where a metered month would have left it,
     // and an isolate that has to read both out of D1 is the one that refuses.
-    const trial = subscriptionBody("evt_audit_trial", accountRow.id, { planId: "trial" });
-    assert.equal((await deliver(trial, metered)).status, 200);
+    const operator = subscriptionBody("evt_audit_operator", accountRow.id);
+    assert.equal((await deliver(operator, metered)).status, 200);
     const timestamp = new Date().toISOString();
     await db
       .prepare("INSERT INTO usage_counters (account_id, period, feature, usage_count, updated_at) VALUES (?, ?, 'monthlyMessageAssist', ?, ?) ON CONFLICT(account_id, period, feature) DO UPDATE SET usage_count = excluded.usage_count, updated_at = excluded.updated_at")
-      .bind(accountRow.id, timestamp.slice(0, 7), 100, timestamp)
+      .bind(accountRow.id, timestamp.slice(0, 7), 5_000, timestamp)
       .run();
     const cold = createBffRequestHandler({ env: envFor(), upstreamFetch: messagingFetch });
     const refused = await call(cold, assistRoute, { headers: { origin: ORIGIN, cookie: requestCookie } });

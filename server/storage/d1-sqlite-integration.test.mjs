@@ -146,7 +146,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
       "license_index_state", "license_pass_allocations", "license_pass_configs", "license_pass_definitions", "license_pass_inventory_snapshots", "license_pass_jobs",
       "license_pass_pool", "license_pass_reservations", "license_pass_wallet_pool_facts", "luna_guide_budget", "luna_guide_files", "luna_guide_jobs", "luna_guide_pages", "luna_guide_sections", "luna_knowledge", "luna_ocr_reservations", "message_scan_items", "message_scan_runs", "messaging_outbox", "organization_members",
       "organizations", "reward_review_cases", "reward_review_draft_cases", "reward_review_draft_evidence",
-      "reward_review_drafts", "reward_review_evidence", "reward_review_run_licenses", "sessions", "subscriptions", "support_ai_settings", "support_drafts",
+      "reward_review_drafts", "reward_review_evidence", "reward_review_run_licenses", "sessions", "stripe_billing_reconciliation_locks", "stripe_checkout_reservations", "subscriptions", "support_ai_settings", "support_drafts",
       "support_policy_entries", "support_reply_examples", "support_runs", "support_thread_contexts",
       "ulo_reply_cursor", "ulo_reply_queue", "ulo_reply_seen",
       "usage_counters",

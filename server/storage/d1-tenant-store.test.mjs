@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createD1TenantDirectory, MAX_BILLING_EVENTS, MAX_TENANTS } from "./d1-tenant-store.mjs";
 
 const STORAGE_KEY = "7f".repeat(32);
@@ -121,6 +122,7 @@ class FakeD1 {
     this.failBatchCall = null;
     this.holdBatch = null;
     this.batchCalls = 0;
+    this.cancelAtPeriodEndSupported = true;
   }
 
   prepare(sql) {
@@ -129,6 +131,7 @@ class FakeD1 {
 
   select(sql, params = []) {
     void params;
+    this.assertSubscriptionCancelColumn(sql);
     const { table, order, limit } = parseSelect(sql);
     let rows = [...this.tables[table].values()].map(row => ({ ...row }));
     if (order.length) {
@@ -143,10 +146,14 @@ class FakeD1 {
       });
     }
     if (limit !== null) rows = rows.slice(0, limit);
+    if (table === "subscriptions" && /\b0 AS cancel_at_period_end\b/i.test(sql)) {
+      rows = rows.map(row => ({ ...row, cancel_at_period_end: 0 }));
+    }
     return { results: rows };
   }
 
   execute(sql, params) {
+    this.assertSubscriptionCancelColumn(sql);
     const insert = /^INSERT INTO (\w+) \(([^)]*)\) VALUES \(([^)]*)\)(.*)$/s.exec(sql);
     if (insert) {
       const table = insert[1];
@@ -197,6 +204,22 @@ class FakeD1 {
     }
 
     throw new Error(`UNEXPECTED_WRITE: ${sql}`);
+  }
+
+  assertSubscriptionCancelColumn(sql) {
+    if (this.cancelAtPeriodEndSupported) return;
+    const select = /^SELECT (.+) FROM subscriptions\b/i.exec(sql);
+    if (select && select[1].split(",").some(column => /^\s*cancel_at_period_end\s*$/i.test(column))) {
+      throw new Error("no such column: cancel_at_period_end");
+    }
+    const insert = /^INSERT INTO subscriptions \(([^)]*)\)/i.exec(sql);
+    if (insert && insert[1].split(",").some(column => column.trim().toLowerCase() === "cancel_at_period_end")) {
+      throw new Error("no such column: cancel_at_period_end");
+    }
+    const update = /^UPDATE subscriptions SET (.+?) WHERE /i.exec(sql);
+    if (update && update[1].split(",").some(column => column.split("=")[0].trim().toLowerCase() === "cancel_at_period_end")) {
+      throw new Error("no such column: cancel_at_period_end");
+    }
   }
 
   async batch(statements) {
@@ -413,6 +436,7 @@ test("a fresh isolate reads back plan, subscription, members and usage", async (
     customerId: "cus_roundtrip",
     subscriptionId: "sub_roundtrip",
     currentPeriodEnd: "2026-12-01T00:00:00.000Z",
+    cancelAtPeriodEnd: false,
     updatedAt: ISO,
   });
   assert.deepEqual(loaded.owner, { subjectId: SUBJECT_A, walletAddress: WALLET_A });
@@ -469,6 +493,10 @@ test("a subscription event applies once, replays as duplicate, and rejects a cha
   assert.equal(store.applySubscriptionEvent(event).state, "applied");
   assert.equal(store.applySubscriptionEvent(event).state, "duplicate");
   await store.flush();
+  const stateDigest = createHash("sha256").update(JSON.stringify([
+    tenantA.accountId, "stripe", "active", "operator", "cus_shared", null, null, false,
+  ])).digest("hex");
+  assert.equal(store.findBillingEvent("evt_subscription").digest, stateDigest);
 
   // The replay guard survives an isolate recycle because it is a stored row.
   const reader = storeOn(db);
@@ -488,6 +516,84 @@ test("a subscription event applies once, replays as duplicate, and rejects a cha
     () => store.applySubscriptionEvent({ eventId: "evt_foreign_customer", accountId: tenantB.accountId, status: "active", planId: "operator", customerId: "cus_shared" }),
     /BILLING_CUSTOMER_MISMATCH/,
   );
+});
+
+test("a signed payload digest persists through D1 and origin/main event digests still replay", async () => {
+  const db = new FakeD1();
+  const store = storeOn(db);
+  await store.hydrate();
+  const tenant = store.provisionForIdentity({ subjectId: SUBJECT_A, walletAddress: WALLET_A });
+  const legacyEvent = {
+    eventId: "evt_origin_main",
+    accountId: tenant.accountId,
+    provider: "stripe",
+    status: "active",
+    planId: "operator",
+    customerId: "cus_legacy",
+    subscriptionId: "sub_legacy",
+    currentPeriodEnd: "2027-01-15T00:00:00.000Z",
+  };
+  const oldDigest = createHash("sha256").update(JSON.stringify([
+    legacyEvent.accountId, legacyEvent.provider, legacyEvent.status, legacyEvent.planId,
+    legacyEvent.customerId, legacyEvent.subscriptionId, legacyEvent.currentPeriodEnd,
+  ])).digest("hex");
+  const signedPayloadHash = "a".repeat(64);
+  assert.equal(store.applySubscriptionEvent({
+    ...legacyEvent,
+    eventId: "evt_signed_payload",
+    signedPayloadHash,
+  }).state, "applied");
+  await store.flush();
+  putRow(db, "billing_events", {
+    event_id: legacyEvent.eventId,
+    account_id: legacyEvent.accountId,
+    event_type: "subscription.updated",
+    payload_hash: oldDigest,
+    processed_at: ISO,
+  });
+
+  const reader = storeOn(db);
+  await reader.hydrate();
+  assert.equal(reader.findBillingEvent("evt_signed_payload").digest, signedPayloadHash);
+  assert.equal(reader.applySubscriptionEvent({
+    ...legacyEvent,
+    eventType: "subscription.updated",
+  }).state, "duplicate");
+});
+
+test("an adapter that detected the old schema recovers after migration 0042 is applied", async () => {
+  const db = new FakeD1();
+  const writer = storeOn(db);
+  await writer.hydrate();
+  const tenant = writer.provisionForIdentity({ subjectId: SUBJECT_A, walletAddress: WALLET_A });
+  await writer.flush();
+
+  db.cancelAtPeriodEndSupported = false;
+  const subscriptionRow = [...db.tables.subscriptions.values()][0];
+  delete subscriptionRow.cancel_at_period_end;
+  const adapter = storeOn(db);
+  await adapter.hydrate();
+  assert.equal(adapter.getTenant(tenant.accountId).subscription.cancelAtPeriodEnd, false);
+  adapter.applySubscriptionEvent({
+    eventId: "evt_scheduled_cancel",
+    accountId: tenant.accountId,
+    provider: "stripe",
+    status: "active",
+    planId: "operator",
+    customerId: "cus_scheduled_cancel",
+    cancelAtPeriodEnd: true,
+  });
+  await assert.rejects(adapter.flush(), /TENANT_DIRECTORY_STORAGE_UNAVAILABLE/);
+
+  // Migration 0042 adds the column with a false default; the same adapter must
+  // re-probe instead of retaining its old-schema decision for its lifetime.
+  db.cancelAtPeriodEndSupported = true;
+  for (const row of db.tables.subscriptions.values()) row.cancel_at_period_end = 0;
+  await adapter.flush();
+  assert.equal([...db.tables.subscriptions.values()][0].cancel_at_period_end, 1);
+  const reader = storeOn(db);
+  await reader.hydrate();
+  assert.equal(reader.getTenant(tenant.accountId).subscription.cancelAtPeriodEnd, true);
 });
 
 test("a session bound to one tenant does not resolve as another", async () => {

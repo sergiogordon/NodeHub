@@ -1,0 +1,54 @@
+{
+  "baselineSource": "0551a05d9b9f21dd74c0af506459573d4d538100",
+  "baselineTree": "a89904c0638e6db25f23a38ea7655addbe3a1765",
+  "scope": "source-only-test-mode-billing-overlay-with-legacy-webhook-compatibility",
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/billing-boundary.mjs",
+    "server/storage/d1-tenant-store.mjs",
+    "server/tenant-directory.mjs",
+    "server/stripe-billing.mjs",
+    "server/storage/stripe-checkout-reservation-store.mjs",
+    "migrations/0042_subscription_cancel_at_period_end.sql",
+    "migrations/0043_stripe_checkout_reservations.sql"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "342989effac8b3285377b2df4a91174c4690097dcb955ef642d85a10a1fe0d7c",
+        "after": "7b8a92073543beca03a5f7c7153bc19b2d417ed13ef105aecb0c8a8ea6461c05"
+      },
+      "server/billing-boundary.mjs": {
+        "before": "0888d75b43fe61380ecd0440f1baef83ffe5dfa4987c8d51ba94dd3a251bcb7e",
+        "after": "d243538803ee78571ac7e328c4fcc7f716dbc9cc10c3b10957fc44870fb49bee"
+      },
+      "server/storage/d1-tenant-store.mjs": {
+        "before": "7914260fb66cbeb4a6a01dbea9840d3a31fdd4d0d43bc690264c1e19c95958ea",
+        "after": "dc3f6a1d5a22ec6acf3d947e3d0e01eb58c17aa9c1934b8904e70121d8f2a149"
+      },
+      "server/tenant-directory.mjs": {
+        "before": "6b6d356a4b67c482b5bbca4e92b8a01a1fc8cf98b7160f684dcd4a2c57cab2aa",
+        "after": "2bb788c02625e8bb1f6fc168defdd0c35817c71aaadf6abbc9dc89d9f9fea8c8"
+      },
+      "server/stripe-billing.mjs": {
+        "before": null,
+        "after": "5027d435873785c20c46537c4e991deb483a7a7599759277d267a4fb512d3255"
+      },
+      "server/storage/stripe-checkout-reservation-store.mjs": {
+        "before": null,
+        "after": "66334a245daf8913f596eb4dc1b06e74c2ab8f693076c3b3c36ba1671faf5c3d"
+      }
+    }
+  },
+  "addedMigrations": [
+    {
+      "path": "migrations/0042_subscription_cancel_at_period_end.sql",
+      "sha256": "c05861ee935ab5abb04fddfd68021f6feb83684a483ab35cd29ad4d25378db2d"
+    },
+    {
+      "path": "migrations/0043_stripe_checkout_reservations.sql",
+      "sha256": "f3dade014f7bb5daf2004a3a77300792b582ea6f6345357d99a808a3cac0319a"
+    }
+  ]
+}

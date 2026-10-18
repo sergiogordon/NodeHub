@@ -61,6 +61,9 @@ const WORKER_ORIGIN = "https://staging.unetworknodes.io";
 // hex characters, from which the per-purpose store keys are derived.
 const STORAGE_KEY = "5b".repeat(32);
 const STRIPE_SECRET = "whsec_worker_route_tests";
+const STRIPE_API_KEY = "sk_test_worker_routes";
+const STRIPE_OPERATOR_PRICE = "price_workeroperator";
+const STRIPE_PRO_PRICE = "price_workerpro";
 const CHAIN_ID = 8453;
 const SUBJECT = "worker-routes-subject";
 const ULO_USER = "ulo-worker-routes";
@@ -163,6 +166,10 @@ function workerEnv(db) {
     NODEHUB_STORAGE_KEY: STORAGE_KEY,
     AUTOMATION_QUEUE: { async send() {} },
     STRIPE_WEBHOOK_SECRET: STRIPE_SECRET,
+    STRIPE_BILLING_MODE: "test",
+    STRIPE_SECRET_KEY: STRIPE_API_KEY,
+    STRIPE_PRICE_OPERATOR: STRIPE_OPERATOR_PRICE,
+    STRIPE_PRICE_PRO: STRIPE_PRO_PRICE,
     DB: db,
     ASSETS,
   };
@@ -176,7 +183,13 @@ function apiRequest(path, { method = "GET", headers = {}, body, clientIp } = {})
   return new Request(`${WORKER_ORIGIN}${path}`, { method, headers: requestHeaders, body });
 }
 
-const call = (env, path, options) => worker.fetch(apiRequest(path, options), env);
+const call = (env, path, options) => {
+  if (path === "/api/billing/webhook" && typeof options?.body === "string") {
+    const object = JSON.parse(options.body).data?.object;
+    if (object) currentStripeSubscription = { ...object, cancel_at_period_end: object.cancel_at_period_end === true };
+  }
+  return worker.fetch(apiRequest(path, options), env);
+};
 
 const cookiePairs = (response) => response.headers.getSetCookie().map((value) => value.split(";")[0]);
 const cookieHeader = (response) => cookiePairs(response).join("; ");
@@ -211,13 +224,15 @@ function subscriptionEvent(eventId, tenantAccountId, planId = "operator") {
   return JSON.stringify({
     id: eventId,
     type: "customer.subscription.updated",
+    livemode: false,
     data: {
       object: {
-        id: "sub_worker_routes",
-        customer: "cus_worker_routes",
+        id: "sub_workerroutes",
+        customer: "cus_workerroutes",
         status: "active",
         current_period_end: 1_900_000_000,
         metadata: { nodehubAccountId: tenantAccountId, nodehubPlanId: planId },
+        items: { data: [{ quantity: 1, price: { id: planId === "pro" ? STRIPE_PRO_PRICE : STRIPE_OPERATOR_PRICE } }] },
       },
     },
   });
@@ -227,6 +242,7 @@ function subscriptionEvent(eventId, tenantAccountId, planId = "operator") {
 // a route that tries to reach the real network fails the test instead.
 let upstream = null;
 const upstreamCalls = [];
+let currentStripeSubscription = null;
 const realFetch = globalThis.fetch;
 
 describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite unavailable" : false }, () => {
@@ -239,6 +255,13 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
   before(async () => {
     if (sqliteUnavailable) return;
     globalThis.fetch = async (url, init) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === "api.stripe.com") {
+        assert.equal(init.headers.authorization, `Bearer ${STRIPE_API_KEY}`);
+        assert.equal(parsed.pathname, "/v1/subscriptions/sub_workerroutes");
+        if (!currentStripeSubscription) throw new Error("missing test subscription state");
+        return Response.json(currentStripeSubscription);
+      }
       upstreamCalls.push(String(url));
       if (!upstream) throw new Error(`no upstream handler installed for ${url}`);
       return upstream(String(url), init);

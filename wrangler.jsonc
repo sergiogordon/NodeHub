@@ -52,6 +52,7 @@
   ],
   "vars": {
     "NODE_ENV": "development",
+    "STRIPE_BILLING_MODE": "disabled",
     "BFF_MODE": "live",
     "UNETWORK_ALLOWED_ORIGINS": "http://localhost:8787,http://127.0.0.1:8787"
   },
@@ -76,6 +77,7 @@
       ],
       "vars": {
         "NODE_ENV": "production",
+        "STRIPE_BILLING_MODE": "disabled",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
@@ -141,6 +143,7 @@
       ],
       "vars": {
         "NODE_ENV": "production",
+        "STRIPE_BILLING_MODE": "disabled",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",

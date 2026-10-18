@@ -62,10 +62,7 @@ const BILLING_EVENT_ID = /^[A-Za-z0-9_.:-]{1,255}$/;
 const PAYLOAD_HASH = /^[a-f0-9]{64}$/;
 const PERIOD = /^\d{4}-(?:0[1-9]|1[0-2])$/;
 const MONTHLY_MESSAGE_ASSIST = "monthlyMessageAssist";
-// The application's only billing event is a subscription update, so that is the
-// stored event type. It stays out of the logical record: the application never
-// reads it, and rewriting an audit row to keep a derived column in step would be
-// worse than leaving it alone.
+// Legacy rows use this type; new webhook rows retain their concrete Stripe event.
 const BILLING_EVENT_TYPE = "subscription.updated";
 
 // `accounts` is identity, so it is only ever inserted, or updated in place with
@@ -82,7 +79,8 @@ const MEMBER_INSERT = `INSERT INTO organization_members (organization_id, accoun
 const MEMBER_UPDATE = `UPDATE organization_members SET role = ? WHERE organization_id = ? AND subject_id = ? AND wallet_address = ?`;
 const MEMBER_DELETE = "DELETE FROM organization_members WHERE organization_id = ? AND subject_id = ? AND wallet_address = ?";
 const MEMBER_DELETE_BY_ACCOUNT = "DELETE FROM organization_members WHERE account_id = ?";
-const SUBSCRIPTION_UPSERT = `INSERT INTO subscriptions (account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET provider = excluded.provider, provider_customer_id = excluded.provider_customer_id, provider_subscription_id = excluded.provider_subscription_id, plan_id = excluded.plan_id, status = excluded.status, current_period_end = excluded.current_period_end, updated_at = excluded.updated_at`;
+const SUBSCRIPTION_UPSERT = `INSERT INTO subscriptions (account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, cancel_at_period_end, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET provider = excluded.provider, provider_customer_id = excluded.provider_customer_id, provider_subscription_id = excluded.provider_subscription_id, plan_id = excluded.plan_id, status = excluded.status, current_period_end = excluded.current_period_end, cancel_at_period_end = excluded.cancel_at_period_end, updated_at = excluded.updated_at`;
+const LEGACY_SUBSCRIPTION_UPSERT = `INSERT INTO subscriptions (account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET provider = excluded.provider, provider_customer_id = excluded.provider_customer_id, provider_subscription_id = excluded.provider_subscription_id, plan_id = excluded.plan_id, status = excluded.status, current_period_end = excluded.current_period_end, updated_at = excluded.updated_at`;
 const SUBSCRIPTION_DELETE_BY_ACCOUNT = "DELETE FROM subscriptions WHERE account_id = ?";
 const USAGE_UPSERT = `INSERT INTO usage_counters (account_id, period, feature, usage_count, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_id, period, feature) DO UPDATE SET usage_count = excluded.usage_count, updated_at = excluded.updated_at`;
 const USAGE_DELETE_BY_ACCOUNT = "DELETE FROM usage_counters WHERE account_id = ?";
@@ -97,9 +95,10 @@ const BILLING_EVENT_DELETE_BY_ACCOUNT = "DELETE FROM billing_events WHERE accoun
 const ACCOUNT_SELECT = `SELECT id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at FROM accounts ORDER BY id LIMIT ${MAX_TENANTS + 1}`;
 const ORGANIZATION_SELECT = `SELECT id, account_id FROM organizations ORDER BY id LIMIT ${MAX_TENANTS + 1}`;
 const MEMBER_SELECT = `SELECT organization_id, account_id, subject_id, wallet_address, role FROM organization_members ORDER BY organization_id, subject_id, wallet_address LIMIT ${MAX_MEMBER_ROWS + 1}`;
-const SUBSCRIPTION_SELECT = `SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, updated_at FROM subscriptions ORDER BY account_id LIMIT ${MAX_TENANTS + 1}`;
+const SUBSCRIPTION_SELECT = `SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, cancel_at_period_end, updated_at FROM subscriptions ORDER BY account_id LIMIT ${MAX_TENANTS + 1}`;
+const LEGACY_SUBSCRIPTION_SELECT = `SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, 0 AS cancel_at_period_end, updated_at FROM subscriptions ORDER BY account_id LIMIT ${MAX_TENANTS + 1}`;
 const USAGE_SELECT = `SELECT account_id, period, feature, usage_count, updated_at FROM usage_counters ORDER BY account_id, period LIMIT ${MAX_USAGE_ROWS + 1}`;
-const BILLING_EVENT_SELECT = `SELECT event_id, account_id, payload_hash, processed_at FROM billing_events ORDER BY event_id LIMIT ${MAX_BILLING_EVENTS + 1}`;
+const BILLING_EVENT_SELECT = `SELECT event_id, account_id, event_type, payload_hash, processed_at FROM billing_events ORDER BY event_id LIMIT ${MAX_BILLING_EVENTS + 1}`;
 
 // The read-through counterparts of the wide selects above: one account's whole
 // row set, reached by the columns the schema indexes it on. Each reads one row
@@ -108,9 +107,10 @@ const BILLING_EVENT_SELECT = `SELECT event_id, account_id, payload_hash, process
 const LOADED_ACCOUNT_SELECT = "SELECT id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at FROM accounts WHERE id = ? LIMIT 1";
 const LOADED_ORGANIZATION_SELECT = "SELECT id, account_id FROM organizations WHERE account_id = ? LIMIT 2";
 const LOADED_MEMBER_SELECT = `SELECT organization_id, account_id, subject_id, wallet_address, role FROM organization_members WHERE account_id = ? ORDER BY organization_id, subject_id, wallet_address LIMIT ${MAX_MEMBERS_PER_TENANT + 1}`;
-const LOADED_SUBSCRIPTION_SELECT = "SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, updated_at FROM subscriptions WHERE account_id = ? LIMIT 2";
+const LOADED_SUBSCRIPTION_SELECT = "SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, cancel_at_period_end, updated_at FROM subscriptions WHERE account_id = ? LIMIT 2";
+const LEGACY_LOADED_SUBSCRIPTION_SELECT = "SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, 0 AS cancel_at_period_end, updated_at FROM subscriptions WHERE account_id = ? LIMIT 2";
 const LOADED_USAGE_SELECT = `SELECT account_id, period, feature, usage_count, updated_at FROM usage_counters WHERE account_id = ? ORDER BY period LIMIT ${MAX_USAGE_PERIODS_PER_TENANT + 1}`;
-const LOADED_BILLING_EVENT_SELECT = `SELECT event_id, account_id, payload_hash, processed_at FROM billing_events WHERE account_id = ? ORDER BY event_id LIMIT ${MAX_BILLING_EVENTS + 1}`;
+const LOADED_BILLING_EVENT_SELECT = `SELECT event_id, account_id, event_type, payload_hash, processed_at FROM billing_events WHERE account_id = ? ORDER BY event_id LIMIT ${MAX_BILLING_EVENTS + 1}`;
 
 /** A row that will not map to the application's shape, scoped to its row group. */
 class RowUnreadable extends Error {}
@@ -213,6 +213,7 @@ function tenantRecord(value) {
       customerId: nullableText(value.subscription.customerId, 512),
       subscriptionId: nullableText(value.subscription.subscriptionId, 512),
       currentPeriodEnd: nullableText(value.subscription.currentPeriodEnd, 512),
+      cancelAtPeriodEnd: value.subscription.cancelAtPeriodEnd === true,
       updatedAt: typeof value.subscription.updatedAt === "string" && value.subscription.updatedAt ? value.subscription.updatedAt : updatedAt,
     },
     owner: { subjectId: value.owner.subjectId, walletAddress: ownerWallet },
@@ -265,6 +266,7 @@ function subscriptionRow(record) {
     planId: record.plan,
     status: subscription.status,
     currentPeriodEnd: subscription.currentPeriodEnd,
+    cancelAtPeriodEnd: subscription.cancelAtPeriodEnd === true,
     updatedAt: subscription.updatedAt,
   };
 }
@@ -288,8 +290,8 @@ function billingEventRow(eventId, event) {
   if (typeof event.digest !== "string" || !PAYLOAD_HASH.test(event.digest)) throw invalid();
   if (typeof event.processedAt !== "string" || !event.processedAt) throw invalid();
   return {
-    logical: { eventId, accountId: event.accountId, payloadHash: event.digest, processedAt: event.processedAt },
-    insert: { eventId, accountId: event.accountId, eventType: BILLING_EVENT_TYPE, payloadHash: event.digest, processedAt: event.processedAt },
+    logical: { eventId, accountId: event.accountId, eventType: event.eventType ?? BILLING_EVENT_TYPE, payloadHash: event.digest, processedAt: event.processedAt },
+    insert: { eventId, accountId: event.accountId, eventType: event.eventType ?? BILLING_EVENT_TYPE, payloadHash: event.digest, processedAt: event.processedAt },
   };
 }
 
@@ -338,6 +340,7 @@ function storedSubscription(row) {
   if (typeof row.status !== "string" || !row.status) throw new RowUnreadable();
   if (typeof row.updated_at !== "string" || !row.updated_at) throw new RowUnreadable();
   if (![row.provider, row.provider_customer_id, row.provider_subscription_id, row.current_period_end].every(value => isNullableText(value, 512))) throw new RowUnreadable();
+  if (row.cancel_at_period_end !== 0 && row.cancel_at_period_end !== 1) throw new RowUnreadable();
   return {
     accountId,
     provider: row.provider ?? null,
@@ -346,6 +349,7 @@ function storedSubscription(row) {
     planId: row.plan_id,
     status: row.status,
     currentPeriodEnd: row.current_period_end ?? null,
+    cancelAtPeriodEnd: row.cancel_at_period_end === 1,
     updatedAt: row.updated_at,
   };
 }
@@ -365,9 +369,11 @@ function storedBillingEvent(row) {
   const payloadHash = row?.payload_hash;
   if (typeof eventId !== "string" || !BILLING_EVENT_ID.test(eventId)) throw new RowUnreadable();
   if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId)) throw new RowUnreadable();
+  const eventType = row.event_type;
+  if (typeof eventType !== "string" || !/^(?:customer\.subscription\.(?:created|updated|deleted)|subscription\.updated)$/.test(eventType)) throw new RowUnreadable();
   if (typeof payloadHash !== "string" || !PAYLOAD_HASH.test(payloadHash)) throw new RowUnreadable();
   if (typeof row.processed_at !== "string" || !row.processed_at) throw new RowUnreadable();
-  return { eventId, accountId, payloadHash, processedAt: row.processed_at };
+  return { eventId, accountId, eventType, payloadHash, processedAt: row.processed_at };
 }
 
 /**
@@ -418,6 +424,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
   // in the database rather than deleted or rewritten, so corruption stays
   // investigable.
   let unreadable = { tenants: 0, organizations: 0, members: 0, subscriptions: 0, usage: 0, billingEvents: 0 };
+  let subscriptionCancelAtPeriodEndSupported = null;
 
   function emptyAccepted() {
     return {
@@ -471,6 +478,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
         customerId: null,
         subscriptionId: null,
         currentPeriodEnd: null,
+        cancelAtPeriodEnd: false,
         updatedAt: timestamp,
       },
       owner: { subjectId, walletAddress: normalizedWallet },
@@ -545,20 +553,25 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     });
   }
 
-  function applySubscriptionEvent({ eventId, accountId: targetAccountId, provider = "stripe", status, planId, customerId = null, subscriptionId = null, currentPeriodEnd = null } = {}) {
+  function applySubscriptionEvent({ eventId, eventType = BILLING_EVENT_TYPE, accountId: targetAccountId, provider = "stripe", status, planId, customerId = null, subscriptionId = null, currentPeriodEnd = null, cancelAtPeriodEnd = false, signedPayloadHash = null, legacyPayloadHash = null } = {}) {
     if (typeof eventId !== "string" || !BILLING_EVENT_ID.test(eventId)) throw new TenantDirectoryError("BILLING_EVENT_ID_INVALID", 400);
-    // Byte-identical to the file adapter's digest, so a replay that crosses a
-    // profile boundary is still recognised as the same payload.
-    const digest = createHash("sha256").update(JSON.stringify([targetAccountId, provider, status, planId, customerId, subscriptionId, currentPeriodEnd])).digest("hex");
+    const digestFor = fields => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+    const stateDigest = digestFor([targetAccountId, provider, status, planId, customerId, subscriptionId, currentPeriodEnd, cancelAtPeriodEnd === true]);
+    const legacyStateDigest = digestFor([targetAccountId, provider, status, planId, customerId, subscriptionId, currentPeriodEnd]);
+    if ((signedPayloadHash !== null && !PAYLOAD_HASH.test(signedPayloadHash))
+      || (legacyPayloadHash !== null && !PAYLOAD_HASH.test(legacyPayloadHash))) throw new TenantDirectoryError("BILLING_EVENT_DIGEST_INVALID", 400);
+    const digest = signedPayloadHash ?? stateDigest;
     const previous = billingEvents.get(eventId);
     if (previous) {
-      if (previous.accountId !== targetAccountId || (previous.digest && previous.digest !== digest)) throw new TenantDirectoryError("BILLING_EVENT_CONFLICT", 409);
-      return { state: "duplicate", eventId };
+      const acceptedDigests = new Set([stateDigest, legacyStateDigest, signedPayloadHash, legacyPayloadHash].filter(Boolean));
+      if (previous.accountId !== targetAccountId || (previous.digest && !acceptedDigests.has(previous.digest))) throw new TenantDirectoryError("BILLING_EVENT_CONFLICT", 409);
+      return { state: "duplicate", eventId, accountId: previous.accountId };
     }
     if (typeof targetAccountId !== "string" || !ACCOUNT_ID.test(targetAccountId)) throw new TenantDirectoryError("BILLING_TENANT_ID_INVALID", 400);
     const tenant = tenants.get(targetAccountId);
     if (!tenant) throw new TenantDirectoryError("BILLING_TENANT_NOT_FOUND", 404);
     if (typeof planId !== "string" || !getPlanDefinition(planId)) throw new TenantDirectoryError("BILLING_PLAN_INVALID", 400);
+    if (typeof eventType !== "string" || !/^(?:customer\.subscription\.(?:created|updated|deleted)|subscription\.updated)$/.test(eventType)) throw new TenantDirectoryError("BILLING_EVENT_TYPE_INVALID", 400);
     if (tenant.subscription.customerId && customerId !== tenant.subscription.customerId) throw new TenantDirectoryError("BILLING_CUSTOMER_MISMATCH", 409);
     if (customerId && [...tenants.values()].some(other => other.accountId !== targetAccountId && other.subscription.customerId === customerId)) throw new TenantDirectoryError("BILLING_CUSTOMER_MISMATCH", 409);
     // Never evict replay protection to make room for new events. A deployment
@@ -580,13 +593,14 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
         customerId: billingText(customerId, 512),
         subscriptionId: billingText(subscriptionId, 512),
         currentPeriodEnd: billingText(currentPeriodEnd, 512),
+        cancelAtPeriodEnd: cancelAtPeriodEnd === true,
         updatedAt: timestamp,
       };
       tenant.updatedAt = timestamp;
       // The event row and the subscription change are one delta, and `flush()`
       // writes the subscription first, so a partial failure can never leave a
       // replay looking like `duplicate` for a plan change that never landed.
-      billingEvents.set(eventId, { accountId: targetAccountId, processedAt: timestamp, digest });
+      billingEvents.set(eventId, { accountId: targetAccountId, eventType, processedAt: timestamp, digest });
       persist();
       return { state: "applied", eventId, accountId: targetAccountId, planId: tenant.plan, subscriptionStatus: tenant.subscription.status };
     });
@@ -674,8 +688,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       billingEvents: new Map(accepted.billingEvents),
     };
     const deletions = [];
-    const units = [];
-    const billingEventInserts = [];
+    const unitsByAccount = new Map();
 
     // A tenant that left the working set takes its rows with it. Children are
     // deleted before the parent so the foreign keys stay satisfied without
@@ -761,7 +774,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
         next.usage.set(key, usage.logical);
       }
 
-      if (rows.length) units.push(rows);
+      unitsByAccount.set(record.accountId, rows);
     }
 
     for (const [eventId, event] of billingEvents) {
@@ -773,7 +786,10 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       // A written billing event is immutable: the row is the replay guard, so the
       // adapter never rewrites one.
       if (next.billingEvents.has(eventId)) continue;
-      billingEventInserts.push({ kind: "billingEventInsert", row: row.insert });
+      const accountUnit = unitsByAccount.get(row.logical.accountId) ?? [];
+      accountUnit.push({ kind: "billingEventInsert", row: row.insert });
+      if (accountUnit.length > STATEMENTS_PER_BATCH) throw invalid();
+      unitsByAccount.set(row.logical.accountId, accountUnit);
       next.billingEvents.set(eventId, row.logical);
     }
 
@@ -805,7 +821,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       accounts: [...next.accounts.keys()].filter((accountId) => !accepted.accounts.has(accountId)),
       billingEvents: [...next.billingEvents.keys()].filter((eventId) => !accepted.billingEvents.has(eventId)),
     };
-    return { deletions, units, billingEventInserts, accepted: next, introduced };
+    return { deletions, units: [...unitsByAccount.values()].filter(unit => unit.length > 0), accepted: next, introduced };
   }
 
   function statementFor(operation) {
@@ -843,7 +859,11 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
         return db.prepare(MEMBER_DELETE_BY_ACCOUNT).bind(operation.accountId);
       case "subscriptionUpsert": {
         const { row } = operation;
-        return db.prepare(SUBSCRIPTION_UPSERT).bind(row.accountId, row.provider, row.providerCustomerId, row.providerSubscriptionId, row.planId, row.status, row.currentPeriodEnd, row.updatedAt);
+        if (subscriptionCancelAtPeriodEndSupported === false) {
+          if (row.cancelAtPeriodEnd) throw invalid();
+          return db.prepare(LEGACY_SUBSCRIPTION_UPSERT).bind(row.accountId, row.provider, row.providerCustomerId, row.providerSubscriptionId, row.planId, row.status, row.currentPeriodEnd, row.updatedAt);
+        }
+        return db.prepare(SUBSCRIPTION_UPSERT).bind(row.accountId, row.provider, row.providerCustomerId, row.providerSubscriptionId, row.planId, row.status, row.currentPeriodEnd, row.cancelAtPeriodEnd ? 1 : 0, row.updatedAt);
       }
       case "subscriptionDelete":
         return db.prepare(SUBSCRIPTION_DELETE_BY_ACCOUNT).bind(operation.accountId);
@@ -870,15 +890,14 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
    * Batch calls, grouped so one tenant's row set is never split. An account row
    * without its organization and owner member is an unreadable tenant, and a
    * re-provision cannot repair it because the unique index rejects the second
-   * insert, so the whole row set has to land in one `batch()` call. Billing-event
-   * inserts are emitted last and on their own: the subscription change has to
-   * reach D1 before the event that proves it was applied.
+   * insert, so the whole row set has to land in one `batch()` call. A billing
+   * event is grouped with its subscription update in that same account batch so
+   * a replay record can never land without the state change it represents.
    */
   function statementGroups(batch) {
     const groups = [];
     for (const group of chunk(batch.deletions.map(statementFor), STATEMENTS_PER_BATCH)) groups.push(group);
     for (const unit of batch.units) groups.push(unit.map(statementFor));
-    for (const group of chunk(batch.billingEventInserts.map(statementFor), STATEMENTS_PER_BATCH)) groups.push(group);
     return groups;
   }
 
@@ -953,6 +972,12 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       while (pending) {
         const batch = pending;
         try {
+          // A schema migration may land while this isolate is alive. Recheck the
+          // additive cancellation column before choosing the legacy write shape.
+          if (subscriptionCancelAtPeriodEndSupported === false) {
+            const subscriptionWrite = batch.units.flat().find(operation => operation.kind === "subscriptionUpsert");
+            if (subscriptionWrite) await loadSubscriptionRows(subscriptionWrite.row.accountId);
+          }
           // `db.batch()` is atomic per call, and a delta can span several calls.
           // Progress is therefore recorded per group: without it, a transient
           // failure after group 1 landed would re-send group 1 on the retry, and
@@ -1015,13 +1040,39 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     }
   }
 
+  function missingCancelFlagColumn(error) {
+    const message = String(error?.message ?? error).toLocaleLowerCase();
+    return message.includes("no such column: cancel_at_period_end") || message.includes("unknown column 'cancel_at_period_end'");
+  }
+
+  async function loadSubscriptionRows(accountId) {
+    const scoped = typeof accountId === "string";
+    const currentQuery = scoped ? LOADED_SUBSCRIPTION_SELECT : SUBSCRIPTION_SELECT;
+    const legacyQuery = scoped ? LEGACY_LOADED_SUBSCRIPTION_SELECT : LEGACY_SUBSCRIPTION_SELECT;
+    try {
+      const current = db.prepare(currentQuery);
+      const result = await (scoped ? current.bind(accountId).all() : current.all());
+      subscriptionCancelAtPeriodEndSupported = true;
+      return result;
+    } catch (error) {
+      if (!missingCancelFlagColumn(error)) throw error;
+      // Session reads remain compatible with a schema that predates 0042.
+      // The legacy projection defaults the new cancellation detail to false;
+      // writes that require persisting a scheduled cancellation still fail
+      // closed until the additive migration has been applied.
+      subscriptionCancelAtPeriodEndSupported = false;
+      const legacy = db.prepare(legacyQuery);
+      return scoped ? legacy.bind(accountId).all() : legacy.all();
+    }
+  }
+
   async function runHydrate() {
     const period = usagePeriod(now);
     const [accountResult, organizationResult, memberResult, subscriptionResult, usageResult, billingEventResult] = await Promise.all([
       db.prepare(ACCOUNT_SELECT).all(),
       db.prepare(ORGANIZATION_SELECT).all(),
       db.prepare(MEMBER_SELECT).all(),
-      db.prepare(SUBSCRIPTION_SELECT).all(),
+      loadSubscriptionRows(),
       db.prepare(USAGE_SELECT).all(),
       db.prepare(BILLING_EVENT_SELECT).all(),
     ]);
@@ -1159,8 +1210,9 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
           customerId: storedSubscriptionRow.providerCustomerId,
           subscriptionId: storedSubscriptionRow.providerSubscriptionId,
           currentPeriodEnd: storedSubscriptionRow.currentPeriodEnd,
+          cancelAtPeriodEnd: storedSubscriptionRow.cancelAtPeriodEnd,
           updatedAt: storedSubscriptionRow.updatedAt,
-        } : { provider: null, status: "not_configured", customerId: null, subscriptionId: null, currentPeriodEnd: null, updatedAt: account.updatedAt };
+        } : { provider: null, status: "not_configured", customerId: null, subscriptionId: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, updatedAt: account.updatedAt };
         const storedUsageRow = latestUsage(usageByAccount.get(accountId));
         let record;
         try {
@@ -1240,7 +1292,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     }
     for (const [eventId, record] of loaded.billingEvents) {
       if (!loaded.tenants.has(record.accountId)) continue;
-      billingEvents.set(eventId, { accountId: record.accountId, processedAt: record.processedAt, digest: record.payloadHash });
+      billingEvents.set(eventId, { accountId: record.accountId, eventType: record.eventType, processedAt: record.processedAt, digest: record.payloadHash });
     }
   }
 
@@ -1325,7 +1377,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       db.prepare(LOADED_ACCOUNT_SELECT).bind(targetAccountId).all(),
       db.prepare(LOADED_ORGANIZATION_SELECT).bind(targetAccountId).all(),
       db.prepare(LOADED_MEMBER_SELECT).bind(targetAccountId).all(),
-      db.prepare(LOADED_SUBSCRIPTION_SELECT).bind(targetAccountId).all(),
+      loadSubscriptionRows(targetAccountId),
       db.prepare(LOADED_USAGE_SELECT).bind(targetAccountId).all(),
       db.prepare(LOADED_BILLING_EVENT_SELECT).bind(targetAccountId).all(),
     ]);
@@ -1398,6 +1450,11 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     runMetered,
     consume: (...args) => transaction(() => consume(...args)),
     applySubscriptionEvent: event => transaction(() => applySubscriptionEvent(event)),
+    findBillingEvent: eventId => {
+      if (typeof eventId !== "string" || !BILLING_EVENT_ID.test(eventId)) throw new TenantDirectoryError("BILLING_EVENT_ID_INVALID", 400);
+      const record = billingEvents.get(eventId);
+      return record ? Object.freeze({ eventId, accountId: record.accountId, digest: record.digest ?? null }) : null;
+    },
     getTenant,
     size: () => tenants.size,
     unreadable: () => ({ ...unreadable }),

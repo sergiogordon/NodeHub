@@ -79,6 +79,7 @@ function assertTenantRecord(value) {
       customerId: value.subscription.customerId ?? null,
       subscriptionId: value.subscription.subscriptionId ?? null,
       currentPeriodEnd: value.subscription.currentPeriodEnd ?? null,
+      cancelAtPeriodEnd: value.subscription.cancelAtPeriodEnd === true,
       updatedAt: value.subscription.updatedAt ?? value.updatedAt,
     },
     owner: { subjectId: value.owner.subjectId, walletAddress: normalizeTenantWallet(value.owner.walletAddress) },
@@ -169,6 +170,7 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
         customerId: null,
         subscriptionId: null,
         currentPeriodEnd: null,
+        cancelAtPeriodEnd: false,
         updatedAt: timestamp,
       },
       owner: { subjectId: normalizedSubject, walletAddress: normalizedWallet },
@@ -227,18 +229,25 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
     return { period, metric, quantity, total: tenant.usage.monthlyMessageAssist };
   }
 
-  function applySubscriptionEvent({ eventId, accountId: targetAccountId, provider = "stripe", status, planId, customerId = null, subscriptionId = null, currentPeriodEnd = null }) {
+  function applySubscriptionEvent({ eventId, eventType = "subscription.updated", accountId: targetAccountId, provider = "stripe", status, planId, customerId = null, subscriptionId = null, currentPeriodEnd = null, cancelAtPeriodEnd = false, signedPayloadHash = null, legacyPayloadHash = null }) {
     const normalizedEventId = assertBillingEventId(eventId);
-    const digest = createHash("sha256").update(JSON.stringify([targetAccountId, provider, status, planId, customerId, subscriptionId, currentPeriodEnd])).digest("hex");
+    const digestFor = fields => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+    const stateDigest = digestFor([targetAccountId, provider, status, planId, customerId, subscriptionId, currentPeriodEnd, cancelAtPeriodEnd === true]);
+    const legacyStateDigest = digestFor([targetAccountId, provider, status, planId, customerId, subscriptionId, currentPeriodEnd]);
+    if ((signedPayloadHash !== null && !/^[a-f0-9]{64}$/.test(signedPayloadHash))
+      || (legacyPayloadHash !== null && !/^[a-f0-9]{64}$/.test(legacyPayloadHash))) throw new TenantDirectoryError("BILLING_EVENT_DIGEST_INVALID", 400);
+    const digest = signedPayloadHash ?? stateDigest;
     const previous = billingEvents.get(normalizedEventId);
     if (previous) {
-      if (previous.accountId !== targetAccountId || (previous.digest && previous.digest !== digest)) throw new TenantDirectoryError("BILLING_EVENT_CONFLICT", 409);
-      return { state: "duplicate", eventId: normalizedEventId };
+      const acceptedDigests = new Set([stateDigest, legacyStateDigest, signedPayloadHash, legacyPayloadHash].filter(Boolean));
+      if (previous.accountId !== targetAccountId || (previous.digest && !acceptedDigests.has(previous.digest))) throw new TenantDirectoryError("BILLING_EVENT_CONFLICT", 409);
+      return { state: "duplicate", eventId: normalizedEventId, accountId: previous.accountId };
     }
     if (typeof targetAccountId !== "string" || !ACCOUNT_ID.test(targetAccountId)) throw new TenantDirectoryError("BILLING_TENANT_ID_INVALID", 400);
     const tenant = tenants.get(targetAccountId);
     if (!tenant) throw new TenantDirectoryError("BILLING_TENANT_NOT_FOUND", 404);
     if (typeof planId !== "string" || !getPlanDefinition(planId)) throw new TenantDirectoryError("BILLING_PLAN_INVALID", 400);
+    if (typeof eventType !== "string" || !/^(?:customer\.subscription\.(?:created|updated|deleted)|subscription\.updated)$/.test(eventType)) throw new TenantDirectoryError("BILLING_EVENT_TYPE_INVALID", 400);
     if (tenant.subscription.customerId && customerId !== tenant.subscription.customerId) throw new TenantDirectoryError("BILLING_CUSTOMER_MISMATCH", 409);
     if (customerId && [...tenants.values()].some(other => other.accountId !== targetAccountId && other.subscription.customerId === customerId)) throw new TenantDirectoryError("BILLING_CUSTOMER_MISMATCH", 409);
     // Never evict replay protection to make room for new events. A durable
@@ -246,9 +255,9 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
     if (billingEvents.size >= MAX_BILLING_EVENTS) throw new TenantDirectoryError("BILLING_EVENT_CAPACITY", 503);
     const timestamp = nowIso(now);
     tenant.plan = planId;
-    tenant.subscription = { provider, status: typeof status === "string" && status ? status : "unknown", customerId, subscriptionId, currentPeriodEnd, updatedAt: timestamp };
+    tenant.subscription = { provider, status: typeof status === "string" && status ? status : "unknown", customerId, subscriptionId, currentPeriodEnd, cancelAtPeriodEnd: cancelAtPeriodEnd === true, updatedAt: timestamp };
     tenant.updatedAt = timestamp;
-    billingEvents.set(normalizedEventId, { accountId: targetAccountId, processedAt: timestamp, digest });
+    billingEvents.set(normalizedEventId, { accountId: targetAccountId, eventType, processedAt: timestamp, digest });
     persist();
     return { state: "applied", eventId: normalizedEventId, accountId: targetAccountId, planId: tenant.plan, subscriptionStatus: tenant.subscription.status };
   }
@@ -269,6 +278,11 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
     runMetered,
     consume: (...args) => transaction(() => consume(...args)),
     applySubscriptionEvent: event => transaction(() => applySubscriptionEvent(event)),
+    findBillingEvent: eventId => {
+      const normalizedEventId = assertBillingEventId(eventId);
+      const record = billingEvents.get(normalizedEventId);
+      return record ? Object.freeze({ eventId: normalizedEventId, accountId: record.accountId, digest: record.digest ?? null }) : null;
+    },
     getTenant,
     size: () => tenants.size,
   });

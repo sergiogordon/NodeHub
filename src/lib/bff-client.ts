@@ -744,7 +744,7 @@ export function retryMessageScan(runId: string, fetcher?: typeof fetch, signal?:
 
 const AUTOMATION_TIMEOUT_MS = 30000;
 
-async function automationRequest<T>(path: string, method: "GET" | "POST", body?: object, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<T> {
+async function automationRequest<T>(path: string, method: "GET" | "POST", body?: object, fetcher: typeof fetch = fetch, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<T> {
   const controller = new AbortController();
   let timedOut = false;
   const cancel = () => controller.abort();
@@ -758,7 +758,7 @@ async function automationRequest<T>(path: string, method: "GET" | "POST", body?:
       credentials: "same-origin",
       cache: "no-store",
       signal: controller.signal,
-      headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" },
+      headers: { ...(body ? { "content-type": "application/json" } : {}), accept: "application/json", ...extraHeaders },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     let result: any;
@@ -1068,6 +1068,54 @@ export type AccountStatus = {
   optedIn: boolean | null;
   leasePreferencesWritable?: boolean;
 };
+
+export type BillingAvailablePlan = {
+  planId: "operator" | "pro";
+  label: string;
+  monthlyMessageAssist: number;
+  currency: string;
+  amount: number;
+  interval: string;
+};
+export type BillingStatus = {
+  mode: "disabled" | "test" | "live";
+  configured: boolean;
+  liveBillingBlocked: boolean;
+  currentPlan: { id: string; label: string };
+  subscription: { status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; customerLinked: boolean };
+  availablePlans: BillingAvailablePlan[];
+  checkoutAvailable: boolean;
+  portalAvailable: boolean;
+  portalUnavailableReason?: string | null;
+  invoiceHistoryAvailable: boolean;
+  configurationMessage: string | null;
+  checkoutUnavailableReason?: string | null;
+};
+export type BillingInvoice = {
+  id: string;
+  number: string | null;
+  status: string;
+  currency: string;
+  amountDue: number | null;
+  amountPaid: number | null;
+  createdAt: string | null;
+  hostedInvoiceUrl: string | null;
+  invoicePdfUrl: string | null;
+};
+export type BillingInvoices = { invoices: BillingInvoice[]; available: boolean };
+
+export function getBillingStatus(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<BillingStatus>("/api/billing/status", "GET", undefined, fetcher, signal);
+}
+export function getBillingInvoices(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<BillingInvoices>("/api/billing/invoices", "GET", undefined, fetcher, signal);
+}
+export function createBillingCheckout(planId: BillingAvailablePlan["planId"], idempotencyKey: string, fetcher?: typeof fetch) {
+  return automationRequest<{ url: string }>("/api/billing/checkout", "POST", { planId }, fetcher, undefined, { "idempotency-key": idempotencyKey });
+}
+export function createBillingPortal(idempotencyKey: string, fetcher?: typeof fetch) {
+  return automationRequest<{ url: string }>("/api/billing/portal", "POST", {}, fetcher, undefined, { "idempotency-key": idempotencyKey });
+}
 
 export type AccountLeaseSettings = {
   licenseLeaseDefaultSharePercentage: number;

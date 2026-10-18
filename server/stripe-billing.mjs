@@ -1,0 +1,446 @@
+import { getPlanDefinition } from "./entitlements.mjs";
+import { TenantDirectoryError } from "./tenant-directory.mjs";
+import { createMemoryStripeCheckoutReservationStore } from "./storage/stripe-checkout-reservation-store.mjs";
+
+export const BILLING_STATUS_ROUTE = "/api/billing/status";
+export const BILLING_INVOICES_ROUTE = "/api/billing/invoices";
+export const BILLING_CHECKOUT_ROUTE = "/api/billing/checkout";
+export const BILLING_PORTAL_ROUTE = "/api/billing/portal";
+
+const PLAN_PRICE_VARS = Object.freeze({ operator: "STRIPE_PRICE_OPERATOR", pro: "STRIPE_PRICE_PRO" });
+const PRICE_ID = /^price_[A-Za-z0-9]{1,120}$/;
+const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,120}$/;
+const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,120}$/;
+const CHECKOUT_SESSION_ID = /^cs_test_[A-Za-z0-9_]{1,120}$/;
+const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
+const REQUEST_ID = /^[A-Za-z0-9_-]{16,128}$/;
+const PORTAL_CONFIGURATION_ID = /^bpc_[A-Za-z0-9]{1,120}$/;
+const STRIPE_API = "https://api.stripe.com/v1";
+const MAX_STRIPE_RESPONSE_BYTES = 1024 * 1024;
+const STRIPE_TIMEOUT_MS = 8_000;
+
+// Live billing stays blocked in source until NodeHub's commercial terms and
+// production Stripe account have been explicitly reviewed.
+const LIVE_BILLING_ACCEPTED = false;
+
+export class StripeBillingError extends Error {
+  constructor(code, status = 400) {
+    super(code);
+    this.name = "StripeBillingError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function configFromEnv(env = {}) {
+  const mode = env.STRIPE_BILLING_MODE === "test" || env.STRIPE_BILLING_MODE === "live" ? env.STRIPE_BILLING_MODE : "disabled";
+  const secretKey = typeof env.STRIPE_SECRET_KEY === "string" ? env.STRIPE_SECRET_KEY : "";
+  const webhookSecret = typeof env.STRIPE_WEBHOOK_SECRET === "string" ? env.STRIPE_WEBHOOK_SECRET : "";
+  const priceEntries = Object.entries(PLAN_PRICE_VARS)
+    .map(([planId, variable]) => [planId, typeof env[variable] === "string" ? env[variable] : ""])
+    .filter(([, value]) => value.length > 0);
+  const duplicatePrices = new Set(priceEntries.map(([, value]) => value)).size !== priceEntries.length;
+  const prices = new Map(priceEntries.filter(([, value]) => PRICE_ID.test(value)));
+  const portalConfiguration = typeof env.STRIPE_PORTAL_CONFIGURATION_ID === "string" && PORTAL_CONFIGURATION_ID.test(env.STRIPE_PORTAL_CONFIGURATION_ID)
+    ? env.STRIPE_PORTAL_CONFIGURATION_ID
+    : null;
+  const liveModeReady = mode === "live" && LIVE_BILLING_ACCEPTED && secretKey.startsWith("sk_live_") && webhookSecret.startsWith("whsec_");
+  const testModeReady = mode === "test" && secretKey.startsWith("sk_test_") && webhookSecret.startsWith("whsec_") && !duplicatePrices;
+  return Object.freeze({
+    mode,
+    secretKey,
+    webhookSecret,
+    prices,
+    portalConfiguration,
+    duplicatePrices,
+    active: testModeReady || liveModeReady,
+    liveModeReady,
+    livemode: liveModeReady,
+  });
+}
+
+function tenantFor(session, tenantDirectory) {
+  try { return tenantDirectory.resolveSession(session); }
+  catch (error) {
+    if (error instanceof TenantDirectoryError) throw error;
+    throw new StripeBillingError("BILLING_ACCOUNT_UNAVAILABLE", 503);
+  }
+}
+
+function safeOrigin(origin) {
+  let parsed;
+  try { parsed = new URL(origin); } catch { throw new StripeBillingError("BILLING_ORIGIN_INVALID", 403); }
+  if (parsed.protocol !== "https:" && parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1") throw new StripeBillingError("BILLING_ORIGIN_INVALID", 403);
+  if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) throw new StripeBillingError("BILLING_ORIGIN_INVALID", 403);
+  return parsed.origin;
+}
+
+function intervalLabel(interval, count) {
+  if (!new Set(["day", "week", "month", "year"]).has(interval) || !Number.isSafeInteger(count) || count < 1 || count > 36) return null;
+  return count === 1 ? interval : `${count} ${interval}s`;
+}
+
+function moneyAmount(price) {
+  if (Number.isSafeInteger(price?.unit_amount) && price.unit_amount >= 0) return price.unit_amount;
+  return null;
+}
+
+function safeHostedUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && ["invoice.stripe.com", "pay.stripe.com"].includes(url.hostname) ? url.toString() : null;
+  } catch { return null; }
+}
+
+function sanitizeInvoice(invoice) {
+  if (!invoice || typeof invoice !== "object" || typeof invoice.id !== "string" || typeof invoice.currency !== "string" || !/^[a-z]{3}$/.test(invoice.currency)) return null;
+  const createdAt = Number.isSafeInteger(invoice.created) && invoice.created > 0 ? new Date(invoice.created * 1000).toISOString() : null;
+  return Object.freeze({
+    id: invoice.id,
+    number: typeof invoice.number === "string" && invoice.number.length <= 128 ? invoice.number : null,
+    status: typeof invoice.status === "string" && /^[a-z_]{1,32}$/.test(invoice.status) ? invoice.status : "unknown",
+    currency: invoice.currency.toUpperCase(),
+    amountDue: Number.isSafeInteger(invoice.amount_due) ? invoice.amount_due : null,
+    amountPaid: Number.isSafeInteger(invoice.amount_paid) ? invoice.amount_paid : null,
+    createdAt,
+    hostedInvoiceUrl: safeHostedUrl(invoice.hosted_invoice_url),
+    invoicePdfUrl: safeHostedUrl(invoice.invoice_pdf),
+  });
+}
+
+async function readBoundedJson(response, controller) {
+  const declaredLength = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_STRIPE_RESPONSE_BYTES) throw new StripeBillingError("STRIPE_RESPONSE_TOO_LARGE", 502);
+  if (!response.body?.getReader) throw new StripeBillingError("STRIPE_RESPONSE_INVALID", 502);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_STRIPE_RESPONSE_BYTES) {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+        throw new StripeBillingError("STRIPE_RESPONSE_TOO_LARGE", 502);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof StripeBillingError) throw error;
+    throw new StripeBillingError("STRIPE_RESPONSE_INVALID", 502);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch { throw new StripeBillingError("STRIPE_RESPONSE_INVALID", 502); }
+}
+
+export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = globalThis.fetch, now = Date.now, checkoutReservationStore } = {}) {
+  if (!tenantDirectory || typeof tenantDirectory.resolveSession !== "function") throw new Error("BILLING_TENANT_DIRECTORY_INVALID");
+  if (typeof stripeFetch !== "function") throw new Error("STRIPE_FETCH_INVALID");
+  checkoutReservationStore ??= createMemoryStripeCheckoutReservationStore({ now });
+  if (!checkoutReservationStore || typeof checkoutReservationStore.claim !== "function" || typeof checkoutReservationStore.complete !== "function" || typeof checkoutReservationStore.release !== "function" || typeof checkoutReservationStore.get !== "function" || typeof checkoutReservationStore.ready !== "function") throw new Error("BILLING_CHECKOUT_RESERVATION_STORE_INVALID");
+  const config = configFromEnv(env);
+
+  function requireStripe() {
+    if (config.mode === "live" && !LIVE_BILLING_ACCEPTED) throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
+    if (!config.active) throw new StripeBillingError(config.duplicatePrices ? "BILLING_PRICE_CONFIGURATION_INVALID" : "BILLING_NOT_CONFIGURED", 503);
+  }
+
+  async function stripeRequest(method, path, { params, idempotencyKey } = {}) {
+    requireStripe();
+    const url = new URL(`${STRIPE_API}${path}`);
+    if (params) for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
+    const body = method === "POST" && params ? new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== null).map(([key, value]) => [key, String(value)])) : undefined;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), STRIPE_TIMEOUT_MS);
+    try {
+      const response = await stripeFetch(url, {
+        method,
+        headers: {
+          authorization: `Bearer ${config.secretKey}`,
+          accept: "application/json",
+          ...(body ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+          ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
+        },
+        ...(body ? { body } : {}),
+        signal: controller.signal,
+      });
+      const data = await readBoundedJson(response, controller);
+      if (!response.ok || !data || typeof data !== "object" || Array.isArray(data)) {
+        const status = response.status === 404 ? 404 : response.status === 429 ? 503 : 502;
+        throw new StripeBillingError(response.status === 404 ? "STRIPE_RESOURCE_NOT_FOUND" : "STRIPE_REQUEST_REJECTED", status);
+      }
+      return data;
+    } catch (error) {
+      if (error instanceof StripeBillingError) throw error;
+      throw new StripeBillingError("STRIPE_REQUEST_FAILED", 502);
+    } finally { clearTimeout(timeout); }
+  }
+
+  function portalFeaturesReady(configuration) {
+    if (configuration?.id !== config.portalConfiguration || configuration?.active !== true || configuration?.livemode !== false) return false;
+    const features = configuration.features;
+    const subscriptionUpdate = features?.subscription_update;
+    const updateTypes = subscriptionUpdate?.default_allowed_updates;
+    const listedPrices = Array.isArray(subscriptionUpdate?.products)
+      ? subscriptionUpdate.products.flatMap(product => Array.isArray(product?.prices) ? product.prices : [])
+      : [];
+    const allowedPrices = new Set(listedPrices);
+    const configuredPrices = new Set(config.prices.values());
+    return features?.payment_method_update?.enabled === true
+      && features?.invoice_history?.enabled === true
+      && features?.subscription_cancel?.enabled === true
+      && features?.subscription_cancel?.mode === "at_period_end"
+      && features?.subscription_cancel?.proration_behavior === "none"
+      && subscriptionUpdate?.enabled === true
+      && Array.isArray(updateTypes) && updateTypes.length === 1 && updateTypes[0] === "price"
+      && subscriptionUpdate?.proration_behavior === "none"
+      && listedPrices.every(priceId => typeof priceId === "string" && priceId.length > 0)
+      && listedPrices.length === allowedPrices.size
+      && configuredPrices.size === allowedPrices.size
+      && [...configuredPrices].every(priceId => allowedPrices.has(priceId));
+  }
+
+  async function getPortalConfiguration() {
+    if (!config.portalConfiguration) return null;
+    const configuration = await stripeRequest("GET", `/billing_portal/configurations/${encodeURIComponent(config.portalConfiguration)}`);
+    return portalFeaturesReady(configuration) ? configuration : null;
+  }
+
+  async function readPortalReadiness(shouldCheck) {
+    if (!shouldCheck) return { available: false, reason: null };
+    if (!config.portalConfiguration) return { available: false, reason: "The Stripe customer portal is not configured." };
+    try {
+      const configuration = await getPortalConfiguration();
+      return configuration
+        ? { available: true, reason: null }
+        : { available: false, reason: "Configure Stripe portal plan changes, payment methods, invoice history, and end-of-period cancellation before enabling self-service." };
+    } catch {
+      return { available: false, reason: "The Stripe customer portal could not be verified. Invoice history remains available." };
+    }
+  }
+
+  function accountStatus(session) {
+    const tenant = tenantFor(session, tenantDirectory);
+    const plan = getPlanDefinition(tenant.plan);
+    const checkoutStateAllowed = new Set(["not_configured", "canceled", "incomplete_expired"]).has(tenant.subscription.status);
+    const choices = config.active && !config.duplicatePrices && checkoutStateAllowed
+      ? [...config.prices].map(([planId, priceId]) => ({ planId, priceId, definition: getPlanDefinition(planId) })).filter(choice => choice.definition)
+      : [];
+    const portalAvailable = config.active && Boolean(tenant.subscription.customerId && config.portalConfiguration);
+    const invoiceHistoryAvailable = config.active && Boolean(tenant.subscription.customerId);
+    return Object.freeze({
+      mode: config.mode,
+      configured: config.active,
+      liveBillingBlocked: config.mode === "live" && !LIVE_BILLING_ACCEPTED,
+      currentPlan: { id: tenant.plan, label: plan?.label ?? "Unknown plan" },
+      subscription: {
+        status: tenant.subscription.status,
+        currentPeriodEnd: tenant.subscription.currentPeriodEnd,
+        cancelAtPeriodEnd: tenant.subscription.cancelAtPeriodEnd === true,
+        customerLinked: typeof tenant.subscription.customerId === "string",
+      },
+      availablePlans: choices.map(({ planId, definition }) => ({ planId, label: definition.label, monthlyMessageAssist: definition.limits.monthlyMessageAssist })),
+      checkoutAvailable: choices.length > 0,
+      portalAvailable,
+      portalUnavailableReason: portalAvailable ? null : config.active && tenant.subscription.customerId ? "The Stripe customer portal is not configured." : null,
+      invoiceHistoryAvailable,
+      configurationMessage: config.active ? null : config.mode === "live" ? "Live billing is closed pending commercial and production approval." : "Billing is not configured for this environment.",
+    });
+  }
+
+  async function status(session) {
+    const tenant = tenantFor(session, tenantDirectory);
+    const base = accountStatus(session);
+    const availablePlans = [];
+    for (const configured of base.availablePlans) {
+      const priceId = config.prices.get(configured.planId);
+      try {
+        const price = await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
+        const amount = moneyAmount(price);
+        const interval = intervalLabel(price?.recurring?.interval, price?.recurring?.interval_count);
+        if (price?.id !== priceId || price?.active !== true || price?.type !== "recurring" || price?.billing_scheme !== "per_unit" || amount === null || interval === null || typeof price.currency !== "string" || !/^[a-z]{3}$/.test(price.currency)) continue;
+        availablePlans.push({ ...configured, currency: price.currency.toUpperCase(), amount, interval });
+      } catch (error) {
+        if (error instanceof StripeBillingError) throw error;
+        throw new StripeBillingError("STRIPE_PRICE_READ_FAILED", 502);
+      }
+    }
+    const portal = await readPortalReadiness(base.portalAvailable);
+    const checkoutStorageReady = await checkoutReservationStore.ready().catch(() => false);
+    const checkoutAvailable = base.checkoutAvailable && availablePlans.length > 0 && checkoutStorageReady;
+    return Object.freeze({
+      ...base,
+      subscription: {
+        ...base.subscription,
+        customerLinked: Boolean(tenant.subscription.customerId),
+      },
+      availablePlans,
+      checkoutAvailable,
+      checkoutUnavailableReason: base.checkoutAvailable && !checkoutStorageReady
+        ? "Checkout storage is not ready. Apply the billing database migration before enabling Checkout."
+        : base.checkoutAvailable && availablePlans.length === 0 ? "No recurring plan prices are ready." : null,
+      portalAvailable: portal.available,
+      portalUnavailableReason: portal.reason ?? base.portalUnavailableReason,
+    });
+  }
+
+  async function invoices(session) {
+    const tenant = tenantFor(session, tenantDirectory);
+    if (!config.active || !tenant.subscription.customerId) return Object.freeze({ invoices: [], available: false });
+    if (!CUSTOMER_ID.test(tenant.subscription.customerId)) throw new StripeBillingError("BILLING_CUSTOMER_ID_INVALID", 503);
+    const result = await stripeRequest("GET", "/invoices", { params: { customer: tenant.subscription.customerId, limit: 12 } });
+    if (!Array.isArray(result.data)) throw new StripeBillingError("STRIPE_INVOICE_RESPONSE_INVALID", 502);
+    return Object.freeze({ invoices: result.data.slice(0, 12).map(sanitizeInvoice).filter(Boolean), available: true });
+  }
+
+  async function checkout(session, { origin, planId, idempotencyKey } = {}) {
+    const tenant = tenantFor(session, tenantDirectory);
+    if (!config.active) requireStripe();
+    if (typeof planId !== "string" || !config.prices.has(planId) || !getPlanDefinition(planId)) throw new StripeBillingError("BILLING_PLAN_NOT_AVAILABLE", 400);
+    if (config.mode !== "test") throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
+    if (typeof idempotencyKey !== "string" || !REQUEST_ID.test(idempotencyKey)) throw new StripeBillingError("BILLING_IDEMPOTENCY_KEY_INVALID", 400);
+    if (!new Set(["not_configured", "canceled", "incomplete_expired"]).has(tenant.subscription.status)) throw new StripeBillingError("BILLING_SUBSCRIPTION_ALREADY_EXISTS", 409);
+    if (tenant.subscription.customerId && !CUSTOMER_ID.test(tenant.subscription.customerId)) throw new StripeBillingError("BILLING_CUSTOMER_ID_INVALID", 503);
+    const trustedOrigin = safeOrigin(origin);
+    const nowSeconds = Math.floor(now() / 1000);
+    let reservation = await checkoutReservationStore.get({ accountId: tenant.accountId });
+    // A stored session is reusable while active. After its bounded expiration,
+    // confirm Stripe marked it expired before allowing a new attempt. A completed
+    // session remains reserved until its subscription webhook updates this account.
+    if (reservation?.sessionId && reservation.sessionExpiresAt <= nowSeconds) {
+      const previousSession = await stripeRequest("GET", `/checkout/sessions/${encodeURIComponent(reservation.sessionId)}`);
+      const previousSubscriptionId = typeof previousSession?.subscription === "string" ? previousSession.subscription : previousSession?.subscription?.id;
+      const completedSubscriptionHasEnded = previousSession?.status === "complete"
+        && previousSubscriptionId === tenant.subscription.subscriptionId
+        && new Set(["canceled", "incomplete_expired"]).has(tenant.subscription.status);
+      if (previousSession?.id !== reservation.sessionId || (previousSession?.status !== "expired" && !completedSubscriptionHasEnded)) throw new StripeBillingError("BILLING_CHECKOUT_SESSION_PENDING", 409);
+      await checkoutReservationStore.release({ accountId: tenant.accountId, sessionId: reservation.sessionId });
+    }
+    if (reservation && !reservation.sessionId && reservation.sessionExpiresAt <= nowSeconds && reservation.expiresAt > nowSeconds) {
+      throw new StripeBillingError("BILLING_CHECKOUT_SESSION_PENDING", 409);
+    }
+    const claim = await checkoutReservationStore.claim({ accountId: tenant.accountId, planId, idempotencyKey, nowSeconds });
+    if (claim?.state !== "claimed" || !claim.reservation) throw new StripeBillingError("BILLING_CHECKOUT_IN_PROGRESS", 409);
+    reservation = claim.reservation;
+    const params = {
+      mode: "subscription",
+      "line_items[0][price]": config.prices.get(planId),
+      "line_items[0][quantity]": "1",
+      "client_reference_id": tenant.accountId,
+      "metadata[nodehubAccountId]": tenant.accountId,
+      "metadata[nodehubPlanId]": planId,
+      "subscription_data[metadata][nodehubAccountId]": tenant.accountId,
+      "subscription_data[metadata][nodehubPlanId]": planId,
+      success_url: `${trustedOrigin}/#/billing`,
+      cancel_url: `${trustedOrigin}/#/billing`,
+      expires_at: reservation.sessionExpiresAt,
+      ...(tenant.subscription.customerId ? { customer: tenant.subscription.customerId } : {}),
+    };
+    const result = await stripeRequest("POST", "/checkout/sessions", { params, idempotencyKey: `nodehub:checkout:${tenant.accountId}:${reservation.idempotencyKey}` });
+    if (typeof result.id !== "string" || !CHECKOUT_SESSION_ID.test(result.id) || typeof result.url !== "string" || !result.url.startsWith("https://checkout.stripe.com/")) throw new StripeBillingError("STRIPE_CHECKOUT_RESPONSE_INVALID", 502);
+    try {
+      await checkoutReservationStore.complete({ accountId: tenant.accountId, idempotencyKey: reservation.idempotencyKey, sessionId: result.id });
+    } catch {
+      // Stripe may already have created the hosted session. Keep the reservation
+      // locked so an uncertain storage write cannot open a second charge path.
+      throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_UNAVAILABLE", 503);
+    }
+    return Object.freeze({ url: result.url });
+  }
+
+  async function portal(session, { origin, idempotencyKey } = {}) {
+    const tenant = tenantFor(session, tenantDirectory);
+    requireStripe();
+    if (config.mode !== "test") throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
+    if (!tenant.subscription.customerId || !CUSTOMER_ID.test(tenant.subscription.customerId)) throw new StripeBillingError("BILLING_CUSTOMER_NOT_FOUND", 409);
+    if (!config.portalConfiguration) throw new StripeBillingError("BILLING_PORTAL_NOT_CONFIGURED", 503);
+    if (!await getPortalConfiguration()) throw new StripeBillingError("BILLING_PORTAL_FEATURES_NOT_READY", 503);
+    if (typeof idempotencyKey !== "string" || !REQUEST_ID.test(idempotencyKey)) throw new StripeBillingError("BILLING_IDEMPOTENCY_KEY_INVALID", 400);
+    const trustedOrigin = safeOrigin(origin);
+    const result = await stripeRequest("POST", "/billing_portal/sessions", {
+      params: {
+        customer: tenant.subscription.customerId,
+        configuration: config.portalConfiguration,
+        return_url: `${trustedOrigin}/#/billing`,
+      },
+      idempotencyKey: `nodehub:portal:${tenant.accountId}:${idempotencyKey}`,
+    });
+    if (typeof result.url !== "string" || !result.url.startsWith("https://billing.stripe.com/")) throw new StripeBillingError("STRIPE_PORTAL_RESPONSE_INVALID", 502);
+    return Object.freeze({ url: result.url });
+  }
+
+  async function releaseCheckoutReservationForSubscription({ accountId, subscriptionId } = {}) {
+    if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId) || typeof subscriptionId !== "string" || !SUBSCRIPTION_ID.test(subscriptionId)) return false;
+    let reservation;
+    try { reservation = await checkoutReservationStore.get({ accountId }); }
+    catch { return false; }
+    if (!reservation?.sessionId || !CHECKOUT_SESSION_ID.test(reservation.sessionId)) return false;
+    try {
+      const hostedSession = await stripeRequest("GET", `/checkout/sessions/${encodeURIComponent(reservation.sessionId)}`);
+      const linkedSubscription = typeof hostedSession.subscription === "string" ? hostedSession.subscription : hostedSession.subscription?.id;
+      if (hostedSession.id !== reservation.sessionId || hostedSession.status !== "complete" || linkedSubscription !== subscriptionId) return false;
+      await checkoutReservationStore.release({ accountId, sessionId: reservation.sessionId });
+      return true;
+    } catch { return false; }
+  }
+
+  async function reconcileSubscription(subscriptionId) {
+    if (typeof subscriptionId !== "string" || !SUBSCRIPTION_ID.test(subscriptionId)) throw new StripeBillingError("BILLING_SUBSCRIPTION_ID_INVALID", 400);
+    return stripeRequest("GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+  }
+
+  function planForSubscription(subscription) {
+    if (typeof subscription?.metadata?.nodehubAccountId !== "string" || !ACCOUNT_ID.test(subscription.metadata.nodehubAccountId)) throw new StripeBillingError("BILLING_TENANT_ID_INVALID", 400);
+    const items = subscription.items?.data;
+    if (!Array.isArray(items) || items.length !== 1 || (items[0].quantity ?? 1) !== 1) throw new StripeBillingError("BILLING_SUBSCRIPTION_ITEMS_UNSUPPORTED", 400);
+    const priceId = typeof items[0].price === "string" ? items[0].price : items[0].price?.id;
+    const planId = [...config.prices].find(([, configuredPriceId]) => configuredPriceId === priceId)?.[0];
+    if (!planId) throw new StripeBillingError("BILLING_PRICE_UNRECOGNIZED", 400);
+    const currentPeriodEnd = subscription.current_period_end === null || subscription.current_period_end === undefined
+      ? null
+      : Number.isSafeInteger(subscription.current_period_end) && subscription.current_period_end > 0
+        && Number.isFinite(new Date(subscription.current_period_end * 1000).getTime())
+        ? new Date(subscription.current_period_end * 1000).toISOString()
+        : (() => { throw new StripeBillingError("BILLING_PERIOD_INVALID", 400); })();
+    if (typeof subscription.customer !== "string" || !CUSTOMER_ID.test(subscription.customer) || typeof subscription.id !== "string" || !SUBSCRIPTION_ID.test(subscription.id)) throw new StripeBillingError("BILLING_SUBSCRIPTION_INVALID", 400);
+    if (typeof subscription.status !== "string" || !/^[a-z_]{1,32}$/.test(subscription.status)) throw new StripeBillingError("BILLING_SUBSCRIPTION_STATUS_INVALID", 400);
+    return {
+      accountId: subscription.metadata.nodehubAccountId,
+      planId,
+      status: subscription.status,
+      provider: "stripe",
+      customerId: subscription.customer,
+      subscriptionId: subscription.id,
+      currentPeriodEnd,
+      cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+    };
+  }
+
+  async function receiveWebhook(event) {
+    if (!config.active || config.mode !== "test") throw new StripeBillingError(config.mode === "live" ? "LIVE_BILLING_NOT_ACCEPTED" : "BILLING_NOT_CONFIGURED", 503);
+    if (!event || event.livemode !== false) throw new StripeBillingError("BILLING_LIVEMODE_MISMATCH", 400);
+    const eventType = event.type;
+    if (!new Set(["customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"]).has(eventType)) throw new StripeBillingError("BILLING_EVENT_TYPE_UNSUPPORTED", 400);
+    const subscriptionId = event.data?.object?.id;
+    const current = await reconcileSubscription(subscriptionId);
+    const mapped = planForSubscription(current);
+    if (eventType === "customer.subscription.deleted") mapped.status = "canceled";
+    return mapped;
+  }
+
+  return Object.freeze({
+    status,
+    invoices,
+    checkout,
+    portal,
+    releaseCheckoutReservationForSubscription,
+    receiveWebhook,
+    configuration: Object.freeze({ mode: config.mode, active: config.active, livemode: config.livemode }),
+  });
+}

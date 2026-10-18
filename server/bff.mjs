@@ -112,6 +112,7 @@ import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
+import { createD1BillingReconciliationLockStore, createD1StripeCheckoutReservationStore, createMemoryBillingReconciliationLockStore, createMemoryStripeCheckoutReservationStore } from "./storage/stripe-checkout-reservation-store.mjs";
 import { COMMUNITY_ROUTE } from './broadcast-community-policy.mjs';
 import { createBroadcastCommunity } from './broadcast-community.mjs';
 import { communityReviewAccess } from './broadcast-community-access.mjs';
@@ -121,6 +122,7 @@ import { communityProductionExecutor } from './community-production-executor.mjs
 import { COMMUNITY_DELIVERY_ACCEPTED, createCommunityDelivery } from './broadcast-community-delivery.mjs';
 import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
+import { BILLING_CHECKOUT_ROUTE, BILLING_INVOICES_ROUTE, BILLING_PORTAL_ROUTE, BILLING_STATUS_ROUTE, createStripeBilling, StripeBillingError } from "./stripe-billing.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
 // development origins available; external origins still require a configured
@@ -1291,7 +1293,7 @@ export async function runGrokBroadcastThenInventory({
   return { grokBroadcast, licensePassInventory, earlyMatchInventory };
 }
 
-export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, stripeFetch = globalThis.fetch, bufferedResponse = false } = {}) {
   const licensePassWritesFrozen = licensePassWritesFrozenFromEnv(env);
   // Checked before any store is constructed: with a D1 binding present, any
   // filesystem store configuration is an ambiguity rather than a preference
@@ -1367,6 +1369,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // The request boundary authorizes through this object, so it is asserted here
   // too rather than relying on the broker's narrower check.
   assertTenantDirectory(tenantDirectory);
+  const checkoutReservationStore = env.DB
+    ? createD1StripeCheckoutReservationStore({ db: env.DB })
+    : createMemoryStripeCheckoutReservationStore();
+  const billingReconciliationLockStore = env.DB
+    ? createD1BillingReconciliationLockStore({ db: env.DB })
+    : createMemoryBillingReconciliationLockStore();
+  const stripeBilling = createStripeBilling({ env, tenantDirectory, stripeFetch, checkoutReservationStore });
   const sessionStore = walletSessionStoreFromEnv(env);
   const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
   // Registered with the durable set only in the `cloudflare-workers` shape: the
@@ -1391,14 +1400,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
   const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, uloReplyStore, grokBroadcastStore, dashboardLayoutStore].filter(Boolean));
-  // Billing stays disabled unless the deployment supplies the Stripe endpoint
-  // secret. Without it the boundary answers 503 rather than accepting an
-  // unverified event, so a missing secret can never widen access.
+  // Billing is test-only until an explicit source review accepts live launch.
+  // The webhook secret verifies the exact raw request; the test-mode Stripe API
+  // key then reconciles the subscription before any entitlement is changed.
+  let flushBillingStorage = async () => {};
   const billingWebhook = createBillingWebhookBoundary({
     tenantDirectory,
     verifySignature: typeof env.STRIPE_WEBHOOK_SECRET === "string" && env.STRIPE_WEBHOOK_SECRET.length > 0
       ? createStripeSignatureVerifier({ secret: env.STRIPE_WEBHOOK_SECRET })
       : undefined,
+    reconcileEvent: stripeBilling.receiveWebhook,
+    expectedLivemode: false,
+    // Keep origin/main's signed live webhook handler operating for existing
+    // subscriptions while the new live Checkout/portal flow remains closed.
+    legacyLiveCompatibility: stripeBilling.configuration.mode !== "test",
+    reconciliationLockStore: billingReconciliationLockStore,
+    persistSubscriptionChanges: () => flushBillingStorage(),
   });
   // The trail is handed to the broker so a token rotation can be recorded by the
   // code path that owns it; the broker calls `record()`, which never throws.
@@ -2021,6 +2038,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     flushTail = current.catch(() => {});
     return current;
   };
+  flushBillingStorage = flushStorage;
 
   const rewardAutomation = createRewardReviewService({
     store: rewardReviewStore,
@@ -2370,6 +2388,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             metadata: { eventId: result.eventId, planId: result.planId, status: result.subscriptionStatus },
           });
         }
+        if (result.accountId && stripeBilling.configuration.mode === "test" && stripeBilling.configuration.active) {
+          // The reservation may only be released after the corresponding
+          // subscription state is durably committed. Retries are safe because
+          // the reservation release checks its Stripe Checkout session link.
+          await flushStorage();
+          let currentSubscriptionId = null;
+          try { currentSubscriptionId = tenantDirectory.getTenant(result.accountId).subscription.subscriptionId; } catch { /* The event has already failed closed at apply time. */ }
+          if (currentSubscriptionId) await stripeBilling.releaseCheckoutReservationForSubscription({ accountId: result.accountId, subscriptionId: currentSubscriptionId });
+        }
         auditLog.record({
           eventType: "billing_event_processed",
           accountId: result.accountId ?? null,
@@ -2381,6 +2408,41 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, route: BILLING_WEBHOOK_ROUTE, state: "ok", data: { state: result.state, eventId: result.eventId } }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_WEBHOOK_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if ([BILLING_STATUS_ROUTE, BILLING_INVOICES_ROUTE, BILLING_CHECKOUT_ROUTE, BILLING_PORTAL_ROUTE].includes(url.pathname)) {
+      try {
+        if (runtimeConfig.mode !== "live") throw new StripeBillingError("BILLING_LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new StripeBillingError("BILLING_ORIGIN_REQUIRED", 403);
+        if ([...url.searchParams.keys()].length) throw new StripeBillingError("BILLING_REQUEST_INVALID", 400);
+        const isRead = url.pathname === BILLING_STATUS_ROUTE || url.pathname === BILLING_INVOICES_ROUTE;
+        if (req.method !== (isRead ? "GET" : "POST")) throw new StripeBillingError("METHOD_NOT_ALLOWED", 405);
+        if (!isRead && requestOrigin !== hostOrigin) throw new StripeBillingError("BILLING_ORIGIN_REQUIRED", 403);
+        if (!isRead && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new StripeBillingError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        const session = await walletSessions.requireSession(sessionContext);
+        let data;
+        if (url.pathname === BILLING_STATUS_ROUTE) data = await stripeBilling.status(session);
+        else if (url.pathname === BILLING_INVOICES_ROUTE) data = await stripeBilling.invoices(session);
+        else {
+          const body = await readJsonBody(req, 4096);
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new StripeBillingError("BILLING_REQUEST_INVALID", 400);
+          const keys = Object.keys(body);
+          const idempotencyKey = req.headers["idempotency-key"];
+          if (typeof idempotencyKey !== "string") throw new StripeBillingError("BILLING_IDEMPOTENCY_KEY_INVALID", 400);
+          if (url.pathname === BILLING_CHECKOUT_ROUTE) {
+            if (keys.length !== 1 || keys[0] !== "planId" || typeof body.planId !== "string") throw new StripeBillingError("BILLING_REQUEST_INVALID", 400);
+            data = await stripeBilling.checkout(session, { origin: hostOrigin, planId: body.planId, idempotencyKey });
+          } else {
+            if (keys.length !== 0) throw new StripeBillingError("BILLING_REQUEST_INVALID", 400);
+            data = await stripeBilling.portal(session, { origin: hostOrigin, idempotencyKey });
+          }
+        }
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_REQUEST_FAILED"), requestId, allowedOrigin);
       }
       return;
     }

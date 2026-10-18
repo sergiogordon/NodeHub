@@ -13,6 +13,26 @@ import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 const SECRET = "whsec_route_test_secret";
 const ORIGIN = "http://localhost:5173";
+const TEST_PRICE = "price_operatorroutetest";
+const TEST_PRO_PRICE = "price_proroutetest";
+const PORTAL_CONFIGURATION = "bpc_routebilling";
+let currentStripeSubscription;
+let checkoutSessionRequest;
+let portalSessionRequest;
+
+function portalConfiguration() {
+  return {
+    id: PORTAL_CONFIGURATION,
+    active: true,
+    livemode: false,
+    features: {
+      payment_method_update: { enabled: true },
+      invoice_history: { enabled: true },
+      subscription_cancel: { enabled: true, mode: "at_period_end", proration_behavior: "none" },
+      subscription_update: { enabled: true, default_allowed_updates: ["price"], proration_behavior: "none", products: [{ product: "prod_route", prices: [TEST_PRICE, TEST_PRO_PRICE] }] },
+    },
+  };
+}
 
 function sign(body, secret = SECRET, timestampSeconds = Math.floor(Date.now() / 1000)) {
   const digest = createHmac("sha256", secret).update(`${timestampSeconds}.${body}`, "utf8").digest("hex");
@@ -59,20 +79,24 @@ function liveUpstream() {
 }
 
 function subscriptionEvent(id, accountId, overrides = {}) {
-  return JSON.stringify({
+  const payload = {
     id,
     type: "customer.subscription.updated",
+    livemode: false,
     data: {
       object: {
-        id: "sub_route_test",
-        customer: "cus_route_test",
+        id: "sub_routetest",
+        customer: "cus_routetest",
         status: "active",
         current_period_end: 1_900_000_000,
-        metadata: { nodehubAccountId: accountId, nodehubPlanId: "operator" },
+        metadata: { nodehubAccountId: accountId, nodehubPlanId: "pro" },
+        items: { data: [{ quantity: 1, price: { id: TEST_PRICE } }] },
         ...overrides,
       },
     },
-  });
+  };
+  currentStripeSubscription = payload.data.object;
+  return JSON.stringify(payload);
 }
 
 // A placeholder that survives `JSON.stringify` byte-for-byte, so the padding
@@ -98,8 +122,25 @@ describe("billing webhook route", () => {
   before(async () => {
     server = createBffServer({
       config: { mode: "live", allowedOrigins: [ORIGIN] },
-      env: { STRIPE_WEBHOOK_SECRET: SECRET },
+      env: { STRIPE_BILLING_MODE: "test", STRIPE_SECRET_KEY: "sk_test_billing_route", STRIPE_WEBHOOK_SECRET: SECRET, STRIPE_PRICE_OPERATOR: TEST_PRICE, STRIPE_PRICE_PRO: TEST_PRO_PRICE, STRIPE_PORTAL_CONFIGURATION_ID: PORTAL_CONFIGURATION },
       upstreamFetch: liveUpstream(),
+      stripeFetch: async (input, init) => {
+        assert.equal(init.headers.authorization, "Bearer sk_test_billing_route");
+        const url = new URL(input);
+        if (url.pathname.startsWith("/v1/prices/")) return Response.json({ id: url.pathname.split("/").at(-1), active: true, type: "recurring", billing_scheme: "per_unit", currency: "usd", unit_amount: 4900, recurring: { interval: "month", interval_count: 1 } });
+        if (url.pathname === `/v1/billing_portal/configurations/${PORTAL_CONFIGURATION}`) return Response.json(portalConfiguration());
+        if (url.pathname === "/v1/checkout/sessions") {
+          checkoutSessionRequest = { params: new URLSearchParams(init.body), idempotencyKey: init.headers["idempotency-key"] };
+          return Response.json({ id: "cs_test_routetest", url: "https://checkout.stripe.com/c/pay/cs_test_routetest" });
+        }
+        if (url.pathname === "/v1/billing_portal/sessions") {
+          portalSessionRequest = { params: new URLSearchParams(init.body), idempotencyKey: init.headers["idempotency-key"] };
+          return Response.json({ url: "https://billing.stripe.com/p/session/route" });
+        }
+        if (url.pathname === "/v1/invoices") return Response.json({ data: [{ id: "in_route", number: "ROUTE-1", status: "paid", currency: "usd", amount_due: 4900, amount_paid: 4900, created: 1_790_000_000, hosted_invoice_url: "https://invoice.stripe.com/i/route", invoice_pdf: null }] });
+        if (url.pathname === "/v1/subscriptions/sub_routetest") return Response.json({ ...currentStripeSubscription, current_period_end: currentStripeSubscription.current_period_end, cancel_at_period_end: currentStripeSubscription.cancel_at_period_end === true });
+        throw new Error(`unexpected Stripe path: ${url.pathname}`);
+      },
     });
     baseUrl = await start(server);
 
@@ -122,6 +163,29 @@ describe("billing webhook route", () => {
     accountId = session.data.accountId;
     assert.match(accountId, /^acct_/);
     assert.equal(session.data.planId, "pilot");
+  });
+
+  it("serves status and creates a tenant-scoped, server-priced checkout session", async () => {
+    const statusResponse = await request(`${baseUrl}/api/billing/status`, { headers: authenticatedHeaders });
+    assert.equal(statusResponse.status, 200);
+    const status = (await statusResponse.json()).data;
+    assert.equal(status.currentPlan.id, "pilot");
+    assert.equal(status.checkoutAvailable, true);
+    assert.deepEqual(status.availablePlans.map(plan => plan.planId), ["operator", "pro"]);
+
+    const idempotencyKey = "routecheckoute2e_1234567890";
+    const response = await request(`${baseUrl}/api/billing/checkout`, {
+      method: "POST",
+      headers: { ...authenticatedHeaders, "content-type": "application/json", "idempotency-key": idempotencyKey },
+      body: JSON.stringify({ planId: "operator" }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data.url, "https://checkout.stripe.com/c/pay/cs_test_routetest");
+    assert.equal(checkoutSessionRequest.params.get("line_items[0][price]"), TEST_PRICE);
+    assert.equal(checkoutSessionRequest.params.get("client_reference_id"), accountId);
+    assert.equal(checkoutSessionRequest.params.has("customer"), false);
+    assert.equal(checkoutSessionRequest.params.get("success_url"), `${ORIGIN}/#/billing`);
+    assert.equal(checkoutSessionRequest.idempotencyKey, `nodehub:checkout:${accountId}:${idempotencyKey}`);
   });
 
   after(async () => {
@@ -207,6 +271,33 @@ describe("billing webhook route", () => {
     });
     assert.equal(conflicting.status, 409);
     assert.equal((await conflicting.json()).error.code, "BILLING_EVENT_CONFLICT");
+  });
+
+  it("serves customer-scoped invoices and only creates a verified self-service portal", async () => {
+    const statusResponse = await request(`${baseUrl}/api/billing/status`, { headers: authenticatedHeaders });
+    assert.equal(statusResponse.status, 200);
+    const status = (await statusResponse.json()).data;
+    assert.equal(status.portalAvailable, true);
+    assert.equal(status.invoiceHistoryAvailable, true);
+
+    const invoicesResponse = await request(`${baseUrl}/api/billing/invoices`, { headers: authenticatedHeaders });
+    assert.equal(invoicesResponse.status, 200);
+    const invoices = (await invoicesResponse.json()).data.invoices;
+    assert.equal(invoices.length, 1);
+    assert.equal(invoices[0].number, "ROUTE-1");
+
+    const idempotencyKey = "routeportale2e_1234567890";
+    const portalResponse = await request(`${baseUrl}/api/billing/portal`, {
+      method: "POST",
+      headers: { ...authenticatedHeaders, "content-type": "application/json", "idempotency-key": idempotencyKey },
+      body: "{}",
+    });
+    assert.equal(portalResponse.status, 200);
+    assert.equal((await portalResponse.json()).data.url, "https://billing.stripe.com/p/session/route");
+    assert.equal(portalSessionRequest.params.get("customer"), "cus_routetest");
+    assert.equal(portalSessionRequest.params.get("configuration"), PORTAL_CONFIGURATION);
+    assert.equal(portalSessionRequest.params.get("return_url"), `${ORIGIN}/#/billing`);
+    assert.equal(portalSessionRequest.idempotencyKey, `nodehub:portal:${accountId}:${idempotencyKey}`);
   });
 
   it("a verified event for an unknown account is refused by the tenant directory", async () => {
