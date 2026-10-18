@@ -97,6 +97,19 @@ describe("wallet-scoped scalable License Pass inventory", () => {
     ]);
     assert.throws(() => selectWalletInventory({ owner: OWNER, snapshot: snapshot([eligible("license-1")]), groups, walletSettings: DEFAULTS, groupOverrides: [{ groupId: "foreign-group", leaseTerms: { sharePercentage: 50 } }], durableLockedLicenseIds: [], now: Date.parse("2026-10-14T12:00:01.000Z") }), /LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED/);
   });
+
+  it("builds issuance snapshots from the pass terms when the wallet defaults differ", () => {
+    const result = selectWalletInventory({
+      owner: OWNER,
+      snapshot: snapshot([eligible("license-1")]),
+      groups: [],
+      walletSettings: { ...DEFAULTS, licenseLeaseDefaultSharePercentage: 50, licenseMarketplaceOn: true },
+      passTerms: { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: false },
+      durableLockedLicenseIds: [],
+      now: Date.parse("2026-10-14T12:00:01.000Z"),
+    });
+    assert.deepEqual(result.entries[0].termsSnapshot, { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: false });
+  });
 });
 
 function compareByLeaseEnd(left, right) {

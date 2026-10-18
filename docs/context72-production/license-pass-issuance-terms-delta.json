@@ -1,0 +1,90 @@
+{
+  "baselineSource": "799fc3ebe83f82ca319fc43ed7347daf7b4e352a",
+  "baselineTree": "1b0e51fb7ca903fe1fdd2dc846ab8b566890da42",
+  "purpose": "Issue a license pass with the pass definition terms. A wallet-default refresh must not replace them, and a readback whose share or uptime differs is not issued.",
+  "allowedPaths": [
+    "server/license-pass.mjs",
+    "server/license-pass-inventory.mjs",
+    "server/license-pass-group-overrides.mjs",
+    "server/license-pass-provider.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
+        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
+        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+      },
+      "server/license-pass-group-overrides.mjs": {
+        "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
+        "after": "f5d0575c9eb201ee546764c2ff0459f0781d43dc5032c3214f51142151088c86"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
+        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "e93b58ec90180ad888128b4d147520631a72cef8555cbd01ede99a7a0745a9ee",
+        "after": "67f19e8896993923f5ac60cdab7ea3df756fb3e61248d6157837419a8893b197"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
+        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
+        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+      },
+      "server/license-pass-group-overrides.mjs": {
+        "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
+        "after": "f5d0575c9eb201ee546764c2ff0459f0781d43dc5032c3214f51142151088c86"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
+        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
+        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
+        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+      },
+      "server/license-pass-group-overrides.mjs": {
+        "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
+        "after": "f5d0575c9eb201ee546764c2ff0459f0781d43dc5032c3214f51142151088c86"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
+        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
+        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
+        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+      },
+      "server/license-pass-group-overrides.mjs": {
+        "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
+        "after": "f5d0575c9eb201ee546764c2ff0459f0781d43dc5032c3214f51142151088c86"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
+        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+      }
+    }
+  }
+}

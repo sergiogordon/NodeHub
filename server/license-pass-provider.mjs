@@ -483,7 +483,13 @@ function normalizeIssuedLeaseReadback(value, licenseId, terms) {
     throw new ProviderError("LEASE_CODE_READBACK_INVALID", 502);
   }
   if (value.sharePercentage !== terms.sharePercentage || value.minUptimePercentage !== terms.minUptimePercentage) {
-    throw new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
+    const mismatch = new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
+    mismatch.termsMismatch = true;
+    mismatch.expectedSharePercentage = terms.sharePercentage;
+    mismatch.expectedMinUptimePercentage = terms.minUptimePercentage;
+    mismatch.observedSharePercentage = value.sharePercentage;
+    mismatch.observedMinUptimePercentage = value.minUptimePercentage;
+    throw mismatch;
   }
   return Object.freeze({
     code: value.leaseCode,
