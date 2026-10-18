@@ -1,3 +1,5 @@
+export const END_LEASE_ACKNOWLEDGEMENT = "REVOKE LEASE";
+
 export type LeaseActionRequest =
   | { action: "end"; licenseId: string; page: number }
   | { action: "extend"; licenseId: string; page: number; durationMonths: number }
@@ -55,6 +57,8 @@ export function leaseActionErrorMessage(code: string) {
     LEASE_NOT_ACTIVE_OR_UNREPORTED: "This license is not currently reported as actively leased, so an extension or end-lease preview is unavailable.",
     LEASE_SETTINGS_UNAVAILABLE: "Current lease settings were not returned, so NodeHub cannot prepare a settings preview.",
     LIVE_MUTATION_NOT_ACCEPTED: "This provider action is disabled on the current deployment. No change was sent.",
+    LEASE_REVOKE_ACK_REQUIRED: "Type REVOKE LEASE to confirm this irreversible revoke. No request was sent.",
+    LEASE_OWNER_REQUIRED: "Only this account’s owner wallet can revoke a lease. No request was sent.",
     LEASE_ACTION_CHANGED_SINCE_PREVIEW: "The license changed after the review was prepared. No action was sent; create a fresh review.",
     LEASE_ACTION_CONFIRMATION_INVALID: "This review expired or was already used. Create a fresh review.",
     LEASE_ACTION_IN_PROGRESS: "Another change is already being checked for this license.",
@@ -90,14 +94,14 @@ export async function previewLeaseAction(body: LeaseActionRequest, signal?: Abor
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
 }
 
-export async function confirmLeaseAction(confirmationId: string, action: LeaseActionRequest["action"], licenseId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<LeaseActionResult> {
+export async function confirmLeaseAction(confirmationId: string, action: LeaseActionRequest["action"], licenseId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch, acknowledgement?: string): Promise<LeaseActionResult> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(cancel, 45000);
   try {
     controller.signal.throwIfAborted();
-    const response = await fetcher("/api/licenses/management/confirm", { method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ confirmationId }) });
+    const response = await fetcher("/api/licenses/management/confirm", { method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(action === "end" ? { confirmationId, acknowledgement } : { confirmationId }) });
     let result: any;
     try { result = await response.json(); } catch { throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", response.status || 502); }
     if (!response.ok || result?.version !== 1 || result?.ok !== true) throw new LeaseActionError(result?.error?.code ?? "LEASE_ACTION_CONFIRM_FAILED", response.status || 502);

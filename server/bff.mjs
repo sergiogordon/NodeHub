@@ -1624,7 +1624,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     sessions: accountSessions,
     request: providerRequest,
     extensionStore: leaseExtensionStoreFromEnv(env),
+    // Extend, settings, and the other lease commands stay on the loopback gate.
+    // End-lease is the one production action: the deployment flag, the tenant
+    // owner wallet, a preview id, and the typed acknowledgement all have to hold.
     liveAccepted: runtimeConfig.providerWritesOptedIn,
+    endLeaseLiveAccepted: env.UNETWORK_LIVE_MUTATIONS === "1",
+    assertTenantOwner: session => {
+      const tenant = tenantDirectory.resolveSession(session);
+      if (tenant.accountId !== session.tenantId || tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== String(session.walletAddress ?? "").toLowerCase()) {
+        throw new ProviderError("LEASE_OWNER_REQUIRED", 403);
+      }
+    },
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
     onLeaseEnded: async ({ session, licenseId, row }) => {
       const tenantId = session?.tenantId;

@@ -55,6 +55,10 @@ const licensePassOwnerCard=JSON.parse(readFileSync(new URL('../docs/context72-pr
 const licensePassAmbiguousReconcile=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-ambiguous-reconcile-delta.json',import.meta.url)));
 const earlyMatchVerify=JSON.parse(readFileSync(new URL('../docs/context72-production/early-match-verify-delta.json',import.meta.url)));
 const licenseRevokePrep=JSON.parse(readFileSync(new URL('../docs/context72-production/license-revoke-prep-delta.json',import.meta.url)));
+const licenseRevokeProduction=JSON.parse(readFileSync(new URL('../docs/context72-production/license-revoke-production-delta.json',import.meta.url)));
+assert.equal(licenseRevokeProduction.baselineSource,'68c71bf5acaa925b6b506af42f9b574fb4c694d0');
+assert.equal(licenseRevokeProduction.baselineTree,'1985e385751b289c8c0cd1d54d235207d0c66907');
+assert.deepEqual(licenseRevokeProduction.allowedPaths,['server/bff.mjs','server/lease-action-preview.mjs']);
 assert.equal(licenseRevokePrep.baselineSource,'2c210054e9d08b89894728f3e54fb8ba0acbef25');
 assert.equal(licenseRevokePrep.baselineTree,'ab88153148cb7e1e57ac5bfad39787ff87d0e9b1');
 assert.deepEqual(licenseRevokePrep.allowedPaths,['server/audit-log.mjs','server/bff.mjs','server/lease-action-preview.mjs','server/lease-actions.mjs','server/license-pass-provider.mjs']);
@@ -319,7 +323,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(licenseRevokePrep.graphs[entry]??{})) {
    assert.ok(licenseRevokePrep.allowedPaths.includes(path),'license revoke prep delta stays within the owner revoke runtime');
    assert.equal(expected[path]??null,change.before,'license revoke prep delta binds the exact preserved baseline source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'license revoke prep delta binds the exact local source-only candidate bytes');
+   if (!licenseRevokeProduction.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license revoke prep delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(licenseRevokeProduction.graphs[entry]??{})) {
+   assert.ok(licenseRevokeProduction.allowedPaths.includes(path),'production revoke delta stays within the owner end-lease runtime');
+   assert.equal(expected[path]??null,change.before,'production revoke delta binds the exact preserved baseline source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'production revoke delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

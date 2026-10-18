@@ -4,6 +4,9 @@ import { getLeaseWriteCommand } from "./lease-actions.mjs";
 
 export const LEASE_ACTION_PREVIEW_ROUTE = "/api/licenses/management/preview";
 export const LEASE_ACTION_CONFIRM_ROUTE = "/api/licenses/management/confirm";
+// Typed by the owner on confirm. A checkbox is not this phrase, and a missing
+// or different value never reaches the provider.
+export const END_LEASE_ACKNOWLEDGEMENT = "REVOKE LEASE";
 const TTL_MS = 120000;
 const MAX_PREVIEWS = 256;
 const ACTION_COMMANDS = Object.freeze({
@@ -23,6 +26,23 @@ function target(body) {
   if (typeof body.licenseId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(body.licenseId) || !Number.isInteger(body.page) || body.page < 1 || body.page > 5001) {
     throw new ProviderError("LEASE_ACTION_TARGET_INVALID", 400);
   }
+}
+
+function confirmationRequest(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("LEASE_ACTION_REQUEST_INVALID", 400);
+  const keys = Object.keys(body);
+  const hasAcknowledgement = Object.hasOwn(body, "acknowledgement");
+  if (hasAcknowledgement) {
+    if (keys.length !== 2 || !Object.hasOwn(body, "confirmationId") || typeof body.acknowledgement !== "string") {
+      throw new ProviderError("LEASE_ACTION_REQUEST_INVALID", 400);
+    }
+  } else if (keys.length !== 1 || !Object.hasOwn(body, "confirmationId")) {
+    throw new ProviderError("LEASE_ACTION_REQUEST_INVALID", 400);
+  }
+  if (typeof body.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.confirmationId)) {
+    throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 400);
+  }
+  return { confirmationId: body.confirmationId, acknowledgement: hasAcknowledgement ? body.acknowledgement : null };
 }
 
 function percentage(value, code) {
@@ -161,7 +181,7 @@ function proposedSnapshot(selection, before, nowMs = Date.now()) {
   };
 }
 
-export function createLeaseActionPreviews({ sessions, readManagement, request, extensionStore = null, liveAccepted = false, onLeaseEnded = null, now = Date.now }) {
+export function createLeaseActionPreviews({ sessions, readManagement, request, extensionStore = null, liveAccepted = false, endLeaseLiveAccepted = false, assertTenantOwner = null, onLeaseEnded = null, now = Date.now }) {
   const previews = new Map();
   const busy = new Set();
   // An end whose readback did not show the lease gone. A later confirm in this
@@ -174,6 +194,19 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
   }
   function cleanup() {
     for (const [id, value] of previews) if (value.expires <= now()) previews.delete(id);
+  }
+  async function ownerMayEnd(session) {
+    if (typeof assertTenantOwner !== "function") return false;
+    try {
+      await assertTenantOwner(session);
+      return true;
+    } catch (error) {
+      if (error?.code === "LEASE_OWNER_REQUIRED") return false;
+      throw error;
+    }
+  }
+  function endSubmissionArmed() {
+    return endLeaseLiveAccepted === true || liveAccepted === true;
   }
   return {
     async run(context, body) {
@@ -191,6 +224,9 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
       const proposed = proposedSnapshot(selection, before, now());
       const command = getLeaseWriteCommand(ACTION_COMMANDS[selection.action]);
       if (!command) throw new ProviderError("LEASE_ACTION_CONTRACT_MISSING", 500);
+      const submittable = selection.action === "end"
+        ? command.liveAccepted === true && endSubmissionArmed() && await ownerMayEnd(session)
+        : liveAccepted === true && command.liveAccepted === true;
       const confirmationId = randomBytes(32).toString("base64url");
       const expires = now() + TTL_MS;
       if (selection.action === "extend") {
@@ -211,24 +247,24 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         expiresAt: new Date(expires).toISOString(),
         confirmationRequired: command.confirmationRequired,
         readbackRequired: command.readbackRequired,
-        // A preview is submittable only when the deployment opted in *and* the
-        // command itself carries source-controlled approval. Review-only
-        // commands stay false even when the deployment enables another
-        // approved command.
-        liveAccepted: liveAccepted === true && command.liveAccepted === true,
+        // End-lease can be armed in production by `endLeaseLiveAccepted` (the
+        // deployment's `UNETWORK_LIVE_MUTATIONS=1`) for the tenant owner only.
+        // Every other command stays on the loopback `liveAccepted` gate, and a
+        // review-only command stays false even when a deployment flag is on.
+        liveAccepted: submittable,
         ...(selection.action === "extend" ? { providerFinancials: { price: "not-reported", sideEffects: "unverified" } } : {}),
       };
     },
     async confirm(context, body) {
       cleanup();
       const session = await sessions.requireSession(context);
-      exact(body, ["confirmationId"]);
-      if (typeof body.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.confirmationId)) throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 400);
-      const preview = previews.get(body.confirmationId);
+      const parsed = confirmationRequest(body);
+      const preview = previews.get(parsed.confirmationId);
       if (!preview) {
+        if (parsed.acknowledgement !== null) throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 409);
         if (!extensionStore) throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 409);
         let claimed;
-        try { claimed = await extensionStore.claim({ confirmationId: body.confirmationId, session, now: now() }); }
+        try { claimed = await extensionStore.claim({ confirmationId: parsed.confirmationId, session, now: now() }); }
         catch { throw new ProviderError("LEASE_ACTION_IDEMPOTENCY_UNAVAILABLE", 503); }
         if (claimed.state === "replay") return claimed.result;
         if (claimed.state === "in-progress") throw new ProviderError("LEASE_ACTION_IN_PROGRESS", 409);
@@ -238,7 +274,7 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         const attemptNonce = claimed.attemptNonce;
         const extensionCommand = getLeaseWriteCommand(ACTION_COMMANDS.extend);
         const rejectWithoutWrite = async () => {
-          try { await extensionStore.reject({ confirmationId: body.confirmationId, session, now: now() }); } catch { /* preserve the lock if durable state cannot be changed */ }
+          try { await extensionStore.reject({ confirmationId: parsed.confirmationId, session, now: now() }); } catch { /* preserve the lock if durable state cannot be changed */ }
         };
         if (!extensionCommand || extensionCommand.liveAccepted !== true || liveAccepted !== true) {
           await rejectWithoutWrite();
@@ -260,13 +296,13 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
 
         let submitting;
         try {
-          submitting = await extensionStore.beginSubmit({ confirmationId: body.confirmationId, session: writeSession, attemptNonce, now: now() });
+          submitting = await extensionStore.beginSubmit({ confirmationId: parsed.confirmationId, session: writeSession, attemptNonce, now: now() });
         } catch {
           // The durable update may have committed even if its response was
           // lost. No provider request has started on this path, so the nonce
           // lets us safely cancel that just-created submit fence; if it did
           // not commit, fall back to rejecting the recoverable preflight.
-          try { await extensionStore.cancelBeforeRequest({ confirmationId: body.confirmationId, session: writeSession, attemptNonce, now: now() }); } catch { /* keep any uncertain durable fence closed */ }
+          try { await extensionStore.cancelBeforeRequest({ confirmationId: parsed.confirmationId, session: writeSession, attemptNonce, now: now() }); } catch { /* keep any uncertain durable fence closed */ }
           await rejectWithoutWrite();
           throw new ProviderError("LEASE_ACTION_IDEMPOTENCY_UNAVAILABLE", 503);
         }
@@ -279,7 +315,7 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         // of the durable submit claim. Recheck after that await so a lease that
         // expires during session refresh or database latency is never sent.
         if (Date.parse(extensionPreview.before.leaseEndAt) <= now()) {
-          try { await extensionStore.cancelBeforeRequest({ confirmationId: body.confirmationId, session: writeSession, attemptNonce, now: now() }); } catch { /* retain the lock if durable cancellation fails */ }
+          try { await extensionStore.cancelBeforeRequest({ confirmationId: parsed.confirmationId, session: writeSession, attemptNonce, now: now() }); } catch { /* retain the lock if durable cancellation fails */ }
           throw new ProviderError("LEASE_EXPIRED", 409);
         }
 
@@ -302,7 +338,7 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
           ? { state: "verified", action: "extend", licenseId: extensionPreview.selection.licenseId, before: extensionPreview.before, after, checkedAt: new Date(now()).toISOString() }
           : { state: "unconfirmed", action: "extend", licenseId: extensionPreview.selection.licenseId, before: extensionPreview.before, after, checkedAt: new Date(now()).toISOString() };
         try {
-          await extensionStore.finish({ confirmationId: body.confirmationId, session: writeSession, status: result.state, result, now: now() });
+          await extensionStore.finish({ confirmationId: parsed.confirmationId, session: writeSession, status: result.state, result, now: now() });
         } catch {
           // Keep `processing` durable if persisting the result fails; a replay
           // can then never make a second provider attempt.
@@ -311,9 +347,17 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         return result;
       }
       if (!preview || preview.session !== session || preview.expires <= now()) throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 409);
-      previews.delete(body.confirmationId);
+      if (preview.selection.action === "end") {
+        if (parsed.acknowledgement !== END_LEASE_ACKNOWLEDGEMENT) throw new ProviderError("LEASE_REVOKE_ACK_REQUIRED", 400);
+        if (typeof assertTenantOwner !== "function") throw new ProviderError("LEASE_OWNER_REQUIRED", 403);
+        await assertTenantOwner(session);
+      } else if (parsed.acknowledgement !== null) {
+        throw new ProviderError("LEASE_ACTION_REQUEST_INVALID", 400);
+      }
+      previews.delete(parsed.confirmationId);
       const command = getLeaseWriteCommand(ACTION_COMMANDS[preview.selection.action]);
-      if (!command || command.liveAccepted !== true || liveAccepted !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
+      const accepted = preview.selection.action === "end" ? endSubmissionArmed() : liveAccepted === true;
+      if (!command || command.liveAccepted !== true || accepted !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
       if (busy.has(preview.selection.licenseId)) throw new ProviderError("LEASE_ACTION_IN_PROGRESS", 409);
       busy.add(preview.selection.licenseId);
       try {
