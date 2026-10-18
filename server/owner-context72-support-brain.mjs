@@ -714,7 +714,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
         policy: policies,
         evidence,
         examples: examples.map(({ approvedReply: _approvedReply, text: _retrievalText, ...example }) => example),
-        retrievalQuarantined: screened.quarantined ?? [],
+        retrievalQuarantined: [...(screened.quarantined ?? []), ...(policyScreened.quarantined ?? [])],
       },
     };
   }

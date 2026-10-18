@@ -412,8 +412,8 @@ export function createGrokBroadcastAutomation({
     return { status, rateLimited, pacingUntil };
   }
 
-  async function sendDraft({ tenantId, draftId, confirm, ownerApproval }) {
-    await assertOwnerApproval(tenantId, ownerApproval);
+  async function sendDraft({ tenantId, draftId, confirm, ownerApproval, hmacAuthorized = false }) {
+    if (hmacAuthorized !== true) await assertOwnerApproval(tenantId, ownerApproval);
     await assertOperational(tenantId);
     if (confirm !== true) throw new ProviderError("GROK_BROADCAST_CONFIRM_REQUIRED", 400);
     const draft = await store.getDraft({ tenantId, draftId });
@@ -430,7 +430,7 @@ export function createGrokBroadcastAutomation({
       session,
       draft,
       confirmSend: !draft.sendConfirmed,
-      ownerApproval,
+      ownerApproval: hmacAuthorized === true ? null : ownerApproval,
     });
     if (rateLimited || (status.pending > 0 && (await previewBudget(tenantId)).remaining === 0)) {
       return { ...status, ...pacingFields(pacingUntil, now()) };

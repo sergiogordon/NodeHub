@@ -22,7 +22,9 @@ export function signGrokBotRequest({ secret, timestamp, method, path, rawBody })
 export function verifyGrokBotRequest({ secret, timestampHeader, signatureHeader, method, path, rawBody, now = Date.now }) {
   if (!secret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
   const timestamp = Number(timestampHeader);
-  if (!Number.isSafeInteger(timestamp) || Math.abs(now() - timestamp) > MAX_SKEW_MS) throw new ProviderError("ULO_REPLY_GROK_AUTH_EXPIRED", 401);
+  // Equality is expired. A signature exactly one window old would otherwise
+  // verify and then fail the replay claim closed, because its expiry is `now`.
+  if (!Number.isSafeInteger(timestamp) || Math.abs(now() - timestamp) >= MAX_SKEW_MS) throw new ProviderError("ULO_REPLY_GROK_AUTH_EXPIRED", 401);
   const provided = typeof signatureHeader === "string" ? signatureHeader.trim() : "";
   if (!/^[a-f0-9]{64}$/i.test(provided)) throw new ProviderError("ULO_REPLY_GROK_AUTH_INVALID", 401);
   const expected = signGrokBotRequest({ secret, timestamp, method, path, rawBody });

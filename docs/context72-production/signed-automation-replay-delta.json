@@ -1,0 +1,35 @@
+{
+  "baselineSource": "0fee2b33750148a690cddc5920c9f3b4c1018e74",
+  "baselineTree": "65c322707b6fcbe207189beaace4e8694f583f4c",
+  "scope": "source-only-signed-automation-replay-and-policy-quarantine",
+  "purpose": "Restore one-time HMAC for ULO decide and Grok broadcast send when the signature headers are present, expire a signature exactly one window old, and report quarantined tenant policy on the 72-hour path.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/grok-broadcast-automation.mjs",
+    "server/ulo-reply-automation.mjs",
+    "server/ulo-reply-hmac.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "790356ddaab7ca1a48ed5068ffea289b5af6739ada1b41e95b32a1c9b3accb39",
+        "after": "f57466ba923a2182cffa81ed03e47e59747e8186cbb84a5675dcbb4ecc62300a"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "282b4976c031f6ca7282022fd25676ec300c40893d211e810a3b54ddb8fc9f45",
+        "after": "68287c699d18b02e826f2b5fa3705a88d4010e2a7b0d2988a3e361d6e43aa7ea"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "4bb89be28d82394a3ea464cf4d9edeb8099d55052ec8e8c8f482e08c0cf4b511",
+        "after": "3fc09d37072149ddf26e921b7a9f786a4cd90d46f661748327fee7b2c59d6a8e"
+      },
+      "server/ulo-reply-hmac.mjs": {
+        "before": "473f97b1a06579109bba51f33c473d8145fbaf40ee423aea9e8b011e7d22f503",
+        "after": "207e3cf882077b7779980952b457637493e927c52291274ab295bc898939248b"
+      }
+    }
+  }
+}

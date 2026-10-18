@@ -80,6 +80,7 @@ const stripeBilling=JSON.parse(readFileSync(new URL('../docs/context72-productio
 const owaspAudit=JSON.parse(readFileSync(new URL('../docs/context72-production/owasp-audit-remediations-delta.json',import.meta.url)));
 const billingOrdering=JSON.parse(readFileSync(new URL('../docs/context72-production/stripe-webhook-ordering-remediation-delta.json',import.meta.url)));
 const securityRemediation=JSON.parse(readFileSync(new URL('../docs/context72-production/owasp-2025-security-remediation-delta.json',import.meta.url)));
+const signedAutomation=JSON.parse(readFileSync(new URL('../docs/context72-production/signed-automation-replay-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 assert.equal(unclaimedRevoke.baselineSource,'5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5');
 assert.equal(unclaimedRevoke.baselineTree,'2a4b36144a525caec1942404892d5faa7d7fde2a');
@@ -116,6 +117,13 @@ for(const migration of securityRemediation.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'wallet auth migration is pinned by exact bytes');
 }
+assert.equal(signedAutomation.baselineSource,'0fee2b33750148a690cddc5920c9f3b4c1018e74');
+assert.equal(signedAutomation.baselineTree,'65c322707b6fcbe207189beaace4e8694f583f4c');
+assert.equal(signedAutomation.scope,'source-only-signed-automation-replay-and-policy-quarantine');
+assert.equal(signedAutomation.productionPackageSeal,false);
+assert.equal(signedAutomation.productionDeploymentVerified,false);
+assert.equal(signedAutomation.productionMigrationApplied,false);
+assert.deepEqual(signedAutomation.allowedPaths,['server/bff.mjs','server/grok-broadcast-automation.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-hmac.mjs']);
 assert.equal(licenseRevokeProduction.baselineSource,'68c71bf5acaa925b6b506af42f9b574fb4c694d0');
 assert.equal(licenseRevokeProduction.baselineTree,'1985e385751b289c8c0cd1d54d235207d0c66907');
 assert.deepEqual(licenseRevokeProduction.allowedPaths,['server/bff.mjs','server/lease-action-preview.mjs']);
@@ -458,13 +466,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(billingOrdering.graphs[entry]??{})) {
    assert.ok(billingOrdering.allowedPaths.includes(path),'webhook ordering and owner-approval remediation stays within its exact reviewed runtime');
    assert.equal(expected[path]??null,change.before,'follow-up remediation starts from the exact preserved OWASP audit source graph');
-   assert.equal(change.after,securityRemediation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'follow-up remediation pins the exact source bytes before the 2025 security overlay');
+   assert.equal(change.after,securityRemediation.graphs[entry]?.[path]?.before??signedAutomation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'follow-up remediation pins the exact source bytes before the 2025 security overlay');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(securityRemediation.graphs[entry]??{})) {
    assert.ok(securityRemediation.allowedPaths.includes(path),'OWASP 2025 security remediation stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'OWASP 2025 security remediation starts from the exact preserved PR 131 graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'OWASP 2025 security remediation pins the exact local source bytes');
+   assert.equal(change.after,signedAutomation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'OWASP 2025 security remediation pins the source graph before the signed-automation follow-up');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(signedAutomation.graphs[entry]??{})) {
+   assert.ok(signedAutomation.allowedPaths.includes(path),'signed automation replay stays within the HMAC decide and send runtime');
+   assert.equal(expected[path]??null,change.before,'signed automation replay starts from the exact preserved 2025 security graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'signed automation replay pins the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

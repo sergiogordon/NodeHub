@@ -2515,6 +2515,38 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       }
       try {
         if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        const signedDecide = req.headers[GROK_SIGNATURE_HEADER] !== undefined || req.headers[GROK_TIMESTAMP_HEADER] !== undefined;
+        if (signedDecide) {
+          // Server-to-server Grok callers authenticate with the HMAC headers.
+          // They do not carry a browser origin, cookie, or a particular User-Agent.
+          if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+            throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+          }
+          const rawBody = await readRawBody(req, ULO_REPLY_MAX_BODY_BYTES);
+          await verifyAndClaimGrokRequest({
+            secret: uloReplyConfig.grokSecret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "POST",
+            path: url.pathname,
+            rawBody,
+          });
+          let body;
+          try { body = JSON.parse(rawBody); }
+          catch { throw new ProviderError("ULO_REPLY_BODY_INVALID", 400); }
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+          const tenantId = assertGrokTenantId(body.tenantId);
+          if (typeof body.queueId !== "string" || !body.queueId) throw new ProviderError("ULO_REPLY_QUEUE_INVALID", 400);
+          const result = await uloReplyAutomation.decide({
+            tenantId,
+            queueId: body.queueId,
+            decision: body.decision,
+            body: body.body ?? null,
+            hmacAuthorized: true,
+          });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
+          return;
+        }
         if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") {
           throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
         }
@@ -2653,6 +2685,35 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       }
       try {
         if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        const signedSend = req.headers[GROK_SIGNATURE_HEADER] !== undefined || req.headers[GROK_TIMESTAMP_HEADER] !== undefined;
+        if (signedSend) {
+          if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+            throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
+          }
+          const rawBody = await readRawBody(req, ULO_REPLY_MAX_BODY_BYTES);
+          await verifyAndClaimGrokRequest({
+            secret: grokBroadcastConfig.grokSecret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "POST",
+            path: url.pathname,
+            rawBody,
+          });
+          let body;
+          try { body = JSON.parse(rawBody); }
+          catch { throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400); }
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
+          const tenantId = assertGrokTenantId(body.tenantId);
+          if (typeof body.draftId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.draftId)) throw new ProviderError("GROK_BROADCAST_DRAFT_INVALID", 400);
+          const result = await grokBroadcastAutomation.sendDraft({
+            tenantId,
+            draftId: body.draftId,
+            confirm: body.confirm,
+            hmacAuthorized: true,
+          });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
+          return;
+        }
         if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") {
           throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
         }

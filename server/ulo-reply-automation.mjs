@@ -380,8 +380,9 @@ export function createUloReplyAutomation({
     return { state: "pending", queueId, origin: ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK };
   }
 
-  async function decide({ tenantId, queueId, decision, body = null, ownerApproval }) {
-    await assertOwnerApproval(tenantId, ownerApproval);
+  async function decide({ tenantId, queueId, decision, body = null, ownerApproval, hmacAuthorized = false }) {
+    if (hmacAuthorized === true) assertHmacTenantAllowed(tenantId);
+    else await assertOwnerApproval(tenantId, ownerApproval);
     if (!["approve", "reject", "edit"].includes(decision)) throw new ProviderError("ULO_REPLY_DECISION_INVALID", 400);
     const item = await store.getQueue({ tenantId, queueId });
     if (!item || item.state !== "pending") throw new ProviderError("ULO_REPLY_QUEUE_NOT_FOUND", 404);
@@ -428,7 +429,7 @@ export function createUloReplyAutomation({
     try {
       preview = await messaging.preview(ctx, { licenseId: item.licenseId, page: item.page, body: outbound.trim() });
       await assertTenantAutomationAllowed(tenantId);
-      await assertOwnerApproval(tenantId, ownerApproval);
+      if (hmacAuthorized !== true) await assertOwnerApproval(tenantId, ownerApproval);
       safeToReturnToPending = false;
       confirmed = await messaging.confirm(ctx, { confirmationId: preview.confirmationId });
     } catch (error) {

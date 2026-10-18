@@ -584,5 +584,6 @@ test("grok hmac verification", () => {
   const signature = signGrokBotRequest({ secret, timestamp, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody });
   verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW });
   assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody: "{}", now: () => NOW }), { code: "ULO_REPLY_GROK_AUTH_INVALID" });
+  assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW + 300_000 }), { code: "ULO_REPLY_GROK_AUTH_EXPIRED" });
   assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW + 300_001 }), { code: "ULO_REPLY_GROK_AUTH_EXPIRED" });
 });

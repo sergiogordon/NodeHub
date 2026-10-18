@@ -105,7 +105,7 @@ async function harness(t, gates = {}) {
   return { call, callRaw, state, db, restart, tenantId: row.id, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
 }
 
-test("legacy HMAC cannot approve a reply or confirm a broadcast; signed read requests are one-time", async t => {
+test("signed ULO decide and broadcast send accept one HMAC delivery and reject the replay", async t => {
   const h = await harness(t);
   const secret = "synthetic-grok-hmac-" + "x".repeat(40);
   h.restart({
@@ -114,27 +114,45 @@ test("legacy HMAC cannot approve a reply or confirm a broadcast; signed read req
   });
 
   const decidePath = "/api/automation/ulo-reply/decide";
-  const decideBody = JSON.stringify({ queueId: "q".repeat(32), decision: "approve" });
+  const decideBody = JSON.stringify({ tenantId: h.tenantId, queueId: "q".repeat(32), decision: "approve" });
   const decideTimestamp = Date.now();
   const decideSignature = signGrokBotRequest({ secret, timestamp: decideTimestamp, method: "POST", path: decidePath, rawBody: decideBody });
-  const legacyDecision = await h.callRaw(decidePath, {
-    method: "POST", body: decideBody, withSession: false,
-    headers: { "x-grok-timestamp": String(decideTimestamp), "x-grok-signature": decideSignature },
+  const decideHeaders = {
+    "user-agent": "nodehub-grok-automation",
+    "x-grok-timestamp": String(decideTimestamp),
+    "x-grok-signature": decideSignature,
+  };
+  const signedDecision = await h.callRaw(decidePath, {
+    method: "POST", body: decideBody, withSession: false, headers: decideHeaders,
   });
-  assert.equal(legacyDecision.status, 401);
-  assert.equal((await legacyDecision.json()).error.code, "SIGN_IN_REQUIRED");
+  assert.equal(signedDecision.status, 404);
+  assert.equal((await signedDecision.json()).error.code, "ULO_REPLY_QUEUE_NOT_FOUND");
+  const replayedDecision = await h.callRaw(decidePath, {
+    method: "POST", body: decideBody, withSession: false, headers: decideHeaders,
+  });
+  assert.equal(replayedDecision.status, 409);
+  assert.equal((await replayedDecision.json()).error.code, "ULO_REPLY_GROK_REPLAY");
   assert.equal(h.state.sends ?? 0, 0);
 
   const sendPath = "/api/automation/grok-broadcast/send";
-  const sendBody = JSON.stringify({ draftId: "d".repeat(43), confirm: true });
+  const sendBody = JSON.stringify({ tenantId: h.tenantId, draftId: "d".repeat(43), confirm: true });
   const sendTimestamp = Date.now();
   const sendSignature = signGrokBotRequest({ secret, timestamp: sendTimestamp, method: "POST", path: sendPath, rawBody: sendBody });
-  const legacySend = await h.callRaw(sendPath, {
-    method: "POST", body: sendBody, withSession: false,
-    headers: { "x-grok-timestamp": String(sendTimestamp), "x-grok-signature": sendSignature },
+  const sendHeaders = {
+    "user-agent": "nodehub-grok-automation",
+    "x-grok-timestamp": String(sendTimestamp),
+    "x-grok-signature": sendSignature,
+  };
+  const signedSend = await h.callRaw(sendPath, {
+    method: "POST", body: sendBody, withSession: false, headers: sendHeaders,
   });
-  assert.equal(legacySend.status, 401);
-  assert.equal((await legacySend.json()).error.code, "SIGN_IN_REQUIRED");
+  assert.notEqual(signedSend.status, 401);
+  assert.equal((await signedSend.json()).error.code, "GROK_BROADCAST_TENANT_FORBIDDEN");
+  const replayedSend = await h.callRaw(sendPath, {
+    method: "POST", body: sendBody, withSession: false, headers: sendHeaders,
+  });
+  assert.equal(replayedSend.status, 409);
+  assert.equal((await replayedSend.json()).error.code, "ULO_REPLY_GROK_REPLAY");
   assert.equal(h.state.sends ?? 0, 0);
 
   const pendingPath = `/api/automation/ulo-reply/pending?tenantId=${encodeURIComponent(h.tenantId)}`;
