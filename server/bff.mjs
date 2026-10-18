@@ -1418,9 +1418,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     licenseDirectorySubrequestBudget: runtimeConfig.mode === "live" && licenseIndexStore === null ? 100 : undefined,
   });
   const accountSettings = createAccountSettings({ sessions: accountSessions, readWallet: liveData.readWalletSettings, request: providerRequest, enabled: runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true, auditLog });
+  const earlyMatchInventory = earlyMatchInventoryStoreFromEnv(env);
   const earlyMatch = createEarlyMatchIntegration({
     store: integrationTokenStoreFromEnv(env),
-    inventoryStore: earlyMatchInventoryStoreFromEnv(env),
+    inventoryStore: earlyMatchInventory,
     read: (session, source, pagination, extra) => liveData.readAuthenticatedSource(session, source, pagination, extra),
     requireTenantSession: accountSessions.requireTenantSession,
     origin: runtimeConfig.allowedOrigins[0] ?? "https://manage.unetworknodes.io",
@@ -1486,6 +1487,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return { tenantId: tenant.accountId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress.toLowerCase() };
     },
     readLeaseCode: liveData.readLicensePassLease,
+    readPublishedInventory: tenantId => earlyMatchInventory.readPublishedPassCandidates(tenantId),
     writeGate: ({ env: gateEnv, scalable = false } = {}) => (scalable
       ? walletInventoryLicensePassWriteGate({ env: gateEnv ?? env })
       : licensePassWriteGate({ approved: cap1PilotIssuingEnabled(gateEnv ?? env), env: gateEnv ?? env })),
@@ -1586,6 +1588,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       ? { tenantId, subjectId: fixtureSession.subjectId, walletAddress: fixtureSession.walletAddress.toLowerCase() }
       : null,
     readLeaseCode: async () => null,
+    readPublishedInventory: async () => ({ generation: 1, licenseIds: [...DEMO_LICENSE_PASS_GROUP.licenseIds] }),
     createToken: createDemoLicensePassToken,
   });
   // Served, not generated per request: the script is a constant, and rebuilding

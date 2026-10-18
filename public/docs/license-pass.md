@@ -74,6 +74,7 @@ Errors are `{ "version": 1, "error": { "code": "LICENSE_PASS_...", "message": ".
 | `LICENSE_PASS_TOKEN_INVALID` | 401 | The token does not match this dispenser. |
 | `LICENSE_PASS_EMAIL_INVALID` | 400 | Email missing or not a single plain address. |
 | `LICENSE_PASS_POOL_EMPTY` | 409 | No license is available right now. |
+| `LICENSE_PASS_BUSY` | 503 | Published inventory is not ready. Retry the same request key. This is not an unconfirmed create. |
 | `LICENSE_PASS_GENERATION_UNCONFIRMED` | 502 | Retry the same requestKey and email. Do not start a second issuance. |
 | `LICENSE_PASS_RATE_LIMITED` | 429 | Back off, then retry the same key. |
 
@@ -83,7 +84,7 @@ Do not call `/api/license-pass/*`. Those routes belong to the signed-in operator
 
 ## Option 2. HTML embed
 
-Paste this where the dispenser should appear. It is a working drop-in for the wallet-inventory dispenser created by Create my dispenser. The frame asks the visitor for an email, then requests one lease code with `token`, `requestKey`, and `email`. The same visitor and the same normalized email keep one `requestKey`. A lost response or `LICENSE_PASS_GENERATION_UNCONFIRMED` (502) retries that same key. A different email is a different request.
+Paste this where the dispenser should appear. It is a working drop-in for the wallet-inventory dispenser created by Create my dispenser. The frame asks the visitor for an email, then requests one lease code with `token`, `requestKey`, and `email`. The same visitor and the same normalized email keep one `requestKey`. A lost response, `LICENSE_PASS_BUSY` (503), or `LICENSE_PASS_GENERATION_UNCONFIRMED` (502) retries that same key. A different email is a different request.
 
 The token is visible in the page source (`data-token`). Anyone who can view the page source can read it. Prefer option 1, the server route, when the token must stay on the server.
 

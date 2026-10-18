@@ -97,6 +97,18 @@ export function createMemoryEarlyMatchInventoryStore() {
         audience.get(key(tenantId, state.publishedGeneration)) ?? [],
       );
     },
+    async readPublishedPassCandidates(tenantId) {
+      assertTenant(tenantId);
+      const state = states.get(tenantId);
+      if (!state?.publishedGeneration) return null;
+      const licenseIds = [];
+      for (const row of licenses.get(key(tenantId, state.publishedGeneration)) ?? []) {
+        const projected = projectLicense(row);
+        if (!projected || projected.isLeased !== false || projected.leaseUserId) continue;
+        licenseIds.push(projected.id);
+      }
+      return { generation: state.publishedGeneration, licenseIds };
+    },
     async beginBuild(tenantId, at) {
       assertTenant(tenantId);
       if (!Number.isSafeInteger(at) || at <= 0) throw invalid();
@@ -240,6 +252,22 @@ export function createD1EarlyMatchInventoryStore({ db } = {}) {
         readPages("SELECT * FROM early_match_audience_rows WHERE tenant_id = ? AND generation = ? ORDER BY license_id, lease_id", tenantId, meta.published_generation),
       ]);
       return snapshotFrom(meta, licenseRows, audienceRows);
+    },
+    async readPublishedPassCandidates(tenantId) {
+      assertTenant(tenantId);
+      const meta = await first("SELECT published_generation FROM early_match_snapshots WHERE tenant_id = ?", tenantId);
+      if (!meta?.published_generation) return null;
+      const rows = await readPages(
+        "SELECT license_id FROM early_match_license_rows WHERE tenant_id = ? AND generation = ? AND is_leased = 0 AND (lease_user_id IS NULL OR lease_user_id = '') ORDER BY license_id",
+        tenantId,
+        meta.published_generation,
+      );
+      const licenseIds = [];
+      for (const row of rows) {
+        const id = licenseId(row.license_id);
+        if (id) licenseIds.push(id);
+      }
+      return { generation: meta.published_generation, licenseIds };
     },
     async beginBuild(tenantId, at) {
       assertTenant(tenantId);

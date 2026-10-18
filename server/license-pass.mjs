@@ -168,6 +168,15 @@ function invalid(code = "LICENSE_PASS_REQUEST_INVALID", status = 400) {
   return new ProviderError(code, status);
 }
 
+function publishedCandidateSet(value) {
+  if (!Array.isArray(value)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+  const ids = new Set();
+  for (const id of value) {
+    if (typeof id === "string" && LICENSE_ID.test(id)) ids.add(id);
+  }
+  return ids;
+}
+
 function assertPattern(value, pattern, code = "LICENSE_PASS_REQUEST_INVALID", status = 400) {
   if (typeof value !== "string" || !pattern.test(value)) throw invalid(code, status);
   return value;
@@ -675,22 +684,25 @@ export function createInMemoryLicensePassStore() {
         entry: { entryId: candidate.entryId, licenseId: candidate.licenseId, alias: candidate.alias ?? null, leaseState: candidate.leaseState },
       };
     },
-    async claimReservation({ reservation, job }) {
+    async claimReservation({ reservation, job, publishedLicenseIds }) {
       if (!reservation || !job || reservation.tenantId !== job.tenantId || reservation.reservationId !== job.reservationId || reservation.state !== "reserved" || reservation.leaseCode !== null || job.status !== "queued" || job.reason !== null) throw new Error("LICENSE_PASS_STORAGE_INVALID");
       const replayId = claims.get(claimKey(reservation.tenantId, reservation.widgetId, reservation.claimHash));
       if (replayId !== undefined) return { reserved: false, entry: null, existing: clone(reservations.get(replayId)) };
       if (reservations.has(reservation.reservationId)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+      const publishedIds = publishedLicenseIds === undefined ? null : publishedCandidateSet(publishedLicenseIds);
       if (reservation.scalableMode === true) {
         const config = definitions.get(reservation.widgetId);
         const snapshot = walletSnapshots.get(walletScopeKey(reservation.tenantId, reservation.widgetId));
         const nowMs = Date.parse(reservation.createdAt);
+        const refreshedAt = Date.parse(snapshot?.refreshedAt ?? "");
+        const snapshotFresh = Number.isFinite(nowMs) && Number.isFinite(refreshedAt) && nowMs >= refreshedAt && nowMs - refreshedAt <= 30_000;
         if (!config || config.tenantId !== reservation.tenantId || config.state !== "open" || config.scalableMode !== true
           || config.explicitOptIn !== true || config.hardLimit !== 0 || config.revision !== reservation.configRevision
           || config.inventoryRevision !== reservation.inventoryRevision || config.tokenHash !== reservation.tokenHash
           || config.ownerSubjectId !== reservation.ownerSubjectId || normalizedWalletAddress(config.ownerWalletAddress) !== normalizedWalletAddress(reservation.ownerWalletAddress)
           || !snapshot || snapshot.state !== "ready" || snapshot.ownerSubjectId !== config.ownerSubjectId
           || snapshot.ownerWalletAddress !== config.ownerWalletAddress || snapshot.inventoryRevision !== config.inventoryRevision
-          || !Number.isFinite(nowMs) || nowMs < Date.parse(snapshot.refreshedAt) || nowMs - Date.parse(snapshot.refreshedAt) > 30_000
+          || (publishedIds ? false : !snapshotFresh)
           || (config.passExpiresAt && config.passExpiresAt <= reservation.createdAt)) return { reserved: false, entry: null, existing: null };
       } else if (reservation.policyVersion === 2) {
         const config = definitions.get(reservation.widgetId);
@@ -699,6 +711,7 @@ export function createInMemoryLicensePassStore() {
       }
       const candidate = poolEntries(reservation.tenantId).find((entry) => {
         if (entry.state !== "available" || entry.leaseState !== "not_leased") return false;
+        if (publishedIds && !publishedIds.has(entry.licenseId)) return false;
         if (reservation.scalableMode === true) {
           const facts = walletFacts.get(walletFactKey(reservation.tenantId, reservation.widgetId, entry.licenseId));
           return entry.widgetId === reservation.widgetId && entry.ownerSubjectId === reservation.ownerSubjectId
@@ -1043,6 +1056,7 @@ export function createLicensePass({
   readLicenseIdentities = null,
   rateLimit = null,
   createToken = createLicensePassToken,
+  readPublishedInventory = null,
 } = {}) {
   if (!store || typeof store.claimReservation !== "function" || typeof store.renewReservation !== "function" || typeof store.assignReservation !== "function" || typeof store.releaseUnstartedReservation !== "function") throw new Error("LICENSE_PASS_STORE_REQUIRED");
   if (!sessions || typeof sessions.requireSession !== "function") throw new Error("LICENSE_PASS_SESSIONS_REQUIRED");
@@ -1148,6 +1162,29 @@ export function createLicensePass({
       throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
     }
     return current;
+  }
+
+  async function publishedPassCandidates(tenantId) {
+    if (typeof readPublishedInventory !== "function") throw invalid("LICENSE_PASS_BUSY", 503);
+    let published;
+    try {
+      published = await readPublishedInventory(tenantId);
+    } catch (error) {
+      if (error?.code === "LICENSE_PASS_BUSY") throw error;
+      throw invalid("LICENSE_PASS_BUSY", 503);
+    }
+    if (published == null) throw invalid("LICENSE_PASS_BUSY", 503);
+    if (!Number.isSafeInteger(published.generation) || published.generation < 1 || !Array.isArray(published.licenseIds)) {
+      throw invalid("LICENSE_PASS_BUSY", 503);
+    }
+    const ids = [];
+    const seen = new Set();
+    for (const id of published.licenseIds) {
+      if (typeof id !== "string" || !LICENSE_ID.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
   }
 
   async function freshWalletInventory(session, tenantId, { forceRefresh = true, config = null } = {}) {
@@ -1771,12 +1808,6 @@ export function createLicensePass({
     if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "completed", reason: "READBACK_CONFIRMED", updatedAt: activationStartedAt });
     await updateAllocation({ tenantId, reservationId, state: "issued", reason: "READBACK_CONFIRMED", updatedAt: activationStartedAt, metadata: { leaseStartAt: outcome.startAt, leaseEndAt: outcome.endAt, sharePercentage: outcome.sharePercentage, minUptimePercentage: outcome.minUptimePercentage } });
     record({ eventType: "license_pass_generation_completed", accountId: tenantId, metadata: { state: "issued" } });
-    if (scalable && scalableModeEnabled()) {
-      try {
-        const providerSession = await getProviderSession(tenantId);
-        await refreshWalletConfig(providerSession, config, { forceRefresh: true });
-      } catch { /* inventory refill is best-effort after a confirmed issuance */ }
-    }
     const assigned = await readReservation(tenantId, reservationId);
     const operation = await readAllocation(tenantId, reservationId);
     if (!assigned || assigned.state !== "assigned" || typeof assigned.leaseCode !== "string" || assigned.leaseCode.length === 0) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
@@ -2630,12 +2661,11 @@ export function createLicensePass({
         return { data: reservationView(replay, { nowMs: now(), replayed: true, generation: replay.state === "assigned" ? "completed" : "queued", generationReason: gate.reason }) };
       }
 
+      let publishedLicenseIds;
       if (scalable) {
         if (gate?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
         if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
-        const providerSession = await getProviderSession(tenantId);
-        const selected = await freshWalletInventory(providerSession, tenantId, { forceRefresh: true, config });
-        await persistWalletInventory(config, selected);
+        publishedLicenseIds = await publishedPassCandidates(tenantId);
       }
 
       const at = stamp();
@@ -2674,7 +2704,11 @@ export function createLicensePass({
         createdAt: at,
         updatedAt: at,
       };
-      const claimed = await store.claimReservation({ reservation: reservationSeed, job: jobSeed });
+      const claimed = await store.claimReservation({
+        reservation: reservationSeed,
+        job: jobSeed,
+        ...(Array.isArray(publishedLicenseIds) ? { publishedLicenseIds } : {}),
+      });
       if (!claimed.reserved || !claimed.entry) {
         if (claimed.existing) return { data: reservationView(claimed.existing, { nowMs: now(), replayed: true, generation: claimed.existing.state === "assigned" ? "completed" : "queued", generationReason: gate.reason }) };
         if (!scalable && config.policyVersion === 2 && await store.countAdmissions(tenantId, widgetId) >= config.hardLimit) throw invalid("LICENSE_PASS_LIMIT_REACHED", 409);

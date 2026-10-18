@@ -72,6 +72,10 @@ function featureFor(tenantId, walletAddress, origin, { licenseCount = 4, env = {
         rows.set(body.licenseId, { ...rows.get(body.licenseId), isLeased: true, isBound: false });
       }
     },
+    readPublishedInventory: async () => ({
+      generation: 1,
+      licenseIds: [...rows.values()].filter(row => row.isLeased !== true && row.isBound !== true).map(row => row.id),
+    }),
     readLeaseCode: async (_session, licenseId) => ({
       licenseId,
       leaseCode: `CODE-${licenseId}`,

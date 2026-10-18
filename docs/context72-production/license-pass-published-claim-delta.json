@@ -1,0 +1,66 @@
+{
+  "baselineSource": "25df84e0d7e289ec981171907d8a059629fc00e7",
+  "baselineTree": "7c8deb5f09c54f0f78e95c1bddea298dd08d3033",
+  "purpose": "Issue a license pass from the latest published inventory generation and pool rows. A missing generation is a retryable busy response and does not create a reservation.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass.mjs",
+    "server/license-pass-widget.mjs",
+    "server/storage/d1-license-pass-store.mjs",
+    "server/storage/d1-early-match-inventory-store.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "4928ddfd2a8b446be73e14ddbab7aa05a70783cee30bb375b642efa53942cfd1",
+        "after": "aebef2f78c8964b1113f8d35556de252fe5738b6e194d65b68ab75854f2d9da2"
+      },
+      "server/license-pass.mjs": {
+        "before": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0",
+        "after": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c"
+      },
+      "server/license-pass-widget.mjs": {
+        "before": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b",
+        "after": "dc1f41d2dd5e1102ca9582e871716b1619e7bdda029fbeb9c92841b5469fafed"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "5468953d7b80cb524f30496c9816a4a3f30e6e40d7673799855e1bdec867fb9f",
+        "after": "e93b58ec90180ad888128b4d147520631a72cef8555cbd01ede99a7a0745a9ee"
+      },
+      "server/storage/d1-early-match-inventory-store.mjs": {
+        "before": "99bb5d3764d2a592c43bcadb422c33f131c9a6efe8ecdaa606abc2af3b608db6",
+        "after": "9bc51dd70ece714ed96ee05f5bf0941af94c1c0d1ac58336bd18a9e651af7a2d"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0",
+        "after": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c"
+      },
+      "server/license-pass-widget.mjs": {
+        "before": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b",
+        "after": "dc1f41d2dd5e1102ca9582e871716b1619e7bdda029fbeb9c92841b5469fafed"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0",
+        "after": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c"
+      },
+      "server/license-pass-widget.mjs": {
+        "before": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b",
+        "after": "dc1f41d2dd5e1102ca9582e871716b1619e7bdda029fbeb9c92841b5469fafed"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "b54d247ea78b25323d15b1fd49ee19184d38dbabc3092fe1424c44d1701d1fe0",
+        "after": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c"
+      },
+      "server/license-pass-widget.mjs": {
+        "before": "1d1cfac5ac5d8eea4f62484ba01e186918a99b0ae6f8e9b0d19c6ebe201c2b9b",
+        "after": "dc1f41d2dd5e1102ca9582e871716b1619e7bdda029fbeb9c92841b5469fafed"
+      }
+    }
+  }
+}
