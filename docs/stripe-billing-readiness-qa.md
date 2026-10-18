@@ -2,7 +2,7 @@
 
 ## Scope and result
 
-The latest browser check used the Account/Billing implementation plus the webhook-ordering follow-up in the local PR worktree based on audit commit `e5c90c2a67d24206464c18994036be9419c84ed8`. It authenticated a generated wallet against the local NodeHub BFF, rendered the Account and Billing routes, and kept Stripe disabled. Invoice results were simulated locally; no Stripe API was called.
+The browser check used the Account/Billing implementation plus the webhook-ordering follow-up committed as `4e1b6b77375eebb4b2b463c8206bc92752b5c493`. It authenticated a generated wallet against the local NodeHub BFF, rendered the Account and Billing routes, and kept Stripe disabled. Invoice results were simulated locally; no Stripe API was called.
 
 The check passed 5 browser assertions and 16 Account/Billing layouts (light and dark themes at 375, 768, 1280, and 1440 pixels). There were no browser errors or horizontal overflows. The assertions cover account rendering and collapsed identifiers, retry after billing-status failure, no-subscription state, closed checkout/portal without test configuration, invoice failure/unavailable/empty distinction and retry, and demo-mode isolation.
 
@@ -10,13 +10,13 @@ The machine-readable result and screenshots are in [`stripe-billing-readiness-ev
 
 ## Exact-head GitHub checks
 
-GitHub Actions Verify run [#474](https://github.com/sergiogordon/unetwork-uno-dashboard/actions/runs/39146660093) passed on the previous audit head `e5c90c2a67d24206464c18994036be9419c84ed8`. The webhook-ordering follow-up was validated locally; exact-head hosted checks are pending the PR branch update.
+GitHub Actions Verify run [#475](https://github.com/sergiogordon/unetwork-uno-dashboard/actions/runs/39150210965) passed on exact PR head `4e1b6b77375eebb4b2b463c8206bc92752b5c493`, including build, repository tests, contract/security/client/bundle audits, and full `npm audit`. Cloudflare built and deployed the isolated preview for the same commit: [preview](https://25c41c44-nodehub.nodehub-uno.workers.dev) and [Cloudflare build details](https://dash.cloudflare.com/?to=/02f254b7029867c10f7bd62a56ec8ecc/workers/services/view/nodehub/production/previews/codex-stripe-billing-readiness/deployments/25c41c44-a46d-4ee5-a819-edaf4b3d98ca). This preview has the BFF and billing disabled and contains no D1, queue, service, or secret bindings. It validates the hosted static surface; authenticated billing actions were tested locally.
 
 The repository's GitHub PR review-submission and inline-review-thread lists were empty for PR #131 when checked. The repository's separate Open Code Review workflow is `workflow_dispatch` only, so it does not start automatically for this PR. The GitHub connector's commit-run feed showed the `Verify` workflow; it does not include manual dispatches. A direct read-only query for the Open Code Review run history was denied with HTTP 403, so a separate exact-head Open Code Review result could not be confirmed. No CodeQL/code-scanning workflow is configured in the repository's `.github/workflows`. The successful Verify job does run the repository's secret scan and npm audit; those are CI checks, not a submitted reviewer approval.
 
 Independent implementation reviews found and resolved issues in durable Checkout expiry reservation, portal Price/quantity/proration constraints, malformed webhook metadata handling, invoice/demo retry states, stale subscription ordering, cross-isolate replay handling, owner-only ULO/Grok actions, and source-grounded support claims.
 
-Local verification for the follow-up worktree passed: lint, typecheck, build, BFF tests (2,031/2,031), CI script tests (196/196), contracts audit, security scan, client-artifact audit, provider and account tests, full `npm audit` (0 vulnerabilities), production source-preservation checks (12/12), and staging Wrangler dry-run with Stripe billing disabled. The current code also passed the browser check above.
+Local verification for the follow-up worktree passed: lint, typecheck, build, BFF tests (2,031/2,031), CI script tests (196/196), contracts audit, security scan, client-artifact audit, provider and account tests, full `npm audit` (0 vulnerabilities), production source-preservation checks (12/12), and staging Wrangler dry-run with Stripe billing disabled. The same code tree passed the browser check above.
 
 ## Browser evidence
 
