@@ -86,6 +86,11 @@ function InvoiceRow({ invoice }: { invoice: BillingInvoice }) {
   </li>;
 }
 
+export function CheckoutUnavailableNotice({ checkoutAvailable, reason }: { checkoutAvailable: boolean; reason?: string | null }) {
+  if (checkoutAvailable || !reason) return null;
+  return <p className="state-callout p-4 text-sm" role="status">{reason}</p>;
+}
+
 export function BillingWorkspace({ session, onUnauthorized }: { session: AccountSession; onUnauthorized: () => void }) {
   const [status, setStatus] = useState<BillingStatus | null>(null);
   const [invoices, setInvoices] = useState<BillingInvoice[]>([]);
@@ -238,6 +243,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
         </li>)}
       </ul></CardContent>
     </Card>}
+    <CheckoutUnavailableNotice checkoutAvailable={status.checkoutAvailable} reason={status.checkoutUnavailableReason} />
 
     <Card>
       <CardHeader><CardTitle>Invoices</CardTitle><p className="panel-note mt-1">Invoices are loaded from the Stripe customer linked to this account.</p></CardHeader>

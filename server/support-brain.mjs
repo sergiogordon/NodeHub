@@ -605,9 +605,12 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     // boundary.
     const policyScreened = typeof decisionLayer?.screenRetrieval === "function"
       ? await decisionLayer.screenRetrieval({ passages: selectedPolicies.map(policy => ({ ...policy, id: `${policy.policyId}:${policy.version}`, text: policy.content })), currentPolicyVersion: SUPPORT_BRAIN_POLICY_VERSION })
-      : { accepted: selectedPolicies, quarantined: [] };
-    const acceptedPolicyIds = new Set((policyScreened.accepted ?? []).map(policy => `${policy.policyId}:${policy.version}`));
-    const policies = selectedPolicies.filter(policy => acceptedPolicyIds.has(`${policy.policyId}:${policy.version}`));
+      : { accepted: selectedPolicies.map(policy => ({ ...policy, text: policy.content })), quarantined: [] };
+    const acceptedPolicyText = new Map((policyScreened.accepted ?? []).map(policy => [`${policy.policyId}:${policy.version}`, policy.text]));
+    const policies = selectedPolicies.flatMap(policy => {
+      const screenedText = acceptedPolicyText.get(`${policy.policyId}:${policy.version}`);
+      return typeof screenedText === "string" ? [{ ...policy, content: screenedText }] : [];
+    });
     const rawEvidence = typeof readEvidence === "function"
       ? await readEvidence({ tenantId, threadId: context.threadId, licenseId: context.licenseId, intent: categories[0], context: clone(context) })
       : input.evidence ?? {};
@@ -628,10 +631,13 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     // quarantine instruction-like, stale, contradictory, or irrelevant text;
     // current policy remains authoritative regardless of that result.
     const screened = typeof decisionLayer?.screenRetrieval === "function"
-      ? await decisionLayer.screenRetrieval({ passages: retrievedExamples.map(example => ({ ...example, text: example.approvedReply })), currentPolicyVersion: SUPPORT_BRAIN_POLICY_VERSION })
-      : { accepted: retrievedExamples, quarantined: [] };
-    const acceptedExampleIds = new Set((screened.accepted ?? []).map(example => example.exampleId));
-    const examples = retrievedExamples.filter(example => acceptedExampleIds.has(example.exampleId));
+      ? await decisionLayer.screenRetrieval({ passages: retrievedExamples.map(example => ({ ...example, id: example.exampleId, text: example.approvedReply })), currentPolicyVersion: SUPPORT_BRAIN_POLICY_VERSION })
+      : { accepted: retrievedExamples.map(example => ({ ...example, text: example.approvedReply })), quarantined: [] };
+    const acceptedExampleText = new Map((screened.accepted ?? []).map(example => [example.exampleId, example.text]));
+    const examples = retrievedExamples.flatMap(example => {
+      const screenedText = acceptedExampleText.get(example.exampleId);
+      return typeof screenedText === "string" ? [{ ...example, approvedReply: screenedText }] : [];
+    });
     const preDecision = typeof decisionLayer?.preDraft === "function"
       ? await decisionLayer.preDraft({ message: issueText || latestInbound?.body || "", context: context.durableSummary, evidence, classification })
       : null;

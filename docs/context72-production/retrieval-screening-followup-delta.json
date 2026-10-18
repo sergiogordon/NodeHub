@@ -1,0 +1,57 @@
+{
+  "baselineSource": "0d7e6091275982817cd53423e1781d5234487c6d",
+  "baselineTree": "9a082dcf79a9954764d03da7980f4343ad329b9b",
+  "scope": "source-only-bounded-retrieval-screening-follow-up",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/owner-manual-decision.mjs",
+    "server/support-brain.mjs",
+    "server/typesafe-jev.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/retrieval-screening.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/support-brain.mjs": {
+        "before": "db0068f2384b76bf2ae0379918609f4daac78079f5931f2202fe6b5a77c0496f",
+        "after": "9d11b8c4f083e013bb4210bc935f30a6799285c7654a5de24284f6fe07a96291"
+      },
+      "server/typesafe-jev.mjs": {
+        "before": "dc18c1206e37b4d8a2b11da42e8cbfb7c00371e3a339baef2d20683eca97338f",
+        "after": "d34b15714862c40496e322252347dee2909c80b48d0e4f8b6cdd32fd8613b10b"
+      },
+      "server/retrieval-screening.mjs": {
+        "before": null,
+        "after": "050181a46175c80ddc247c8f5bd64cff4a59b8b10d316b8be9ed810d2562f827"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/owner-manual-decision.mjs": {
+        "before": "8a798d50ad72a40155ac5c6e20c5cff3681b88d59145e13051e89683b8e593aa",
+        "after": "438dc4fd661d8f7f381d832af5f7823e51e777d704d4c23f7227eb80dd86ef4b"
+      },
+      "server/support-brain.mjs": {
+        "before": "db0068f2384b76bf2ae0379918609f4daac78079f5931f2202fe6b5a77c0496f",
+        "after": "9d11b8c4f083e013bb4210bc935f30a6799285c7654a5de24284f6fe07a96291"
+      },
+      "server/retrieval-screening.mjs": {
+        "before": null,
+        "after": "050181a46175c80ddc247c8f5bd64cff4a59b8b10d316b8be9ed810d2562f827"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/owner-manual-decision.mjs": {
+        "before": "8a798d50ad72a40155ac5c6e20c5cff3681b88d59145e13051e89683b8e593aa",
+        "after": "438dc4fd661d8f7f381d832af5f7823e51e777d704d4c23f7227eb80dd86ef4b"
+      },
+      "server/retrieval-screening.mjs": {
+        "before": null,
+        "after": "050181a46175c80ddc247c8f5bd64cff4a59b8b10d316b8be9ed810d2562f827"
+      }
+    }
+  }
+}
