@@ -99,6 +99,36 @@ test("outbound calls send a product user-agent and log a timeout by operation on
   }
 });
 
+test("an upstream error logs status, provider code, and a redacted message", async () => {
+  const lines = [];
+  const original = console.error;
+  console.error = (line) => lines.push(String(line));
+  const leaseCode = "LEASECODEABCDEFGHIJKLMNOPQRSTUV";
+  try {
+    const request = createProviderHttp({
+      fetchImpl: async () => json({
+        code: "P0001",
+        message: `lease already exists ${leaseCode}`,
+        hint: "check the license",
+        leaseCode,
+      }, { status: 409 }),
+    });
+    await assert.rejects(() => request("/rest/v1/rpc/licenses_create_license_lease", { accessToken: "secret-token" }), { code: "PROVIDER_HTTP_409" });
+    const logged = JSON.parse(lines[0]);
+    assert.equal(logged.event, "provider_request_failed");
+    assert.equal(logged.operation, "licenses_create_license_lease");
+    assert.equal(logged.code, "PROVIDER_HTTP_409");
+    assert.equal(logged.status, 409);
+    assert.equal(logged.providerCode, "P0001");
+    assert.equal(logged.providerMessage.includes(leaseCode), false);
+    assert.equal(logged.providerMessage.includes("[redacted]"), true);
+    assert.deepEqual(logged.responseKeys, ["code", "message", "hint", "leaseCode"]);
+    assert.equal(JSON.stringify(logged).includes("secret-token"), false);
+  } finally {
+    console.error = original;
+  }
+});
+
 test("a timeout and a transport failure stay distinct", async () => {
   const timedOut = createProviderHttp({ fetchImpl: async () => { const error = new Error("timed out"); error.name = "TimeoutError"; throw error; } });
   await assert.rejects(() => timedOut("/auth/v1/user"), { code: "PROVIDER_TIMEOUT", status: 504 });

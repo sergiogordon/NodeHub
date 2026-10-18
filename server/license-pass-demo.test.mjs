@@ -110,7 +110,7 @@ test("public demo License Pass creates a synthetic dispenser and never calls Une
   assert.equal(createdBody.data.widget.state, "closed");
   assert.equal(createdBody.data.widget.scalableMode, true);
   assert.equal(createdBody.data.widget.explicitOptIn, true);
-  assert.equal(createdBody.data.terms.sharePercentage, 50);
+  assert.equal(createdBody.data.terms.sharePercentage, 45);
   assert.equal(createdBody.data.terms.durationMonths, 2);
   assert.equal(upstreamCalls, 0);
 

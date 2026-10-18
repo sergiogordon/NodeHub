@@ -1,8 +1,41 @@
 import { ProviderError } from "./provider-http.mjs";
-import { resolveLicensePassTerms } from "./license-pass-provider.mjs";
+import { LICENSE_PASS_MARKETPLACE_MIN_SHARE_PERCENTAGE, resolveLicensePassTerms } from "./license-pass-provider.mjs";
 import { assertCap1PilotPolicy } from "./license-pass-cap1-pilot.mjs";
 
 const fail = (code, status = 400) => { throw new ProviderError(code, status); };
+
+/**
+ * UNO share stored on a new License Pass. The portal's own generate-lease
+ * literal stays 50; this is the NodeHub pass default Serg set to match his
+ * existing leases (45 UNO / 55 ULO). Marketplace visibility cannot be on
+ * below the portal's 50 clamp.
+ */
+export const LICENSE_PASS_NEW_PASS_SHARE_PERCENTAGE = 45;
+
+export function licensePassTermsForNewPass(walletDefaults) {
+  return validatedPassTerms({
+    ...walletDefaults,
+    sharePercentage: LICENSE_PASS_NEW_PASS_SHARE_PERCENTAGE,
+    marketplaceOn: false,
+  });
+}
+
+/**
+ * Issuance reads the pass's stored UNO share. A wallet settings refresh must
+ * not put the provider's share back over that value. Share below the
+ * marketplace clamp forces marketplace visibility off, which is the only
+ * combination the portal form will submit.
+ */
+export function licensePassWalletSettingsForIssuance(walletSettings, config) {
+  if (!walletSettings || typeof walletSettings !== "object") return walletSettings;
+  const sharePercentage = Number.isSafeInteger(config?.sharePercentage) ? config.sharePercentage : LICENSE_PASS_NEW_PASS_SHARE_PERCENTAGE;
+  return {
+    ...walletSettings,
+    licenseLeaseDefaultSharePercentage: sharePercentage,
+    licenseMarketplaceOn: sharePercentage < LICENSE_PASS_MARKETPLACE_MIN_SHARE_PERCENTAGE ? false : walletSettings.licenseMarketplaceOn === true,
+  };
+}
+
 const WALLET_ADDRESS = /^0x[0-9a-f]{40}$/i;
 const REQUEST_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

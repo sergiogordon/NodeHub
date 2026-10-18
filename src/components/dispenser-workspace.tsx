@@ -33,7 +33,7 @@ export function createGroupOverrideDraft(groupId: string, walletDefaults: Licens
 }
 
 function groupOverrideDrafts(config: LicensePassConfigData | null): GroupOverrideDraft[] {
-  const defaults = config?.walletOptions?.defaults ?? config?.terms ?? { sharePercentage: 50, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false };
+  const defaults = config?.walletOptions?.defaults ?? config?.terms ?? { sharePercentage: 45, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false };
   return (config?.widget?.groupOverrides ?? []).map((override: LicensePassWalletGroupOverride) => ({
     groupId: override.groupId,
     sharePercentage: override.leaseTerms.sharePercentage ?? defaults.sharePercentage,
@@ -136,7 +136,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(handoff?.identity === identity ? handoff.licenseIds : []));
   const [name, setName] = useState("");
   const [publicTerms, setPublicTerms] = useState("Each successful request issues one lease code. Keep it private and redeem it in the official Unetwork app.");
-  const [leaseTerms, setLeaseTerms] = useState({ sharePercentage: 50, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false });
+  const [leaseTerms, setLeaseTerms] = useState({ sharePercentage: 45, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false });
   const [oneTimeToken, setOneTimeToken] = useState<string | null>(null);
   const [bindTokenDraft, setBindTokenDraft] = useState("");
   const [loading, setLoading] = useState(true);
@@ -161,7 +161,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     activityEpoch.current += 1;
     setName(next?.widget?.name ?? "");
     setPublicTerms(next?.widget?.terms ?? "Each successful request issues one lease code. Keep it private and redeem it in the official Unetwork app.");
-    setLeaseTerms(next?.terms ?? { sharePercentage: 50, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false });
+    setLeaseTerms(next?.terms ?? { sharePercentage: 45, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false });
     setAllowedOrigins(next?.widget?.allowedOrigins?.join("\n") ?? "");
     setHardLimit(next?.widget?.hardLimit ?? 0);
     setPassExpiry(next?.widget?.passExpiresAt?.slice(0, 16) ?? "");

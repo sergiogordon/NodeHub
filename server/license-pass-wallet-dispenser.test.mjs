@@ -69,17 +69,21 @@ function featureFor(tenantId, walletAddress, origin, { licenseCount = 4, env = {
     request: async (path, request) => {
       if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) {
         const body = request.body;
-        rows.set(body.licenseId, { ...rows.get(body.licenseId), isLeased: true, isBound: false });
+        rows.set(body.licenseId, { ...rows.get(body.licenseId), isLeased: true, isBound: false, issuedShare: body.sharePercentage, issuedUptime: body.minUptimePercentage });
       }
     },
-    readLeaseCode: async (_session, licenseId) => ({
-      licenseId,
-      leaseCode: `CODE-${licenseId}`,
-      sharePercentage: 40,
-      minUptimePercentage: 35,
-      startAt: new Date(START).toISOString(),
-      endAt: new Date(START + 86400000).toISOString(),
-    }),
+    readLeaseCode: async (_session, licenseId) => {
+      const row = rows.get(licenseId);
+      if (!row?.issuedShare) return null;
+      return {
+        licenseId,
+        leaseCode: `CODE-${licenseId}`,
+        sharePercentage: row.issuedShare,
+        minUptimePercentage: row.issuedUptime,
+        startAt: new Date(START).toISOString(),
+        endAt: new Date(START + 86400000).toISOString(),
+      };
+    },
     ...(useDeploymentCommands
       ? { writeGate }
       : {
