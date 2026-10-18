@@ -113,7 +113,7 @@ test("clean staging order applies only the four original Grok files and preserve
   for (const { name } of plan.migrations) apply(db, name);
   const after = snapshot(db);
   assert.deepEqual(assertGrokRecoveryPostflight("staging", before, after), {
-    result: "schema-and-preservation-verified", target: "staging", migrationLedgerPreserved: true, existingDataPreserved: true, legacyPendingQuarantined: 0,
+    result: "schema-and-preservation-verified", target: "staging", migrationLedgerPreserved: true, existingDataPreserved: true, legacyPendingQuarantined: 0, recipientStatesPreserved: true,
   });
   for (const name of ["license_pass_reservation_license_lookup", "lease_extension_actions", "ulo_reply_manual_grok"]) assert.equal(after.tables[name], undefined);
   assert.equal(after.tables.automation_preferences.rows[0].reward_review_enabled, 1);
@@ -130,14 +130,15 @@ test("production order recovers populated legacy recipients after scale/cache wi
   assert.equal(plan.legacyPending, 5);
   apply(db, GROK_RECOVERY);
   const after = snapshot(db);
-  assert.equal(assertGrokRecoveryPostflight("production", before, after).legacyPendingQuarantined, 5);
+  assert.equal(assertGrokRecoveryPostflight("production", before, after).legacyPendingQuarantined, 0);
+  assert.equal(assertGrokRecoveryPostflight("production", before, after).recipientStatesPreserved, true);
   assert.deepEqual(after.tables.grok_broadcast_drafts.rows, before.tables.grok_broadcast_drafts.rows);
   const rows = after.tables.grok_broadcast_recipients.rows;
   assert.equal(rows.length, before.tables.grok_broadcast_recipients.count);
-  assert.equal(rows.filter(row => row.state === "pending").length, 0);
+  assert.equal(rows.filter(row => row.state === "pending").length, before.tables.grok_broadcast_recipients.rows.filter(row => row.state === "pending").length);
   for (const previous of before.tables.grok_broadcast_recipients.rows) {
     const current = rows.find(row => row.tenant_id === previous.tenant_id && row.draft_id === previous.draft_id && row.license_id === previous.license_id);
-    assert.deepEqual(current, { ...previous, confirmation_id: null, ...(previous.state === "pending" ? { state: "unconfirmed", error_code: "LEGACY_DELIVERY_UNCERTAIN" } : {}) });
+    assert.deepEqual(current, { ...previous, confirmation_id: null });
   }
   assert.deepEqual(query(db)("PRAGMA index_info(grok_broadcast_recipients_pending)").map(row => row.name), ["tenant_id", "draft_id", "state", "updated_at"]);
 });
@@ -288,6 +289,19 @@ test("postflight evidence binds fresh maintained freeze/drain to the reviewed ca
   assert.throws(() => verify(after, plan, changedBefore), /REVIEWED_PLAN_EVIDENCE_MISMATCH/);
 });
 
+test("a second apply keeps an empty rebuilt table and refuses to rebuild once rows exist", t => {
+  const db = fixture(t, "production");
+  populateLegacy(db);
+  apply(db, GROK_RECOVERY);
+  const before = query(db)("SELECT tenant_id, draft_id, license_id, state, confirmation_id, message_id, error_code, updated_at FROM grok_broadcast_recipients ORDER BY tenant_id, draft_id, license_id");
+  assert.throws(() => db.exec(sql(GROK_RECOVERY)), /already holds recipient rows/);
+  assert.deepEqual(query(db)("SELECT tenant_id, draft_id, license_id, state, confirmation_id, message_id, error_code, updated_at FROM grok_broadcast_recipients ORDER BY tenant_id, draft_id, license_id"), before);
+  db.exec("DELETE FROM grok_broadcast_recipients");
+  db.exec(sql(GROK_RECOVERY));
+  assert.equal(query(db)("SELECT COUNT(*) AS n FROM grok_broadcast_recipients")[0].n, 0);
+  assert.ok(query(db)("PRAGMA table_info(grok_broadcast_recipients)").some(row => row.name === "confirmation_id"));
+});
+
 test("postflight detects deleted history, altered counters, unrelated schema/data, and changed ledger entries", t => {
   const db = fixture(t, "production");
   populateLegacy(db);
@@ -299,7 +313,7 @@ test("postflight detects deleted history, altered counters, unrelated schema/dat
     finally { db.exec("ROLLBACK TO tamper; RELEASE tamper"); }
   };
   check("DELETE FROM grok_broadcast_recipients WHERE state='sent'", /RECIPIENT_DATA_CHANGED/);
-  check("UPDATE grok_broadcast_recipients SET state='failed', error_code='INFERRED_FAILURE' WHERE state='unconfirmed'", /RECIPIENT_DATA_CHANGED/);
+  check("UPDATE grok_broadcast_recipients SET state='failed', error_code='INFERRED_FAILURE' WHERE state='pending'", /RECIPIENT_DATA_CHANGED/);
   check("UPDATE grok_broadcast_drafts SET sent_count=sent_count+pending_count,pending_count=0 WHERE pending_count>0", /EXISTING_DATA_CHANGED/);
   check("UPDATE private_feature_25 SET value='changed'", /EXISTING_DATA_CHANGED/);
   check("DROP TRIGGER private_feature_audit", /UNRELATED_SCHEMA_CHANGED/);

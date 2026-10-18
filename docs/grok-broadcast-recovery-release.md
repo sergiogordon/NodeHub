@@ -86,10 +86,10 @@ unrelated preferences cannot undo a broadcast pause.
 
 At the October 17 inspection, the recovery migration had not been applied to
 the inspected live databases.
-Its revised copy step preserves all legacy rows, messages and timestamps. Old
-`pending` recipients become `unconfirmed` with the explicit
-`LEGACY_DELIVERY_UNCERTAIN` marker and a null confirmation. They remain counted
-as pending and are excluded from automatic reconciliation and fresh previews.
+Its revised copy step preserves all legacy rows, messages, timestamps, and
+states. `pending`, `sent`, and `failed` stay those states, and `confirmation_id`
+is null until a later send stores one. A repeat against an empty rebuilt table
+is a no-op. A repeat after any recipient row exists aborts before the rebuild.
 Historical provider commitment cannot be reconstructed from an outbox hash.
 Never reset these rows, infer failure, or replace them with new confirmations.
 Any disposition requires evidence and separate explicit operator approval.
@@ -127,11 +127,11 @@ by matching numeric prefixes. Cloudflare documents scoped directories in its
 Staging needs only the following Grok sequence for this feature:
 
 1. `0027_grok_broadcast_automation.sql`
-2. `0028_grok_broadcast_delivery_recovery.sql`
+2. `0041_grok_broadcast_delivery_recovery.sql`
 3. `0028_grok_broadcast_scale.sql`
 4. `0029_grok_broadcast_mass_audience_cache.sql`
 
-Production needs only `0028_grok_broadcast_delivery_recovery.sql` after its
+Production needs only `0041_grok_broadcast_delivery_recovery.sql` after its
 already applied scale and cache. Both orders are exercised with populated
 synthetic rows and unrelated schema/ledger preservation. The planner and tests
 are in `scripts/grok-broadcast-recovery-schema.mjs` and its test file.

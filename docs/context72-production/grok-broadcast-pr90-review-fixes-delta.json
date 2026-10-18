@@ -6,7 +6,7 @@
   "productionDeploymentVerified": false,
   "purpose": "PR 90 recovery integrated with main: canonical tenant-session confirmations, atomic recipient/counter and approval transitions, crash-safe reconciliation, legacy uncertainty quarantine, concurrency-safe preference patches, internal audience pagination, and retained mass-audience/License Pass/Extend Lease/reply-poller changes. Hosted Grok contact reservations remain bound to the original pre-dispatch target without a second post-send lookup. Also integrates PR124 source2e25c8c without asserting its exact active-production mapping. A separate provider logging delta addresses P1; the never-leased selection limitation P2 remains open.",
   "allowedPaths": [
-    "migrations/0028_grok_broadcast_delivery_recovery.sql",
+    "migrations/0041_grok_broadcast_delivery_recovery.sql",
     "server/bff.mjs",
     "server/grok-broadcast-automation.mjs",
     "server/license-broadcast.mjs",
@@ -18,8 +18,8 @@
   "addedRuntimeFiles": [],
   "addedMigrations": [
     {
-      "path": "migrations/0028_grok_broadcast_delivery_recovery.sql",
-      "sha256": "9bf32e5af889000a50f61d7c56feb0c1ddc7cb276372b3b72b6c59de9eb7bda8"
+      "path": "migrations/0041_grok_broadcast_delivery_recovery.sql",
+      "sha256": "a29b961a39297a1cb1082272346da2eb6a3f20f1d0f288893844310aa7f0aeab"
     }
   ],
   "graphs": {

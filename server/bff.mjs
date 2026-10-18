@@ -1266,6 +1266,31 @@ function isAuthorizationDenial(error) {
   return error instanceof TenantDirectoryError && [401, 402, 429].includes(error.status);
 }
 
+export async function runGrokBroadcastThenInventory({
+  grokBroadcastAutomation = null,
+  licensePass = null,
+  earlyMatch = null,
+  scheduledTime = Date.now(),
+} = {}) {
+  let grokBroadcast = null;
+  try {
+    grokBroadcast = grokBroadcastAutomation
+      ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime })
+      : null;
+  } catch (error) {
+    const code = typeof error?.code === "string" && error.code ? error.code : "GROK_BROADCAST_SCHEDULE_FAILED";
+    console.error(JSON.stringify({ event: "grok_broadcast_schedule_failed", code }));
+    grokBroadcast = { error: code };
+  }
+  const licensePassInventory = typeof licensePass?.scheduledWalletInventoryRefresh === "function"
+    ? await licensePass.scheduledWalletInventoryRefresh()
+    : null;
+  const earlyMatchInventory = typeof earlyMatch?.scheduledRefresh === "function"
+    ? await earlyMatch.scheduledRefresh()
+    : null;
+  return { grokBroadcast, licensePassInventory, earlyMatchInventory };
+}
+
 export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
   const licensePassWritesFrozen = licensePassWritesFrozenFromEnv(env);
   // Checked before any store is constructed: with a D1 binding present, any
@@ -3775,16 +3800,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const uloReply = uloReplyAutomation
           ? await uloReplyAutomation.dispatchScheduledPoll({ scheduledTime: controller.scheduledTime ?? Date.now() })
           : null;
-        const grokBroadcast = grokBroadcastAutomation
-          ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime: controller.scheduledTime ?? Date.now() })
-          : null;
-        const licensePassInventory = typeof licensePass.scheduledWalletInventoryRefresh === "function"
-          ? await licensePass.scheduledWalletInventoryRefresh()
-          : null;
-        const earlyMatchInventory = typeof earlyMatch.scheduledRefresh === "function"
-          ? await earlyMatch.scheduledRefresh()
-          : null;
-        return { ...result, uloReply, grokBroadcast, licensePassInventory, earlyMatchInventory };
+        const isolated = await runGrokBroadcastThenInventory({
+          grokBroadcastAutomation,
+          licensePass,
+          earlyMatch,
+          scheduledTime: controller.scheduledTime ?? Date.now(),
+        });
+        return { ...result, uloReply, ...isolated };
       }
       finally { await flushStorage(); }
     },

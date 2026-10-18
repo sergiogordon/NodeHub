@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 export const GROK_AUTOMATION = "0027_grok_broadcast_automation.sql";
-export const GROK_RECOVERY = "0028_grok_broadcast_delivery_recovery.sql";
+export const GROK_RECOVERY = "0041_grok_broadcast_delivery_recovery.sql";
 export const GROK_SCALE = "0028_grok_broadcast_scale.sql";
 export const GROK_CACHE = "0029_grok_broadcast_mass_audience_cache.sql";
 export const GROK_TARGETS = Object.freeze({
@@ -199,11 +199,13 @@ export function assertGrokRecoveryPostflight(target, before, after) {
   }
   const expectedRecipients = (before.tables[RECIPIENTS]?.rows ?? []).map(row => ({
     ...row, confirmation_id: null,
-    ...(row.state === "pending" ? { state: "unconfirmed", error_code: "LEGACY_DELIVERY_UNCERTAIN" } : {}),
   }));
   if (!after.tables[RECIPIENTS]?.rows || rowsDigest(after.tables[RECIPIENTS].rows) !== rowsDigest(expectedRecipients)) fail("RECIPIENT_DATA_CHANGED");
   if (target === "staging" && Object.entries(after.tables).some(([name, table]) => name.startsWith("grok_broadcast_") && table.count !== 0)) fail("UNEXPECTED_NEW_GROK_DATA");
-  return { result: "schema-and-preservation-verified", target, migrationLedgerPreserved: true, existingDataPreserved: true, legacyPendingQuarantined: expectedRecipients.filter(row => row.state === "unconfirmed").length };
+  const pendingBefore = (before.tables[RECIPIENTS]?.rows ?? []).filter(row => row.state === "pending").length;
+  const pendingAfter = after.tables[RECIPIENTS].rows.filter(row => row.state === "pending").length;
+  if (pendingAfter !== pendingBefore) fail("RECIPIENT_STATE_REMAPPED");
+  return { result: "schema-and-preservation-verified", target, migrationLedgerPreserved: true, existingDataPreserved: true, legacyPendingQuarantined: 0, recipientStatesPreserved: pendingAfter === pendingBefore };
 }
 
 export function assertGrokRecoveryPostflightEvidence({ target, before, after, plan, nowMs = Date.now() }) {

@@ -37,6 +37,9 @@ assert.equal(pr123Integration.scope,'source-only-current-main-overlay-unsealed')
 assert.equal(pr123Integration.productionPackageSeal,false);
 assert.equal(pr123Integration.productionDeploymentVerified,false);
 assert.deepEqual(pr123Integration.allowedPaths,['server/bff.mjs','server/grok-broadcast-automation.mjs','server/license-broadcast.mjs','server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/provider-http.mjs','server/reward-review-store.mjs','server/storage/d1-grok-broadcast-store.mjs','server/storage/d1-reward-review-store.mjs','server/wallet-session.mjs']);
+const grokCronIsolation=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-cron-isolation-delta.json',import.meta.url)));
+assert.equal(grokCronIsolation.baselineSource,'b0a30ba01ee2afcaad59dcbcc1d40cc99c4e8f80');
+assert.deepEqual(grokCronIsolation.allowedPaths,['server/bff.mjs']);
 const scalable=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-scalable-inventory-delta.json',import.meta.url)));
 assert.equal(scalable.baselineSource,'867571be37c31072c5fc505bc851e864e104830a');
 assert.equal(scalable.baselineTree,'76cd92c3ed10a5b8dbc2530426038ed1b5b4c868');
@@ -373,6 +376,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(pr123Integration.allowedPaths.includes(path),'PR 123 integration changes stay within its exact current-main overlay');
    assert.equal(expected[path]??null,change.before,'PR 123 integration overlay starts at the pinned current-main graph');
    assert.match(change.after,/^[0-9a-f]{64}$/,'PR 123 integration delta pins the exact merged source bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokCronIsolation.graphs[entry]??{})) {
+   assert.ok(grokCronIsolation.allowedPaths.includes(path),'broadcast schedule isolation changes only the cron boundary');
+   assert.equal(expected[path]??null,change.before,'broadcast schedule isolation starts from the PR 123 bff graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'broadcast schedule isolation binds the exact local source bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

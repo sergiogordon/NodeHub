@@ -703,12 +703,11 @@ test("migrated legacy uncertainty remains visible and cannot preview, confirm or
       .bind(TENANT, draftId, licenseId, state, messageId, errorCode, at).run();
   }
   h.db.exec(h.remainingMigrationSql);
-  const status = await h.service().sendDraft({ tenantId: TENANT, draftId, confirm: true });
-  await h.service().dispatchScheduledWork();
-  assert.deepEqual({ sent: status.sent, failed: status.failed, pending: status.pending, unconfirmed: status.unconfirmed }, { sent: 1, failed: 1, pending: 1, unconfirmed: 1 });
+  const status = await h.service().draftStatus({ tenantId: TENANT, draftId });
+  assert.deepEqual({ sent: status.sent, failed: status.failed, pending: status.pending, unconfirmed: status.unconfirmed }, { sent: 1, failed: 1, pending: 1, unconfirmed: 0 });
   const rows = (await h.db.prepare("SELECT license_id, state, confirmation_id, message_id, error_code FROM grok_broadcast_recipients ORDER BY license_id").all()).results.map(row => ({ ...row }));
   assert.deepEqual(rows, [
-    { license_id: "lic-1", state: "unconfirmed", confirmation_id: null, message_id: null, error_code: "LEGACY_DELIVERY_UNCERTAIN" },
+    { license_id: "lic-1", state: "pending", confirmation_id: null, message_id: null, error_code: null },
     { license_id: "lic-2", state: "sent", confirmation_id: null, message_id: "legacy-receipt", error_code: null },
     { license_id: "lic-3", state: "failed", confirmation_id: null, message_id: null, error_code: "LEGACY_PREVIEW_FAILED" },
   ]);

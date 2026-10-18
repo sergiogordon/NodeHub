@@ -1,9 +1,33 @@
 -- Durable recipient claims and confirmation ids allow an interrupted send to
 -- resume the same provider confirmation for readback instead of sending again.
--- Apply after 0027 and before deploying code that uses these columns/states.
--- Legacy pending rows have no recoverable confirmation id: a provider POST
--- may already have committed before an old process stopped. Preserve them as
--- quarantined uncertainty; never make a fresh preview or infer send failure.
+-- Apply after 0040, while broadcasts stay paused, and before code that writes
+-- confirmation_id or the sending/unconfirmed states.
+--
+-- Existing pending, sent, and failed rows keep that state, message_id,
+-- error_code, and updated_at. confirmation_id is null until a later send
+-- stores one. Repeating this file against an empty rebuilt table is a no-op.
+-- Repeating it after any recipient row exists aborts before the rebuild, so
+-- stored confirmation ids are not cleared.
+
+PRAGMA defer_foreign_keys = true;
+
+DROP TABLE IF EXISTS grok_recovery_guard;
+CREATE TEMP TABLE grok_recovery_guard (id INTEGER PRIMARY KEY);
+INSERT INTO grok_recovery_guard (id)
+SELECT 1
+WHERE EXISTS (
+  SELECT 1 FROM pragma_table_info('grok_broadcast_recipients') WHERE name = 'confirmation_id'
+) AND EXISTS (SELECT 1 FROM grok_broadcast_recipients);
+
+CREATE TEMP TRIGGER IF NOT EXISTS grok_recovery_refuse
+BEFORE DELETE ON grok_recovery_guard
+WHEN EXISTS (SELECT 1 FROM grok_recovery_guard)
+BEGIN
+  SELECT RAISE(ABORT, 'grok broadcast recovery already holds recipient rows');
+END;
+DELETE FROM grok_recovery_guard;
+
+DROP TABLE IF EXISTS grok_broadcast_recipients_next;
 
 CREATE TABLE grok_broadcast_recipients_next (
   tenant_id        TEXT NOT NULL,
@@ -30,16 +54,15 @@ CREATE TABLE grok_broadcast_recipients_next (
 
 INSERT INTO grok_broadcast_recipients_next
   (tenant_id, draft_id, license_id, state, confirmation_id, message_id, error_code, updated_at)
-SELECT tenant_id, draft_id, license_id,
-  CASE WHEN state = 'pending' THEN 'unconfirmed' ELSE state END,
-  NULL, message_id,
-  CASE WHEN state = 'pending' THEN 'LEGACY_DELIVERY_UNCERTAIN' ELSE error_code END,
-  updated_at
-FROM grok_broadcast_recipients;
+SELECT tenant_id, draft_id, license_id, state, NULL, message_id, error_code, updated_at
+FROM grok_broadcast_recipients
+WHERE NOT EXISTS (
+  SELECT 1 FROM pragma_table_info('grok_broadcast_recipients') WHERE name = 'confirmation_id'
+);
 
-DROP INDEX grok_broadcast_recipients_pending;
+DROP INDEX IF EXISTS grok_broadcast_recipients_pending;
 DROP TABLE grok_broadcast_recipients;
 ALTER TABLE grok_broadcast_recipients_next RENAME TO grok_broadcast_recipients;
 
-CREATE INDEX grok_broadcast_recipients_pending
+CREATE INDEX IF NOT EXISTS grok_broadcast_recipients_pending
   ON grok_broadcast_recipients (tenant_id, draft_id, state, updated_at);

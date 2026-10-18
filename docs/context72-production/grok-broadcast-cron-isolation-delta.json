@@ -1,0 +1,15 @@
+{
+  "baselineSource": "b0a30ba01ee2afcaad59dcbcc1d40cc99c4e8f80",
+  "purpose": "Keep a Community Manager schedule error from skipping the License Pass inventory refresh.",
+  "allowedPaths": [
+    "server/bff.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "5410d7c2339d36f8a22501577f25948babc2770b0842c9074455eb09c78fa779",
+        "after": "3dc96ee70e8564d253315bc98cd0af3276c9becd5691a3b251635c6811f70af9"
+      }
+    }
+  }
+}

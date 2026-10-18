@@ -28,10 +28,9 @@ The current source also contains the shared runtime migrations
 `0025_wallet_scoped_license_pass_inventory.sql`,
 `0026_license_pass_reservation_license_lookup.sql`,
 `0026_ulo_reply_automation.sql`, `0027_grok_broadcast_automation.sql`,
-`0028_grok_broadcast_delivery_recovery.sql`, and
-`0028_grok_broadcast_scale.sql`. The two 0028 files have distinct ledger names;
-their repository filename order does not establish their live ledger order or
-whether either has been applied. The scoped License Pass procedure
+`0041_grok_broadcast_delivery_recovery.sql`, and
+`0028_grok_broadcast_scale.sql`. Recovery is `0041`, not a second `0028`.
+Filename order is the ledger order. The scoped License Pass procedure
 below still imports only `0016_license_pass_definitions.sql`; its migration
 inventory reports these runtime files as unrelated pending work and must not
 apply them as part of the 0016 step. Coordinate the 0025/0026 License Pass
@@ -39,10 +38,10 @@ schema changes with the runtime release owner, refresh each real target ledger,
 and apply any missing runtime migrations in filename order in a separate
 reviewed migration step after the database owner verifies the live ledger and
 ordered migration plan. In particular, apply 0027 before publishing code that
-reads its broadcast preference columns, and verify/apply each required 0028
-migration before publishing code that depends on its schema. The repository
-evidence does not establish whether any of these files have been applied to a
-live database or the authoritative order for the two 0028 migrations.
+reads its broadcast preference columns, and apply
+`0041_grok_broadcast_delivery_recovery.sql` before publishing code that writes
+`confirmation_id` or the sending/unconfirmed recipient states. `0028_grok_broadcast_scale.sql`
+is a different migration and is already the production 0028 ledger name.
 4. Apply only pinned 0016 to beta locally. Keep its exclusive success receipt and printed digest. All old pass columns and existing ledger rows must be preserved; failed postflight or already-applied retries cannot mint a replacement success receipt.
 5. Apply production locally with its own frozen version/bookmark/artifact and the exact beta receipt path, digest and beta source hash. The script rereads beta schema/import/integrity/freeze and validates its recorded frozen Worker metadata. Separate source hashes preserve both deployed code graphs.
 6. Approve the reviewed PR39 final head only after both schema receipts pass.
