@@ -23,9 +23,52 @@ const identity = () => ({ id: subject, identities: [{ id: `web3:ethereum:${accou
 const tokens = () => ({ access_token: "test-upstream-access", refresh_token: "test-upstream-refresh", expires_in: 3600, token_type: "bearer", user: { id: subject } });
 const cookieHeader = result => (result.setCookies ?? [result.setCookie]).map(c => c.split(";")[0]).join("; ");
 async function signedChallenge(broker) {
-  const c = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const c = await broker.challenge({ origin, address: account.address, chainId: 1 });
   return { origin, cookieHeader: cookieHeader(c), message: c.message, signature: await account.signMessage({ message: c.message }) };
 }
+
+test("the local wallet-login fallback applies one rolling window and resets it on expiry", async () => {
+  let clock = Date.parse("2026-10-02T06:00:00Z");
+  const broker = createWalletSessions({ origins: [origin], now: () => clock, request: async () => { throw Error("not called"); } });
+  const issue = () => broker.challenge({ origin, address: account.address, chainId: 1, clientId: "synthetic-client" });
+  for (let attempt = 0; attempt < 15; attempt += 1) await issue();
+  await assert.rejects(issue(), { code: "AUTH_RATE_LIMITED", status: 429 });
+  clock += 60_000;
+  assert.ok((await issue()).message);
+});
+
+test("shared auth storage failures fail closed for challenge and session activity checks", async () => {
+  const clock = Date.parse("2026-10-02T06:00:00Z");
+  const store = { challenges: new Map(), sessions: new Map(), persist: () => {} };
+  const broker = createWalletSessions({
+    origins: [origin],
+    now: () => clock,
+    request: async () => { assert.fail("Provider access must not follow an auth-storage failure"); },
+    store,
+    authSecurityStore: {
+      consumeLoginAttempt: async () => { throw new Error("synthetic D1 unavailable"); },
+      touchSession: async () => { throw new Error("synthetic D1 unavailable"); },
+    },
+  });
+
+  await assert.rejects(broker.challenge({ origin, address: account.address, chainId: 1 }), { code: "AUTH_RATE_LIMIT_UNAVAILABLE", status: 503 });
+  assert.equal(store.challenges.size, 0);
+
+  store.sessions.set("x".repeat(HANDLE_WIDTH), {
+    origin,
+    tenantId: `acct_${"a".repeat(32)}`,
+    subjectId: subject,
+    walletAddress: account.address,
+    chainId: 1,
+    accessToken: "must-not-be-used",
+    refreshToken: "must-not-be-used",
+    accessExpires: clock + 3600000,
+    expires: clock + 3600000,
+    lastActivityAt: clock,
+    refreshing: null,
+  });
+  await assert.rejects(broker.requireTenantSession(`acct_${"a".repeat(32)}`), { code: "SESSION_STORAGE_UNAVAILABLE", status: 503 });
+});
 
 test("publication guard is synchronous, rejects expired/revoked/replaced sessions and queues no writes", async () => {
   let clock = Date.parse("2026-10-02T06:00:00Z"), writes = 0;
@@ -50,10 +93,10 @@ test("publication guard is synchronous, rejects expired/revoked/replaced session
   assert.equal(writes, baseline);
 });
 
-test("provider-audience SIWE retains the explicit NodeHub origin, nonce and bounded lifetime", () => {
+test("provider-audience SIWE retains the explicit NodeHub origin, nonce and bounded lifetime", async () => {
   const broker = createWalletSessions({ origins: [origin], request: async () => { throw Error("not called"); } });
-  const first = broker.challenge({ origin, address: account.address, chainId: 1 });
-  const second = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const first = await broker.challenge({ origin, address: account.address, chainId: 1 });
+  const second = await broker.challenge({ origin, address: account.address, chainId: 1 });
   const message = parseSiweMessage(first.message);
   assert.equal(message.domain, "unitynodes.io");
   assert.equal(message.uri, "https://unitynodes.io");
@@ -72,9 +115,9 @@ test("a new challenge replaces the previous handle for the same browser", async 
   const store = { challenges, sessions: new Map(), persist: () => {}, revokeChallenge: id => { revoked.push(id); challenges.delete(id); } };
   const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
 
-  const first = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const first = await broker.challenge({ origin, address: account.address, chainId: 1 });
   const firstHandle = cookieHeader(first).split("=")[1];
-  const second = broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: cookieHeader(first) });
+  const second = await broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: cookieHeader(first) });
   const secondHandle = cookieHeader(second).split("=")[1];
 
   assert.notEqual(secondHandle, firstHandle);
@@ -94,9 +137,9 @@ test("a store with no revokeChallenge still replaces the previous handle locally
   const store = { challenges, sessions: new Map(), persist: () => {} };
   const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
 
-  const first = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const first = await broker.challenge({ origin, address: account.address, chainId: 1 });
   const firstHandle = cookieHeader(first).split("=")[1];
-  const second = broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: cookieHeader(first) });
+  const second = await broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: cookieHeader(first) });
   const secondHandle = cookieHeader(second).split("=")[1];
 
   assert.notEqual(secondHandle, firstHandle);
@@ -120,7 +163,7 @@ test("a store may omit revokeChallenge, but anything else under that name is a w
   }
 });
 
-test("a store that refuses the revocation leaves the working set as it found it and fails the sign-in", () => {
+test("a store that refuses the revocation leaves the working set as it found it and fails the sign-in", async () => {
   const challenges = new Map();
   const live = "d".repeat(HANDLE_WIDTH);
   const held = { origin, walletAddress: account.address, chainId: 1, message: "challenge this browser already holds", expires: Date.now() + 300000 };
@@ -136,8 +179,8 @@ test("a store that refuses the revocation leaves the working set as it found it 
   };
   const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
 
-  assert.throws(
-    () => broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${live}` }),
+  await assert.rejects(
+    broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${live}` }),
     /WALLET_SESSION_STORAGE_INVALID/,
   );
   assert.equal(challenges.size, 1, "no challenge was issued");
@@ -171,11 +214,11 @@ function capacityStore(size = WALLET_SESSION_CAPACITY, { withHeld = false, revok
   return { challenges, broker, persists: () => persists };
 }
 
-test("a full working set still admits a replacement, because it frees the handle it replaces", () => {
+test("a full working set still admits a replacement, because it frees the handle it replaces", async () => {
   const revoked = [];
   const { challenges, broker } = capacityStore(WALLET_SESSION_CAPACITY, { withHeld: true, revoked });
 
-  const replaced = broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` });
+  const replaced = await broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` });
   const replacement = cookieHeader(replaced).split("=")[1];
   assert.notEqual(replacement, heldHandle);
   assert.equal(challenges.has(heldHandle), false, "the replacement frees the handle it replaced");
@@ -184,12 +227,12 @@ test("a full working set still admits a replacement, because it frees the handle
   assert.deepEqual(revoked, [heldHandle], "the store that can revoke is told about the replaced handle");
 });
 
-test("a capacity refusal never destroys the handle the caller presented", () => {
+test("a capacity refusal never destroys the handle the caller presented", async () => {
   const revoked = [];
   const { challenges, broker, persists } = capacityStore(WALLET_SESSION_CAPACITY + 1, { withHeld: true, revoked });
 
-  assert.throws(
-    () => broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` }),
+  await assert.rejects(
+    broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` }),
     { code: "AUTH_CAPACITY", status: 429 },
   );
   assert.equal(challenges.size, WALLET_SESSION_CAPACITY + 1, "the refused request left the working set exactly as it found it");
@@ -198,12 +241,12 @@ test("a capacity refusal never destroys the handle the caller presented", () => 
   assert.equal(persists(), 0, "a refusal writes nothing");
 });
 
-test("a full working set refuses a new challenge before storing anything", () => {
+test("a full working set refuses a new challenge before storing anything", async () => {
   const revoked = [];
   const { challenges, broker, persists } = capacityStore(WALLET_SESSION_CAPACITY, { revoked });
 
-  assert.throws(
-    () => broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` }),
+  await assert.rejects(
+    broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` }),
     { code: "AUTH_CAPACITY", status: 429 },
   );
   assert.equal(challenges.size, WALLET_SESSION_CAPACITY);
@@ -460,6 +503,7 @@ test("tenant session resolution rechecks a handle revoked during tenant loading"
     chainId: 1,
     expires: Date.now() + 3600000,
     accessExpires: Date.now() + 3600000,
+    lastActivityAt: Date.now(),
     refreshing: null,
   };
   const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };
@@ -496,6 +540,7 @@ test("tenant confirmation keys bind to the active durable session handle", () =>
     chainId: 1,
     expires: Date.now() + 3600000,
     accessExpires: Date.now() + 3600000,
+    lastActivityAt: Date.now(),
     refreshing: null,
   });
   const directory = {
@@ -536,6 +581,7 @@ test("requireTenantSession awaits durable session flush after a tenant refresh",
     chainId: 1,
     expires: time + 3600000,
     accessExpires: time - 1000,
+    lastActivityAt: time,
     refreshing: null,
   };
   const store = {
@@ -556,6 +602,7 @@ test("requireTenantSession awaits durable session flush after a tenant refresh",
     origins: [origin],
     now: () => time,
     store,
+    authSecurityStore: { consumeLoginAttempt: async () => 1, touchSession: async () => true },
     tenantDirectory,
     request: async path => {
       if (path.includes("refresh_token")) return { access_token: "rotated-access", refresh_token: "rotated-refresh", expires_in: 3600, token_type: "bearer" };
@@ -608,6 +655,7 @@ test("requireTenantSession leaves cached credentials unchanged when rotated iden
     origins: [origin],
     now: () => time,
     store,
+    authSecurityStore: { consumeLoginAttempt: async () => 1, touchSession: async () => true },
     tenantDirectory,
     request: async path => {
       if (path.includes("refresh_token")) return {
@@ -647,6 +695,7 @@ test("requireTenantSession refreshes an expired access token when the NodeHub se
     chainId: 1,
     expires: time + 30 * 24 * 3600000,
     accessExpires: time - 1000,
+    lastActivityAt: time,
     refreshing: null,
   };
   const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };
@@ -697,6 +746,7 @@ test("concurrent requireTenantSession calls share one provider refresh", async (
     chainId: 1,
     expires: time + 3600000,
     accessExpires: time - 1000,
+    lastActivityAt: time,
     refreshing: null,
   };
   const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };
@@ -749,6 +799,7 @@ test("requireTenantSession fails closed when refresh is rejected", async () => {
     chainId: 1,
     expires: Date.now() + 3600000,
     accessExpires: Date.now() - 1000,
+    lastActivityAt: Date.now(),
     refreshing: null,
   };
   const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };

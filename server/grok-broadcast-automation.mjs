@@ -169,6 +169,13 @@ export function createGrokBroadcastAutomation({
     if (!grokBroadcastAllowed(config, await getPreferences({ tenantId }))) throw new ProviderError("GROK_BROADCAST_DISABLED", 503);
   }
 
+  async function assertOwnerApproval(tenantId, ownerApproval) {
+    if (!ownerApproval || ownerApproval.tenantId !== tenantId || typeof ownerApproval.assertCurrent !== "function") {
+      throw new ProviderError("GROK_BROADCAST_OWNER_APPROVAL_REQUIRED", 403);
+    }
+    await ownerApproval.assertCurrent();
+  }
+
   async function previewBudget(tenantId) {
     if (typeof store.countOutboxPreviewsSince === "function") {
       const sinceMs = now() - 60000;
@@ -289,11 +296,9 @@ export function createGrokBroadcastAutomation({
     };
   }
 
-  async function sendBatch({ tenantId, draftId, session, draft, confirmSend }) {
-    if (confirmSend) {
-      await store.setDraftSendConfirmed({ tenantId, draftId, autoSend: true });
-      await store.setDraftState({ tenantId, draftId, state: "sending" });
-    } else if (draft.state === "pending") {
+  async function sendBatch({ tenantId, draftId, session, draft, confirmSend, ownerApproval = null }) {
+    if (confirmSend) await store.setDraftState({ tenantId, draftId, state: "sending" });
+    else if (draft.state === "pending") {
       throw new ProviderError("GROK_BROADCAST_DRAFT_NOT_SENDABLE", 409);
     }
 
@@ -366,8 +371,19 @@ export function createGrokBroadcastAutomation({
 
       let confirmed;
       try {
+        // Interactive sends must still belong to the same signed-in owner at
+        // the provider confirmation boundary. Scheduled continuation only
+        // runs for drafts whose owner confirmation was durably recorded.
+        if (ownerApproval) await assertOwnerApproval(tenantId, ownerApproval);
+        if (confirmSend) {
+          // Persist the owner's continue authorization only after the fresh
+          // session check and immediately before the provider confirmation.
+          await store.setDraftSendConfirmed({ tenantId, draftId, autoSend: true });
+          confirmSend = false;
+        }
         confirmed = await messaging.confirm(ctx, { confirmationId });
       } catch (error) {
+        if (error?.code === "SIGN_IN_REQUIRED" || error?.code === "GROK_BROADCAST_OWNER_APPROVAL_REQUIRED") throw error;
         const code = typeof error?.code === "string" ? error.code : "GROK_BROADCAST_SEND_FAILED";
         await store.markRecipient({ tenantId, draftId, licenseId, state: "unconfirmed", confirmationId, errorCode: code });
         continue;
@@ -396,7 +412,8 @@ export function createGrokBroadcastAutomation({
     return { status, rateLimited, pacingUntil };
   }
 
-  async function sendDraft({ tenantId, draftId, confirm }) {
+  async function sendDraft({ tenantId, draftId, confirm, ownerApproval, hmacAuthorized = false }) {
+    if (hmacAuthorized !== true) await assertOwnerApproval(tenantId, ownerApproval);
     await assertOperational(tenantId);
     if (confirm !== true) throw new ProviderError("GROK_BROADCAST_CONFIRM_REQUIRED", 400);
     const draft = await store.getDraft({ tenantId, draftId });
@@ -413,6 +430,7 @@ export function createGrokBroadcastAutomation({
       session,
       draft,
       confirmSend: !draft.sendConfirmed,
+      ownerApproval: hmacAuthorized === true ? null : ownerApproval,
     });
     if (rateLimited || (status.pending > 0 && (await previewBudget(tenantId)).remaining === 0)) {
       return { ...status, ...pacingFields(pacingUntil, now()) };

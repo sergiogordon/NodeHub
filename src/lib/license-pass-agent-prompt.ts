@@ -2,9 +2,9 @@
  * Operator handoff for a License Pass dispenser.
  *
  * The public reference (`public/docs/license-pass.md`) is this same contract
- * with the token left as an environment-variable name. The copied prompt fills
- * the signed-in tenant's origin, token, embed, and hosted page. Neither form
- * is tenant-specific beyond those values, and neither names a customer.
+ * with the token left as an environment-variable name. The copied prompt keeps
+ * the token as a placeholder so an operator does not disclose it to an AI
+ * provider by pasting the handoff into a chat.
  */
 
 const PUBLIC_ORIGIN = "https://manage.unetworknodes.io";
@@ -21,11 +21,11 @@ export type LicensePassAgentPromptInput = {
 function contract({ apiOrigin, token, hostedUrl, embedSnippet, docsUrl, agent }: LicensePassAgentPromptInput & { agent: boolean }) {
   const envBlock = `NODEHUB_API_URL=${apiOrigin}\nNODEHUB_LICENSE_PASS_TOKEN=${token}`;
   const opener = agent
-    ? `You are adding a NodeHub License Pass dispenser to this site. Use only the values in this prompt. Do not invent a token, do not commit the token, and do not call the signed-in operator API.
+    ? `You are adding a NodeHub License Pass dispenser to this site. Use only the values in this prompt. The token is a placeholder. Do not paste the real token into this AI chat; tell the operator to set it directly in their server's secret environment. Do not invent a token, do not commit the token, and do not call the signed-in operator API.
 
 License Pass lets a visitor request one lease code from this operator's own UNO inventory. The visitor redeems that code in the official Unetwork app. Issuing works only after the operator chooses Go live in NodeHub. Until the pass is live, \`POST /api/public/license-pass/request\` returns \`LICENSE_PASS_WIDGET_CLOSED\` (403). A deployment can also refuse new issuance with \`LICENSE_PASS_GENERATION_DISABLED\` or \`LICENSE_PASS_WRITES_FROZEN\` (503) while NodeHub's provider write gates are off. Copying this prompt does not turn issuing on.
 
-The stable contract, without this operator's token, is ${docsUrl}. Read it when you can. Prefer the filled values below over the placeholders in that file.`
+The stable contract, without this operator's token, is ${docsUrl}. Read it when you can. The handoff below uses a placeholder for the token; the operator must configure it directly in a trusted server environment.`
     : `License Pass lets a visitor request one lease code from an operator's own UNO inventory on NodeHub. The visitor redeems that code in the official Unetwork app. This file is the stable contract. It does not contain a dispenser token. The operator copies a filled prompt from NodeHub → License Pass → Copy for your AI agent, and that prompt supplies \`NODEHUB_API_URL\` and \`NODEHUB_LICENSE_PASS_TOKEN\`.
 
 Issuing works only after the operator chooses Go live in NodeHub. Until the pass is live, the request below returns \`LICENSE_PASS_WIDGET_CLOSED\` (403). A deployment can also refuse new issuance with \`LICENSE_PASS_GENERATION_DISABLED\` or \`LICENSE_PASS_WRITES_FROZEN\` (503) while provider write gates are off.
@@ -153,7 +153,15 @@ ${agent ? "" : "\nThe filled prompt from the operator console replaces \`$NODEHU
 }
 
 export function buildLicensePassAgentPrompt(input: LicensePassAgentPromptInput) {
-  return contract({ ...input, agent: true }).trim() + "\n";
+  const token = typeof input.token === "string" && input.token ? input.token : TOKEN_PLACEHOLDER;
+  const scrub = (value: string) => token === TOKEN_PLACEHOLDER ? value : value.split(token).join(TOKEN_PLACEHOLDER);
+  return contract({
+    ...input,
+    token: TOKEN_PLACEHOLDER,
+    hostedUrl: scrub(input.hostedUrl),
+    embedSnippet: scrub(input.embedSnippet),
+    agent: true,
+  }).trim() + "\n";
 }
 
 export function buildLicensePassPublicDoc() {

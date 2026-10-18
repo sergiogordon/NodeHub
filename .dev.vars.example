@@ -9,3 +9,6 @@
 # The value below is a placeholder. Generate your own: a key that has been
 # committed anywhere, including to a public repository, is not a secret.
 NODEHUB_STORAGE_KEY=0000000000000000000000000000000000000000000000000000000000000000
+# Billing stays disabled in local Worker development unless an operator
+# deliberately configures Stripe test-mode secrets and test Prices.
+STRIPE_BILLING_MODE=disabled

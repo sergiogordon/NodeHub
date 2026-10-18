@@ -240,7 +240,7 @@ test('two durable brokers cannot use a cached delivery session after another iso
   const tenant=directory.provisionForIdentity({subjectId:'uno-durable',walletAddress:wallet});await directory.flush();
   const a=createD1WalletSessionStore({db,storageKey:key,now});await a.hydrate();
   const session={tenantId:tenant.accountId,organizationId:tenant.organizationId,subjectId:'uno-durable',walletAddress:wallet,chainId:1,
-    origin,accessToken:'synthetic-access',refreshToken:'synthetic-refresh',expires:NOW+3600000,accessExpires:NOW+3600000,refreshing:null};
+    origin,accessToken:'synthetic-access',refreshToken:'synthetic-refresh',expires:NOW+3600000,accessExpires:NOW+3600000,lastActivityAt:NOW,refreshing:null};
   a.sessions.set(handle,session);a.persist();await a.flush();
   const b=createD1WalletSessionStore({db,storageKey:key,now});await b.hydrate();await b.loadSession(handle);
   const brokerA=createWalletSessions({store:a,tenantDirectory:directory,now,origins:[origin],request:async()=>null});

@@ -9,7 +9,8 @@ import { assertSessionStore, assertTenantDirectory } from "./storage/contract.mj
 const CHALLENGE_TTL = 300000;
 const SESSION_TTL = 8 * 3600000;
 const REMEMBERED_SESSION_TTL = 30 * 24 * 3600000;
-const REMEMBER_STATEMENT = " Remember this device for up to 30 days.";
+const SESSION_IDLE_TTL = 7 * 24 * 3600000;
+const REMEMBER_STATEMENT = " Remember this device for up to 30 days. Sessions expire after 7 days of inactivity.";
 // The most records one isolate will create before refusing with a 429.
 //
 // This is no longer a deployment-wide bound. While the D1 store hydrated the
@@ -57,7 +58,7 @@ function validTokens(value, now) {
   return { accessToken: value.access_token, refreshToken: value.refresh_token, accessExpires: now + value.expires_in * 1000 };
 }
 
-export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), tenantDirectory = createTenantDirectory({ now }), auditLog = null }) {
+export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), authSecurityStore = null, tenantDirectory = createTenantDirectory({ now }), auditLog = null }) {
   // Shared with the storage adapters so the store and directory contracts have
   // exactly one definition instead of one per call site.
   assertSessionStore(store);
@@ -66,6 +67,9 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
   // supplied but is not one is a wiring error rather than a rotation nobody
   // hears about.
   if (auditLog !== null && auditLog !== undefined && typeof auditLog.record !== "function") throw new Error("WALLET_SESSION_AUDIT_INVALID");
+  if (authSecurityStore !== null && (!authSecurityStore || typeof authSecurityStore.consumeLoginAttempt !== "function" || typeof authSecurityStore.touchSession !== "function")) {
+    throw new Error("WALLET_AUTH_SECURITY_STORE_INVALID");
+  }
   const challenges = store.challenges;
   const sessions = store.sessions;
   const attempts = new Map();
@@ -84,12 +88,21 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     for (const [key, a] of attempts) if (a.expires <= now()) attempts.delete(key);
     if (changed) persist();
   }
-  function limit(clientId) {
+  async function limit(clientId) {
     purge();
-    if (!attempts.has(clientId) && attempts.size >= 1024) throw new ProviderError("AUTH_RATE_LIMITED", 429);
-    const rate = attempts.get(clientId) ?? { count: 0, expires: now() + 60000 };
+    if (authSecurityStore) {
+      let count;
+      try { count = await authSecurityStore.consumeLoginAttempt(clientId, now()); }
+      catch { throw new ProviderError("AUTH_RATE_LIMIT_UNAVAILABLE", 503); }
+      if (!Number.isSafeInteger(count) || count < 1) throw new ProviderError("AUTH_RATE_LIMIT_UNAVAILABLE", 503);
+      if (count > 15) throw new ProviderError("AUTH_RATE_LIMITED", 429);
+      return;
+    }
+    const key = typeof clientId === "string" && clientId.length <= 256 ? clientId : "unknown";
+    if (!attempts.has(key) && attempts.size >= 1024) throw new ProviderError("AUTH_RATE_LIMITED", 429);
+    const rate = attempts.get(key) ?? { count: 0, expires: now() + 60000 };
     rate.count += 1;
-    attempts.set(clientId, rate);
+    attempts.set(key, rate);
     if (rate.count > 15) throw new ProviderError("AUTH_RATE_LIMITED", 429);
   }
   const view = s => {
@@ -109,10 +122,10 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     return s;
   }
 
-  function challenge({ origin, address, chainId, rememberDevice = false, clientId = "loopback", cookieHeader }) {
+  async function challenge({ origin, address, chainId, rememberDevice = false, clientId = "loopback", cookieHeader }) {
     const url = validateOrigin(origin);
     if (typeof rememberDevice !== "boolean") throw new ProviderError("AUTH_REMEMBER_DEVICE_INVALID", 400);
-    limit(clientId);
+    await limit(clientId);
     let walletAddress;
     try { walletAddress = getAddress(address); } catch { throw new ProviderError("WALLET_ADDRESS_INVALID", 400); }
     if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new ProviderError("WALLET_CHAIN_INVALID", 400);
@@ -159,7 +172,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
 
   async function verify({ origin, message, signature, cookieHeader, clientId = "loopback" }) {
     validateOrigin(origin);
-    limit(clientId);
+    await limit(clientId);
     const id = readCookie(origin, "challenge", cookieHeader);
     let c = challenges.get(id);
     // The challenge was issued by whichever isolate answered the POST, and this
@@ -196,10 +209,11 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     }
     const sessionHandle = handle();
     // The preference is signed and persisted inside the server-issued SIWE
-    // message, so verify-time payloads cannot lengthen a default session. Both
-    // adapters already preserve the message; no storage migration is needed.
+    // message, so verify-time payloads cannot lengthen a default session.
+    // Session activity metadata is tracked separately by each storage adapter.
     const sessionTtl = c.message.includes(`to view my Unetwork account.${REMEMBER_STATEMENT}\n`) ? REMEMBERED_SESSION_TTL : SESSION_TTL;
-    const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, tenantId: tenant.accountId, organizationId: tenant.organizationId, expires: now() + sessionTtl, refreshing: null };
+    const signedInAt = now();
+    const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, tenantId: tenant.accountId, organizationId: tenant.organizationId, expires: signedInAt + sessionTtl, lastActivityAt: signedInAt, refreshing: null };
     sessions.set(sessionHandle, s);
     try { persist(); }
     catch (error) {
@@ -226,9 +240,28 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     return assertCurrentSession(context, sessions.get(id));
   }
 
-  async function assertActive(id, s, origin) {
-    if (!s || sessions.get(id) !== s || s.origin !== origin || !Number.isFinite(s.expires) || s.expires <= now()
-      || (typeof store.isSessionActive === "function" && !await store.isSessionActive(id))) {
+  async function assertActive(id, s, origin, { touch = false } = {}) {
+    let active = Boolean(s && sessions.get(id) === s && s.origin === origin && Number.isFinite(s.expires) && s.expires > now());
+    if (active && touch && authSecurityStore) {
+      const activityTime = now();
+      try { active = await authSecurityStore.touchSession(id, activityTime, SESSION_IDLE_TTL); }
+      catch { throw new ProviderError("SESSION_STORAGE_UNAVAILABLE", 503); }
+      if (active) s.lastActivityAt = activityTime;
+    } else if (active && !touch && typeof store.isSessionActive === "function") {
+      active = await store.isSessionActive(id);
+    } else if (active && touch) {
+      const activityTime = now();
+      // File-backed sessions created before this field existed have no reliable
+      // last-use timestamp. End those sessions once so an unknown idle interval
+      // cannot be treated as fresh activity after upgrade.
+      const previousActivity = Number.isFinite(s.lastActivityAt) ? s.lastActivityAt : null;
+      if (previousActivity === null || activityTime - previousActivity >= SESSION_IDLE_TTL) active = false;
+      else {
+        s.lastActivityAt = activityTime;
+        persist();
+      }
+    }
+    if (!active) {
       if (s && s.origin === origin && sessions.get(id) === s) { sessions.delete(id); persist(); }
       throw new ProviderError("SIGN_IN_REQUIRED", 401);
     }
@@ -294,7 +327,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       await store.loadSession(id);
       s = sessions.get(id);
     }
-    await assertActive(id, s, origin);
+    await assertActive(id, s, origin, { touch: true });
     // A session records the tenant it was provisioned into, but the tenant's own
     // rows are loaded per isolate and `ensureTenant` resolves them synchronously,
     // failing closed with TENANT_NOT_FOUND. Read the tenant back first whenever
@@ -339,7 +372,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     if (sessions.get(candidateId) !== candidate || candidate.expires <= now()) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
     // A warm Worker may still cache a handle another Worker logged out.
     // Use the same direct durable revocation check as browser requireSession.
-    try { await assertActive(candidateId, candidate, candidate.origin); }
+    try { await assertActive(candidateId, candidate, candidate.origin, { touch: true }); }
     catch (error) { if (error.code === "SIGN_IN_REQUIRED") throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503); throw error; }
     try { await refreshProviderSessionIfNeeded(candidateId, candidate, candidate.origin, { revokeOnFailure: false, flushDurable: true }); }
     catch { throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503); }

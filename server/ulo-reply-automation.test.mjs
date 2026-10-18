@@ -15,6 +15,7 @@ import { ProviderError } from "./provider-http.mjs";
 
 const TENANT = "acct_" + "a".repeat(32);
 const NOW = Date.parse("2026-10-15T12:00:00.000Z");
+const ownerApprovalFor = tenantId => ({ tenantId, assertCurrent: async () => {} });
 
 function memoryStore() {
   const cursor = new Map();
@@ -107,7 +108,7 @@ function harness(overrides = {}) {
       },
     }),
     auditLog: { record: event => audits.push(event) },
-    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40) }),
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40), NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT }),
     now: () => NOW,
     ...automationDeps,
   });
@@ -138,19 +139,93 @@ test("session expiry skips poll without send", async () => {
   assert.equal(h.sendCount(), 0);
 });
 
+test("public HMAC queue reads respect the tenant automation opt-in and pause", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  h.preferences.uloReplyEnabled = false;
+  await assert.rejects(
+    () => h.service.listPendingPublic({ tenantId: TENANT }),
+    { code: "ULO_REPLY_DISABLED", status: 403 },
+  );
+});
+
+test("HMAC tenant scope is empty by default and refuses any tenant outside the explicit allowlist", async () => {
+  assert.deepEqual(uloReplyGlobalConfig({ NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40) }).allowedHmacTenantIds, []);
+  const h = harness();
+  await assert.rejects(h.service.listPendingPublic({ tenantId: "acct_" + "z".repeat(32) }), {
+    code: "ULO_REPLY_TENANT_FORBIDDEN", status: 403,
+  });
+});
+
 test("approve uses preview then confirm once", async () => {
   const h = harness();
   await h.service.pollTenant(TENANT);
   const pending = await h.service.listPendingPublic({ tenantId: TENANT });
   assert.equal(pending.length, 1);
-  const result = await h.service.decide({ tenantId: TENANT, queueId: pending[0].queueId, decision: "approve" });
+  const result = await h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending[0].queueId, decision: "approve" });
   assert.equal(result.state, "sent");
   assert.equal(h.sendCount(), 1);
   await assert.rejects(
-    () => h.service.decide({ tenantId: TENANT, queueId: pending[0].queueId, decision: "approve" }),
+    () => h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending[0].queueId, decision: "approve" }),
     (error) => error?.code === "ULO_REPLY_QUEUE_NOT_FOUND",
   );
   assert.equal(h.sendCount(), 1);
+});
+
+test("paused automation cannot approve or send a pending ULO reply", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  h.preferences.uloReplyEnabled = false;
+  await assert.rejects(
+    () => h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "approve" }),
+    { code: "ULO_REPLY_DISABLED", status: 403 },
+  );
+  assert.equal(h.sendCount(), 0);
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
+});
+
+test("a pause set during preview is rechecked before confirm and leaves the draft pending", async () => {
+  let h;
+  let sends = 0;
+  h = harness({ deps: { messagingForTenantSession: () => ({
+    preview: async () => {
+      h.preferences.uloReplyPaused = true;
+      return { confirmationId: "conf-1234567890123456789012345678901234567890123" };
+    },
+    confirm: async () => { sends += 1; return { state: "verified", messageId: "sent-1" }; },
+  }) } });
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  await assert.rejects(
+    () => h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "approve" }),
+    { code: "ULO_REPLY_DISABLED", status: 403 },
+  );
+  assert.equal(sends, 0);
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
+});
+
+test("owner session is rechecked after preview and before the ULO provider confirmation", async () => {
+  const h = harness({ deps: { messagingForTenantSession: () => ({
+    preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123" }),
+    confirm: async () => { throw new Error("Owner approval failure must stop before provider confirm"); },
+  }) } });
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  let checks = 0;
+  const ownerApproval = {
+    tenantId: TENANT,
+    assertCurrent: async () => {
+      checks += 1;
+      if (checks === 2) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    },
+  };
+  await assert.rejects(h.service.decide({ tenantId: TENANT, queueId: pending.queueId, decision: "approve", ownerApproval }), {
+    code: "SIGN_IN_REQUIRED", status: 401,
+  });
+  assert.equal(checks, 2);
+  assert.equal(h.sendCount(), 0);
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
 });
 
 test("approve returns queue to pending when messaging fence rejects authorization", async () => {
@@ -180,11 +255,11 @@ test("approve returns queue to pending when messaging fence rejects authorizatio
       confirm: async () => { throw new ProviderError("MESSAGING_AUTHORIZATION_CHANGED", 409); },
     }),
     auditLog: { record: () => {} },
-    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40) }),
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40), NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT }),
     now: () => NOW,
   });
   await assert.rejects(
-    () => service.decide({ tenantId: TENANT, queueId: pending.queueId, decision: "approve" }),
+    () => service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "approve" }),
     { code: "MESSAGING_AUTHORIZATION_CHANGED", status: 409 },
   );
   const row = await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId });
@@ -196,7 +271,7 @@ test("reject does not send", async () => {
   const h = harness();
   await h.service.pollTenant(TENANT);
   const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
-  const result = await h.service.decide({ tenantId: TENANT, queueId: pending.queueId, decision: "reject" });
+  const result = await h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "reject" });
   assert.equal(result.state, "rejected");
   assert.equal(h.sendCount(), 0);
 });
@@ -347,11 +422,11 @@ test("decide refuses approve when a newer outbound message superseded the inboun
       confirm: async () => ({ state: "verified", messageId: "sent-1" }),
     }),
     auditLog: { record: () => {} },
-    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40) }),
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40), NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT }),
     now: () => NOW,
   });
   await assert.rejects(
-    () => service.decide({ tenantId: TENANT, queueId: "q".repeat(43).slice(0, 43), decision: "approve" }),
+    () => service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: "q".repeat(43).slice(0, 43), decision: "approve" }),
     (error) => error?.code === "ULO_REPLY_SUPERSEDED",
   );
   const row = await h.store.getQueue({ tenantId: TENANT, queueId: "q".repeat(43).slice(0, 43) });
@@ -388,7 +463,7 @@ test("follow-up inbound in an answered thread queues pending after prior inbound
     authorizeAccount: () => {},
     messagingForTenantSession: () => ({ preview: async () => ({}), confirm: async () => ({ state: "verified" }) }),
     auditLog: { record: () => {} },
-    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40) }),
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40), NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT }),
     now: () => NOW,
   });
   const result = await service.pollTenant(TENANT);
@@ -509,4 +584,6 @@ test("grok hmac verification", () => {
   const signature = signGrokBotRequest({ secret, timestamp, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody });
   verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW });
   assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody: "{}", now: () => NOW }), { code: "ULO_REPLY_GROK_AUTH_INVALID" });
+  assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW + 300_000 }), { code: "ULO_REPLY_GROK_AUTH_EXPIRED" });
+  assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW + 300_001 }), { code: "ULO_REPLY_GROK_AUTH_EXPIRED" });
 });

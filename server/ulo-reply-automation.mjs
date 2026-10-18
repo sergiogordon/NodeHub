@@ -19,16 +19,21 @@ export const ULO_REPLY_ROUTES = new Set([
   ULO_REPLY_RESOLVE_ROUTE,
 ]);
 export const ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK = "manual_grok";
+const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
 
 const QUEUE_ID_BYTES = 32;
 export const ULO_REPLY_POLL_PROCESS_LIMIT = 8;
 
 export function uloReplyGlobalConfig(env = {}) {
+  const allowedHmacTenantIds = typeof env.NODEHUB_ULO_REPLY_HMAC_TENANT_IDS === "string"
+    ? [...new Set(env.NODEHUB_ULO_REPLY_HMAC_TENANT_IDS.split(",").map(value => value.trim()).filter(value => ACCOUNT_ID.test(value)))].slice(0, 32)
+    : [];
   return Object.freeze({
     masterEnabled: env.NODEHUB_ULO_REPLY_AUTOMATION === "1",
     killSwitch: env.NODEHUB_ULO_REPLY_KILL_SWITCH === "1",
     grokSecret: typeof env.NODEHUB_GROK_BOT_HMAC_SECRET === "string" && env.NODEHUB_GROK_BOT_HMAC_SECRET.length >= 32
       ? env.NODEHUB_GROK_BOT_HMAC_SECRET : null,
+    allowedHmacTenantIds: Object.freeze(allowedHmacTenantIds),
   });
 }
 
@@ -123,6 +128,24 @@ export function createUloReplyAutomation({
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
     return session;
+  }
+
+  async function assertTenantAutomationAllowed(tenantId) {
+    if (!uloReplyAutomationAllowed(config, await getPreferences({ tenantId }))) {
+      throw new ProviderError("ULO_REPLY_DISABLED", 403);
+    }
+  }
+
+  function assertHmacTenantAllowed(tenantId) {
+    if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
+    if (!config.allowedHmacTenantIds?.includes(tenantId)) throw new ProviderError("ULO_REPLY_TENANT_FORBIDDEN", 403);
+  }
+
+  async function assertOwnerApproval(tenantId, ownerApproval) {
+    if (!ownerApproval || ownerApproval.tenantId !== tenantId || typeof ownerApproval.assertCurrent !== "function") {
+      throw new ProviderError("ULO_REPLY_OWNER_APPROVAL_REQUIRED", 403);
+    }
+    await ownerApproval.assertCurrent();
   }
 
   async function bindMessagingTarget(session, { conversationId, licenseId }) {
@@ -307,13 +330,15 @@ export function createUloReplyAutomation({
   }
 
   async function listPendingPublic({ tenantId }) {
-    if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
+    assertHmacTenantAllowed(tenantId);
+    await assertTenantAutomationAllowed(tenantId);
     const items = await store.listPending({ tenantId });
     return items.map(queueItemPublicFields);
   }
 
   async function resolveConversationPublic({ tenantId, query }) {
-    if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
+    assertHmacTenantAllowed(tenantId);
+    await assertTenantAutomationAllowed(tenantId);
     if (typeof query !== "string" || !query.trim()) throw new ProviderError("ULO_REPLY_RESOLVE_QUERY_INVALID", 400);
     const session = await requireAutomationSession(tenantId);
     const rows = await liveData.readMessagingConversationDirectory(session);
@@ -323,8 +348,8 @@ export function createUloReplyAutomation({
   }
 
   async function composeManualPublic({ tenantId, body }) {
-    if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
-    if (!uloReplyAutomationAllowed(config, await getPreferences({ tenantId }))) throw new ProviderError("ULO_REPLY_DISABLED", 403);
+    assertHmacTenantAllowed(tenantId);
+    await assertTenantAutomationAllowed(tenantId);
     const pacing = composePacing.reserve(tenantId, 1);
     if (!pacing.allowed) throw new ProviderError("MESSAGING_RATE_LIMITED", 429);
     const targetSelector = parseComposeTarget(body);
@@ -355,7 +380,9 @@ export function createUloReplyAutomation({
     return { state: "pending", queueId, origin: ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK };
   }
 
-  async function decide({ tenantId, queueId, decision, body = null }) {
+  async function decide({ tenantId, queueId, decision, body = null, ownerApproval, hmacAuthorized = false }) {
+    if (hmacAuthorized === true) assertHmacTenantAllowed(tenantId);
+    else await assertOwnerApproval(tenantId, ownerApproval);
     if (!["approve", "reject", "edit"].includes(decision)) throw new ProviderError("ULO_REPLY_DECISION_INVALID", 400);
     const item = await store.getQueue({ tenantId, queueId });
     if (!item || item.state !== "pending") throw new ProviderError("ULO_REPLY_QUEUE_NOT_FOUND", 404);
@@ -365,6 +392,11 @@ export function createUloReplyAutomation({
       audit(auditLog, "ulo_reply_draft_rejected", tenantId, { state: "rejected" });
       return { state: "rejected", queueId };
     }
+
+    // The signed decision route is not a bypass for the same opt-in/kill
+    // controls that govern polling and compose. Recheck at the send boundary,
+    // then again after preview immediately before confirmation.
+    await assertTenantAutomationAllowed(tenantId);
 
     const outboundRaw = decision === "edit" ? body : item.draftBody;
     if (typeof outboundRaw !== "string" || !outboundRaw.trim()) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
@@ -393,17 +425,21 @@ export function createUloReplyAutomation({
 
     let preview;
     let confirmed;
+    let safeToReturnToPending = true;
     try {
       preview = await messaging.preview(ctx, { licenseId: item.licenseId, page: item.page, body: outbound.trim() });
+      await assertTenantAutomationAllowed(tenantId);
+      if (hmacAuthorized !== true) await assertOwnerApproval(tenantId, ownerApproval);
+      safeToReturnToPending = false;
       confirmed = await messaging.confirm(ctx, { confirmationId: preview.confirmationId });
     } catch (error) {
-      if (error?.code === "MESSAGING_AUTHORIZATION_CHANGED" && error?.status === 409) {
+      if (safeToReturnToPending || error?.code === "MESSAGING_AUTHORIZATION_CHANGED" && error?.status === 409) {
         const current = await store.getQueue({ tenantId, queueId });
         if (current?.state === "sending" && (current.sentMessageId == null || current.sentMessageId === "")) {
           await store.updateQueue({ tenantId, queueId, patch: { state: "pending" } });
         }
-        audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error.code });
       }
+      audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error?.code ?? "ULO_REPLY_SEND_FAILED" });
       throw error;
     }
     if (confirmed.state !== "verified") {

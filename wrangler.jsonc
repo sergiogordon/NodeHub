@@ -52,8 +52,22 @@
   ],
   "vars": {
     "NODE_ENV": "development",
+    "STRIPE_BILLING_MODE": "disabled",
     "BFF_MODE": "live",
     "UNETWORK_ALLOWED_ORIGINS": "http://localhost:8787,http://127.0.0.1:8787"
+  },
+  // Branch previews are a static, disposable review surface. Keep backend
+  // modes disabled and bind no database, queue, service, or secret here: Worker
+  // Previews do not inherit production settings and this project has no
+  // preview-scoped storage/session key. The exact branch host retains the
+  // normal canonical-host check while avoiding a broad workers.dev allowlist.
+  "previews": {
+    "vars": {
+      "NODE_ENV": "development",
+      "STRIPE_BILLING_MODE": "disabled",
+      "BFF_MODE": "disabled",
+      "UNETWORK_ALLOWED_ORIGINS": "https://codex-stripe-billing-readiness-nodehub.nodehub-uno.workers.dev"
+    }
   },
   "env": {
     // The staging and production shapes declare NODEHUB_DEPLOYMENT so the
@@ -76,6 +90,7 @@
       ],
       "vars": {
         "NODE_ENV": "production",
+        "STRIPE_BILLING_MODE": "disabled",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
@@ -141,6 +156,7 @@
       ],
       "vars": {
         "NODE_ENV": "production",
+        "STRIPE_BILLING_MODE": "disabled",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",

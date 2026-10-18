@@ -85,6 +85,24 @@ export async function deriveStorageKey(rawKey, label) {
   return crypto.subtle.importKey("raw", bits, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
 
+/**
+ * Derive a purpose-separated HMAC key for values that must be pseudonymized
+ * before they are used as durable keys. The raw input key is never used
+ * directly for an HMAC, and the result is non-extractable in both workerd and
+ * Node.
+ */
+export async function deriveHmacKey(rawKey, label) {
+  if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== KEY_BYTES) throw new Error(STORAGE_KEY_INVALID);
+  if (typeof label !== "string" || label.length === 0 || label.length > 64) throw new Error(STORAGE_KEY_LABEL_INVALID);
+  const material = await crypto.subtle.importKey("raw", rawKey, "HKDF", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: HKDF_SALT, info: new TextEncoder().encode(label) },
+    material,
+    256,
+  );
+  return crypto.subtle.importKey("raw", bits, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+}
+
 export async function sealString(key, plaintext, aad) {
   if (typeof plaintext !== "string") throw new Error(STORAGE_ENVELOPE_INVALID);
   const encoded = new TextEncoder().encode(plaintext);

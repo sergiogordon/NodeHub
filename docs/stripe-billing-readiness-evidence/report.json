@@ -1,0 +1,109 @@
+{
+  "evidence": "Authenticated wallet session through real BFF and rendered Account/Billing routes; Stripe disabled, invoice responses locally simulated",
+  "checks": [
+    "Account destination renders session-backed plan and keeps identifiers collapsed",
+    "Billing status recovers from a read failure and keeps checkout/portal closed without test configuration",
+    "Invoice failures and unavailable results offer a dedicated retry; successful empty history is shown separately",
+    "Demo Billing does not call authenticated billing endpoints or expire the demo session",
+    "Account and Billing have no horizontal overflow at 375, 768, 1280 and 1440px in both themes"
+  ],
+  "layouts": [
+    {
+      "surface": "account",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "surface": "account",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "surface": "account",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "surface": "account",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "surface": "account",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "surface": "account",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "surface": "account",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "surface": "account",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "surface": "billing",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    }
+  ],
+  "browserErrors": []
+}

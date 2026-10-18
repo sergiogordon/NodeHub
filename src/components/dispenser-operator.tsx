@@ -83,15 +83,14 @@ export function DispenserOperator({
     return buildLicensePassAgentPrompt({ apiOrigin: origin, token: secret, hostedUrl, embedSnippet, docsUrl });
   }, [origin, secret, hostedUrl, embedSnippet, docsUrl]);
   const hasSavedToken = widget?.hasToken === true;
-  const placeholderNote = !token && !hasSavedToken
-    ? `This dispenser does not have an integration token yet. ${TOKEN_PLACEHOLDER} is a placeholder. Open More, choose Rotate integration token to create one, then copy this prompt again.`
-    : `This browser does not have the integration token. Replace every ${TOKEN_PLACEHOLDER} with the token you saved. The current token keeps working. If you do not have it, open More, choose Rotate integration token, then copy this prompt again.`;
-  const clipboardPrompt = token ? agentPrompt : (agentPrompt ? `${placeholderNote}\n\n${agentPrompt}` : "");
+  const clipboardPrompt = agentPrompt
+    ? `Security: this prompt contains only ${TOKEN_PLACEHOLDER}, never the real dispenser token. Set the token directly in your site's server secret environment. Do not paste it into this AI chat.\n\n${agentPrompt}`
+    : "";
   const hint = token
-    ? "Paste this into your AI agent and it'll add the license dispenser to your site."
+    ? "The copied prompt uses a placeholder, not the token shown here. Set the token directly in your site's server secret environment; do not paste it into an AI chat."
     : hasSavedToken
-      ? `This copy uses ${TOKEN_PLACEHOLDER}. Replace it with your saved token, or rotate from More and copy again.`
-      : "No integration token yet. Create one from More, then copy again.";
+      ? `The copied prompt uses ${TOKEN_PLACEHOLDER}, not the token. Set your saved token directly in your site's server secret environment; do not paste it into an AI chat.`
+      : "No integration token yet. Create one from More, then set it directly in your site's server secret environment.";
   const [promptCopied, setPromptCopied] = useState(false);
   const [promptError, setPromptError] = useState("");
   const [confirmingRotate, setConfirmingRotate] = useState(false);

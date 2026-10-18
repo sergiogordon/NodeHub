@@ -812,7 +812,7 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   assert.match(dispenserSource, /Pools are exclusive/); assert.match(dispenserSource, /Each pass has its own terms, token and exclusive license pool/);
   assert.doesNotMatch(licensePass, /Prepare local draft|Publishing unavailable|Build a license pass/);
   assert.match(dispenserSource, /getLicensePasses/); assert.match(dispenserSource, /updateScopedLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
-  for (const label of ["Cancel edits", "Allowed site origins (optional)", "Lifetime hard issuance limit", "UNO", "ULO", "Stop new requests at", "Pause pass", "Go live", "Create my dispenser", "Copy for your AI agent", "Manual setup", "Paste this into your AI agent and it'll add the license dispenser to your site"]) assert.ok(dispenserSource.includes(label), label);
+  for (const label of ["Cancel edits", "Allowed site origins (optional)", "Lifetime hard issuance limit", "UNO", "ULO", "Stop new requests at", "Pause pass", "Go live", "Create my dispenser", "Copy for your AI agent", "Manual setup", "The copied prompt uses a placeholder, not the token shown here", "Set the token directly in your site's server secret environment"]) assert.ok(dispenserSource.includes(label), label);
   assert.doesNotMatch(dispenserSource, /Download as \.md|Integration reference|Rotate to reveal a new token/);
   assert.doesNotMatch(dispenserSource, /Back to onboarding/);
   assert.match(dispenserSource, /Configured in pool/); assert.match(dispenserSource, /Currently allocatable/);

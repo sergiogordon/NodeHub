@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import jpeg from "jpeg-js";
 import { validateKnowledgePDF } from "./knowledge-pdf.mjs";
+import { isPromptInjection } from "./prompt-injection.mjs";
 
 export const KNOWLEDGE_ROUTE = "/api/settings/luna/knowledge";
 export const SHARED_REVISION = "unetwork-reviewed-2026-10-05-v1";
@@ -119,11 +120,7 @@ export function knowledgeIssues(value, imported = false) {
     )
   )
     issues.push("date_or_cadence");
-  if (
-    /ignore.{0,30}instructions|system prompt|send.{0,30}(?:secrets|password)|execute|tool call/i.test(
-      value,
-    )
-  )
+  if (isPromptInjection(value) || /send.{0,30}(?:secrets|password)|execute|tool call/i.test(value))
     issues.push("untrusted_instructions");
   // A data price or calendar date near an unresolved split is not an account
   // split claim. Keep numeric ratios/percentages protected, including historical
