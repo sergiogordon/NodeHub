@@ -186,8 +186,11 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
  * enabled here only after the source-controlled approval boundary in the
  * provider contract has been flipped as part of a reviewed change.
  */
-export function createGrokBroadcastContactCallback({ enabled, communityAccess, broadcastCommunity, readOwnedMessagingTarget }) {
-  if (enabled !== true || typeof communityAccess?.allows !== "function"
+export function createGrokBroadcastContactCallback({ enabled, contactReservedBeforeDispatch = false, communityAccess, broadcastCommunity, readOwnedMessagingTarget }) {
+  // Hosted messaging already reserves the verified target's contact before its
+  // sole provider POST. A second lookup after delivery could resolve a new lease
+  // and record contact against a different ULO, or fail after the sent commit.
+  if (enabled !== true || contactReservedBeforeDispatch || typeof communityAccess?.allows !== "function"
     || typeof broadcastCommunity?.recordContact !== "function" || typeof readOwnedMessagingTarget !== "function") return undefined;
   return async (session, { licenseId }) => {
     if (!communityAccess.allows(session)) return;
@@ -2001,6 +2004,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       authorizeAccount,
       onRecipientDispatched: createGrokBroadcastContactCallback({
         enabled: communityReviewEnabled,
+        contactReservedBeforeDispatch: runtimeConfig.hostedMessagingEnabled,
         communityAccess,
         broadcastCommunity,
         readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,

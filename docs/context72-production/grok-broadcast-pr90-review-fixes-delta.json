@@ -4,7 +4,7 @@
   "scope": "source-only-candidate-unsealed",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
-  "purpose": "PR 90 recovery integrated with main: canonical tenant-session confirmations, atomic recipient/counter and approval transitions, crash-safe reconciliation, legacy uncertainty quarantine, concurrency-safe preference patches, internal audience pagination, and retained mass-audience/License Pass/Extend Lease/reply-poller changes.",
+  "purpose": "PR 90 recovery integrated with main: canonical tenant-session confirmations, atomic recipient/counter and approval transitions, crash-safe reconciliation, legacy uncertainty quarantine, concurrency-safe preference patches, internal audience pagination, and retained mass-audience/License Pass/Extend Lease/reply-poller changes. Hosted Grok contact reservations remain bound to the original pre-dispatch target without a second post-send lookup.",
   "allowedPaths": [
     "migrations/0028_grok_broadcast_delivery_recovery.sql",
     "server/bff.mjs",
@@ -26,7 +26,7 @@
     "server/cloudflare-worker.mjs": {
       "server/bff.mjs": {
         "before": "73ae9f78e25dd052d0ab10aac0b4bc39bd2ce515bad3ffda37e7a0fb5766ebf5",
-        "after": "929724dafb6e532de71de93c5505fd6c569133b3095b69cb9bc6fd667ea89c88"
+        "after": "f508bcc5b53620283c99166d4aca652fd2ae67770fc57167597f5d1603e4e910"
       },
       "server/grok-broadcast-automation.mjs": {
         "before": "dbc0f6740ddaf790aee4e15132eb5d858a9c1964be17befd05343540d04aff96",

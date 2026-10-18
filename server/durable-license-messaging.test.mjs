@@ -168,6 +168,24 @@ test("shared community contact is persisted before sending and failure closes th
   assert.equal(uncertain.state.sends, 1);
 });
 
+test("verified receipt replay after lease rotation retains only the original pre-dispatch contact", async t => {
+  const h = harness(t);
+  const contacts = [];
+  const onContactClaim = async (_session, target) => {
+    assert.equal(h.state.sends, 0);
+    contacts.push({ leaseId: target.leaseId, uloUserId: target.eligibility.uloUserId });
+  };
+  const service = h.service({ onContactClaim });
+  const preview = await h.preview(service);
+  const verified = await service.confirm({}, { confirmationId: preview.confirmationId });
+  assert.equal(verified.state, "verified");
+  h.state.leaseId = "replacement-lease";
+  h.state.expectedParticipant = h.state.participant = "replacement-ulo";
+  assert.deepEqual(await h.service({ onContactClaim }).confirm({}, { confirmationId: preview.confirmationId }), verified);
+  assert.deepEqual(contacts, [{ leaseId: "lease-one", uloUserId: "ulo" }]);
+  assert.equal(h.state.sends, 1);
+});
+
 test("transcript ordering does not alter binding, while a delayed old message cannot prove a new send", async t => {
   const h = harness(t); h.state.messages.push({ ...h.state.messages[0], id: "message-two", body: "Other context" });
   const p = await h.preview(h.service()); h.state.messages.reverse();

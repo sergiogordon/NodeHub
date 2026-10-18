@@ -26,7 +26,11 @@ Approval and continuation state commit together, terminal drafts cannot be
 reopened by stale requests, and saved confirmations can reconcile while preview
 capacity is exhausted. Unresolved recipients retain their confirmation while
 the remaining audience can progress. Only the first successful sent transition
-invokes the contact callback.
+invokes an optional post-send contact callback. Hosted messaging reserves the
+original, verified target's contact before the provider POST and omits this
+redundant post-send callback. This prevents a later lease/ULO change from
+recording contact against a replacement recipient, and avoids a second contact
+write failing after the sent commit.
 
 The integrated tests use the real SQLite D1 adapter and encrypted durable outbox,
 with a synthetic provider. They exercise simultaneous manual/manual and

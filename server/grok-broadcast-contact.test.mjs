@@ -42,3 +42,14 @@ test("Grok dispatch contact callback stays absent when community review is disab
   });
   assert.equal(callback, undefined);
 });
+
+test("hosted Grok delivery retains its pre-dispatch contact without looking up a replacement recipient", () => {
+  const callback = createGrokBroadcastContactCallback({
+    enabled: true,
+    contactReservedBeforeDispatch: true,
+    communityAccess: { allows: () => true },
+    broadcastCommunity: { recordContact: async () => assert.fail("the original contact is already reserved") },
+    readOwnedMessagingTarget: async () => assert.fail("a new lookup could resolve a replacement ULO"),
+  });
+  assert.equal(callback, undefined);
+});
