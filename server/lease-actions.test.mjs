@@ -17,10 +17,10 @@ test("lease mutation inventory is explicit and confirmation-gated with only revi
     assert.equal(command.method, "POST");
     assert.equal(command.confirmationRequired, true);
     assert.equal(command.readbackRequired, true);
-    // Direct extension is independently reviewed and gated by the provider's
-    // deployment opt-in. Other lease lifecycle commands and settings reset stay
-    // review-only.
-    assert.equal(command.liveAccepted, ["lease.extension.extend", "licenses.save-settings"].includes(command.id));
+    // Direct extension, future lease settings, and single-license revoke are
+    // source-reviewed and still gated by the deployment opt-in. Other lease
+    // lifecycle commands stay review-only.
+    assert.equal(command.liveAccepted, ["licenses.end-lease", "lease.extension.extend", "licenses.save-settings"].includes(command.id));
     assert.ok(command.path.startsWith("/rest/v1/rpc/"));
     assert.ok(command.bodyKeys.length > 0);
     assert.match(command.effect, /unverified/);

@@ -1,0 +1,54 @@
+{
+  "baselineSource": "2c210054e9d08b89894728f3e54fb8ba0acbef25",
+  "baselineTree": "ab88153148cb7e1e57ac5bfad39787ff87d0e9b1",
+  "purpose": "Prepare an owner-session single-license revoke. Not deployed and not called.",
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/bff.mjs",
+    "server/lease-action-preview.mjs",
+    "server/lease-actions.mjs",
+    "server/license-pass-provider.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "bfc83c5415f0d4055b336e50c76eac7065d3f36693f27938f9113c790693bf8e",
+        "after": "cd9a807d9c2d163536e9e447d52c50f360f459f1a94ef645542bf27944d4f485"
+      },
+      "server/bff.mjs": {
+        "before": "73ae9f78e25dd052d0ab10aac0b4bc39bd2ce515bad3ffda37e7a0fb5766ebf5",
+        "after": "8c129315e4f1b361ec3c188840816241577d205ce3827949f976e9b7313f6212"
+      },
+      "server/lease-action-preview.mjs": {
+        "before": "78eb84bd93ec57e74da05c3f1d7b8745858483605c0a3118d4873417590362fa",
+        "after": "9760ab61480143691316c42a673839e8f469bfc02e734106ccd81ed1b7ff503c"
+      },
+      "server/lease-actions.mjs": {
+        "before": "eb92e6f76b3c1fd765ebc836d79023c4b868594d594f072b428bca4ab999271b",
+        "after": "7ab085cadf878244f8d27b18eaa08c8da9e00182019b777ce1cab18cfac86389"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481",
+        "after": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481",
+        "after": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481",
+        "after": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-provider.mjs": {
+        "before": "e1b932505a301d92ba28d1bd18e5fd2b8f846f4f1aa7eec09d14d6300f2f2481",
+        "after": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1"
+      }
+    }
+  }
+}

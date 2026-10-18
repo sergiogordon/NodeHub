@@ -76,11 +76,12 @@ function harness(data = baseData) {
   return { state, run: body => commands.run({}, body) };
 }
 
-function executionHarness({ liveAccepted = true, data = structuredClone(baseData), writeMode = "ok" } = {}) {
+function executionHarness({ liveAccepted = true, data = structuredClone(baseData), writeMode = "ok", onLeaseEnded = null } = {}) {
   const state = { session, data, now: 0, reads: 0, writes: 0, bodies: [] };
   const commands = createLeaseActionPreviews({
     now: () => state.now,
     liveAccepted,
+    onLeaseEnded,
     extensionStore: memoryExtensionStore({ now: () => state.now }),
     sessions: { requireSession: async () => state.session },
     readManagement: async () => { state.reads++; return { state: "ok", data: state.data }; },
@@ -200,9 +201,8 @@ test("the approved settings command uses its exact source body once and verifies
   assert.equal(h.state.writes, 1);
 });
 
-test("ending and extension requests stay review-only even when the deployment opts in", async () => {
+test("extension requests stay review-only even when the deployment opts in", async () => {
   for (const body of [
-    { action: "end", licenseId: "owned-license", page: 1 },
     { action: "request", licenseId: "owned-license", page: 1, durationMonths: 2 },
   ]) {
     const h = executionHarness();
@@ -304,4 +304,44 @@ test("changed lease facts and the disabled gate stop before any mutation", async
   changed.state.data = { ...changed.state.data, settings: { ...changed.state.data.settings, marketplaceOn: false } };
   await assert.rejects(changed.confirm({ confirmationId: next.confirmationId }), { code: "LEASE_ACTION_CHANGED_SINCE_PREVIEW" });
   assert.equal(changed.state.writes, 0);
+});
+
+test("owner revoke sends the portal end body once and verifies the lease is gone", async () => {
+  const ended = [];
+  const h = executionHarness({ onLeaseEnded: async (event) => ended.push(event) });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.liveAccepted, true);
+  assert.equal(preview.proposed.operation, "end-lease");
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "verified");
+  assert.equal(result.after.isLeased, false);
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.bodies[0].path, "/rest/v1/rpc/licenses_end_license_lease");
+  assert.deepEqual(h.state.bodies[0].options.body, { licenseId: "owned-license" });
+  assert.equal(Object.hasOwn(h.state.bodies[0].options.body, "leaseCode"), false);
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0].licenseId, "owned-license");
+  assert.equal(ended[0].row.isLeased, false);
+  await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LEASE_ACTION_CONFIRMATION_INVALID" });
+  assert.equal(h.state.writes, 1);
+});
+
+test("a revoke of an already ended lease does not call the provider", async () => {
+  const h = executionHarness({ data: { ...structuredClone(baseData), isLeased: false } });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.proposed.operation, "end-lease-already-absent");
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "verified");
+  assert.equal(h.state.writes, 0);
+});
+
+test("an unconfirmed revoke is not sent again", async () => {
+  const h = executionHarness({ writeMode: "no-change" });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "unconfirmed");
+  assert.equal(h.state.writes, 1);
+  const again = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  await assert.rejects(h.confirm({ confirmationId: again.confirmationId }), { code: "LEASE_REVOKE_UNCONFIRMED" });
+  assert.equal(h.state.writes, 1);
 });

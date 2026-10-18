@@ -26,7 +26,13 @@ export const LEASE_WRITE_COMMANDS = Object.freeze([
     path: "/rest/v1/rpc/licenses_end_license_lease",
     method: "POST",
     bodyKeys: ["licenseId"],
+    // The portal's REVOKE LEASE control (owner role) posts this single-license
+    // body after an irreversible checkbox, then refetches the license list.
+    // NodeHub keeps the owner session, sends the body once, and treats a fresh
+    // owned read with `isLeased === false` as the result. Holder access and
+    // earnings consequences are unverified.
     effect: "Ends the selected license lease; holder access and earnings consequences are unverified.",
+    liveAccepted: true,
   }),
   command({
     id: "lease.extension.extend",

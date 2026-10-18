@@ -189,6 +189,19 @@ export function classifyLicenseOccupancy({ row, lease = null, nowMs = Date.now()
 }
 
 /**
+ * After an owner revoke readback, the only pool row that becomes dispensable
+ * again is one the live-bound audit had marked `unavailable_already_leased`.
+ * A disabled row stays disabled, and an assigned pass stays assigned. A lease
+ * window that is only history does not keep the license out.
+ */
+export function endedLeasePoolRelease({ row, entry, nowMs = Date.now() } = {}) {
+  if (classifyLicenseOccupancy({ row, nowMs }).occupancy !== "available") return null;
+  if (!entry || entry.state !== "unavailable_already_leased" || entry.reservationId) return null;
+  if (typeof entry.widgetId !== "string" || typeof entry.licenseId !== "string") return null;
+  return Object.freeze({ widgetId: entry.widgetId, licenseId: entry.licenseId });
+}
+
+/**
  * Provider defaults for a new lease.
  *
  * The portal pre-fills its generate-lease form from per-license settings when

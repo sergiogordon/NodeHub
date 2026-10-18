@@ -103,6 +103,7 @@ describe("audit boundary", () => {
       "license_pass_generation_refused",
       "license_pass_generation_completed",
       "license_pass_claimed",
+      "lease_revoke_verified",
       "ulo_reply_poll_started",
       "ulo_reply_poll_completed",
       "ulo_reply_poll_skipped",
