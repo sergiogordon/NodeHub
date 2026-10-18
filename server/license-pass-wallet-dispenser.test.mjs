@@ -72,6 +72,10 @@ function featureFor(tenantId, walletAddress, origin, { licenseCount = 4, env = {
         rows.set(body.licenseId, { ...rows.get(body.licenseId), isLeased: true, isBound: false, issuedShare: body.sharePercentage, issuedUptime: body.minUptimePercentage });
       }
     },
+    readPublishedInventory: async () => ({
+      generation: 1,
+      licenseIds: [...rows.values()].filter(row => row.isLeased !== true && row.isBound !== true).map(row => row.id),
+    }),
     readLeaseCode: async (_session, licenseId) => {
       const row = rows.get(licenseId);
       if (!row?.issuedShare) return null;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createLeaseActionPreviews, parseLeaseActionPreview } from "./lease-action-preview.mjs";
+import { END_LEASE_ACKNOWLEDGEMENT, createLeaseActionPreviews, parseLeaseActionPreview } from "./lease-action-preview.mjs";
 
 const session = { subjectId: "account-a", walletAddress: "0x" + "a".repeat(40), accessToken: "secret-token" };
 const baseData = {
@@ -76,11 +76,22 @@ function harness(data = baseData) {
   return { state, run: body => commands.run({}, body) };
 }
 
-function executionHarness({ liveAccepted = true, data = structuredClone(baseData), writeMode = "ok" } = {}) {
+function endConfirm(confirmationId, acknowledgement = END_LEASE_ACKNOWLEDGEMENT) {
+  return { confirmationId, acknowledgement };
+}
+
+function executionHarness({ liveAccepted = true, endLeaseLiveAccepted = false, data = structuredClone(baseData), writeMode = "ok", onLeaseEnded = null, assertTenantOwner = async identity => {
+  if (identity.subjectId !== session.subjectId || identity.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) {
+    throw Object.assign(new Error("LEASE_OWNER_REQUIRED"), { code: "LEASE_OWNER_REQUIRED", status: 403 });
+  }
+} } = {}) {
   const state = { session, data, now: 0, reads: 0, writes: 0, bodies: [] };
   const commands = createLeaseActionPreviews({
     now: () => state.now,
     liveAccepted,
+    endLeaseLiveAccepted,
+    assertTenantOwner,
+    onLeaseEnded,
     extensionStore: memoryExtensionStore({ now: () => state.now }),
     sessions: { requireSession: async () => state.session },
     readManagement: async () => { state.reads++; return { state: "ok", data: state.data }; },
@@ -90,7 +101,7 @@ function executionHarness({ liveAccepted = true, data = structuredClone(baseData
       if (writeMode !== "no-change") {
         if (Object.hasOwn(options.body, "marketplaceOn")) state.data = { ...state.data, settings: { leaseDefaultDurationMonths: options.body.leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage: options.body.leaseDefaultMinUptimePercentage, leaseDefaultSharePercentage: options.body.leaseDefaultSharePercentage, marketplaceOn: options.body.marketplaceOn } };
         else if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: writeMode === "wrong-extension-date" ? "2027-10-09T00:00:00.000Z" : "2027-11-09T00:00:00.000Z" } };
-        else state.data = { ...state.data, isLeased: false };
+        else state.data = { ...state.data, isLeased: false, isBound: false, lease: null };
       }
       if (writeMode === "lost-response") throw new Error("response lost after commit");
       return null;
@@ -200,9 +211,8 @@ test("the approved settings command uses its exact source body once and verifies
   assert.equal(h.state.writes, 1);
 });
 
-test("ending and extension requests stay review-only even when the deployment opts in", async () => {
+test("extension requests stay review-only even when the deployment opts in", async () => {
   for (const body of [
-    { action: "end", licenseId: "owned-license", page: 1 },
     { action: "request", licenseId: "owned-license", page: 1, durationMonths: 2 },
   ]) {
     const h = executionHarness();
@@ -292,7 +302,7 @@ test("lease confirmation never retries an ambiguous write and accepts only verif
 test("changed lease facts and the disabled gate stop before any mutation", async () => {
   const h = executionHarness({ liveAccepted: false });
   const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
-  await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
+  await assert.rejects(h.confirm(endConfirm(preview.confirmationId)), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
   assert.equal(h.state.writes, 0);
   const extension = executionHarness({ liveAccepted: false });
   const extensionPreview = await extension.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 });
@@ -304,4 +314,137 @@ test("changed lease facts and the disabled gate stop before any mutation", async
   changed.state.data = { ...changed.state.data, settings: { ...changed.state.data.settings, marketplaceOn: false } };
   await assert.rejects(changed.confirm({ confirmationId: next.confirmationId }), { code: "LEASE_ACTION_CHANGED_SINCE_PREVIEW" });
   assert.equal(changed.state.writes, 0);
+});
+
+test("owner revoke sends the portal end body once and verifies the lease is gone", async () => {
+  const ended = [];
+  const h = executionHarness({ onLeaseEnded: async (event) => ended.push(event) });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.liveAccepted, true);
+  assert.equal(preview.proposed.operation, "end-lease");
+  const result = await h.confirm(endConfirm(preview.confirmationId));
+  assert.equal(result.state, "verified");
+  assert.equal(result.after.isLeased, false);
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.bodies[0].path, "/rest/v1/rpc/licenses_end_license_lease");
+  assert.deepEqual(h.state.bodies[0].options.body, { licenseId: "owned-license" });
+  assert.equal(Object.hasOwn(h.state.bodies[0].options.body, "leaseCode"), false);
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0].licenseId, "owned-license");
+  assert.equal(ended[0].row.isLeased, false);
+  await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LEASE_ACTION_CONFIRMATION_INVALID" });
+  assert.equal(h.state.writes, 1);
+});
+
+test("a revoke of an already ended lease does not call the provider", async () => {
+  const h = executionHarness({ data: { ...structuredClone(baseData), isLeased: false, isBound: false, lease: null } });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.proposed.operation, "end-lease-already-absent");
+  const result = await h.confirm(endConfirm(preview.confirmationId));
+  assert.equal(result.state, "verified");
+  assert.equal(h.state.writes, 0);
+});
+
+test("an unclaimed lease with a window is revoked once even when the identity flag is not leased", async () => {
+  const h = executionHarness({
+    data: { ...structuredClone(baseData), isLeased: false, isBound: false },
+  });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.proposed.operation, "end-lease");
+  assert.equal(preview.before.isLeased, false);
+  assert.equal(preview.before.leaseEndAt, "2027-09-09T00:00:00.000Z");
+  const result = await h.confirm(endConfirm(preview.confirmationId));
+  assert.equal(result.state, "verified");
+  assert.equal(result.after.isLeased, false);
+  assert.equal(result.after.leaseEndAt, null);
+  assert.equal(h.state.writes, 1);
+  assert.deepEqual(h.state.bodies[0].options.body, { licenseId: "owned-license" });
+
+  const stuck = executionHarness({
+    data: { ...structuredClone(baseData), isLeased: false, isBound: false },
+    writeMode: "no-change",
+  });
+  const held = await stuck.run({ action: "end", licenseId: "owned-license", page: 1 });
+  const unresolved = await stuck.confirm(endConfirm(held.confirmationId));
+  assert.equal(unresolved.state, "unconfirmed");
+  assert.equal(unresolved.after.leaseEndAt, "2027-09-09T00:00:00.000Z");
+  assert.equal(stuck.state.writes, 1);
+  const retry = await stuck.run({ action: "end", licenseId: "owned-license", page: 1 });
+  await assert.rejects(stuck.confirm(endConfirm(retry.confirmationId)), { code: "LEASE_REVOKE_UNCONFIRMED" });
+  assert.equal(stuck.state.writes, 1);
+});
+
+test("an unconfirmed revoke is not sent again", async () => {
+  const h = executionHarness({ writeMode: "no-change" });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  const result = await h.confirm(endConfirm(preview.confirmationId));
+  assert.equal(result.state, "unconfirmed");
+  assert.equal(h.state.writes, 1);
+  const again = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  await assert.rejects(h.confirm(endConfirm(again.confirmationId)), { code: "LEASE_REVOKE_UNCONFIRMED" });
+  assert.equal(h.state.writes, 1);
+});
+
+test("production end-lease is owner-only and requires the typed acknowledgement", async () => {
+  let ownerAllowed = true;
+  const h = executionHarness({
+    liveAccepted: false,
+    endLeaseLiveAccepted: true,
+    assertTenantOwner: async () => {
+      if (!ownerAllowed) throw Object.assign(new Error("LEASE_OWNER_REQUIRED"), { code: "LEASE_OWNER_REQUIRED", status: 403 });
+    },
+  });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.liveAccepted, true);
+  assert.equal(preview.proposed.operation, "end-lease");
+  await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LEASE_REVOKE_ACK_REQUIRED", status: 400 });
+  await assert.rejects(h.confirm(endConfirm(preview.confirmationId, "revoke lease")), { code: "LEASE_REVOKE_ACK_REQUIRED", status: 400 });
+  assert.equal(h.state.writes, 0);
+  ownerAllowed = false;
+  await assert.rejects(h.confirm(endConfirm(preview.confirmationId)), { code: "LEASE_OWNER_REQUIRED", status: 403 });
+  assert.equal(h.state.writes, 0);
+  const otherSession = executionHarness({ liveAccepted: false, endLeaseLiveAccepted: true });
+  const foreign = await otherSession.run({ action: "end", licenseId: "owned-license", page: 1 });
+  otherSession.state.session = { ...session, subjectId: "member-subject" };
+  await assert.rejects(otherSession.confirm(endConfirm(foreign.confirmationId)), { code: "LEASE_ACTION_CONFIRMATION_INVALID", status: 409 });
+  assert.equal(otherSession.state.writes, 0);
+  ownerAllowed = true;
+  const result = await h.confirm(endConfirm(preview.confirmationId));
+  assert.equal(result.state, "verified");
+  assert.equal(result.after.isLeased, false);
+  assert.equal(h.state.writes, 1);
+  assert.deepEqual(h.state.bodies[0].options.body, { licenseId: "owned-license" });
+});
+
+test("the production end-lease flag does not arm extend, request, or settings", async () => {
+  const extend = executionHarness({ liveAccepted: false, endLeaseLiveAccepted: true });
+  const extension = await extend.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  assert.equal(extension.liveAccepted, false);
+  await assert.rejects(extend.confirm({ confirmationId: extension.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
+  await assert.rejects(extend.confirm(endConfirm(extension.confirmationId)), { code: "LEASE_ACTION_CONFIRMATION_INVALID" });
+  assert.equal(extend.state.writes, 0);
+  const settings = executionHarness({ liveAccepted: false, endLeaseLiveAccepted: true });
+  const proposed = await settings.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
+  assert.equal(proposed.liveAccepted, false);
+  await assert.rejects(settings.confirm({ confirmationId: proposed.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
+  assert.equal(settings.state.writes, 0);
+  const request = executionHarness({ liveAccepted: false, endLeaseLiveAccepted: true });
+  const asked = await request.run({ action: "request", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  assert.equal(asked.liveAccepted, false);
+  await assert.rejects(request.confirm({ confirmationId: asked.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
+  assert.equal(request.state.writes, 0);
+});
+
+test("a non-owner production preview is not submittable and a missing owner check fails closed", async () => {
+  const member = executionHarness({ liveAccepted: false, endLeaseLiveAccepted: true });
+  member.state.session = { ...session, walletAddress: "0x" + "b".repeat(40) };
+  const hidden = await member.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(hidden.liveAccepted, false);
+  await assert.rejects(member.confirm(endConfirm(hidden.confirmationId)), { code: "LEASE_OWNER_REQUIRED" });
+  assert.equal(member.state.writes, 0);
+  const closed = executionHarness({ liveAccepted: false, endLeaseLiveAccepted: true, assertTenantOwner: null });
+  const preview = await closed.run({ action: "end", licenseId: "owned-license", page: 1 });
+  assert.equal(preview.liveAccepted, false);
+  await assert.rejects(closed.confirm(endConfirm(preview.confirmationId)), { code: "LEASE_OWNER_REQUIRED" });
+  assert.equal(closed.state.writes, 0);
 });

@@ -108,6 +108,12 @@ function harness(kind, options = {}) {
     settingsCommand: options.disabled ? undefined : { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
     command: options.disabled ? undefined : { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
     rateLimit: options.rateLimit,
+    readPublishedInventory: options.readPublishedInventory === null
+      ? async () => null
+      : options.readPublishedInventory ?? (async () => ({
+        generation: 1,
+        licenseIds: [...rows.values()].filter(row => row.isLeased !== true && row.isBound !== true).map(row => row.id),
+      })),
   });
   const feature = makeFeature(store);
   const secondStore = db ? makeStore() : store;
@@ -427,21 +433,21 @@ for (const kind of ["memory", "d1"]) test(`${kind}: refresh preserves reserved, 
   } finally { finishFirstCreate.resolve(); if (pending) await pending; h.close(); }
 });
 
-for (const kind of ["memory", "d1"]) test(`${kind}: incomplete wallet snapshot never falls back to tenant-global pool inventory`, async () => {
-  let stale = false;
-  const current = {
-    state: "ready",
-    licenses: [{ id: "synthetic-0", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false, leaseState: "not_leased" }],
-    coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt: new Date(START).toISOString() },
-  };
+for (const kind of ["memory", "d1"]) test(`${kind}: issuance uses the published generation and does not wait on a fresh catalog`, async () => {
+  let requestStarted = false;
   const h = harness(kind, {
     licenseCount: 1,
     env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
     readWalletInventory: async (session, { assertSession } = {}) => {
+      if (requestStarted) throw Object.assign(new Error("LICENSE_PASS_INVENTORY_INDEXING"), { code: "LICENSE_PASS_INVENTORY_INDEXING", status: 503 });
       if (typeof assertSession === "function") await assertSession();
       return {
         owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
-        snapshot: stale ? { ...current, coverage: { ...current.coverage, indexedAt: new Date(START - 60_000).toISOString() } } : current,
+        snapshot: {
+          state: "ready",
+          licenses: [{ id: "synthetic-0", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false, leaseState: "not_leased" }],
+          coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt: new Date(START).toISOString() },
+        },
         groups: [],
         walletSettings: {
           licenseLeaseDefaultSharePercentage: 45,
@@ -451,6 +457,7 @@ for (const kind of ["memory", "d1"]) test(`${kind}: incomplete wallet snapshot n
         },
       };
     },
+    readPublishedInventory: async () => ({ generation: 7, licenseIds: ["synthetic-0", "global-only-license"] }),
   });
   try {
     const p = await walletPass(h, { inventoryLimit: 1 });
@@ -464,14 +471,200 @@ for (const kind of ["memory", "d1"]) test(`${kind}: incomplete wallet snapshot n
       addedAt: new Date(START).toISOString(),
       updatedAt: new Date(START).toISOString(),
     }]);
-    stale = true;
-    await assert.rejects(() => request(h, { widgetId: p.widget.widgetId, token: p.token }, "no-global-fallback"), error => error.code === "LICENSE_PASS_INVENTORY_SNAPSHOT_UNAVAILABLE");
-    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 0);
+    h.advance(60_000);
+    requestStarted = true;
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "published-generation");
+    assert.equal(creates(h).length, 1);
+    assert.equal(creates(h)[0].body.licenseId, "synthetic-0");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-synthetic-0$/);
     const globalEntry = (await h.store.listPool(ACCOUNT, { limit: 10 })).find(row => row.licenseId === "global-only-license");
     assert.equal(globalEntry.widgetId ?? null, null, "the legacy tenant-global row remains outside the wallet-scoped pass");
-    assert.equal(globalEntry.state, "available", "no fallback claim consumed the legacy row");
-    assert.equal(creates(h).length, 0, "an incomplete wallet read fails before provider writes");
+    assert.equal(globalEntry.state, "available", "a published id without a wallet pool row is not claimed");
   } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: no published generation is a retryable busy and creates nothing`, async () => {
+  let inventoryReads = 0;
+  const h = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    beforeInventory: () => { inventoryReads += 1; },
+    readPublishedInventory: null,
+  });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    const readsAfterOpen = inventoryReads;
+    await h.store.addPoolEntries([{
+      tenantId: ACCOUNT,
+      entryId: "global-only-entry",
+      licenseId: "global-only-license",
+      alias: null,
+      leaseState: "not_leased",
+      state: "available",
+      addedAt: new Date(START).toISOString(),
+      updatedAt: new Date(START).toISOString(),
+    }]);
+    await assert.rejects(
+      () => request(h, { widgetId: p.widget.widgetId, token: p.token }, "published-busy"),
+      error => error.code === "LICENSE_PASS_BUSY" && error.status === 503,
+    );
+    assert.equal(inventoryReads, readsAfterOpen, "a missing generation does not start a catalog read");
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 0);
+    assert.equal((await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId })).length, 0);
+    const globalEntry = (await h.store.listPool(ACCOUNT, { limit: 10 })).find(row => row.licenseId === "global-only-license");
+    assert.equal(globalEntry.state, "available");
+    assert.equal(creates(h).length, 0);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: a published read failure stays busy and an empty generation is pool empty`, async () => {
+  const failed = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    readPublishedInventory: async () => { throw new Error("catalog unavailable"); },
+  });
+  const empty = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    readPublishedInventory: async () => ({ generation: 3, licenseIds: [] }),
+  });
+  try {
+    const failedPass = await walletPass(failed);
+    await assert.rejects(
+      () => request(failed, { widgetId: failedPass.widget.widgetId, token: failedPass.token }, "published-read-failed"),
+      error => error.code === "LICENSE_PASS_BUSY" && error.status === 503,
+    );
+    assert.equal((await failed.store.listReservations(ACCOUNT, { widgetId: failedPass.widget.widgetId })).length, 0);
+    assert.equal(creates(failed).length, 0);
+    const opened = await walletPass(empty);
+    await assert.rejects(
+      () => request(empty, { widgetId: opened.widget.widgetId, token: opened.token }, "published-empty"),
+      error => error.code === "LICENSE_PASS_POOL_EMPTY" && error.status === 409,
+    );
+    assert.equal(creates(empty).length, 0);
+    assert.equal((await empty.store.listReservations(ACCOUNT, { widgetId: opened.widget.widgetId })).length, 0);
+  } finally { failed.close(); empty.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: a live-bound published candidate falls through before create`, async () => {
+  let inventoryReads = 0;
+  const h = harness(kind, {
+    licenseCount: 2,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    beforeInventory: () => { inventoryReads += 1; },
+    readPublishedInventory: async () => ({ generation: 4, licenseIds: ["synthetic-0", "synthetic-1"] }),
+  });
+  try {
+    const p = await walletPass(h);
+    const readsAfterOpen = inventoryReads;
+    const ordered = (await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 }))
+      .sort((left, right) => left.addedAt === right.addedAt ? left.entryId.localeCompare(right.entryId) : left.addedAt.localeCompare(right.addedAt));
+    const first = ordered[0].licenseId;
+    const second = ordered[1].licenseId;
+    h.rows.get(first).isLeased = true;
+    h.rows.get(first).isBound = true;
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "live-bound-fallthrough");
+    assert.equal(inventoryReads, readsAfterOpen);
+    assert.equal(creates(h).length, 1);
+    assert.equal(creates(h)[0].body.licenseId, second);
+    assert.equal(issued.data.leaseCode, `SYNTHETIC-CODE-${second}`);
+    const pool = await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(pool.find(row => row.licenseId === first).state, "unavailable_already_leased");
+    assert.equal(pool.find(row => row.licenseId === second).state, "assigned");
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: wallet default drift cannot replace the pass terms a create sends`, async () => {
+  const walletSettings = {
+    licenseLeaseDefaultSharePercentage: 45,
+    licenseLeaseDefaultDurationMonths: 12,
+    licenseLeaseDefaultMinUptimePercentage: 55,
+    licenseMarketplaceOn: false,
+  };
+  const h = harness(kind, { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" }, walletSettings });
+  try {
+    const p = await walletPass(h);
+    assert.deepEqual(
+      { sharePercentage: p.opened.terms.sharePercentage, durationMonths: p.opened.terms.durationMonths, minUptimePercentage: p.opened.terms.minUptimePercentage, marketplaceOn: p.opened.terms.marketplaceOn },
+      { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: false },
+    );
+    walletSettings.licenseLeaseDefaultSharePercentage = 50;
+    walletSettings.licenseMarketplaceOn = true;
+    const refreshed = await change(h, p.widget, "refresh-pool");
+    assert.equal(refreshed.terms.sharePercentage, 45);
+    assert.equal(refreshed.terms.marketplaceOn, false);
+    const configured = await change(h, p.widget, "wallet-configure", { explicitOptIn: true });
+    assert.equal(configured.terms.sharePercentage, 45);
+    assert.equal(configured.terms.minUptimePercentage, 55);
+    assert.equal(configured.terms.marketplaceOn, false);
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, `pass-terms-${kind}`);
+    assert.equal(issued.data.unoSharePercentage, 45);
+    assert.equal(issued.data.minimumUptimePercentage, 55);
+    const create = creates(h).at(-1);
+    assert.equal(create.body.sharePercentage, 45);
+    assert.equal(create.body.durationMonths, 12);
+    assert.equal(create.body.minUptimePercentage, 55);
+    const settings = h.writes.find(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path && write.body.licenseId === create.body.licenseId);
+    assert.equal(settings.body.leaseDefaultSharePercentage, 45);
+    assert.equal(settings.body.leaseDefaultDurationMonths, 12);
+    assert.equal(settings.body.leaseDefaultMinUptimePercentage, 55);
+    assert.equal(settings.body.marketplaceOn, false);
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.deepEqual(reservation.termsSnapshot, { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: false });
+    const allocation = await h.store.readAllocation(reservation.reservationId);
+    assert.equal(allocation.reason, "READBACK_CONFIRMED");
+    assert.equal(allocation.sharePercentage, 45);
+    assert.equal(allocation.minUptimePercentage, 55);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: a readback whose share or uptime differs from the pass terms is not issued`, async () => {
+  const h = harness(kind, {
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    walletSettings: {
+      licenseLeaseDefaultSharePercentage: 45,
+      licenseLeaseDefaultDurationMonths: 12,
+      licenseLeaseDefaultMinUptimePercentage: 55,
+      licenseMarketplaceOn: false,
+    },
+    readLeaseCode: async (_session, licenseId) => ({
+      licenseId,
+      leaseCode: `SYNTHETIC-CODE-${licenseId}`,
+      startAt: new Date(START).toISOString(),
+      endAt: new Date(START + 86_400_000).toISOString(),
+      sharePercentage: 50,
+      minUptimePercentage: 55,
+    }),
+  });
+  const alerts = [];
+  const original = console.error;
+  console.error = (...args) => { alerts.push(args.map(value => String(value)).join(" ")); };
+  try {
+    const p = await walletPass(h);
+    await assert.rejects(
+      () => request(h, { widgetId: p.widget.widgetId, token: p.token }, `readback-mismatch-${kind}`),
+      error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED",
+    );
+    assert.equal(creates(h).length, 1);
+    assert.equal(creates(h)[0].body.sharePercentage, 45);
+    assert.equal(creates(h)[0].body.minUptimePercentage, 55);
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    const allocation = await h.store.readAllocation(reservation.reservationId);
+    assert.notEqual(allocation.state, "issued");
+    assert.notEqual(allocation.reason, "READBACK_CONFIRMED");
+    assert.equal(allocation.state, "ambiguous");
+    assert.equal(allocation.reason, "READBACK_TERMS_MISMATCH");
+    assert.equal(allocation.sharePercentage, null);
+    assert.equal(typeof reservation.leaseCode === "string" && reservation.leaseCode.length > 0, false);
+    const alert = alerts.map(line => { try { return JSON.parse(line); } catch { return null; } }).find(event => event?.event === "license_pass_readback_terms_mismatch");
+    assert.deepEqual(
+      { expectedSharePercentage: alert?.expectedSharePercentage, expectedMinUptimePercentage: alert?.expectedMinUptimePercentage, observedSharePercentage: alert?.observedSharePercentage, observedMinUptimePercentage: alert?.observedMinUptimePercentage },
+      { expectedSharePercentage: 45, expectedMinUptimePercentage: 55, observedSharePercentage: 50, observedMinUptimePercentage: 55 },
+    );
+  } finally {
+    console.error = original;
+    h.close();
+  }
 });
 
 test("wallet group overrides are accepted only for fresh same-owner membership and supply lease terms", async () => {

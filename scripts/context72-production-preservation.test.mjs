@@ -30,6 +30,13 @@ const mergedMain=JSON.parse(readFileSync(new URL('../docs/context72-production/c
 assert.equal(mergedMain.baselineSource,'195a138303c89c2227aa71d3b19a29d8291cf0b5');
 assert.equal(mergedMain.baselineTree,'a942c09572c7f58ea37c58ef50adf12af73dff5a');
 assert.deepEqual(mergedMain.allowedPaths,['server/luna-guides.mjs','server/luna-knowledge.mjs']);
+const pr123Integration=JSON.parse(readFileSync(new URL('../docs/context72-production/pr123-current-main-integration-delta.json',import.meta.url)));
+assert.equal(pr123Integration.baselineSource,'41fb8c9ff43a0bc36f34fb1447741f5f994749c5');
+assert.equal(pr123Integration.baselineTree,'c2332b61b70fae5122fc7fd65e043594f551d4fe');
+assert.equal(pr123Integration.scope,'source-only-current-main-overlay-unsealed');
+assert.equal(pr123Integration.productionPackageSeal,false);
+assert.equal(pr123Integration.productionDeploymentVerified,false);
+assert.deepEqual(pr123Integration.allowedPaths,['server/bff.mjs','server/grok-broadcast-automation.mjs','server/license-broadcast.mjs','server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/provider-http.mjs','server/reward-review-store.mjs','server/storage/d1-grok-broadcast-store.mjs','server/storage/d1-reward-review-store.mjs','server/wallet-session.mjs']);
 const scalable=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-scalable-inventory-delta.json',import.meta.url)));
 assert.equal(scalable.baselineSource,'867571be37c31072c5fc505bc851e864e104830a');
 assert.equal(scalable.baselineTree,'76cd92c3ed10a5b8dbc2530426038ed1b5b4c868');
@@ -54,18 +61,26 @@ const licensePassDemoDispenser=JSON.parse(readFileSync(new URL('../docs/context7
 const licensePassOwnerCard=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-owner-card-delta.json',import.meta.url)));
 const licensePassAmbiguousReconcile=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-ambiguous-reconcile-delta.json',import.meta.url)));
 const earlyMatchVerify=JSON.parse(readFileSync(new URL('../docs/context72-production/early-match-verify-delta.json',import.meta.url)));
-const licensePassShare45=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-share-45-delta.json',import.meta.url)));
-const providerErrorLogging=JSON.parse(readFileSync(new URL('../docs/context72-production/provider-error-logging-delta.json',import.meta.url)));
-assert.equal(providerErrorLogging.baselineSource,'39f1c49d0da2493172dec2d40b8a3451541de414');
-assert.equal(providerErrorLogging.baselineTree,'1dec9254521a9efa39fbba66ee9195ee4e728b9c');
-assert.deepEqual(providerErrorLogging.allowedPaths,['server/provider-http.mjs']);
-assert.deepEqual(providerErrorLogging.addedRuntimeFiles,[]);
-assert.deepEqual(providerErrorLogging.addedMigrations,[]);
-assert.equal(providerErrorLogging.productionPackageSeal,false);
-assert.equal(providerErrorLogging.productionDeploymentVerified,false);
-assert.equal(licensePassShare45.baselineSource,'2c210054e9d08b89894728f3e54fb8ba0acbef25');
-assert.equal(licensePassShare45.baselineTree,'ab88153148cb7e1e57ac5bfad39787ff87d0e9b1');
-assert.deepEqual(licensePassShare45.allowedPaths,['server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/provider-http.mjs']);
+const licenseRevokePrep=JSON.parse(readFileSync(new URL('../docs/context72-production/license-revoke-prep-delta.json',import.meta.url)));
+const licenseRevokeProduction=JSON.parse(readFileSync(new URL('../docs/context72-production/license-revoke-production-delta.json',import.meta.url)));
+const publishedClaim=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-published-claim-delta.json',import.meta.url)));
+assert.equal(publishedClaim.baselineSource,'25df84e0d7e289ec981171907d8a059629fc00e7');
+assert.equal(publishedClaim.baselineTree,'7c8deb5f09c54f0f78e95c1bddea298dd08d3033');
+assert.deepEqual(publishedClaim.allowedPaths,['server/bff.mjs','server/license-pass.mjs','server/license-pass-widget.mjs','server/storage/d1-license-pass-store.mjs','server/storage/d1-early-match-inventory-store.mjs']);
+const issuanceTerms=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuance-terms-delta.json',import.meta.url)));
+assert.equal(issuanceTerms.baselineSource,'799fc3ebe83f82ca319fc43ed7347daf7b4e352a');
+assert.equal(issuanceTerms.baselineTree,'1b0e51fb7ca903fe1fdd2dc846ab8b566890da42');
+assert.deepEqual(issuanceTerms.allowedPaths,['server/license-pass.mjs','server/license-pass-inventory.mjs','server/license-pass-group-overrides.mjs','server/license-pass-provider.mjs','server/storage/d1-license-pass-store.mjs']);
+const unclaimedRevoke=JSON.parse(readFileSync(new URL('../docs/context72-production/unclaimed-lease-revoke-delta.json',import.meta.url)));
+assert.equal(unclaimedRevoke.baselineSource,'5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5');
+assert.equal(unclaimedRevoke.baselineTree,'2a4b36144a525caec1942404892d5faa7d7fde2a');
+assert.deepEqual(unclaimedRevoke.allowedPaths,['server/lease-action-preview.mjs']);
+assert.equal(licenseRevokeProduction.baselineSource,'68c71bf5acaa925b6b506af42f9b574fb4c694d0');
+assert.equal(licenseRevokeProduction.baselineTree,'1985e385751b289c8c0cd1d54d235207d0c66907');
+assert.deepEqual(licenseRevokeProduction.allowedPaths,['server/bff.mjs','server/lease-action-preview.mjs']);
+assert.equal(licenseRevokePrep.baselineSource,'2c210054e9d08b89894728f3e54fb8ba0acbef25');
+assert.equal(licenseRevokePrep.baselineTree,'ab88153148cb7e1e57ac5bfad39787ff87d0e9b1');
+assert.deepEqual(licenseRevokePrep.allowedPaths,['server/audit-log.mjs','server/bff.mjs','server/lease-action-preview.mjs','server/lease-actions.mjs','server/license-pass-provider.mjs']);
 assert.equal(licensePassAmbiguousReconcile.baselineSource,'4ad34e35dde69a7a68a33b98a9cecdfde58004c5');
 assert.equal(licensePassAmbiguousReconcile.baselineTree,'367f7dc9a89d8ff0d4211abc3446160e93ca0bd8');
 assert.deepEqual(licensePassAmbiguousReconcile.allowedPaths,['server/license-pass-provider.mjs','server/license-pass.mjs','server/live-data.mjs','server/provider-http.mjs','server/storage/d1-license-pass-store.mjs']);
@@ -117,19 +132,6 @@ for(const migration of uloReplyPoll.addedMigrations) {
 for(const migration of earlyMatchVerify.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the integration token migration is pinned by exact bytes');
-}
-const broadcastFixes=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-pr90-review-fixes-delta.json',import.meta.url)));
-assert.equal(broadcastFixes.baselineSource,'b59b184c847f4dc72d5920dbb819ca85e8ed21de');
-assert.equal(broadcastFixes.baselineTree,'9c18f00c9fb2b8b14170918e6feb060afbe8d02c');
-assert.equal(broadcastFixes.integrationBaseSource,'2e25c8cb70aaa6c750e21839e5430927798b0e57');
-assert.equal(broadcastFixes.integrationBaseTree,'65e0c167c53b8251430e42d205301b65d9421a47');
-assert.equal(broadcastFixes.scope,'source-only-candidate-unsealed');
-assert.equal(broadcastFixes.productionPackageSeal,false);
-assert.equal(broadcastFixes.productionDeploymentVerified,false);
-assert.deepEqual(broadcastFixes.allowedPaths,['migrations/0028_grok_broadcast_delivery_recovery.sql','server/bff.mjs','server/grok-broadcast-automation.mjs','server/license-broadcast.mjs','server/reward-review-store.mjs','server/storage/d1-grok-broadcast-store.mjs','server/storage/d1-reward-review-store.mjs','server/wallet-session.mjs']);
-for(const migration of broadcastFixes.addedMigrations) {
- const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
- assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the broadcast recovery migration is pinned by exact bytes');
 }
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
@@ -184,176 +186,193 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(postPr83.graphs[entry]??{})) {
    assert.ok(postPr83.allowedPaths.includes(path),'post-PR83 follow-up delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'post-PR83 delta binds the exact merged source graph');
-   if (!licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassCreateInventory.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'post-PR83 delta binds the exact local source-only candidate bytes');
+   if (!licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassCreateInventory.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'post-PR83 delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(grokMassAudience.graphs[entry]??{})) {
    assert.ok(grokMassAudience.allowedPaths.includes(path) || grokMassAudience.addedRuntimeFiles.includes(path),'grok mass audience delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok mass audience delta binds the exact merged source graph');
-   if (!grokAudienceCheckFix.graphs[entry]?.[path] && !grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'grok mass audience delta binds the exact local source-only candidate bytes');
+   if (!grokAudienceCheckFix.graphs[entry]?.[path] && !grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'grok mass audience delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(grokAudienceCheckFix.graphs[entry]??{})) {
    assert.ok(grokAudienceCheckFix.allowedPaths.includes(path) || grokAudienceCheckFix.addedRuntimeFiles.includes(path),'grok audience check fix delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok audience check fix delta binds the exact merged source graph');
-   if (!grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'grok audience check fix delta binds the exact local source-only candidate bytes');
+   if (!grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'grok audience check fix delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(grokD1BoundParams.graphs[entry]??{})) {
    assert.ok(grokD1BoundParams.allowedPaths.includes(path) || grokD1BoundParams.addedRuntimeFiles.includes(path),'grok D1 bound params delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok D1 bound params delta binds the exact merged source graph');
-   if (!uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'grok D1 bound params delta binds the exact local source-only candidate bytes');
+   if (!uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'grok D1 bound params delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(uloReplyPoll.graphs[entry]??{})) {
    assert.ok(uloReplyPoll.allowedPaths.includes(path) || uloReplyPoll.addedRuntimeFiles.includes(path),'ulo reply poll delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'ulo reply poll delta binds the exact merged source graph');
-   if (!uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassCreateInventory.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'ulo reply poll delta binds the exact local source-only candidate bytes');
+   if (!uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassCreateInventory.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'ulo reply poll delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(uloReplyPollerFixes.graphs[entry]??{})) {
    assert.ok(uloReplyPollerFixes.allowedPaths.includes(path) || uloReplyPollerFixes.addedRuntimeFiles.includes(path),'ulo reply poller fixes delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'ulo reply poller fixes delta binds the exact merged source graph');
-   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'ulo reply poller fixes delta binds the exact local source-only candidate bytes');
+   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'ulo reply poller fixes delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(uloReplyNeedsReviewTone.graphs[entry]??{})) {
    assert.ok(uloReplyNeedsReviewTone.allowedPaths.includes(path),'ulo reply needs-review tone delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'ulo reply needs-review tone delta binds the exact merged source graph');
-   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'ulo reply needs-review tone delta binds the exact local source-only candidate bytes');
+   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'ulo reply needs-review tone delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(walletDispenser.graphs[entry]??{})) {
    assert.ok(walletDispenser.allowedPaths.includes(path),'wallet dispenser delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'wallet dispenser delta binds the exact merged source graph');
-   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
+   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassOnboarding.graphs[entry]??{})) {
    assert.ok(licensePassOnboarding.allowedPaths.includes(path),'license pass onboarding delta stays within the reviewed public widget runtime');
    assert.equal(expected[path]??null,change.before,'license pass onboarding delta binds the exact merged source graph');
-   if (!licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassEmbedEmail.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass onboarding delta binds the exact local source-only candidate bytes');
+   if (!licensePassIssuingFreeze.graphs[entry]?.[path] && !licensePassEmbedEmail.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license pass onboarding delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassIssuingFreeze.graphs[entry]??{})) {
    assert.ok(licensePassIssuingFreeze.allowedPaths.includes(path) || licensePassIssuingFreeze.addedRuntimeFiles.includes(path),'issuing freeze delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'issuing freeze delta binds the exact merged source graph');
-   if (!licensePassCreateInventory.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'issuing freeze delta binds the exact local source-only candidate bytes');
+   if (!licensePassCreateInventory.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'issuing freeze delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassCreateInventory.graphs[entry]??{})) {
    assert.ok(licensePassCreateInventory.allowedPaths.includes(path),'create inventory delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'create inventory delta binds the exact merged source graph');
-   if (!leaseExtension.graphs[entry]?.[path] && !leaseManagementFacts.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'create inventory delta binds the exact local source-only candidate bytes');
+   if (!leaseExtension.graphs[entry]?.[path] && !leaseManagementFacts.graphs[entry]?.[path] && !licensePassIssuance.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'create inventory delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(leaseExtension.graphs[entry]??{})) {
    assert.ok(leaseExtension.allowedPaths.includes(path),'lease extension delta stays within its reviewed server runtime');
    assert.equal(expected[path]??null,change.before,'lease extension delta binds the exact preserved baseline source graph');
-   if (!licensePassDemoDispenser.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'lease extension delta binds the exact local source-only candidate bytes');
+   if (!licensePassDemoDispenser.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'lease extension delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(leaseManagementFacts.graphs[entry]??{})) {
    assert.ok(leaseManagementFacts.allowedPaths.includes(path),'lease management facts delta stays within its reviewed server runtime');
    assert.equal(expected[path]??null,change.before,'lease management facts delta binds the exact preserved baseline source graph');
-   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'lease management facts delta binds the exact local source-only candidate bytes');
+   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'lease management facts delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassAgentPrompt.graphs[entry]??{})) {
    assert.ok(licensePassAgentPrompt.allowedPaths.includes(path),'license pass agent prompt delta stays within its reviewed server runtime');
    assert.equal(expected[path]??null,change.before,'license pass agent prompt delta binds the exact preserved baseline source graph');
-   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass agent prompt delta binds the exact local source-only candidate bytes');
+   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license pass agent prompt delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassIssuance.graphs[entry]??{})) {
    assert.ok(licensePassIssuance.allowedPaths.includes(path),'license pass issuance delta stays within the wallet-inventory gate');
    assert.equal(expected[path]??null,change.before,'license pass issuance delta binds the exact preserved baseline source graph');
-   if (!licensePassDemoDispenser.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass issuance delta binds the exact local source-only candidate bytes');
+   if (!licensePassDemoDispenser.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license pass issuance delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassEmbedEmail.graphs[entry]??{})) {
    assert.ok(licensePassEmbedEmail.allowedPaths.includes(path),'license pass embed email delta stays within the reviewed public widget runtime');
    assert.equal(expected[path]??null,change.before,'license pass embed email delta binds the exact preserved baseline source graph');
-   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass embed email delta binds the exact local source-only candidate bytes');
+   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license pass embed email delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassDemoDispenser.graphs[entry]??{})) {
    assert.ok(licensePassDemoDispenser.allowedPaths.includes(path),'license pass demo dispenser delta stays within the synthetic demo runtime');
    assert.equal(expected[path]??null,change.before,'license pass demo dispenser delta binds the exact preserved baseline source graph');
-   if (!licensePassOwnerCard.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass demo dispenser delta binds the exact local source-only candidate bytes');
+   if (!licensePassOwnerCard.graphs[entry]?.[path] && !licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license pass demo dispenser delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassOwnerCard.graphs[entry]??{})) {
    assert.ok(licensePassOwnerCard.allowedPaths.includes(path),'license pass owner card delta stays within the owner list selection');
    assert.equal(expected[path]??null,change.before,'license pass owner card delta binds the exact preserved baseline source graph');
-   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) {
-    assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'license pass owner card delta binds the exact local source-only candidate bytes');
+   if (!licensePassAmbiguousReconcile.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) {
+    if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license pass owner card delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(licensePassAmbiguousReconcile.graphs[entry]??{})) {
    assert.ok(licensePassAmbiguousReconcile.allowedPaths.includes(path),'ambiguous reconcile delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'ambiguous reconcile delta binds the exact preserved baseline source graph');
-   if (!earlyMatchVerify.graphs[entry]?.[path] && !licensePassShare45.graphs[entry]?.[path]) assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'ambiguous reconcile delta binds the exact local source-only candidate bytes');
+   if (!pr123Integration.graphs[entry]?.[path] && !earlyMatchVerify.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) if (!publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'ambiguous reconcile delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(earlyMatchVerify.graphs[entry]??{})) {
    assert.ok(earlyMatchVerify.allowedPaths.includes(path) || earlyMatchVerify.addedRuntimeFiles.includes(path),'early match verify delta stays within its read-only runtime');
    assert.equal(expected[path]??null,change.before,'early match verify delta binds the exact preserved baseline source graph');
-   if (!licensePassShare45.graphs[entry]?.[path]) assert.equal(change.after,broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'early match verify delta binds the exact local source-only candidate bytes');
+   if (!pr123Integration.graphs[entry]?.[path] && !licenseRevokePrep.graphs[entry]?.[path]) if (!publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'early match verify delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
-  for(const [path,change] of Object.entries(licensePassShare45.graphs[entry]??{})) {
-   assert.ok(licensePassShare45.allowedPaths.includes(path),'share 45 delta stays within the reviewed License Pass runtime');
-   assert.equal(expected[path]??null,change.before,'share 45 delta binds the exact preserved baseline source graph');
-   assert.equal(change.after,providerErrorLogging.graphs[entry]?.[path]?.before??broadcastFixes.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'share 45 delta binds the exact preserved source bytes');
+  for(const [path,change] of Object.entries(licenseRevokePrep.graphs[entry]??{})) {
+   assert.ok(licenseRevokePrep.allowedPaths.includes(path),'license revoke prep delta stays within the owner revoke runtime');
+   assert.equal(expected[path]??null,change.before,'license revoke prep delta binds the exact preserved baseline source graph');
+   if (!pr123Integration.graphs[entry]?.[path] && !licenseRevokeProduction.graphs[entry]?.[path]) if (!publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'license revoke prep delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
-  for(const [path,change] of Object.entries(broadcastFixes.graphs[entry]??{})) {
-   assert.ok(broadcastFixes.allowedPaths.includes(path),'broadcast recovery stays within its reviewed runtime');
-   assert.equal(expected[path]??null,change.before,'broadcast recovery binds the preserved source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'broadcast recovery binds the local candidate bytes');
+  for(const [path,change] of Object.entries(licenseRevokeProduction.graphs[entry]??{})) {
+   assert.ok(licenseRevokeProduction.allowedPaths.includes(path),'production revoke delta stays within the owner end-lease runtime');
+   assert.equal(expected[path]??null,change.before,'production revoke delta binds the exact preserved baseline source graph');
+   if (!pr123Integration.graphs[entry]?.[path] && !publishedClaim.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'production revoke delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
-  for(const [path,change] of Object.entries(providerErrorLogging.graphs[entry]??{})) {
-   assert.ok(providerErrorLogging.allowedPaths.includes(path),'provider logging changes only its reviewed transport');
-   assert.equal(expected[path]??null,change.before,'provider logging binds the exact preceding combined candidate bytes');
-   assert.match(change.after,/^[0-9a-f]{64}$/);
-   assert.equal(change.after,localGraph(root,entry)[path],'provider logging binds the exact local candidate bytes');
+  for(const [path,change] of Object.entries(publishedClaim.graphs[entry]??{})) {
+   assert.ok(publishedClaim.allowedPaths.includes(path),'published inventory claim delta stays within the license pass issuance runtime');
+   assert.equal(expected[path]??null,change.before,'published inventory claim delta binds the exact preserved baseline source graph');
+   if (!pr123Integration.graphs[entry]?.[path] && !issuanceTerms.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'published inventory claim delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(issuanceTerms.graphs[entry]??{})) {
+   assert.ok(issuanceTerms.allowedPaths.includes(path),'issuance terms delta stays within the license pass term runtime');
+   assert.equal(expected[path]??null,change.before,'issuance terms delta binds the exact preserved baseline source graph');
+   if (!pr123Integration.graphs[entry]?.[path] && !unclaimedRevoke.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'issuance terms delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(unclaimedRevoke.graphs[entry]??{})) {
+   assert.ok(unclaimedRevoke.allowedPaths.includes(path),'unclaimed revoke delta stays within the owner end-lease runtime');
+   assert.equal(expected[path]??null,change.before,'unclaimed revoke delta binds the exact preserved baseline source graph');
+   if (!pr123Integration.graphs[entry]?.[path]) assert.equal(change.after,localGraph(root,entry)[path],'unclaimed revoke delta binds the exact local source-only candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(pr123Integration.graphs[entry]??{})) {
+   assert.ok(pr123Integration.allowedPaths.includes(path),'PR 123 integration changes stay within its exact current-main overlay');
+   assert.equal(expected[path]??null,change.before,'PR 123 integration overlay starts at the pinned current-main graph');
+   assert.match(change.after,/^[0-9a-f]{64}$/,'PR 123 integration delta pins the exact merged source bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

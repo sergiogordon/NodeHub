@@ -17,7 +17,7 @@ export const LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT = 250_000;
 const preparedWalletInventorySelections = new WeakSet();
 
 /** Validate one fresh provider snapshot and prepare the complete eligible set. */
-export function prepareWalletInventorySelection({ owner, snapshot, groups, walletSettings, groupOverrides = [], inventoryLimit = 1000, now = Date.now(), maxAgeMs = 30_000 } = {}) {
+export function prepareWalletInventorySelection({ owner, snapshot, groups, walletSettings, groupOverrides = [], passTerms = null, inventoryLimit = 1000, now = Date.now(), maxAgeMs = 30_000 } = {}) {
   const ownerWalletAddress = normalizedWalletAddress(owner?.walletAddress);
   if (!owner || typeof owner.subjectId !== "string" || !owner.subjectId || !ownerWalletAddress) fail("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE");
   if (!Number.isSafeInteger(inventoryLimit) || inventoryLimit < 1 || inventoryLimit > 1000) fail("LICENSE_PASS_INVENTORY_LIMIT_INVALID");
@@ -44,6 +44,9 @@ export function prepareWalletInventorySelection({ owner, snapshot, groups, walle
     minUptimePercentage: walletSettings.licenseLeaseDefaultMinUptimePercentage,
     marketplaceOn: walletSettings.licenseMarketplaceOn,
   });
+  // Issuance terms belong to the pass. Wallet defaults stay available for a
+  // caller that has not saved a pass yet; they must not replace a pass that has.
+  const issuanceBase = passTerms ? validatedPassTerms(passTerms) : walletDefaults;
   const groupsById = new Map();
   for (const group of groups) {
     if (groupsById.has(group.id)) fail("LICENSE_PASS_GROUP_MEMBERSHIP_AMBIGUOUS");
@@ -74,7 +77,7 @@ export function prepareWalletInventorySelection({ owner, snapshot, groups, walle
     if (matchingOverrides.length > 1) fail("LICENSE_PASS_GROUP_OVERRIDE_AMBIGUOUS");
     const selectedGroupId = matchingOverrides[0] ?? null;
     const groupTerms = selectedGroupId ? overrides.get(selectedGroupId) : {};
-    const termsSnapshot = validatedPassTerms({ ...walletDefaults, ...groupTerms });
+    const termsSnapshot = validatedPassTerms({ ...issuanceBase, ...groupTerms });
     const hasLeaseWindow = (typeof row.leaseFrom === "string" && row.leaseFrom.length > 0)
       || (typeof row.leaseTo === "string" && row.leaseTo.length > 0);
     eligible.push({

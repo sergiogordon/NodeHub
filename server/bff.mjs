@@ -54,6 +54,7 @@ import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWi
 import {
   LICENSE_PASS_CREATE_LEASE_COMMAND,
   LICENSE_PASS_SETTINGS_COMMAND,
+  endedLeasePoolRelease,
   licensePassWriteGate,
   walletInventoryLicensePassWriteCommands,
   walletInventoryLicensePassWriteGate,
@@ -1432,9 +1433,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     licenseDirectorySubrequestBudget: runtimeConfig.mode === "live" && licenseIndexStore === null ? 100 : undefined,
   });
   const accountSettings = createAccountSettings({ sessions: accountSessions, readWallet: liveData.readWalletSettings, request: providerRequest, enabled: runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true, auditLog });
+  const earlyMatchInventory = earlyMatchInventoryStoreFromEnv(env);
   const earlyMatch = createEarlyMatchIntegration({
     store: integrationTokenStoreFromEnv(env),
-    inventoryStore: earlyMatchInventoryStoreFromEnv(env),
+    inventoryStore: earlyMatchInventory,
     read: (session, source, pagination, extra) => liveData.readAuthenticatedSource(session, source, pagination, extra),
     requireTenantSession: accountSessions.requireTenantSession,
     origin: runtimeConfig.allowedOrigins[0] ?? "https://manage.unetworknodes.io",
@@ -1500,6 +1502,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return { tenantId: tenant.accountId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress.toLowerCase() };
     },
     readLeaseCode: liveData.readLicensePassLease,
+    readPublishedInventory: tenantId => earlyMatchInventory.readPublishedPassCandidates(tenantId),
     writeGate: ({ env: gateEnv, scalable = false } = {}) => (scalable
       ? walletInventoryLicensePassWriteGate({ env: gateEnv ?? env })
       : licensePassWriteGate({ approved: cap1PilotIssuingEnabled(gateEnv ?? env), env: gateEnv ?? env })),
@@ -1600,6 +1603,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       ? { tenantId, subjectId: fixtureSession.subjectId, walletAddress: fixtureSession.walletAddress.toLowerCase() }
       : null,
     readLeaseCode: async () => null,
+    readPublishedInventory: async () => ({ generation: 1, licenseIds: [...DEMO_LICENSE_PASS_GROUP.licenseIds] }),
     createToken: createDemoLicensePassToken,
   });
   // Served, not generated per request: the script is a constant, and rebuilding
@@ -1638,8 +1642,53 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     sessions: accountSessions,
     request: providerRequest,
     extensionStore: leaseExtensionStoreFromEnv(env),
+    // Extend, settings, and the other lease commands stay on the loopback gate.
+    // End-lease is the one production action: the deployment flag, the tenant
+    // owner wallet, a preview id, and the typed acknowledgement all have to hold.
     liveAccepted: runtimeConfig.providerWritesOptedIn,
+    endLeaseLiveAccepted: env.UNETWORK_LIVE_MUTATIONS === "1",
+    assertTenantOwner: session => {
+      const tenant = tenantDirectory.resolveSession(session);
+      if (tenant.accountId !== session.tenantId || tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== String(session.walletAddress ?? "").toLowerCase()) {
+        throw new ProviderError("LEASE_OWNER_REQUIRED", 403);
+      }
+    },
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
+    onLeaseEnded: async ({ session, licenseId, row }) => {
+      const tenantId = session?.tenantId;
+      if (typeof tenantId !== "string") return;
+      const store = licensePassStoreFromEnv(env);
+      let quantity = 0;
+      if (store && typeof store.listPool === "function" && typeof store.markPoolOccupancy === "function") {
+        try {
+          const pool = await store.listPool(tenantId, { limit: 10000 });
+          const entry = Array.isArray(pool) ? pool.find(item => item?.licenseId === licenseId) : null;
+          const release = endedLeasePoolRelease({
+            row: {
+              id: licenseId,
+              isBound: row?.isBound,
+              isLeased: row?.isLeased,
+              leaseTo: row?.lease?.endAt ?? null,
+              leaseState: row?.leaseState ?? null,
+              leaseUserId: row?.leaseUserId ?? null,
+              nodeId: row?.nodeId ?? null,
+              revoked: row?.revoked === true,
+            },
+            entry,
+          });
+          if (release) {
+            const marked = await store.markPoolOccupancy({
+              tenantId,
+              widgetId: release.widgetId,
+              updatedAt: new Date().toISOString(),
+              availableLicenseIds: [release.licenseId],
+            });
+            if (marked === true) quantity = 1;
+          }
+        } catch { /* The provider result stands. The pool audit can mark the row later. */ }
+      }
+      auditLog.record({ eventType: "lease_revoke_verified", accountId: tenantId, metadata: { state: "verified", quantity } });
+    },
   });
   const communityAccess = communityReviewAccess(env);
   const communityReviewEnabled = communityAccess.enabled;

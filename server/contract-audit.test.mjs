@@ -37,7 +37,7 @@ describe("contract registry audit", () => {
     // deliberate edit here rather than a quiet flag flip.
     assert.deepEqual(result.sessionWriteCommands, [
       { id: "licenses.update-alias", liveAccepted: true },
-      { id: "licenses.end-lease", liveAccepted: false },
+      { id: "licenses.end-lease", liveAccepted: true },
       { id: "lease.extension.extend", liveAccepted: true },
       { id: "lease.extension.request", liveAccepted: false },
       { id: "lease.extension.approve", liveAccepted: false },

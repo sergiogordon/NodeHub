@@ -170,6 +170,15 @@ function invalid(code = "LICENSE_PASS_REQUEST_INVALID", status = 400) {
   return new ProviderError(code, status);
 }
 
+function publishedCandidateSet(value) {
+  if (!Array.isArray(value)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+  const ids = new Set();
+  for (const id of value) {
+    if (typeof id === "string" && LICENSE_ID.test(id)) ids.add(id);
+  }
+  return ids;
+}
+
 function assertPattern(value, pattern, code = "LICENSE_PASS_REQUEST_INVALID", status = 400) {
   if (typeof value !== "string" || !pattern.test(value)) throw invalid(code, status);
   return value;
@@ -681,22 +690,25 @@ export function createInMemoryLicensePassStore() {
         entry: { entryId: candidate.entryId, licenseId: candidate.licenseId, alias: candidate.alias ?? null, leaseState: candidate.leaseState },
       };
     },
-    async claimReservation({ reservation, job }) {
+    async claimReservation({ reservation, job, publishedLicenseIds }) {
       if (!reservation || !job || reservation.tenantId !== job.tenantId || reservation.reservationId !== job.reservationId || reservation.state !== "reserved" || reservation.leaseCode !== null || job.status !== "queued" || job.reason !== null) throw new Error("LICENSE_PASS_STORAGE_INVALID");
       const replayId = claims.get(claimKey(reservation.tenantId, reservation.widgetId, reservation.claimHash));
       if (replayId !== undefined) return { reserved: false, entry: null, existing: clone(reservations.get(replayId)) };
       if (reservations.has(reservation.reservationId)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+      const publishedIds = publishedLicenseIds === undefined ? null : publishedCandidateSet(publishedLicenseIds);
       if (reservation.scalableMode === true) {
         const config = definitions.get(reservation.widgetId);
         const snapshot = walletSnapshots.get(walletScopeKey(reservation.tenantId, reservation.widgetId));
         const nowMs = Date.parse(reservation.createdAt);
+        const refreshedAt = Date.parse(snapshot?.refreshedAt ?? "");
+        const snapshotFresh = Number.isFinite(nowMs) && Number.isFinite(refreshedAt) && nowMs >= refreshedAt && nowMs - refreshedAt <= 30_000;
         if (!config || config.tenantId !== reservation.tenantId || config.state !== "open" || config.scalableMode !== true
           || config.explicitOptIn !== true || config.hardLimit !== 0 || config.revision !== reservation.configRevision
           || config.inventoryRevision !== reservation.inventoryRevision || config.tokenHash !== reservation.tokenHash
           || config.ownerSubjectId !== reservation.ownerSubjectId || normalizedWalletAddress(config.ownerWalletAddress) !== normalizedWalletAddress(reservation.ownerWalletAddress)
           || !snapshot || snapshot.state !== "ready" || snapshot.ownerSubjectId !== config.ownerSubjectId
           || snapshot.ownerWalletAddress !== config.ownerWalletAddress || snapshot.inventoryRevision !== config.inventoryRevision
-          || !Number.isFinite(nowMs) || nowMs < Date.parse(snapshot.refreshedAt) || nowMs - Date.parse(snapshot.refreshedAt) > 30_000
+          || (publishedIds ? false : !snapshotFresh)
           || (config.passExpiresAt && config.passExpiresAt <= reservation.createdAt)) return { reserved: false, entry: null, existing: null };
       } else if (reservation.policyVersion === 2) {
         const config = definitions.get(reservation.widgetId);
@@ -705,6 +717,7 @@ export function createInMemoryLicensePassStore() {
       }
       const candidate = poolEntries(reservation.tenantId).find((entry) => {
         if (entry.state !== "available" || entry.leaseState !== "not_leased") return false;
+        if (publishedIds && !publishedIds.has(entry.licenseId)) return false;
         if (reservation.scalableMode === true) {
           const facts = walletFacts.get(walletFactKey(reservation.tenantId, reservation.widgetId, entry.licenseId));
           return entry.widgetId === reservation.widgetId && entry.ownerSubjectId === reservation.ownerSubjectId
@@ -718,7 +731,18 @@ export function createInMemoryLicensePassStore() {
       });
       if (!candidate) return { reserved: false, entry: null, existing: null };
       const facts = reservation.scalableMode === true ? walletFacts.get(walletFactKey(reservation.tenantId, reservation.widgetId, candidate.licenseId)) : null;
-      const storedReservation = { ...clone(reservation), ...(facts ? { termsSnapshot: clone(facts.termsSnapshot), selectedGroupId: facts.selectedGroupId } : {}), entryId: candidate.entryId, licenseId: candidate.licenseId, alias: candidate.alias ?? null };
+      const claimConfig = reservation.scalableMode === true ? definitions.get(reservation.widgetId) : null;
+      const claimOverride = facts?.selectedGroupId && Array.isArray(claimConfig?.groupOverrides)
+        ? claimConfig.groupOverrides.find(row => row?.groupId === facts.selectedGroupId)
+        : null;
+      const claimTerms = claimConfig ? validatedPassTerms({
+        sharePercentage: claimConfig.sharePercentage,
+        durationMonths: claimConfig.durationMonths,
+        minUptimePercentage: claimConfig.minUptimePercentage,
+        marketplaceOn: claimConfig.marketplaceOn,
+        ...(claimOverride?.leaseTerms && typeof claimOverride.leaseTerms === "object" ? claimOverride.leaseTerms : {}),
+      }) : null;
+      const storedReservation = { ...clone(reservation), ...(claimTerms ? { termsSnapshot: claimTerms, selectedGroupId: facts?.selectedGroupId ?? null } : {}), entryId: candidate.entryId, licenseId: candidate.licenseId, alias: candidate.alias ?? null };
       const storedJob = { ...clone(job), ...(reservation.scalableMode === true ? { ownerSubjectId: reservation.ownerSubjectId, ownerWalletAddress: reservation.ownerWalletAddress } : {}), licenseId: candidate.licenseId };
       Object.assign(candidate, { state: "reserved", reservationId: reservation.reservationId, reservedUntil: reservation.expiresAt, updatedAt: reservation.updatedAt });
       reservations.set(reservation.reservationId, storedReservation);
@@ -1049,6 +1073,7 @@ export function createLicensePass({
   readLicenseIdentities = null,
   rateLimit = null,
   createToken = createLicensePassToken,
+  readPublishedInventory = null,
 } = {}) {
   if (!store || typeof store.claimReservation !== "function" || typeof store.renewReservation !== "function" || typeof store.assignReservation !== "function" || typeof store.releaseUnstartedReservation !== "function") throw new Error("LICENSE_PASS_STORE_REQUIRED");
   if (!sessions || typeof sessions.requireSession !== "function") throw new Error("LICENSE_PASS_SESSIONS_REQUIRED");
@@ -1156,6 +1181,29 @@ export function createLicensePass({
     return current;
   }
 
+  async function publishedPassCandidates(tenantId) {
+    if (typeof readPublishedInventory !== "function") throw invalid("LICENSE_PASS_BUSY", 503);
+    let published;
+    try {
+      published = await readPublishedInventory(tenantId);
+    } catch (error) {
+      if (error?.code === "LICENSE_PASS_BUSY") throw error;
+      throw invalid("LICENSE_PASS_BUSY", 503);
+    }
+    if (published == null) throw invalid("LICENSE_PASS_BUSY", 503);
+    if (!Number.isSafeInteger(published.generation) || published.generation < 1 || !Array.isArray(published.licenseIds)) {
+      throw invalid("LICENSE_PASS_BUSY", 503);
+    }
+    const ids = [];
+    const seen = new Set();
+    for (const id of published.licenseIds) {
+      if (typeof id !== "string" || !LICENSE_ID.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  }
+
   async function freshWalletInventory(session, tenantId, { forceRefresh = true, config = null } = {}) {
     if (!scalableModeEnabled()) throw invalid("LICENSE_PASS_SCALABLE_DISABLED", 503);
     if (typeof readWalletInventory !== "function") throw invalid("LICENSE_PASS_INVENTORY_READ_UNAVAILABLE", 503);
@@ -1176,12 +1224,24 @@ export function createLicensePass({
     const groupOverrides = config?.groupOverrides ?? [];
     const inventoryLimit = config?.inventoryLimit ?? 1000;
     const passSnapshotMaxAgeMs = inventory.snapshot?.coverage?.passSnapshotMaxAgeMs;
+    const passTerms = Number.isInteger(config?.sharePercentage)
+      && Number.isInteger(config?.durationMonths)
+      && Number.isInteger(config?.minUptimePercentage)
+      && typeof config?.marketplaceOn === "boolean"
+      ? {
+        sharePercentage: config.sharePercentage,
+        durationMonths: config.durationMonths,
+        minUptimePercentage: config.minUptimePercentage,
+        marketplaceOn: config.marketplaceOn,
+      }
+      : null;
     const prepared = prepareWalletInventorySelection({
       owner,
       snapshot: inventory.snapshot,
       groups: inventory.groups,
       walletSettings: licensePassWalletSettingsForIssuance(inventory.walletSettings, config),
       groupOverrides,
+      passTerms,
       inventoryLimit,
       now: now(),
       ...(Number.isSafeInteger(passSnapshotMaxAgeMs) ? { maxAgeMs: passSnapshotMaxAgeMs } : {}),
@@ -1278,24 +1338,10 @@ export function createLicensePass({
 
   async function refreshWalletConfig(session, config, { forceRefresh = true } = {}) {
     const selected = await freshWalletInventory(session, config.tenantId, { forceRefresh, config });
-    const currentDefaults = {
-      sharePercentage: config.sharePercentage,
-      durationMonths: config.durationMonths,
-      minUptimePercentage: config.minUptimePercentage,
-      marketplaceOn: config.marketplaceOn,
-    };
-    const defaultsChanged = JSON.stringify(currentDefaults) !== JSON.stringify(selected.walletDefaults);
-    if (defaultsChanged) {
-      const next = {
-        ...config,
-        ...selected.walletDefaults,
-        inventoryRevision: config.inventoryRevision + 1,
-        updatedAt: stamp(),
-      };
-      if (!await store.writeDefinition(next, config.revision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
-      const updated = await currentConfig(config.tenantId, config.widgetId);
-      if (!updated || updated.revision !== config.revision + 1) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
-    }
+    // A refresh replaces which licenses are eligible. It does not replace the
+    // pass's saved lease terms with the wallet's current defaults. That copy
+    // turned a 45/12/55 marketplace-off pass into the wallet's marketplace
+    // floor (share 50, marketplace on) and the next create sent those numbers.
     const durable = await currentConfig(config.tenantId, config.widgetId);
     if (!durable) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
     await persistWalletInventory(durable, selected);
@@ -1331,6 +1377,12 @@ export function createLicensePass({
       licenseId: reservation.licenseId,
       verifiedGroups: verified.groups,
       groupOverrides: overrides,
+      passTerms: {
+        sharePercentage: config.sharePercentage,
+        durationMonths: config.durationMonths,
+        minUptimePercentage: config.minUptimePercentage,
+        marketplaceOn: config.marketplaceOn,
+      },
       walletSettings: licensePassWalletSettingsForIssuance(verified.walletSettings, config),
       reservation: {
         selectedGroupId: reservation.selectedGroupId ?? null,
@@ -1595,8 +1647,19 @@ export function createLicensePass({
       // its request. A matching error code alone is not enough: a final guard
       // can reject locally after settings were written but before CREATE.
       const confirmedAbsent = error?.code === "LEASE_CODE_NOT_PRESENT";
+      const termsMismatch = error?.termsMismatch === true;
       const ambiguous = createCommandDispatched && (confirmedAbsent || ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code));
       const providerCode = typeof error?.providerCode === "string" ? error.providerCode : null;
+      const reportedPercentage = value => Number.isInteger(value) ? value : null;
+      if (termsMismatch) {
+        console.error(JSON.stringify({
+          event: "license_pass_readback_terms_mismatch",
+          expectedSharePercentage: reportedPercentage(error.expectedSharePercentage),
+          expectedMinUptimePercentage: reportedPercentage(error.expectedMinUptimePercentage),
+          observedSharePercentage: reportedPercentage(error.observedSharePercentage),
+          observedMinUptimePercentage: reportedPercentage(error.observedMinUptimePercentage),
+        }));
+      }
       console.error(JSON.stringify({
         event: "license_pass_activation_failed",
         code: typeof error?.code === "string" ? error.code : "UNKNOWN",
@@ -1628,7 +1691,7 @@ export function createLicensePass({
         }
       }
       const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE";
-      const reason = targetIneligible ? "TARGET_NOT_ELIGIBLE" : prewrite ? "PREWRITE_REVALIDATION_FAILED" : ambiguous
+      const reason = termsMismatch ? "READBACK_TERMS_MISMATCH" : targetIneligible ? "TARGET_NOT_ELIGIBLE" : prewrite ? "PREWRITE_REVALIDATION_FAILED" : ambiguous
         ? (!publicResponse && error?.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" ? "READBACK_NOT_CONFIRMED" : "PROVIDER_OUTCOME_AMBIGUOUS")
         : (error?.code === "LEASE_CODE_SETTINGS_WRITE_FAILED" ? "SETTINGS_WRITE_FAILED" : createCommandDispatched ? "PROVIDER_CREATE_REFUSED" : "CREATE_NOT_DISPATCHED");
       if (ambiguous || targetIneligible) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
@@ -1777,12 +1840,6 @@ export function createLicensePass({
     if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "completed", reason: "READBACK_CONFIRMED", updatedAt: activationStartedAt });
     await updateAllocation({ tenantId, reservationId, state: "issued", reason: "READBACK_CONFIRMED", updatedAt: activationStartedAt, metadata: { leaseStartAt: outcome.startAt, leaseEndAt: outcome.endAt, sharePercentage: outcome.sharePercentage, minUptimePercentage: outcome.minUptimePercentage } });
     record({ eventType: "license_pass_generation_completed", accountId: tenantId, metadata: { state: "issued" } });
-    if (scalable && scalableModeEnabled()) {
-      try {
-        const providerSession = await getProviderSession(tenantId);
-        await refreshWalletConfig(providerSession, config, { forceRefresh: true });
-      } catch { /* inventory refill is best-effort after a confirmed issuance */ }
-    }
     const assigned = await readReservation(tenantId, reservationId);
     const operation = await readAllocation(tenantId, reservationId);
     if (!assigned || assigned.state !== "assigned" || typeof assigned.leaseCode !== "string" || assigned.leaseCode.length === 0) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
@@ -2277,11 +2334,9 @@ export function createLicensePass({
         const candidate = { ...config, ...policy, ...walletPolicy };
         const selected = await freshWalletInventory(session, tenantId, { forceRefresh: true, config: candidate });
         const inventoryPolicyChanged = config.inventoryLimit !== walletPolicy.inventoryLimit
-          || JSON.stringify(config.groupOverrides ?? []) !== JSON.stringify(walletPolicy.groupOverrides)
-          || JSON.stringify({ sharePercentage: config.sharePercentage, durationMonths: config.durationMonths, minUptimePercentage: config.minUptimePercentage, marketplaceOn: config.marketplaceOn }) !== JSON.stringify(selected.walletDefaults);
+          || JSON.stringify(config.groupOverrides ?? []) !== JSON.stringify(walletPolicy.groupOverrides);
         const next = {
           ...candidate,
-          ...selected.walletDefaults,
           name,
           terms,
           state: body.explicitOptIn ? config.state : "closed",
@@ -2636,12 +2691,11 @@ export function createLicensePass({
         return { data: reservationView(replay, { nowMs: now(), replayed: true, generation: replay.state === "assigned" ? "completed" : "queued", generationReason: gate.reason }) };
       }
 
+      let publishedLicenseIds;
       if (scalable) {
         if (gate?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
         if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
-        const providerSession = await getProviderSession(tenantId);
-        const selected = await freshWalletInventory(providerSession, tenantId, { forceRefresh: true, config });
-        await persistWalletInventory(config, selected);
+        publishedLicenseIds = await publishedPassCandidates(tenantId);
       }
 
       const at = stamp();
@@ -2680,7 +2734,11 @@ export function createLicensePass({
         createdAt: at,
         updatedAt: at,
       };
-      const claimed = await store.claimReservation({ reservation: reservationSeed, job: jobSeed });
+      const claimed = await store.claimReservation({
+        reservation: reservationSeed,
+        job: jobSeed,
+        ...(Array.isArray(publishedLicenseIds) ? { publishedLicenseIds } : {}),
+      });
       if (!claimed.reserved || !claimed.entry) {
         if (claimed.existing) return { data: reservationView(claimed.existing, { nowMs: now(), replayed: true, generation: claimed.existing.state === "assigned" ? "completed" : "queued", generationReason: gate.reason }) };
         if (!scalable && config.policyVersion === 2 && await store.countAdmissions(tenantId, widgetId) >= config.hardLimit) throw invalid("LICENSE_PASS_LIMIT_REACHED", 409);

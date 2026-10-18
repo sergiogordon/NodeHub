@@ -513,6 +513,9 @@ test("the inventory snapshot round-trips through D1 and drops the previous gener
     licenses: [license(licenseId, ulo, { isLeased: true })],
     audience: [{ licenseId, leaseId, uloUserId: ulo }],
   });
+  const candidates = await store.readPublishedPassCandidates(tenantId);
+  assert.equal(candidates.generation, 1);
+  assert.deepEqual(candidates.licenseIds, []);
   const published = await store.readPublished(tenantId);
   assert.equal(published.generation, 1);
   assert.equal(published.licenses.length, 1);
@@ -531,4 +534,30 @@ test("the inventory snapshot round-trips through D1 and drops the previous gener
   assert.equal(replaced.licenses[0].id, otherId);
   const leftover = await db.prepare("SELECT COUNT(*) AS n FROM early_match_license_rows WHERE generation = 1").first();
   assert.equal(leftover.n, 0);
+  assert.deepEqual((await store.readPublishedPassCandidates(tenantId)).licenseIds, []);
+});
+
+test("published pass candidates are the unleased rows of the latest generation", async () => {
+  const freeId = "0x1111111111111111111111111111111111111111111111111111111111111111";
+  const memory = createMemoryEarlyMatchInventoryStore();
+  const db = createSqliteD1();
+  db.exec(readMigrations().find(file => file.name === "0039_early_match_inventory.sql").sql);
+  const durable = createD1EarlyMatchInventoryStore({ db });
+  for (const store of [memory, durable]) {
+    assert.equal(await store.readPublishedPassCandidates(tenantId), null);
+    await store.beginBuild(tenantId, 1_700_000_000_000);
+    await store.finishBuild(tenantId, 1, {
+      observedAt: 1_700_000_000_000,
+      licenses: [
+        license(licenseId),
+        { id: freeId, isLeased: false, leaseUserId: null },
+        { id: otherId, isLeased: false, leaseUserId: "still-assigned" },
+      ],
+      audience: [],
+    });
+    const candidates = await store.readPublishedPassCandidates(tenantId);
+    assert.equal(candidates.generation, 1);
+    assert.deepEqual(candidates.licenseIds, [freeId]);
+  }
+  db.close();
 });

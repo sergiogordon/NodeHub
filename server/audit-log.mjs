@@ -73,6 +73,9 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   license_pass_generation_refused: Object.freeze(["reason"]),
   license_pass_generation_completed: Object.freeze(["state"]),
   license_pass_claimed: Object.freeze(["state"]),
+  // Owner revoke settled by readback. No license id and no lease code: both
+  // can carry a holder secret, and the pool row is the place the license lives.
+  lease_revoke_verified: Object.freeze(["state", "quantity"]),
   ulo_reply_poll_started: Object.freeze(["state"]),
   ulo_reply_poll_completed: Object.freeze(["state", "quantity", "reason"]),
   ulo_reply_poll_skipped: Object.freeze(["reason"]),

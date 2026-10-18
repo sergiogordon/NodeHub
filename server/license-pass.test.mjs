@@ -139,6 +139,10 @@ function scalableFixture({ groups, afterSettings, walletLicenses, baseStore = cr
       if (typeof assertSession === "function") await assertSession(session);
       return { owner, groups: structuredClone(memberships), walletSettings };
     },
+    readPublishedInventory: async () => ({
+      generation: 1,
+      licenseIds: providerLicenses.filter(row => row?.isLeased !== true && row?.isBound !== true).map(row => row.id),
+    }),
     readWalletInventory: async (_session, { assertSession } = {}) => {
       inventoryReads += 1;
       if (typeof assertSession === "function") await assertSession(session);

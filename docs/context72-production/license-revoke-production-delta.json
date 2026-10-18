@@ -1,0 +1,21 @@
+{
+  "baselineSource": "68c71bf5acaa925b6b506af42f9b574fb4c694d0",
+  "baselineTree": "1985e385751b289c8c0cd1d54d235207d0c66907",
+  "purpose": "Arm single-license end-lease in production for the tenant owner only, behind the preview id and the typed REVOKE LEASE acknowledgement. Other lease actions stay on the loopback gate.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/lease-action-preview.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "8c129315e4f1b361ec3c188840816241577d205ce3827949f976e9b7313f6212",
+        "after": "4928ddfd2a8b446be73e14ddbab7aa05a70783cee30bb375b642efa53942cfd1"
+      },
+      "server/lease-action-preview.mjs": {
+        "before": "9760ab61480143691316c42a673839e8f469bfc02e734106ccd81ed1b7ff503c",
+        "after": "e528f8445918c45bb07254efbf0219119ddd82edc65f3bc10f91c072bb04eef3"
+      }
+    }
+  }
+}

@@ -677,6 +677,10 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
         retry("Too many requests right now. Try again in a moment.", false);
         return;
       }
+      if (name === "LICENSE_PASS_BUSY") {
+        retry("Inventory is still publishing. Try again in a moment.", false);
+        return;
+      }
       if (name === "LICENSE_PASS_PASS_NOT_ACTIVE" || name === "LICENSE_PASS_GENERATION_FAILED" || name === "PROVIDER_SESSION_UNAVAILABLE" || name === "LICENSE_PASS_TARGET_READ_UNAVAILABLE") {
         retry("That request ended before a lease code was issued. Try again.", true);
         return;
@@ -823,6 +827,14 @@ const LICENSE_PASS_HOSTED_REQUEST_SOURCE = `(function () {
         return;
       }
       if (name === "LICENSE_PASS_POOL_EMPTY") { setStatus("No licenses are available right now."); return; }
+      if (name === "LICENSE_PASS_BUSY") {
+        busy = false;
+        button.disabled = false;
+        emailInput.disabled = false;
+        button.textContent = IDLE_LABEL;
+        setStatus("Inventory is still publishing. Try again in a moment.");
+        return;
+      }
       if (name === "LICENSE_PASS_WIDGET_CLOSED" || name === "LICENSE_PASS_GENERATION_DISABLED") { setStatus("This dispenser is not accepting requests right now."); return; }
       busy = false;
       button.disabled = false;
