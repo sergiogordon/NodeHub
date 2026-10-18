@@ -1272,7 +1272,7 @@ export async function runGrokBroadcastThenInventory({
   earlyMatch = null,
   scheduledTime = Date.now(),
 } = {}) {
-  let grokBroadcast = null;
+  let grokBroadcast;
   try {
     grokBroadcast = grokBroadcastAutomation
       ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime })

@@ -8,7 +8,7 @@
     "server/cloudflare-worker.mjs": {
       "server/bff.mjs": {
         "before": "5410d7c2339d36f8a22501577f25948babc2770b0842c9074455eb09c78fa779",
-        "after": "3dc96ee70e8564d253315bc98cd0af3276c9becd5691a3b251635c6811f70af9"
+        "after": "342989effac8b3285377b2df4a91174c4690097dcb955ef642d85a10a1fe0d7c"
       }
     }
   }
