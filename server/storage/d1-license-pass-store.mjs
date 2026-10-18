@@ -646,11 +646,16 @@ SELECT p.tenant_id, ?, p.widget_id, p.entry_id, p.license_id, p.alias, ?, 'reser
 FROM license_pass_pool p JOIN license_pass_definitions d ON d.tenant_id=p.tenant_id AND d.widget_id=p.widget_id
 WHERE p.tenant_id=? AND p.widget_id=? AND p.reservation_id=? AND p.state='reserved' AND d.scalable_mode=1 AND d.explicit_opt_in=1`;
 const RESERVATION_TERMS_FROM_WALLET_FACTS = `UPDATE license_pass_reservations SET terms_json=(
- SELECT f.terms_json FROM license_pass_wallet_pool_facts f JOIN license_pass_pool p
-  ON p.tenant_id=f.tenant_id AND p.widget_id=f.widget_id AND p.license_id=f.license_id
- WHERE f.tenant_id=license_pass_reservations.tenant_id AND f.widget_id=license_pass_reservations.widget_id
-  AND f.license_id=license_pass_reservations.license_id AND f.owner_subject_id=license_pass_reservations.owner_subject_id
-  AND f.owner_wallet_address=license_pass_reservations.owner_wallet_address AND p.reservation_id=license_pass_reservations.reservation_id
+ SELECT json_patch(
+  json_object('sharePercentage', d.share_percentage, 'durationMonths', d.duration_months, 'minUptimePercentage', d.min_uptime_percentage, 'marketplaceOn', json(CASE WHEN d.marketplace_on THEN 'true' ELSE 'false' END)),
+  COALESCE((
+   SELECT json(json_extract(override.value, '$.leaseTerms'))
+   FROM json_each(d.group_overrides_json) AS override
+   WHERE json_extract(override.value, '$.groupId') = license_pass_reservations.selected_group_id
+  ), json('{}'))
+ )
+ FROM license_pass_definitions d
+ WHERE d.tenant_id = license_pass_reservations.tenant_id AND d.widget_id = license_pass_reservations.widget_id
 ) WHERE tenant_id=? AND reservation_id=? AND owner_subject_id IS NOT NULL`;
 const JOB_INSERT_FROM_CLAIM = `INSERT INTO license_pass_jobs (${JOB_COLUMNS})
 SELECT tenant_id, ?, reservation_id, 'provider_generation', 'queued', NULL, ?, ?, owner_subject_id, owner_wallet_address

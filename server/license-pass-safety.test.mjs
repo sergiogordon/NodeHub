@@ -574,6 +574,99 @@ for (const kind of ["memory", "d1"]) test(`${kind}: a live-bound published candi
   } finally { h.close(); }
 });
 
+for (const kind of ["memory", "d1"]) test(`${kind}: wallet default drift cannot replace the pass terms a create sends`, async () => {
+  const walletSettings = {
+    licenseLeaseDefaultSharePercentage: 45,
+    licenseLeaseDefaultDurationMonths: 12,
+    licenseLeaseDefaultMinUptimePercentage: 55,
+    licenseMarketplaceOn: false,
+  };
+  const h = harness(kind, { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" }, walletSettings });
+  try {
+    const p = await walletPass(h);
+    assert.deepEqual(
+      { sharePercentage: p.opened.terms.sharePercentage, durationMonths: p.opened.terms.durationMonths, minUptimePercentage: p.opened.terms.minUptimePercentage, marketplaceOn: p.opened.terms.marketplaceOn },
+      { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: false },
+    );
+    walletSettings.licenseLeaseDefaultSharePercentage = 50;
+    walletSettings.licenseMarketplaceOn = true;
+    const refreshed = await change(h, p.widget, "refresh-pool");
+    assert.equal(refreshed.terms.sharePercentage, 45);
+    assert.equal(refreshed.terms.marketplaceOn, false);
+    const configured = await change(h, p.widget, "wallet-configure", { explicitOptIn: true });
+    assert.equal(configured.terms.sharePercentage, 45);
+    assert.equal(configured.terms.minUptimePercentage, 55);
+    assert.equal(configured.terms.marketplaceOn, false);
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, `pass-terms-${kind}`);
+    assert.equal(issued.data.unoSharePercentage, 45);
+    assert.equal(issued.data.minimumUptimePercentage, 55);
+    const create = creates(h).at(-1);
+    assert.equal(create.body.sharePercentage, 45);
+    assert.equal(create.body.durationMonths, 12);
+    assert.equal(create.body.minUptimePercentage, 55);
+    const settings = h.writes.find(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path && write.body.licenseId === create.body.licenseId);
+    assert.equal(settings.body.leaseDefaultSharePercentage, 45);
+    assert.equal(settings.body.leaseDefaultDurationMonths, 12);
+    assert.equal(settings.body.leaseDefaultMinUptimePercentage, 55);
+    assert.equal(settings.body.marketplaceOn, false);
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.deepEqual(reservation.termsSnapshot, { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: false });
+    const allocation = await h.store.readAllocation(reservation.reservationId);
+    assert.equal(allocation.reason, "READBACK_CONFIRMED");
+    assert.equal(allocation.sharePercentage, 45);
+    assert.equal(allocation.minUptimePercentage, 55);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: a readback whose share or uptime differs from the pass terms is not issued`, async () => {
+  const h = harness(kind, {
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    walletSettings: {
+      licenseLeaseDefaultSharePercentage: 45,
+      licenseLeaseDefaultDurationMonths: 12,
+      licenseLeaseDefaultMinUptimePercentage: 55,
+      licenseMarketplaceOn: false,
+    },
+    readLeaseCode: async (_session, licenseId) => ({
+      licenseId,
+      leaseCode: `SYNTHETIC-CODE-${licenseId}`,
+      startAt: new Date(START).toISOString(),
+      endAt: new Date(START + 86_400_000).toISOString(),
+      sharePercentage: 50,
+      minUptimePercentage: 55,
+    }),
+  });
+  const alerts = [];
+  const original = console.error;
+  console.error = (...args) => { alerts.push(args.map(value => String(value)).join(" ")); };
+  try {
+    const p = await walletPass(h);
+    await assert.rejects(
+      () => request(h, { widgetId: p.widget.widgetId, token: p.token }, `readback-mismatch-${kind}`),
+      error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED",
+    );
+    assert.equal(creates(h).length, 1);
+    assert.equal(creates(h)[0].body.sharePercentage, 45);
+    assert.equal(creates(h)[0].body.minUptimePercentage, 55);
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    const allocation = await h.store.readAllocation(reservation.reservationId);
+    assert.notEqual(allocation.state, "issued");
+    assert.notEqual(allocation.reason, "READBACK_CONFIRMED");
+    assert.equal(allocation.state, "ambiguous");
+    assert.equal(allocation.reason, "READBACK_TERMS_MISMATCH");
+    assert.equal(allocation.sharePercentage, null);
+    assert.equal(typeof reservation.leaseCode === "string" && reservation.leaseCode.length > 0, false);
+    const alert = alerts.map(line => { try { return JSON.parse(line); } catch { return null; } }).find(event => event?.event === "license_pass_readback_terms_mismatch");
+    assert.deepEqual(
+      { expectedSharePercentage: alert?.expectedSharePercentage, expectedMinUptimePercentage: alert?.expectedMinUptimePercentage, observedSharePercentage: alert?.observedSharePercentage, observedMinUptimePercentage: alert?.observedMinUptimePercentage },
+      { expectedSharePercentage: 45, expectedMinUptimePercentage: 55, observedSharePercentage: 50, observedMinUptimePercentage: 55 },
+    );
+  } finally {
+    console.error = original;
+    h.close();
+  }
+});
+
 test("wallet group overrides are accepted only for fresh same-owner membership and supply lease terms", async () => {
   const h = harness("memory", {
     licenseCount: 1,

@@ -81,8 +81,11 @@ function validVerifiedGroups(groups) {
  *   subset of the four effective lease fields.
  * - `reservation` contains the activation snapshot: `selectedGroupId` is a
  *   string or explicit `null`, and `terms` contains all four effective fields.
+ * - `passTerms`, when present, is the pass definition. It is the base for the
+ *   terms that may be written. A group override may replace individual fields.
+ *   Live wallet settings are not a source once the pass has its own terms.
  * - `walletSettings` uses the wallet settings keys accepted by
- *   `resolveLicensePassTerms`.
+ *   `resolveLicensePassTerms`. It is the base only when `passTerms` is omitted.
  *
  * More than one matching override is ambiguous, even when two overrides
  * happen to carry equal terms. The group choice is compared before the terms,
@@ -93,12 +96,14 @@ export function revalidateLicensePassGroupOverride({
   verifiedGroups,
   groupOverrides = [],
   walletSettings = null,
+  passTerms = null,
   reservation,
 } = {}) {
   if (!validIdentifier(licenseId)
     || !validVerifiedGroups(verifiedGroups)
     || !Array.isArray(groupOverrides)
     || groupOverrides.some((override) => !validOverride(override))
+    || (passTerms !== null && passTerms !== undefined && !isRecord(passTerms))
     || (walletSettings !== null && walletSettings !== undefined && !isRecord(walletSettings))
     || !isRecord(reservation)
     || !(reservation.selectedGroupId === null || validIdentifier(reservation.selectedGroupId))) {
@@ -125,10 +130,10 @@ export function revalidateLicensePassGroupOverride({
 
   let terms;
   try {
-    terms = resolveLicensePassTerms({
-      walletSettings,
-      requested: matchingOverrides[0]?.terms,
-    });
+    const overrideTerms = matchingOverrides[0]?.terms;
+    terms = passTerms
+      ? resolveLicensePassTerms({ requested: { ...passTerms, ...(overrideTerms ?? {}) } })
+      : resolveLicensePassTerms({ walletSettings, requested: overrideTerms });
   } catch {
     return failure(LICENSE_PASS_GROUP_OVERRIDE_REVALIDATION.TERMS_INVALID);
   }

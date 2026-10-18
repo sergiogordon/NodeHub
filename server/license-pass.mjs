@@ -725,7 +725,18 @@ export function createInMemoryLicensePassStore() {
       });
       if (!candidate) return { reserved: false, entry: null, existing: null };
       const facts = reservation.scalableMode === true ? walletFacts.get(walletFactKey(reservation.tenantId, reservation.widgetId, candidate.licenseId)) : null;
-      const storedReservation = { ...clone(reservation), ...(facts ? { termsSnapshot: clone(facts.termsSnapshot), selectedGroupId: facts.selectedGroupId } : {}), entryId: candidate.entryId, licenseId: candidate.licenseId, alias: candidate.alias ?? null };
+      const claimConfig = reservation.scalableMode === true ? definitions.get(reservation.widgetId) : null;
+      const claimOverride = facts?.selectedGroupId && Array.isArray(claimConfig?.groupOverrides)
+        ? claimConfig.groupOverrides.find(row => row?.groupId === facts.selectedGroupId)
+        : null;
+      const claimTerms = claimConfig ? validatedPassTerms({
+        sharePercentage: claimConfig.sharePercentage,
+        durationMonths: claimConfig.durationMonths,
+        minUptimePercentage: claimConfig.minUptimePercentage,
+        marketplaceOn: claimConfig.marketplaceOn,
+        ...(claimOverride?.leaseTerms && typeof claimOverride.leaseTerms === "object" ? claimOverride.leaseTerms : {}),
+      }) : null;
+      const storedReservation = { ...clone(reservation), ...(claimTerms ? { termsSnapshot: claimTerms, selectedGroupId: facts?.selectedGroupId ?? null } : {}), entryId: candidate.entryId, licenseId: candidate.licenseId, alias: candidate.alias ?? null };
       const storedJob = { ...clone(job), ...(reservation.scalableMode === true ? { ownerSubjectId: reservation.ownerSubjectId, ownerWalletAddress: reservation.ownerWalletAddress } : {}), licenseId: candidate.licenseId };
       Object.assign(candidate, { state: "reserved", reservationId: reservation.reservationId, reservedUntil: reservation.expiresAt, updatedAt: reservation.updatedAt });
       reservations.set(reservation.reservationId, storedReservation);
@@ -1207,12 +1218,24 @@ export function createLicensePass({
     const groupOverrides = config?.groupOverrides ?? [];
     const inventoryLimit = config?.inventoryLimit ?? 1000;
     const passSnapshotMaxAgeMs = inventory.snapshot?.coverage?.passSnapshotMaxAgeMs;
+    const passTerms = Number.isInteger(config?.sharePercentage)
+      && Number.isInteger(config?.durationMonths)
+      && Number.isInteger(config?.minUptimePercentage)
+      && typeof config?.marketplaceOn === "boolean"
+      ? {
+        sharePercentage: config.sharePercentage,
+        durationMonths: config.durationMonths,
+        minUptimePercentage: config.minUptimePercentage,
+        marketplaceOn: config.marketplaceOn,
+      }
+      : null;
     const prepared = prepareWalletInventorySelection({
       owner,
       snapshot: inventory.snapshot,
       groups: inventory.groups,
       walletSettings: inventory.walletSettings,
       groupOverrides,
+      passTerms,
       inventoryLimit,
       now: now(),
       ...(Number.isSafeInteger(passSnapshotMaxAgeMs) ? { maxAgeMs: passSnapshotMaxAgeMs } : {}),
@@ -1309,24 +1332,10 @@ export function createLicensePass({
 
   async function refreshWalletConfig(session, config, { forceRefresh = true } = {}) {
     const selected = await freshWalletInventory(session, config.tenantId, { forceRefresh, config });
-    const currentDefaults = {
-      sharePercentage: config.sharePercentage,
-      durationMonths: config.durationMonths,
-      minUptimePercentage: config.minUptimePercentage,
-      marketplaceOn: config.marketplaceOn,
-    };
-    const defaultsChanged = JSON.stringify(currentDefaults) !== JSON.stringify(selected.walletDefaults);
-    if (defaultsChanged) {
-      const next = {
-        ...config,
-        ...selected.walletDefaults,
-        inventoryRevision: config.inventoryRevision + 1,
-        updatedAt: stamp(),
-      };
-      if (!await store.writeDefinition(next, config.revision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
-      const updated = await currentConfig(config.tenantId, config.widgetId);
-      if (!updated || updated.revision !== config.revision + 1) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
-    }
+    // A refresh replaces which licenses are eligible. It does not replace the
+    // pass's saved lease terms with the wallet's current defaults. That copy
+    // turned a 45/12/55 marketplace-off pass into the wallet's marketplace
+    // floor (share 50, marketplace on) and the next create sent those numbers.
     const durable = await currentConfig(config.tenantId, config.widgetId);
     if (!durable) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
     await persistWalletInventory(durable, selected);
@@ -1362,6 +1371,12 @@ export function createLicensePass({
       licenseId: reservation.licenseId,
       verifiedGroups: verified.groups,
       groupOverrides: overrides,
+      passTerms: {
+        sharePercentage: config.sharePercentage,
+        durationMonths: config.durationMonths,
+        minUptimePercentage: config.minUptimePercentage,
+        marketplaceOn: config.marketplaceOn,
+      },
       walletSettings: verified.walletSettings,
       reservation: {
         selectedGroupId: reservation.selectedGroupId ?? null,
@@ -1626,8 +1641,19 @@ export function createLicensePass({
       // its request. A matching error code alone is not enough: a final guard
       // can reject locally after settings were written but before CREATE.
       const confirmedAbsent = error?.code === "LEASE_CODE_NOT_PRESENT";
+      const termsMismatch = error?.termsMismatch === true;
       const ambiguous = createCommandDispatched && (confirmedAbsent || ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code));
       const providerCode = typeof error?.providerCode === "string" ? error.providerCode : null;
+      const reportedPercentage = value => Number.isInteger(value) ? value : null;
+      if (termsMismatch) {
+        console.error(JSON.stringify({
+          event: "license_pass_readback_terms_mismatch",
+          expectedSharePercentage: reportedPercentage(error.expectedSharePercentage),
+          expectedMinUptimePercentage: reportedPercentage(error.expectedMinUptimePercentage),
+          observedSharePercentage: reportedPercentage(error.observedSharePercentage),
+          observedMinUptimePercentage: reportedPercentage(error.observedMinUptimePercentage),
+        }));
+      }
       console.error(JSON.stringify({
         event: "license_pass_activation_failed",
         code: typeof error?.code === "string" ? error.code : "UNKNOWN",
@@ -1659,7 +1685,7 @@ export function createLicensePass({
         }
       }
       const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE";
-      const reason = targetIneligible ? "TARGET_NOT_ELIGIBLE" : prewrite ? "PREWRITE_REVALIDATION_FAILED" : ambiguous
+      const reason = termsMismatch ? "READBACK_TERMS_MISMATCH" : targetIneligible ? "TARGET_NOT_ELIGIBLE" : prewrite ? "PREWRITE_REVALIDATION_FAILED" : ambiguous
         ? (!publicResponse && error?.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" ? "READBACK_NOT_CONFIRMED" : "PROVIDER_OUTCOME_AMBIGUOUS")
         : (error?.code === "LEASE_CODE_SETTINGS_WRITE_FAILED" ? "SETTINGS_WRITE_FAILED" : createCommandDispatched ? "PROVIDER_CREATE_REFUSED" : "CREATE_NOT_DISPATCHED");
       if (ambiguous || targetIneligible) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
@@ -2302,11 +2328,9 @@ export function createLicensePass({
         const candidate = { ...config, ...policy, ...walletPolicy };
         const selected = await freshWalletInventory(session, tenantId, { forceRefresh: true, config: candidate });
         const inventoryPolicyChanged = config.inventoryLimit !== walletPolicy.inventoryLimit
-          || JSON.stringify(config.groupOverrides ?? []) !== JSON.stringify(walletPolicy.groupOverrides)
-          || JSON.stringify({ sharePercentage: config.sharePercentage, durationMonths: config.durationMonths, minUptimePercentage: config.minUptimePercentage, marketplaceOn: config.marketplaceOn }) !== JSON.stringify(selected.walletDefaults);
+          || JSON.stringify(config.groupOverrides ?? []) !== JSON.stringify(walletPolicy.groupOverrides);
         const next = {
           ...candidate,
-          ...selected.walletDefaults,
           name,
           terms,
           state: body.explicitOptIn ? config.state : "closed",

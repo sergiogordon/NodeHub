@@ -119,6 +119,19 @@ test("rejects changed effective terms even when the group is unchanged", () => {
   assert.deepEqual(result, { ok: false, code: REVALIDATION.TERMS_CHANGED });
 });
 
+test("uses the pass terms when they differ from the live wallet defaults", () => {
+  const passTerms = { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 55, marketplaceOn: false };
+  const result = revalidateLicensePassGroupOverride({
+    licenseId: LICENSE_ID,
+    verifiedGroups: [],
+    groupOverrides: [],
+    passTerms,
+    walletSettings: { ...WALLET_SETTINGS, licenseLeaseDefaultSharePercentage: 50, licenseMarketplaceOn: true },
+    reservation: { selectedGroupId: null, terms: passTerms },
+  });
+  assert.deepEqual(result, { ok: true, selectedGroupId: null, terms: resolveLicensePassTerms({ requested: passTerms }) });
+});
+
 test("rejects wallet-default changes when no group override applies", () => {
   const oldTerms = resolveLicensePassTerms({ walletSettings: WALLET_SETTINGS });
   const updatedWalletSettings = { ...WALLET_SETTINGS, licenseLeaseDefaultSharePercentage: 60 };
