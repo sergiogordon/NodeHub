@@ -10,17 +10,21 @@ export const BILLING_PORTAL_ROUTE = "/api/billing/portal";
 const PRICE_ID = /^price_[A-Za-z0-9]{1,120}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,120}$/;
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,120}$/;
-const CHECKOUT_SESSION_ID = /^cs_test_[A-Za-z0-9_]{1,120}$/;
+const CHECKOUT_SESSION_ID = /^cs_(?:test|live)_[A-Za-z0-9_]{1,120}$/;
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
 const REQUEST_ID = /^[A-Za-z0-9_-]{16,128}$/;
 const PORTAL_CONFIGURATION_ID = /^bpc_[A-Za-z0-9]{1,120}$/;
+const WEBHOOK_ENDPOINT_ID = /^we_[A-Za-z0-9]{1,120}$/;
 const STRIPE_API = "https://api.stripe.com/v1";
 const MAX_STRIPE_RESPONSE_BYTES = 1024 * 1024;
 const STRIPE_TIMEOUT_MS = 8_000;
-
-// Live billing stays blocked in source until NodeHub's commercial terms and
-// production Stripe account have been explicitly reviewed.
-const LIVE_BILLING_ACCEPTED = false;
+const LIVE_ORIGIN = "https://manage.unetworknodes.io";
+const LIVE_WEBHOOK_URL = `${LIVE_ORIGIN}/api/billing/webhook`;
+const BILLING_EVENTS = Object.freeze([
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+]);
 
 export class StripeBillingError extends Error {
   constructor(code, status = 400) {
@@ -57,8 +61,33 @@ function configFromEnv(env = {}) {
   const portalConfiguration = typeof env.STRIPE_PORTAL_CONFIGURATION_ID === "string" && PORTAL_CONFIGURATION_ID.test(env.STRIPE_PORTAL_CONFIGURATION_ID)
     ? env.STRIPE_PORTAL_CONFIGURATION_ID
     : null;
-  const liveModeReady = mode === "live" && LIVE_BILLING_ACCEPTED && secretKey.startsWith("sk_live_") && webhookSecret.startsWith("whsec_");
-  const testModeReady = mode === "test" && secretKey.startsWith("sk_test_") && webhookSecret.startsWith("whsec_") && !duplicatePrices;
+  const webhookEndpointId = typeof env.STRIPE_WEBHOOK_ENDPOINT_ID === "string" && WEBHOOK_ENDPOINT_ID.test(env.STRIPE_WEBHOOK_ENDPOINT_ID)
+    ? env.STRIPE_WEBHOOK_ENDPOINT_ID
+    : null;
+  const liveSetupVerified = env.STRIPE_LIVE_SETUP_VERIFIED === "1";
+  const liveBillingAccepted = env.STRIPE_LIVE_BILLING_ACCEPTED === "1";
+  const liveOriginConfigured = typeof env.UNETWORK_ALLOWED_ORIGINS === "string"
+    && env.UNETWORK_ALLOWED_ORIGINS.split(",").map(origin => origin.trim()).includes(LIVE_ORIGIN);
+  const liveEnvironmentReady = env.NODE_ENV === "production"
+    && env.NODEHUB_DEPLOYMENT === "cloudflare-workers"
+    && liveOriginConfigured;
+  const liveModeReady = mode === "live"
+    && liveSetupVerified
+    && liveBillingAccepted
+    && liveEnvironmentReady
+    && secretKey.startsWith("sk_live_")
+    && webhookSecret.startsWith("whsec_")
+    && webhookEndpointId !== null
+    && starterPrice !== null
+    && proPrice !== null
+    && portalConfiguration !== null
+    && !duplicatePrices;
+  const testModeReady = mode === "test"
+    && secretKey.startsWith("sk_test_")
+    && webhookSecret.startsWith("whsec_")
+    && !duplicatePrices
+    && !liveSetupVerified
+    && !liveBillingAccepted;
   return Object.freeze({
     mode,
     secretKey,
@@ -66,8 +95,12 @@ function configFromEnv(env = {}) {
     prices,
     reconciliationPrices,
     portalConfiguration,
+    webhookEndpointId,
     duplicatePrices,
     active: testModeReady || liveModeReady,
+    liveSetupVerified,
+    liveBillingAccepted,
+    liveEnvironmentReady,
     liveModeReady,
     livemode: liveModeReady,
   });
@@ -89,6 +122,10 @@ function safeOrigin(origin) {
   return parsed.origin;
 }
 
+function sessionLivemodeMatches(sessionId, livemode) {
+  return typeof sessionId === "string" && (livemode ? sessionId.startsWith("cs_live_") : sessionId.startsWith("cs_test_"));
+}
+
 function intervalLabel(interval, count) {
   if (!new Set(["day", "week", "month", "year"]).has(interval) || !Number.isSafeInteger(count) || count < 1 || count > 36) return null;
   return count === 1 ? interval : `${count} ${interval}s`;
@@ -99,11 +136,11 @@ function moneyAmount(price) {
   return null;
 }
 
-function verifiedPlanPrice(price, priceId, definition) {
+function verifiedPlanPrice(price, priceId, definition, expectedLivemode = false) {
   const amount = moneyAmount(price);
   const interval = intervalLabel(price?.recurring?.interval, price?.recurring?.interval_count);
   const expected = definition?.monthlyPrice;
-  if (price?.id !== priceId || price?.active !== true || price?.type !== "recurring" || price?.billing_scheme !== "per_unit"
+  if (price?.id !== priceId || price?.livemode !== expectedLivemode || price?.active !== true || price?.type !== "recurring" || price?.billing_scheme !== "per_unit"
     || amount === null || interval === null || typeof price.currency !== "string" || !/^[a-z]{3}$/.test(price.currency)
     || !expected || price.currency.toUpperCase() !== expected.currency || amount !== expected.unitAmount || interval !== expected.interval) return null;
   return { amount, currency: price.currency.toUpperCase(), interval };
@@ -171,7 +208,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
   const config = configFromEnv(env);
 
   function requireStripe() {
-    if (config.mode === "live" && !LIVE_BILLING_ACCEPTED) throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
+    if (config.mode === "live" && !config.liveModeReady) throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
     if (!config.active) throw new StripeBillingError(config.duplicatePrices ? "BILLING_PRICE_CONFIGURATION_INVALID" : "BILLING_NOT_CONFIGURED", 503);
   }
 
@@ -207,7 +244,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
   }
 
   function portalFeaturesReady(configuration) {
-    if (configuration?.id !== config.portalConfiguration || configuration?.active !== true || configuration?.livemode !== false) return false;
+    if (configuration?.id !== config.portalConfiguration || configuration?.active !== true || configuration?.livemode !== config.livemode) return false;
     const features = configuration.features;
     const subscriptionUpdate = features?.subscription_update;
     const updateTypes = subscriptionUpdate?.default_allowed_updates;
@@ -236,6 +273,43 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     return portalFeaturesReady(configuration) ? configuration : null;
   }
 
+  async function verifyLiveProviderSetup() {
+    if (config.mode !== "live") return { prices: null, portal: null };
+    if (!config.liveModeReady) return null;
+    try {
+      const account = await stripeRequest("GET", "/account");
+      if (account.charges_enabled !== true || account.payouts_enabled !== true || account.details_submitted !== true) return null;
+
+      const endpoint = await stripeRequest("GET", `/webhook_endpoints/${encodeURIComponent(config.webhookEndpointId)}`);
+      const enabledEvents = endpoint.enabled_events;
+      if (!Array.isArray(enabledEvents)) return null;
+      const eventSet = new Set(enabledEvents);
+      if (endpoint.id !== config.webhookEndpointId
+        || endpoint.status !== "enabled"
+        || endpoint.livemode !== true
+        || endpoint.url !== LIVE_WEBHOOK_URL
+        || enabledEvents.length !== BILLING_EVENTS.length
+        || eventSet.size !== BILLING_EVENTS.length
+        || !BILLING_EVENTS.every(event => eventSet.has(event))) return null;
+
+      const prices = new Map();
+      for (const [planId, priceId] of config.prices) {
+        const price = await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
+        const verified = verifiedPlanPrice(price, priceId, getPlanDefinition(planId), true);
+        if (!verified) return null;
+        prices.set(planId, verified);
+      }
+      if (!prices.has("starter") || !prices.has("pro")) return null;
+      const portal = await getPortalConfiguration();
+      if (!portal) return null;
+      return { prices, portal };
+    } catch {
+      // Do not expose provider errors or partial readiness. Live billing only
+      // becomes available after every read-only prerequisite succeeds.
+      return null;
+    }
+  }
+
   async function readPortalReadiness(shouldCheck) {
     if (!shouldCheck) return { available: false, reason: null };
     if (!config.portalConfiguration) return { available: false, reason: "The Stripe customer portal is not configured." };
@@ -262,7 +336,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     return Object.freeze({
       mode: config.mode,
       configured: config.active,
-      liveBillingBlocked: config.mode === "live" && !LIVE_BILLING_ACCEPTED,
+      liveBillingBlocked: config.mode === "live" && !config.liveModeReady,
       currentPlan: {
         id: plan?.id ?? canonicalPlanId(resolvedPlanId),
         label: plan?.label ?? "Unknown plan",
@@ -294,12 +368,17 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
   async function status(session) {
     const tenant = tenantFor(session, tenantDirectory);
     const base = accountStatus(session);
+    const liveReadiness = config.mode === "live" && config.active ? await verifyLiveProviderSetup() : null;
+    const liveProviderReady = config.mode !== "live" || liveReadiness !== null;
     const availablePlans = [];
-    for (const configured of base.availablePlans) {
+    for (const configured of liveProviderReady ? base.availablePlans : []) {
       const priceId = config.prices.get(configured.planId);
       try {
-        const price = await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
-        const verified = verifiedPlanPrice(price, priceId, getPlanDefinition(configured.planId));
+        const price = liveReadiness?.prices.get(configured.planId)
+          ?? await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
+        const verified = liveReadiness
+          ? price
+          : verifiedPlanPrice(price, priceId, getPlanDefinition(configured.planId), false);
         if (!verified) continue;
         availablePlans.push({ ...configured, ...verified });
       } catch (error) {
@@ -307,21 +386,28 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
         throw new StripeBillingError("STRIPE_PRICE_READ_FAILED", 502);
       }
     }
-    const portal = await readPortalReadiness(base.portalAvailable);
+    const portal = liveReadiness
+      ? { available: Boolean(tenant.subscription.customerId), reason: null }
+      : liveProviderReady ? await readPortalReadiness(base.portalAvailable) : { available: false, reason: "Live Stripe resources are not ready for billing." };
     const checkoutStorageReady = await checkoutReservationStore.ready().catch(() => false);
-    const checkoutAvailable = base.checkoutAvailable && availablePlans.length > 0 && checkoutStorageReady;
+    const checkoutAvailable = liveProviderReady && base.checkoutAvailable && availablePlans.length > 0 && checkoutStorageReady;
     return Object.freeze({
       ...base,
+      configured: base.configured && liveProviderReady,
+      liveBillingBlocked: base.liveBillingBlocked || !liveProviderReady,
+      configurationMessage: liveProviderReady ? base.configurationMessage : "Live Stripe resources are not ready for billing.",
       subscription: {
         ...base.subscription,
         customerLinked: Boolean(tenant.subscription.customerId),
       },
       availablePlans,
       checkoutAvailable,
+      invoiceHistoryAvailable: base.invoiceHistoryAvailable && liveProviderReady,
       checkoutUnavailableReason: base.checkoutAvailable && !checkoutStorageReady
         ? "Checkout storage is not ready. Apply the billing database migration before enabling Checkout."
-        : base.checkoutAvailable && availablePlans.length === 0 ? "No recurring plan prices are ready." : null,
-      portalAvailable: portal.available,
+        : !liveProviderReady ? "Live Stripe resources are not ready for billing."
+          : base.checkoutAvailable && availablePlans.length === 0 ? "No recurring plan prices are ready." : null,
+      portalAvailable: liveProviderReady && portal.available,
       portalUnavailableReason: portal.reason ?? base.portalUnavailableReason,
     });
   }
@@ -329,6 +415,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
   async function invoices(session) {
     const tenant = tenantFor(session, tenantDirectory);
     if (!config.active || !tenant.subscription.customerId) return Object.freeze({ invoices: [], available: false });
+    if (config.mode === "live" && !await verifyLiveProviderSetup()) return Object.freeze({ invoices: [], available: false });
     if (!CUSTOMER_ID.test(tenant.subscription.customerId)) throw new StripeBillingError("BILLING_CUSTOMER_ID_INVALID", 503);
     const result = await stripeRequest("GET", "/invoices", { params: { customer: tenant.subscription.customerId, limit: 12 } });
     if (!Array.isArray(result.data)) throw new StripeBillingError("STRIPE_INVOICE_RESPONSE_INVALID", 502);
@@ -338,21 +425,33 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
   async function checkout(session, { origin, planId, idempotencyKey } = {}) {
     const tenant = tenantFor(session, tenantDirectory);
     if (!config.active) requireStripe();
+    if (!await checkoutReservationStore.ready().catch(() => false)) throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_UNAVAILABLE", 503);
     if (typeof planId !== "string" || !config.prices.has(planId) || !getPlanDefinition(planId)) throw new StripeBillingError("BILLING_PLAN_NOT_AVAILABLE", 400);
-    if (config.mode !== "test") throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
+    if (config.mode !== "test" && config.mode !== "live") throw new StripeBillingError("BILLING_NOT_CONFIGURED", 503);
+    const liveReadiness = config.mode === "live" ? await verifyLiveProviderSetup() : null;
+    if (config.mode === "live" && !liveReadiness) throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
     const priceId = config.prices.get(planId);
-    const currentPrice = await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
-    if (!verifiedPlanPrice(currentPrice, priceId, getPlanDefinition(planId))) throw new StripeBillingError("BILLING_PRICE_NOT_READY", 503);
+    const currentPrice = liveReadiness?.prices.get(planId)
+      ?? await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
+    if (!currentPrice || (!liveReadiness && !verifiedPlanPrice(currentPrice, priceId, getPlanDefinition(planId), false))) throw new StripeBillingError("BILLING_PRICE_NOT_READY", 503);
     if (typeof idempotencyKey !== "string" || !REQUEST_ID.test(idempotencyKey)) throw new StripeBillingError("BILLING_IDEMPOTENCY_KEY_INVALID", 400);
     if (!new Set(["not_configured", "canceled", "incomplete_expired"]).has(tenant.subscription.status)) throw new StripeBillingError("BILLING_SUBSCRIPTION_ALREADY_EXISTS", 409);
     if (tenant.subscription.customerId && !CUSTOMER_ID.test(tenant.subscription.customerId)) throw new StripeBillingError("BILLING_CUSTOMER_ID_INVALID", 503);
     const trustedOrigin = safeOrigin(origin);
     const nowSeconds = Math.floor(now() / 1000);
     let reservation = await checkoutReservationStore.get({ accountId: tenant.accountId });
+    // Sandbox sessions belong to a separate Stripe namespace and cannot create
+    // or settle a live subscription. Drop a retained sandbox reservation when
+    // switching this account to live, without querying live Stripe for a test ID.
+    if (config.livemode && reservation?.sessionId?.startsWith("cs_test_")) {
+      await checkoutReservationStore.release({ accountId: tenant.accountId, sessionId: reservation.sessionId });
+      reservation = null;
+    }
     // A stored session is reusable while active. After its bounded expiration,
     // confirm Stripe marked it expired before allowing a new attempt. A completed
     // session remains reserved until its subscription webhook updates this account.
     if (reservation?.sessionId && reservation.sessionExpiresAt <= nowSeconds) {
+      if (!sessionLivemodeMatches(reservation.sessionId, config.livemode)) throw new StripeBillingError("BILLING_CHECKOUT_SESSION_MODE_MISMATCH", 409);
       const previousSession = await stripeRequest("GET", `/checkout/sessions/${encodeURIComponent(reservation.sessionId)}`);
       const previousSubscriptionId = typeof previousSession?.subscription === "string" ? previousSession.subscription : previousSession?.subscription?.id;
       const completedSubscriptionHasEnded = previousSession?.status === "complete"
@@ -367,6 +466,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     const claim = await checkoutReservationStore.claim({ accountId: tenant.accountId, planId, idempotencyKey, nowSeconds });
     if (claim?.state !== "claimed" || !claim.reservation) throw new StripeBillingError("BILLING_CHECKOUT_IN_PROGRESS", 409);
     reservation = claim.reservation;
+    if (reservation.sessionId && !sessionLivemodeMatches(reservation.sessionId, config.livemode)) throw new StripeBillingError("BILLING_CHECKOUT_SESSION_MODE_MISMATCH", 409);
     const params = {
       mode: "subscription",
       "line_items[0][price]": priceId,
@@ -381,8 +481,11 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
       expires_at: reservation.sessionExpiresAt,
       ...(tenant.subscription.customerId ? { customer: tenant.subscription.customerId } : {}),
     };
-    const result = await stripeRequest("POST", "/checkout/sessions", { params, idempotencyKey: `nodehub:checkout:${tenant.accountId}:${reservation.idempotencyKey}` });
-    if (typeof result.id !== "string" || !CHECKOUT_SESSION_ID.test(result.id) || typeof result.url !== "string" || !result.url.startsWith("https://checkout.stripe.com/")) throw new StripeBillingError("STRIPE_CHECKOUT_RESPONSE_INVALID", 502);
+    const checkoutIdempotencyKey = config.livemode
+      ? `nodehub:checkout:live:${tenant.accountId}:${reservation.idempotencyKey}`
+      : `nodehub:checkout:${tenant.accountId}:${reservation.idempotencyKey}`;
+    const result = await stripeRequest("POST", "/checkout/sessions", { params, idempotencyKey: checkoutIdempotencyKey });
+    if (typeof result.id !== "string" || !CHECKOUT_SESSION_ID.test(result.id) || !sessionLivemodeMatches(result.id, config.livemode) || typeof result.url !== "string" || !result.url.startsWith("https://checkout.stripe.com/")) throw new StripeBillingError("STRIPE_CHECKOUT_RESPONSE_INVALID", 502);
     try {
       await checkoutReservationStore.complete({ accountId: tenant.accountId, idempotencyKey: reservation.idempotencyKey, sessionId: result.id });
     } catch {
@@ -396,10 +499,12 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
   async function portal(session, { origin, idempotencyKey } = {}) {
     const tenant = tenantFor(session, tenantDirectory);
     requireStripe();
-    if (config.mode !== "test") throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
+    if (config.mode !== "test" && config.mode !== "live") throw new StripeBillingError("BILLING_NOT_CONFIGURED", 503);
+    const liveReadiness = config.mode === "live" ? await verifyLiveProviderSetup() : null;
+    if (config.mode === "live" && !liveReadiness) throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
     if (!tenant.subscription.customerId || !CUSTOMER_ID.test(tenant.subscription.customerId)) throw new StripeBillingError("BILLING_CUSTOMER_NOT_FOUND", 409);
     if (!config.portalConfiguration) throw new StripeBillingError("BILLING_PORTAL_NOT_CONFIGURED", 503);
-    if (!await getPortalConfiguration()) throw new StripeBillingError("BILLING_PORTAL_FEATURES_NOT_READY", 503);
+    if (!liveReadiness && !await getPortalConfiguration()) throw new StripeBillingError("BILLING_PORTAL_FEATURES_NOT_READY", 503);
     if (typeof idempotencyKey !== "string" || !REQUEST_ID.test(idempotencyKey)) throw new StripeBillingError("BILLING_IDEMPOTENCY_KEY_INVALID", 400);
     const trustedOrigin = safeOrigin(origin);
     const result = await stripeRequest("POST", "/billing_portal/sessions", {
@@ -408,7 +513,9 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
         configuration: config.portalConfiguration,
         return_url: `${trustedOrigin}/#/billing`,
       },
-      idempotencyKey: `nodehub:portal:${tenant.accountId}:${idempotencyKey}`,
+      idempotencyKey: config.livemode
+        ? `nodehub:portal:live:${tenant.accountId}:${idempotencyKey}`
+        : `nodehub:portal:${tenant.accountId}:${idempotencyKey}`,
     });
     if (typeof result.url !== "string" || !result.url.startsWith("https://billing.stripe.com/")) throw new StripeBillingError("STRIPE_PORTAL_RESPONSE_INVALID", 502);
     return Object.freeze({ url: result.url });

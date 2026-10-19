@@ -13,6 +13,7 @@ test("local Cloudflare acceptance runs the Worker, full D1 schema and synthetic 
   assert.ok(result.providerCalls.stripe >= 4);
   const checkNames = new Set(result.checks.map(check => check.name));
   for (const name of [
+    "the live Checkout reservation migration is present",
     "POST /api/billing/webhook verifies and applies a signed synthetic subscription.created event",
     "created subscription is reconciled through Stripe GET and grants Starter with its AI limit",
     "POST /api/billing/webhook applies a signed subscription.updated cancellation",

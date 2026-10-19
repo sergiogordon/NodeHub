@@ -85,6 +85,7 @@ function cookieHeader(jar) {
 function fixturePrice(id, unitAmount) {
   return Response.json({
     id,
+    livemode: false,
     active: true,
     type: "recurring",
     billing_scheme: "per_unit",
@@ -352,6 +353,9 @@ export async function runLocalAcceptance({ baseUrl = LOCAL_ACCEPTANCE_BASE_URL, 
     requireCheck("full committed D1 migration schema is applied to an isolated database", Number(schema?.count) >= 35, `tables=${schema?.count ?? 0}`);
     const aiLedgerTable = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ai_run_reservations'").first();
     requireCheck("the current AI reservation migration is present", aiLedgerTable?.name === "ai_run_reservations");
+    let liveSessionColumn = false;
+    try { await db.prepare("SELECT stripe_live_session_id FROM stripe_checkout_reservations LIMIT 0").first(); liveSessionColumn = true; } catch { /* Migration check below reports the missing column. */ }
+    requireCheck("the live Checkout reservation migration is present", liveSessionColumn);
 
     const shell = await call("/");
     const csp = shell.headers.get("content-security-policy") ?? "";

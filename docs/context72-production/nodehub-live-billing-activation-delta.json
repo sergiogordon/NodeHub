@@ -1,0 +1,43 @@
+{
+  "baselineSource": "5e80839fe2b0cd863d76fae606b95371f5b9a6c5",
+  "baselineTree": "287984a368592680af6b9bbb269778782f3a6177",
+  "scope": "source-only-live-billing-activation-gates-and-production-observability",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "docs/context72-production/nodehub-live-billing-activation-delta.json",
+    "docs/stripe-billing-readiness-plan.md",
+    "migrations/0047_stripe_live_checkout_reservations.sql",
+    "scripts/cloudflare-local-acceptance.mjs",
+    "scripts/cloudflare-local-acceptance.test.mjs",
+    "scripts/context72-production-preservation.test.mjs",
+    "scripts/license-pass-schema.test.mjs",
+    "server/billing-webhook-route.test.mjs",
+    "server/storage/stripe-checkout-reservation-store.mjs",
+    "server/storage/stripe-checkout-reservation-store.test.mjs",
+    "server/stripe-billing-config.test.mjs",
+    "server/stripe-billing.mjs",
+    "server/stripe-billing.test.mjs",
+    "wrangler.jsonc"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [
+    {
+      "path": "migrations/0047_stripe_live_checkout_reservations.sql",
+      "sha256": "79b952b3f27dec7e7b7a8f9380ee42618a4e40a54e231105b14fbe7e7832e087"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/storage/stripe-checkout-reservation-store.mjs": {
+        "before": "b28ee6d960bf4636cdfcf0a986b70449e759db3895abdad2cf0182478fcdf4d7",
+        "after": "ed850a8887eae8302abe6f2fefdf116aab42b915df6cb0e95a3e5dd7c59aef64"
+      },
+      "server/stripe-billing.mjs": {
+        "before": "a90877bf06d9d38b3ace321e03905579884a76bd329925fb1351c72746c7531a",
+        "after": "da1b6bf32bf4d84c703b014fa21439c2cde728c1b36f6abd6987cd3168e6ccf5"
+      }
+    }
+  }
+}

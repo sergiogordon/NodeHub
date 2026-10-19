@@ -84,6 +84,7 @@ const signedAutomation=JSON.parse(readFileSync(new URL('../docs/context72-produc
 const retrievalScreening=JSON.parse(readFileSync(new URL('../docs/context72-production/retrieval-screening-followup-delta.json',import.meta.url)));
 const uloRejectedDraft=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-rejected-draft-guard-delta.json',import.meta.url)));
 const nodehubTiersBilling=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-tiers-billing-delta.json',import.meta.url)));
+const nodehubLiveBillingActivation=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-live-billing-activation-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 const assertHistoricalCandidate=(entry,path,change,message)=>{
  if(nodehubTiersBilling.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the NodeHub tiers and billing delta`);
@@ -181,9 +182,8 @@ assert.equal(ownerManualProductionGraph['server/owner-manual-api.mjs'].before,'e
 assert.equal(ownerManualProductionGraph['server/owner-context72-owner-manual-api.mjs'].before,'bb3a9dd02304c8de72baa633615f6f7743cacb5c8140ad9856a75c2c2ff01fc0');
 assert.equal(ownerManualProductionGraph['server/support-providers/google-vision.mjs'].before,'52ed4fdc8ef6dd2164d5d15944ce392a53ac5d65f506accf0c32aab1ea916a9a');
 const previewConfig=readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8');
-assert.deepEqual(uloRejectedDraft.previewConfig,{path:'wrangler.jsonc',before:'37de499f5ad01049c6680968f54d3b912ed0d8dd42af295dedbae0704c61bba0',after:'4a1f88a81d525ea4485e5b0ad2ab438e77c7bec31179b6ae2effe95e7d8dd0bf'});
-assert.equal(createHash('sha256').update(previewConfig).digest('hex'),uloRejectedDraft.previewConfig.after);
 const isolatedPreviewConfig=previewConfig.match(/"previews"\s*:\s*\{\s*"vars"\s*:\s*\{[\s\S]*?\}\s*\}/)?.[0]??'';
+assert.equal(createHash('sha256').update(isolatedPreviewConfig).digest('hex'),'1e36c077f85cf497bcf3dd7a8ad35501d4bea23ec289c4c577e31cf0e2da6487','production-only Wrangler settings must not alter the guarded preview environment');
 assert.match(isolatedPreviewConfig,/"BFF_MODE"\s*:\s*"disabled"/);
 assert.match(isolatedPreviewConfig,/"STRIPE_BILLING_MODE"\s*:\s*"disabled"/);
 assert.match(isolatedPreviewConfig,/"UNETWORK_ALLOWED_ORIGINS"\s*:\s*"https:\/\/codex-ulo-rejected-draft-guard-nodehub\.nodehub-uno\.workers\.dev"/);
@@ -253,6 +253,18 @@ assert.deepEqual(stripeBilling.addedMigrations,[
 for(const migration of stripeBilling.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'Stripe billing migration is pinned by exact bytes');
+}
+assert.equal(nodehubLiveBillingActivation.baselineSource,'5e80839fe2b0cd863d76fae606b95371f5b9a6c5');
+assert.equal(nodehubLiveBillingActivation.baselineTree,'287984a368592680af6b9bbb269778782f3a6177');
+assert.equal(nodehubLiveBillingActivation.productionPackageSeal,false);
+assert.equal(nodehubLiveBillingActivation.productionDeploymentVerified,false);
+assert.equal(nodehubLiveBillingActivation.productionMigrationApplied,false);
+assert.deepEqual(nodehubLiveBillingActivation.addedMigrations,[
+ {path:'migrations/0047_stripe_live_checkout_reservations.sql',sha256:nodehubLiveBillingActivation.addedMigrations[0].sha256}
+]);
+for(const migration of nodehubLiveBillingActivation.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'live Checkout migration is pinned by exact bytes');
 }
 assert.deepEqual(billingOrdering.addedMigrations,[
  {path:'migrations/0044_grok_hmac_replay_guard.sql',sha256:billingOrdering.addedMigrations[0].sha256}
@@ -561,7 +573,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(nodehubTiersBilling.graphs[entry]??{})) {
    assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'NodeHub tiers and billing stay within their explicitly reviewed runtime');
    assert.equal(expected[path]??null,change.before,'NodeHub tiers and billing begin from the exact pinned current-main graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'NodeHub tiers and billing bind the exact local source bytes');
+   assert.equal(change.after,nodehubLiveBillingActivation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'NodeHub tiers and billing bind the exact source bytes before the live activation follow-up');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(nodehubLiveBillingActivation.graphs[entry]??{})) {
+   assert.ok(nodehubLiveBillingActivation.allowedPaths.includes(path),'live billing activation stays within its explicitly reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'live billing activation starts from verified merged main');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'live billing activation binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
