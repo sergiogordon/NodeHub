@@ -16,6 +16,7 @@ const ORIGIN = "http://localhost:5173";
 const TEST_PRICE = "price_starterroutetest";
 const TEST_PRO_PRICE = "price_proroutetest";
 const PORTAL_CONFIGURATION = "bpc_routebilling";
+const LIVE_SECRET = "whsec_legacy_live_route_test";
 let currentStripeSubscription;
 let checkoutSessionRequest;
 let portalSessionRequest;
@@ -127,7 +128,7 @@ describe("billing webhook route", () => {
       stripeFetch: async (input, init) => {
         assert.equal(init.headers.authorization, "Bearer sk_test_billing_route");
         const url = new URL(input);
-        if (url.pathname.startsWith("/v1/prices/")) return Response.json({ id: url.pathname.split("/").at(-1), active: true, type: "recurring", billing_scheme: "per_unit", currency: "usd", unit_amount: url.pathname.endsWith(TEST_PRICE) ? 900 : 1900, recurring: { interval: "month", interval_count: 1 } });
+        if (url.pathname.startsWith("/v1/prices/")) return Response.json({ id: url.pathname.split("/").at(-1), livemode: false, active: true, type: "recurring", billing_scheme: "per_unit", currency: "usd", unit_amount: url.pathname.endsWith(TEST_PRICE) ? 900 : 1900, recurring: { interval: "month", interval_count: 1 } });
         if (url.pathname === `/v1/billing_portal/configurations/${PORTAL_CONFIGURATION}`) return Response.json(portalConfiguration());
         if (url.pathname === "/v1/checkout/sessions") {
           checkoutSessionRequest = { params: new URLSearchParams(init.body), idempotencyKey: init.headers["idempotency-key"] };
@@ -349,5 +350,100 @@ describe("billing webhook route without a configured secret", () => {
     });
     assert.equal(response.status, 503);
     assert.equal((await response.json()).error.code, "BILLING_SIGNATURE_VERIFIER_NOT_CONFIGURED");
+  });
+});
+
+describe("legacy live webhook route during billing rollback", () => {
+  let server;
+  let baseUrl;
+  let authenticatedHeaders;
+  let accountId;
+  const stripeCalls = [];
+  const currentLiveSubscription = {
+    id: "sub_legacyrouterlive",
+    livemode: true,
+    customer: "cus_legacyrouterlive",
+    status: "canceled",
+    current_period_end: 1_900_000_000,
+    cancel_at_period_end: false,
+    metadata: { nodehubPlanId: "starter" },
+    items: { data: [{ quantity: 1, price: { id: "price_legacyrouterlive" } }] },
+  };
+
+  before(async () => {
+    server = createBffServer({
+      config: { mode: "live", allowedOrigins: [ORIGIN] },
+      env: {
+        STRIPE_BILLING_MODE: "disabled",
+        STRIPE_SECRET_KEY: "sk_live_rollback_route_test",
+        STRIPE_WEBHOOK_SECRET: LIVE_SECRET,
+        STRIPE_PRICE_OPERATOR: "price_legacyrouterlive",
+        STRIPE_PRICE_PRO: "price_prolegacyrouterlive",
+      },
+      upstreamFetch: liveUpstream(),
+      stripeFetch: async (input, init) => {
+        const url = new URL(input);
+        stripeCalls.push({ method: init.method, path: url.pathname });
+        if (url.pathname === `/v1/subscriptions/${currentLiveSubscription.id}`) return Response.json(currentLiveSubscription);
+        throw new Error(`unexpected Stripe request: ${url.pathname}`);
+      },
+    });
+    baseUrl = await start(server);
+
+    const sessionHeaders = { host: "localhost:5173", origin: ORIGIN, "content-type": "application/json" };
+    const challengeResponse = await request(`${baseUrl}/api/auth/challenge`, {
+      method: "POST",
+      headers: sessionHeaders,
+      body: JSON.stringify({ address: account.address, chainId: 1 }),
+    });
+    assert.equal(challengeResponse.status, 200);
+    const challenge = await challengeResponse.json();
+    const verified = await request(`${baseUrl}/api/auth/verify`, {
+      method: "POST",
+      headers: { ...sessionHeaders, cookie: challengeResponse.headers.get("set-cookie").split(";")[0] },
+      body: JSON.stringify({ message: challenge.message, signature: await account.signMessage({ message: challenge.message }) }),
+    });
+    assert.equal(verified.status, 200, `sign-in failed: ${await verified.clone().text()}`);
+    authenticatedHeaders = { host: "localhost:5173", origin: ORIGIN, cookie: verified.headers.getSetCookie()[0].split(";")[0] };
+    const session = await (await request(`${baseUrl}/api/session`, { headers: authenticatedHeaders })).json();
+    accountId = session.data.accountId;
+    currentLiveSubscription.metadata.nodehubAccountId = accountId;
+  });
+
+  after(async () => {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  });
+
+  it("accepts a correctly signed live cancellation through HTTP while new billing actions stay disabled", async () => {
+    const body = JSON.stringify({
+      id: "evt_legacy_route_live_cancel",
+      type: "customer.subscription.deleted",
+      livemode: true,
+      data: { object: { id: currentLiveSubscription.id, metadata: { nodehubAccountId: accountId } } },
+    });
+    const response = await request(`${baseUrl}/api/billing/webhook`, {
+      method: "POST",
+      headers: { host: "localhost:5173", "content-type": "application/json", "stripe-signature": sign(body, LIVE_SECRET) },
+      body,
+    });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(result.data.state, "applied");
+    assert.deepEqual(stripeCalls, [{ method: "GET", path: `/v1/subscriptions/${currentLiveSubscription.id}` }]);
+
+    const session = await (await request(`${baseUrl}/api/session`, { headers: authenticatedHeaders })).json();
+    assert.equal(session.data.subscriptionStatus, "canceled");
+    assert.equal(session.data.planId, "free");
+    const status = await (await request(`${baseUrl}/api/billing/status`, { headers: authenticatedHeaders })).json();
+    assert.equal(status.data.configured, false);
+    assert.deepEqual(status.data.availablePlans, []);
+    const checkout = await request(`${baseUrl}/api/billing/checkout`, {
+      method: "POST",
+      headers: { ...authenticatedHeaders, "content-type": "application/json", "idempotency-key": "rollbackcheckout_123456789" },
+      body: JSON.stringify({ planId: "starter" }),
+    });
+    assert.equal(checkout.status, 503);
+    assert.equal((await checkout.json()).error.code, "BILLING_NOT_CONFIGURED");
+    assert.deepEqual(stripeCalls, [{ method: "GET", path: `/v1/subscriptions/${currentLiveSubscription.id}` }], "rollback accepts existing live sync reads but creates no billing writes");
   });
 });

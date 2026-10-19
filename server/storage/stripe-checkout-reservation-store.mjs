@@ -1,7 +1,7 @@
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
 const PLAN_ID = /^(?:starter|pro)$/;
 const REQUEST_ID = /^[A-Za-z0-9_-]{16,128}$/;
-const SESSION_ID = /^cs_test_[A-Za-z0-9_]{1,120}$/;
+const SESSION_ID = /^cs_(?:test|live)_[A-Za-z0-9_]{1,120}$/;
 const RESERVATION_SECONDS = 24 * 60 * 60;
 const RESERVATION_GRACE_SECONDS = 120;
 
@@ -10,37 +10,47 @@ const CLAIM = `
     (account_id, plan_id, idempotency_key, stripe_session_id, session_expires_at, expires_at, created_at)
   VALUES (?, ?, ?, NULL, ?, ?, ?)
   ON CONFLICT(account_id) DO UPDATE SET
-    plan_id = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL THEN excluded.plan_id ELSE stripe_checkout_reservations.plan_id END,
-    idempotency_key = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL THEN excluded.idempotency_key ELSE stripe_checkout_reservations.idempotency_key END,
-    stripe_session_id = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL THEN NULL ELSE stripe_checkout_reservations.stripe_session_id END,
-    session_expires_at = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL THEN excluded.session_expires_at ELSE stripe_checkout_reservations.session_expires_at END,
-    expires_at = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL THEN excluded.expires_at ELSE stripe_checkout_reservations.expires_at END,
-    created_at = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL THEN excluded.created_at ELSE stripe_checkout_reservations.created_at END
-  WHERE (stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL)
+    plan_id = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL THEN excluded.plan_id ELSE stripe_checkout_reservations.plan_id END,
+    idempotency_key = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL THEN excluded.idempotency_key ELSE stripe_checkout_reservations.idempotency_key END,
+    stripe_session_id = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL THEN NULL ELSE stripe_checkout_reservations.stripe_session_id END,
+    stripe_live_session_id = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL THEN NULL ELSE stripe_checkout_reservations.stripe_live_session_id END,
+    session_expires_at = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL THEN excluded.session_expires_at ELSE stripe_checkout_reservations.session_expires_at END,
+    expires_at = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL THEN excluded.expires_at ELSE stripe_checkout_reservations.expires_at END,
+    created_at = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL THEN excluded.created_at ELSE stripe_checkout_reservations.created_at END
+  WHERE (stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL AND stripe_checkout_reservations.stripe_live_session_id IS NULL)
      OR stripe_checkout_reservations.plan_id = excluded.plan_id
      OR (stripe_checkout_reservations.plan_id = 'operator' AND excluded.plan_id = 'starter')
-  RETURNING account_id, plan_id, idempotency_key, stripe_session_id, session_expires_at, expires_at
+  RETURNING account_id, plan_id, idempotency_key, stripe_session_id, stripe_live_session_id, session_expires_at, expires_at
 `;
 
-const COMPLETE = `
+const COMPLETE_TEST = `
   UPDATE stripe_checkout_reservations
   SET stripe_session_id = ?
   WHERE account_id = ? AND idempotency_key = ?
     AND (stripe_session_id IS NULL OR stripe_session_id = ?)
+    AND stripe_live_session_id IS NULL
+`;
+
+const COMPLETE_LIVE = `
+  UPDATE stripe_checkout_reservations
+  SET stripe_live_session_id = ?
+  WHERE account_id = ? AND idempotency_key = ?
+    AND (stripe_live_session_id IS NULL OR stripe_live_session_id = ?)
+    AND stripe_session_id IS NULL
 `;
 
 const RELEASE = `
   DELETE FROM stripe_checkout_reservations
-  WHERE account_id = ? AND stripe_session_id = ?
+  WHERE account_id = ? AND (stripe_session_id = ? OR stripe_live_session_id = ?)
 `;
 
 const READ = `
-  SELECT account_id, plan_id, idempotency_key, stripe_session_id, session_expires_at, expires_at
+  SELECT account_id, plan_id, idempotency_key, stripe_session_id, stripe_live_session_id, session_expires_at, expires_at
   FROM stripe_checkout_reservations
   WHERE account_id = ?
 `;
 
-const READY = "SELECT 1 AS ready FROM stripe_checkout_reservations LIMIT 1";
+const READY = "SELECT stripe_live_session_id FROM stripe_checkout_reservations LIMIT 1";
 const LOCK_READY = "SELECT 1 AS ready FROM stripe_billing_reconciliation_locks LIMIT 1";
 const LOCK_SECONDS = 60;
 const LOCK_CLAIM = `
@@ -72,13 +82,14 @@ function rowsOf(result) {
 }
 
 function reservationFromRow(row) {
+  if (row.stripe_session_id && row.stripe_live_session_id) throw new Error("STRIPE_CHECKOUT_RESERVATION_MODE_CONFLICT");
   return Object.freeze({
     accountId: row.account_id,
     // Existing in-flight rows keep their stored identity; expose the canonical
     // equivalent so a Starter retry can reuse the same reservation and key.
     planId: row.plan_id === "operator" ? "starter" : row.plan_id,
     idempotencyKey: row.idempotency_key,
-    sessionId: row.stripe_session_id ?? null,
+    sessionId: row.stripe_session_id ?? row.stripe_live_session_id ?? null,
     sessionExpiresAt: row.session_expires_at,
     expiresAt: row.expires_at,
   });
@@ -114,7 +125,8 @@ export function createD1StripeCheckoutReservationStore({ db } = {}) {
     if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId)
       || typeof idempotencyKey !== "string" || !REQUEST_ID.test(idempotencyKey)
       || typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) throw new Error("STRIPE_CHECKOUT_RESERVATION_INVALID");
-    const result = await db.prepare(COMPLETE).bind(sessionId, accountId, idempotencyKey, sessionId).run();
+    const query = sessionId.startsWith("cs_live_") ? COMPLETE_LIVE : COMPLETE_TEST;
+    const result = await db.prepare(query).bind(sessionId, accountId, idempotencyKey, sessionId).run();
     if (result?.meta?.changes !== 1) throw new Error("STRIPE_CHECKOUT_RESERVATION_STALE");
     return true;
   }
@@ -122,7 +134,7 @@ export function createD1StripeCheckoutReservationStore({ db } = {}) {
   async function release({ accountId, sessionId } = {}) {
     if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId)
       || typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) throw new Error("STRIPE_CHECKOUT_RESERVATION_INVALID");
-    await db.prepare(RELEASE).bind(accountId, sessionId).run();
+    await db.prepare(RELEASE).bind(accountId, sessionId, sessionId).run();
     return true;
   }
 

@@ -148,6 +148,20 @@
     },
     "production": {
       "name": "nodehub",
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "redact_query_string": true,
+        "issues": {
+          "enabled": true
+        },
+        "logs": {
+          "enabled": true,
+          "persist": true,
+          "invocation_logs": true,
+          "head_sampling_rate": 1
+        }
+      },
       "routes": [
         {
           "pattern": "manage.unetworknodes.io",
@@ -157,6 +171,8 @@
       "vars": {
         "NODE_ENV": "production",
         "STRIPE_BILLING_MODE": "disabled",
+        "STRIPE_LIVE_SETUP_VERIFIED": "0",
+        "STRIPE_LIVE_BILLING_ACCEPTED": "0",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
