@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readMigrations } from "../server/storage/migration-fixtures.mjs";
 
@@ -7,49 +6,17 @@ export const STRIPE_LIVE_CHECKOUT_MIGRATION = "0047_stripe_live_checkout_reserva
 export const AI_RUN_MIGRATION = "0046_ai_run_reservations.sql";
 export const STRIPE_DATABASE = "nodehub-production";
 
-const STRIPE_MIGRATION_SQL = readFileSync(
-  fileURLToPath(new URL(`../migrations/${STRIPE_LIVE_CHECKOUT_MIGRATION}`, import.meta.url)),
-  "utf8",
-);
-const EXPECTED_STRIPE_MIGRATION_SQL = "ALTER TABLE stripe_checkout_reservations ADD COLUMN stripe_live_session_id TEXT CHECK (stripe_live_session_id IS NULL OR stripe_live_session_id GLOB 'cs_live_*');";
-
-export function assertStripeMigrationDefinition(sql) {
-  if (typeof sql !== "string") throw new Error("STRIPE_MIGRATION_SOURCE_INVALID");
-  const normalized = sql
-    .replace(/^\s*--.*$/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (normalized !== EXPECTED_STRIPE_MIGRATION_SQL) {
-    throw new Error("STRIPE_MIGRATION_DEFINITION_MISMATCH");
-  }
-  return true;
-}
-
-export function parseStripePendingMigrationList(output, migrations = readMigrations()) {
-  if (typeof output !== "string") throw new Error("STRIPE_MIGRATION_LIST_INVALID");
-  if (!Array.isArray(migrations) || migrations.some(row => typeof row.name !== "string")) {
-    throw new Error("STRIPE_MIGRATION_SOURCE_INVALID");
-  }
-  const clean = output.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
-  if (/No migrations to apply!/i.test(clean)) return [];
-  if (!clean.includes("Migrations to be applied:")) {
-    throw new Error("STRIPE_MIGRATION_LIST_UNRECOGNIZED");
-  }
-
-  const names = [];
-  for (const line of clean.split(/\r?\n/)) {
-    const cell = line.match(/^\s*│\s*(.*?)\s*│\s*$/);
-    if (!cell) continue;
-    const name = cell[1].trim();
-    if (!name || name === "Name") continue;
-    names.push(name);
-  }
-  const sourceNames = new Set(migrations.map(row => row.name));
-  if (!names.length || new Set(names).size !== names.length || names.some(name => !sourceNames.has(name))) {
-    throw new Error("STRIPE_MIGRATION_LIST_UNRECOGNIZED");
-  }
-  return names;
-}
+const BASE_COLUMNS = Object.freeze([
+  "account_id",
+  "plan_id",
+  "idempotency_key",
+  "stripe_session_id",
+  "session_expires_at",
+  "expires_at",
+  "created_at",
+]);
+const TEST_SESSION_CHECK = /stripe_session_id\s+IS\s+NULL\s+OR\s+stripe_session_id\s+GLOB\s+'cs_test_\*'/i;
+const LIVE_SESSION_CHECK = /stripe_live_session_id\s+IS\s+NULL\s+OR\s+stripe_live_session_id\s+GLOB\s+'cs_live_\*'/i;
 
 export function assertStripeMigrationInventory(applied, migrations = readMigrations()) {
   if (!Array.isArray(applied) || applied.some(row => typeof row.name !== "string")) {
@@ -79,6 +46,29 @@ export function assertStripeExpectedHead({ expectedHead, actualHead, mainHead })
   return expectedHead;
 }
 
+export function assertStripeSchemaState({ appliedNames, tableSql, columns }) {
+  if (!Array.isArray(appliedNames) || !Array.isArray(columns) || typeof tableSql !== "string") {
+    throw new Error("STRIPE_CHECKOUT_SCHEMA_INVENTORY_INVALID");
+  }
+  const columnNames = new Set(columns.map(column => column.name));
+  if (BASE_COLUMNS.some(name => !columnNames.has(name)) || !TEST_SESSION_CHECK.test(tableSql)) {
+    throw new Error("STRIPE_CHECKOUT_BASE_SCHEMA_MISMATCH");
+  }
+
+  const migrationApplied = appliedNames.includes(STRIPE_LIVE_CHECKOUT_MIGRATION);
+  const liveColumn = columns.find(column => column.name === "stripe_live_session_id");
+  if (Boolean(liveColumn) !== migrationApplied) throw new Error("STRIPE_CHECKOUT_MIGRATION_STATE_DIVERGED");
+  if (liveColumn && (
+    String(liveColumn.type).toUpperCase() !== "TEXT"
+    || liveColumn.notnull !== 0
+    || !/\bstripe_live_session_id\s+TEXT\b/i.test(tableSql)
+    || !LIVE_SESSION_CHECK.test(tableSql)
+  )) {
+    throw new Error("STRIPE_LIVE_CHECKOUT_COLUMN_MISMATCH");
+  }
+  return Object.freeze({ migrationApplied, liveColumnPresent: Boolean(liveColumn) });
+}
+
 function run(args) {
   return execFileSync(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "d1", ...args, "--env", "production", "--remote"], {
     encoding: "utf8",
@@ -88,25 +78,30 @@ function run(args) {
       CI: "true",
       WRANGLER_SEND_METRICS: "false",
       WRANGLER_LOG_SANITIZE: "true",
-      NO_COLOR: "1",
     },
   });
 }
 
+function query(sql) {
+  const value = JSON.parse(run(["execute", STRIPE_DATABASE, "--command", sql, "--json"]));
+  if (!Array.isArray(value) || value.some(result => result.success === false) || !Array.isArray(value[0]?.results)) {
+    throw new Error("STRIPE_MIGRATION_QUERY_FAILED");
+  }
+  return value[0].results;
+}
+
 function inspect() {
-  assertStripeMigrationDefinition(STRIPE_MIGRATION_SQL);
-  const migrations = readMigrations();
-  const pendingNames = parseStripePendingMigrationList(
-    run(["migrations", "list", STRIPE_DATABASE]),
-    migrations,
-  );
-  const pendingSet = new Set(pendingNames);
-  const applied = migrations.filter(row => !pendingSet.has(row.name)).map(row => ({ name: row.name }));
-  const pending = assertStripeMigrationInventory(applied, migrations);
-  return {
-    pending,
-    migrationApplied: !pending.includes(STRIPE_LIVE_CHECKOUT_MIGRATION),
-  };
+  const applied = query("SELECT name FROM d1_migrations ORDER BY id");
+  const pending = assertStripeMigrationInventory(applied);
+  const table = query("SELECT sql FROM sqlite_master WHERE type='table' AND name='stripe_checkout_reservations'");
+  const columns = query("PRAGMA table_info(stripe_checkout_reservations)");
+  if (table.length !== 1) throw new Error("STRIPE_CHECKOUT_TABLE_MISSING");
+  const state = assertStripeSchemaState({
+    appliedNames: applied.map(row => row.name),
+    tableSql: table[0].sql,
+    columns,
+  });
+  return { pending, state };
 }
 
 function verifyExpectedHead() {
@@ -143,7 +138,8 @@ async function main() {
     expectedHead,
     database: STRIPE_DATABASE,
     pending: before.pending,
-    migrationApplied: before.migrationApplied,
+    migrationApplied: before.state.migrationApplied,
+    liveColumnPresent: before.state.liveColumnPresent,
   }));
 
   if (operation === "inspect") return;
@@ -152,7 +148,7 @@ async function main() {
   verifyExpectedHead();
   if (before.pending.length) run(["migrations", "apply", STRIPE_DATABASE]);
   const after = inspect();
-  if (after.pending.length || !after.migrationApplied) {
+  if (after.pending.length || !after.state.migrationApplied || !after.state.liveColumnPresent) {
     throw new Error("STRIPE_LIVE_CHECKOUT_MIGRATION_VERIFY_FAILED");
   }
   console.log("STRIPE_LIVE_CHECKOUT_MIGRATION_VERIFIED");
