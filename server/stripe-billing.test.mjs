@@ -180,6 +180,62 @@ test("live billing verifies account, exact webhook, live Prices, and live portal
   assert.equal(calls.every(call => call.headers.authorization === `Bearer ${liveEnv.STRIPE_SECRET_KEY}`), true);
 });
 
+test("Checkout reservation release makes provider and D1 cleanup failures retryable", async () => {
+  const { tenantDirectory, tenant } = fixture();
+  const subscriptionId = "sub_releasefailure";
+  const sessionId = "cs_test_releasefailure";
+  const unavailable = { claim: async () => null, complete: async () => true, ready: async () => true };
+  const makeReservationStore = overrides => ({
+    ...unavailable,
+    get: async () => ({ sessionId }),
+    release: async () => true,
+    ...overrides,
+  });
+  const makeBilling = ({ reservationStore, stripeFetch }) => createStripeBilling({
+    env,
+    tenantDirectory,
+    checkoutReservationStore: reservationStore,
+    stripeFetch,
+  });
+  const releaseInput = { accountId: tenant.accountId, subscriptionId };
+
+  const failedD1Read = makeBilling({
+    reservationStore: makeReservationStore({ get: async () => { throw new Error("synthetic D1 read failure"); } }),
+    stripeFetch: async () => { throw new Error("Stripe must not be called after D1 read fails"); },
+  });
+  await assert.rejects(failedD1Read.releaseCheckoutReservationForSubscription(releaseInput), {
+    code: "BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", status: 503,
+  });
+
+  const failedStripeRead = makeBilling({
+    reservationStore: makeReservationStore(),
+    stripeFetch: async () => { throw new Error("synthetic Stripe read failure"); },
+  });
+  await assert.rejects(failedStripeRead.releaseCheckoutReservationForSubscription(releaseInput), {
+    code: "BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", status: 503,
+  });
+
+  const failedD1Release = makeBilling({
+    reservationStore: makeReservationStore({ release: async () => { throw new Error("synthetic D1 delete failure"); } }),
+    stripeFetch: async () => Response.json({ id: sessionId, status: "complete", subscription: subscriptionId }),
+  });
+  await assert.rejects(failedD1Release.releaseCheckoutReservationForSubscription(releaseInput), {
+    code: "BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", status: 503,
+  });
+
+  const noReservation = makeBilling({
+    reservationStore: makeReservationStore({ get: async () => null }),
+    stripeFetch: async () => { throw new Error("Stripe must not be called when there is no reservation"); },
+  });
+  assert.equal(await noReservation.releaseCheckoutReservationForSubscription(releaseInput), false);
+
+  const mismatchedSession = makeBilling({
+    reservationStore: makeReservationStore(),
+    stripeFetch: async () => Response.json({ id: sessionId, status: "open", subscription: subscriptionId }),
+  });
+  assert.equal(await mismatchedSession.releaseCheckoutReservationForSubscription(releaseInput), false);
+});
+
 test("live readiness fails closed for unready account, wrong webhook, test Price, or test portal", async () => {
   const invalidResponses = [
     { account: { charges_enabled: false } },

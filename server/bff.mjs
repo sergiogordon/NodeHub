@@ -2559,10 +2559,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           // The reservation may only be released after the corresponding
           // subscription state is durably committed. Retries are safe because
           // the reservation release checks its Stripe Checkout session link.
-          await flushStorage();
-          let currentSubscriptionId = null;
-          try { currentSubscriptionId = tenantDirectory.getTenant(result.accountId).subscription.subscriptionId; } catch { /* The event has already failed closed at apply time. */ }
-          if (currentSubscriptionId) await stripeBilling.releaseCheckoutReservationForSubscription({ accountId: result.accountId, subscriptionId: currentSubscriptionId });
+          try { await flushStorage(); }
+          catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+          let currentSubscriptionId;
+          try { currentSubscriptionId = tenantDirectory.getTenant(result.accountId).subscription.subscriptionId; }
+          catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+          if (!currentSubscriptionId) throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503);
+          await stripeBilling.releaseCheckoutReservationForSubscription({ accountId: result.accountId, subscriptionId: currentSubscriptionId });
         }
         auditLog.record({
           eventType: "billing_event_processed",

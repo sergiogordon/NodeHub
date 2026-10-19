@@ -522,18 +522,26 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
   }
 
   async function releaseCheckoutReservationForSubscription({ accountId, subscriptionId } = {}) {
-    if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId) || typeof subscriptionId !== "string" || !SUBSCRIPTION_ID.test(subscriptionId)) return false;
+    if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId) || typeof subscriptionId !== "string" || !SUBSCRIPTION_ID.test(subscriptionId)) {
+      throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_INVALID", 400);
+    }
     let reservation;
     try { reservation = await checkoutReservationStore.get({ accountId }); }
-    catch { return false; }
+    catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
     if (!reservation?.sessionId || !CHECKOUT_SESSION_ID.test(reservation.sessionId)) return false;
+    let hostedSession;
     try {
-      const hostedSession = await stripeRequest("GET", `/checkout/sessions/${encodeURIComponent(reservation.sessionId)}`);
-      const linkedSubscription = typeof hostedSession.subscription === "string" ? hostedSession.subscription : hostedSession.subscription?.id;
-      if (hostedSession.id !== reservation.sessionId || hostedSession.status !== "complete" || linkedSubscription !== subscriptionId) return false;
+      hostedSession = await stripeRequest("GET", `/checkout/sessions/${encodeURIComponent(reservation.sessionId)}`);
+    } catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+    if (!hostedSession || typeof hostedSession !== "object" || Array.isArray(hostedSession)) {
+      throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503);
+    }
+    const linkedSubscription = typeof hostedSession.subscription === "string" ? hostedSession.subscription : hostedSession.subscription?.id;
+    if (hostedSession.id !== reservation.sessionId || hostedSession.status !== "complete" || linkedSubscription !== subscriptionId) return false;
+    try {
       await checkoutReservationStore.release({ accountId, sessionId: reservation.sessionId });
       return true;
-    } catch { return false; }
+    } catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
   }
 
   async function reconcileSubscription(subscriptionId) {

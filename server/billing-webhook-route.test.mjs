@@ -140,6 +140,7 @@ describe("billing webhook route", () => {
           checkoutSessionRequest = { params: new URLSearchParams(init.body), idempotencyKey: init.headers["idempotency-key"] };
           return Response.json({ id: "cs_test_routetest", url: "https://checkout.stripe.com/c/pay/cs_test_routetest" });
         }
+        if (url.pathname === "/v1/checkout/sessions/cs_test_routetest") return Response.json({ id: "cs_test_routetest", status: "complete", subscription: "sub_routetest" });
         if (url.pathname === "/v1/billing_portal/sessions") {
           portalSessionRequest = { params: new URLSearchParams(init.body), idempotencyKey: init.headers["idempotency-key"] };
           return Response.json({ url: "https://billing.stripe.com/p/session/route" });
@@ -462,6 +463,7 @@ describe("live Checkout reservation release through the BFF", () => {
   let accountId;
   let liveSubscriptionStatus = "active";
   let nextCheckoutSession = 0;
+  let checkoutSessionReadAttempts = 0;
   const checkoutResultsByIdempotencyKey = new Map();
   const providerCalls = [];
   const reservationReleaseSnapshots = [];
@@ -576,6 +578,8 @@ describe("live Checkout reservation release through the BFF", () => {
           return Response.json(result);
         }
         if (url.pathname === "/v1/checkout/sessions/cs_live_routecheckout_1" && init.method === "GET") {
+          checkoutSessionReadAttempts += 1;
+          if (checkoutSessionReadAttempts === 1) throw new Error("synthetic first Checkout session lookup failure");
           const subscriptionRow = accountId
             ? await db.prepare("SELECT status FROM subscriptions WHERE account_id = ?").bind(accountId).first()
             : null;
@@ -612,7 +616,7 @@ describe("live Checkout reservation release through the BFF", () => {
     db?.close();
   });
 
-  it("releases completed live Checkout after durable create and cancellation events", async () => {
+  it("retries live Checkout reservation cleanup after a transient signed webhook failure", async () => {
     const firstCheckout = await request(`${baseUrl}/api/billing/checkout`, {
       method: "POST",
       headers: { ...authenticatedHeaders, "content-type": "application/json", "idempotency-key": "livecheckout_first_123456" },
@@ -624,8 +628,14 @@ describe("live Checkout reservation release through the BFF", () => {
 
     const createdEvent = await postLiveSubscriptionEvent("evt_route_livecheckout_created", "customer.subscription.created");
     const createdResponse = await createdEvent.response.json();
-    assert.equal(createdEvent.response.status, 200, JSON.stringify(createdResponse));
-    assert.equal(createdResponse.data.state, "applied");
+    assert.equal(createdEvent.response.status, 503, JSON.stringify(createdResponse));
+    assert.equal(createdResponse.error.code, "BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE");
+    assert.deepEqual(reservationReleaseSnapshots, [], "the first synthetic Stripe read fails before a release can be verified");
+
+    const createdReplay = await postLiveSubscriptionEvent("evt_route_livecheckout_created", "customer.subscription.created");
+    const replayResponse = await createdReplay.response.json();
+    assert.equal(createdReplay.response.status, 200, JSON.stringify(replayResponse));
+    assert.equal(replayResponse.data.state, "duplicate", "the signed replay retries cleanup without applying subscription state twice");
     assert.deepEqual(reservationReleaseSnapshots, [{ sessionId: "cs_live_routecheckout_1", durableStatus: "active" }], "release verifies the completed session only after the subscription row is durable");
 
     let session = await (await request(`${baseUrl}/api/session`, { headers: authenticatedHeaders })).json();
