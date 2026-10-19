@@ -2553,7 +2553,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             metadata: { eventId: result.eventId, planId: result.planId, status: result.subscriptionStatus },
           });
         }
-        if (result.accountId && stripeBilling.configuration.mode === "test" && stripeBilling.configuration.active) {
+        if (result.accountId
+          && ["test", "live"].includes(stripeBilling.configuration.mode)
+          && stripeBilling.configuration.active) {
           // The reservation may only be released after the corresponding
           // subscription state is durably committed. Retries are safe because
           // the reservation release checks its Stripe Checkout session link.

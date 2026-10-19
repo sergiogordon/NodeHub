@@ -10,6 +10,8 @@ import { after, before, describe, it } from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
 import { createBffServer } from "./bff.mjs";
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 const SECRET = "whsec_route_test_secret";
 const ORIGIN = "http://localhost:5173";
@@ -17,6 +19,10 @@ const TEST_PRICE = "price_starterroutetest";
 const TEST_PRO_PRICE = "price_proroutetest";
 const PORTAL_CONFIGURATION = "bpc_routebilling";
 const LIVE_SECRET = "whsec_legacy_live_route_test";
+const LIVE_ORIGIN = "https://manage.unetworknodes.io";
+const LIVE_STARTER_PRICE = "price_starterroutelive";
+const LIVE_PRO_PRICE = "price_proroutelive";
+const LIVE_PORTAL_CONFIGURATION = "bpc_routeroutelive";
 let currentStripeSubscription;
 let checkoutSessionRequest;
 let portalSessionRequest;
@@ -445,5 +451,206 @@ describe("legacy live webhook route during billing rollback", () => {
     assert.equal(checkout.status, 503);
     assert.equal((await checkout.json()).error.code, "BILLING_NOT_CONFIGURED");
     assert.deepEqual(stripeCalls, [{ method: "GET", path: `/v1/subscriptions/${currentLiveSubscription.id}` }], "rollback accepts existing live sync reads but creates no billing writes");
+  });
+});
+
+describe("live Checkout reservation release through the BFF", () => {
+  let server;
+  let baseUrl;
+  let db;
+  let authenticatedHeaders;
+  let accountId;
+  let liveSubscriptionStatus = "active";
+  let nextCheckoutSession = 0;
+  const checkoutResultsByIdempotencyKey = new Map();
+  const providerCalls = [];
+  const reservationReleaseSnapshots = [];
+  const liveSubscriptionId = "sub_routelivecheckout";
+  const liveCustomerId = "cus_routelivecheckout";
+
+  const liveSubscription = () => ({
+    id: liveSubscriptionId,
+    livemode: true,
+    customer: liveCustomerId,
+    status: liveSubscriptionStatus,
+    current_period_end: 1_900_000_000,
+    cancel_at_period_end: false,
+    metadata: { nodehubPlanId: "starter", nodehubAccountId: accountId },
+    items: { data: [{ quantity: 1, price: { id: LIVE_STARTER_PRICE } }] },
+  });
+
+  const livePortalConfiguration = () => ({
+    id: LIVE_PORTAL_CONFIGURATION,
+    active: true,
+    livemode: true,
+    features: {
+      payment_method_update: { enabled: true },
+      invoice_history: { enabled: true },
+      subscription_cancel: { enabled: true, mode: "at_period_end", proration_behavior: "none" },
+      subscription_update: {
+        enabled: true,
+        default_allowed_updates: ["price"],
+        proration_behavior: "none",
+        products: [{ product: "prod_route_live", prices: [LIVE_STARTER_PRICE, LIVE_PRO_PRICE] }],
+      },
+    },
+  });
+
+  async function postLiveSubscriptionEvent(id, type) {
+    const body = JSON.stringify({
+      id,
+      type,
+      livemode: true,
+      data: { object: { id: liveSubscriptionId, customer: liveCustomerId, metadata: { nodehubAccountId: accountId } } },
+    });
+    const response = await request(`${baseUrl}/api/billing/webhook`, {
+      method: "POST",
+      headers: { host: new URL(LIVE_ORIGIN).host, "content-type": "application/json", "stripe-signature": sign(body, LIVE_SECRET) },
+      body,
+    });
+    return { response, body };
+  }
+
+  before(async () => {
+    db = createSqliteD1();
+    db.exec(readMigrationSql());
+    server = createBffServer({
+      config: { mode: "live", allowedOrigins: [LIVE_ORIGIN] },
+      env: {
+        NODE_ENV: "production",
+        NODEHUB_DEPLOYMENT: "cloudflare-workers",
+        NODEHUB_STORAGE_KEY: "76".repeat(32),
+        DB: db,
+        AUTOMATION_QUEUE: { send: async () => {} },
+        UNETWORK_ALLOWED_ORIGINS: LIVE_ORIGIN,
+        STRIPE_BILLING_MODE: "live",
+        STRIPE_SECRET_KEY: "sk_live_synthetic_bff_route",
+        STRIPE_WEBHOOK_SECRET: LIVE_SECRET,
+        STRIPE_WEBHOOK_ENDPOINT_ID: "we_bfflivecheckout",
+        STRIPE_LIVE_SETUP_VERIFIED: "1",
+        STRIPE_LIVE_BILLING_ACCEPTED: "1",
+        STRIPE_PRICE_STARTER: LIVE_STARTER_PRICE,
+        STRIPE_PRICE_PRO: LIVE_PRO_PRICE,
+        STRIPE_PORTAL_CONFIGURATION_ID: LIVE_PORTAL_CONFIGURATION,
+      },
+      upstreamFetch: liveUpstream(),
+      // Every Stripe call is fulfilled by this local synthetic provider. The
+      // live gates are test fixture inputs; this never contacts Stripe or a
+      // real customer account.
+      stripeFetch: async (input, init) => {
+        const url = new URL(input);
+        providerCalls.push({ method: init.method, path: url.pathname, idempotencyKey: init.headers["idempotency-key"] ?? null });
+        assert.equal(init.headers.authorization, "Bearer sk_live_synthetic_bff_route");
+        if (url.pathname === "/v1/account") return Response.json({ charges_enabled: true, payouts_enabled: true, details_submitted: true });
+        if (url.pathname === "/v1/webhook_endpoints/we_bfflivecheckout") return Response.json({
+          id: "we_bfflivecheckout",
+          status: "enabled",
+          livemode: true,
+          url: `${LIVE_ORIGIN}/api/billing/webhook`,
+          enabled_events: ["customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"],
+        });
+        if (url.pathname === `/v1/prices/${LIVE_STARTER_PRICE}` || url.pathname === `/v1/prices/${LIVE_PRO_PRICE}`) {
+          const id = url.pathname.split("/").at(-1);
+          return Response.json({
+            id,
+            livemode: true,
+            active: true,
+            type: "recurring",
+            billing_scheme: "per_unit",
+            currency: "usd",
+            unit_amount: id === LIVE_STARTER_PRICE ? 900 : 1900,
+            recurring: { interval: "month", interval_count: 1 },
+          });
+        }
+        if (url.pathname === `/v1/billing_portal/configurations/${LIVE_PORTAL_CONFIGURATION}`) return Response.json(livePortalConfiguration());
+        if (url.pathname === `/v1/subscriptions/${liveSubscriptionId}`) return Response.json(liveSubscription());
+        if (url.pathname === "/v1/checkout/sessions" && init.method === "POST") {
+          const key = init.headers["idempotency-key"];
+          let result = checkoutResultsByIdempotencyKey.get(key);
+          if (!result) {
+            nextCheckoutSession += 1;
+            const id = `cs_live_routecheckout_${nextCheckoutSession}`;
+            result = { id, url: `https://checkout.stripe.com/c/pay/${id}` };
+            checkoutResultsByIdempotencyKey.set(key, result);
+          }
+          return Response.json(result);
+        }
+        if (url.pathname === "/v1/checkout/sessions/cs_live_routecheckout_1" && init.method === "GET") {
+          const subscriptionRow = accountId
+            ? await db.prepare("SELECT status FROM subscriptions WHERE account_id = ?").bind(accountId).first()
+            : null;
+          reservationReleaseSnapshots.push({ sessionId: "cs_live_routecheckout_1", durableStatus: subscriptionRow?.status ?? null });
+          return Response.json({ id: "cs_live_routecheckout_1", status: "complete", subscription: liveSubscriptionId });
+        }
+        throw new Error(`unexpected Stripe request: ${init.method} ${url.pathname}`);
+      },
+    });
+    baseUrl = await start(server);
+
+    const sessionHeaders = { host: new URL(LIVE_ORIGIN).host, origin: LIVE_ORIGIN, "content-type": "application/json" };
+    const challengeResponse = await request(`${baseUrl}/api/auth/challenge`, {
+      method: "POST",
+      headers: sessionHeaders,
+      body: JSON.stringify({ address: account.address, chainId: 1 }),
+    });
+    assert.equal(challengeResponse.status, 200, `challenge failed: ${await challengeResponse.clone().text()}`);
+    const challenge = await challengeResponse.json();
+    const verified = await request(`${baseUrl}/api/auth/verify`, {
+      method: "POST",
+      headers: { ...sessionHeaders, cookie: challengeResponse.headers.get("set-cookie").split(";")[0] },
+      body: JSON.stringify({ message: challenge.message, signature: await account.signMessage({ message: challenge.message }) }),
+    });
+    assert.equal(verified.status, 200, `sign-in failed: ${await verified.clone().text()}`);
+    authenticatedHeaders = { host: new URL(LIVE_ORIGIN).host, origin: LIVE_ORIGIN, cookie: verified.headers.getSetCookie()[0].split(";")[0] };
+    const session = await (await request(`${baseUrl}/api/session`, { headers: authenticatedHeaders })).json();
+    accountId = session.data.accountId;
+    assert.match(accountId, /^acct_/);
+  });
+
+  after(async () => {
+    if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    db?.close();
+  });
+
+  it("releases completed live Checkout after durable create and cancellation events", async () => {
+    const firstCheckout = await request(`${baseUrl}/api/billing/checkout`, {
+      method: "POST",
+      headers: { ...authenticatedHeaders, "content-type": "application/json", "idempotency-key": "livecheckout_first_123456" },
+      body: JSON.stringify({ planId: "starter" }),
+    });
+    assert.equal(firstCheckout.status, 200, `initial live checkout failed: ${await firstCheckout.clone().text()}`);
+    const firstUrl = (await firstCheckout.json()).data.url;
+    assert.equal(firstUrl, "https://checkout.stripe.com/c/pay/cs_live_routecheckout_1");
+
+    const createdEvent = await postLiveSubscriptionEvent("evt_route_livecheckout_created", "customer.subscription.created");
+    const createdResponse = await createdEvent.response.json();
+    assert.equal(createdEvent.response.status, 200, JSON.stringify(createdResponse));
+    assert.equal(createdResponse.data.state, "applied");
+    assert.deepEqual(reservationReleaseSnapshots, [{ sessionId: "cs_live_routecheckout_1", durableStatus: "active" }], "release verifies the completed session only after the subscription row is durable");
+
+    let session = await (await request(`${baseUrl}/api/session`, { headers: authenticatedHeaders })).json();
+    assert.equal(session.data.planId, "starter");
+    assert.equal(session.data.subscriptionStatus, "active");
+
+    liveSubscriptionStatus = "canceled";
+    const deletedEvent = await postLiveSubscriptionEvent("evt_route_livecheckout_deleted", "customer.subscription.deleted");
+    const deletedResponse = await deletedEvent.response.json();
+    assert.equal(deletedEvent.response.status, 200, JSON.stringify(deletedResponse));
+    assert.equal(deletedResponse.data.state, "applied");
+    session = await (await request(`${baseUrl}/api/session`, { headers: authenticatedHeaders })).json();
+    assert.equal(session.data.planId, "free");
+    assert.equal(session.data.subscriptionStatus, "canceled");
+
+    const secondCheckout = await request(`${baseUrl}/api/billing/checkout`, {
+      method: "POST",
+      headers: { ...authenticatedHeaders, "content-type": "application/json", "idempotency-key": "livecheckout_second_123456" },
+      body: JSON.stringify({ planId: "starter" }),
+    });
+    assert.equal(secondCheckout.status, 200, `replacement live checkout failed: ${await secondCheckout.clone().text()}`);
+    const secondUrl = (await secondCheckout.json()).data.url;
+    assert.equal(secondUrl, "https://checkout.stripe.com/c/pay/cs_live_routecheckout_2");
+    const checkoutPosts = providerCalls.filter(call => call.method === "POST" && call.path === "/v1/checkout/sessions");
+    assert.equal(checkoutPosts.length, 2, "a canceled live subscription can start a fresh Checkout session");
+    assert.notEqual(checkoutPosts[0].idempotencyKey, checkoutPosts[1].idempotencyKey);
   });
 });
