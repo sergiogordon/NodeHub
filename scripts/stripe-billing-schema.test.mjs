@@ -50,6 +50,14 @@ test("Stripe migration inventory allows only the reviewed 0047 migration and req
     /STRIPE_UNREVIEWED_PENDING_MIGRATION/,
   );
   assert.throws(
+    () => assertStripeMigrationInventory([...baseline, { name: "0099_remote_only.sql" }]),
+    /STRIPE_UNKNOWN_APPLIED_MIGRATION/,
+  );
+  assert.throws(
+    () => assertStripeMigrationInventory([...baseline].reverse()),
+    /STRIPE_MIGRATION_LEDGER_OUT_OF_ORDER/,
+  );
+  assert.throws(
     () => assertStripeMigrationInventory([{}]),
     /STRIPE_MIGRATION_INVENTORY_INVALID/,
   );
@@ -85,7 +93,7 @@ test("Stripe schema check accepts the nullable live session column after 0047 an
     ") STRICT",
     ", stripe_live_session_id TEXT CHECK (stripe_live_session_id IS NULL OR stripe_live_session_id GLOB 'cs_live_*')) STRICT",
   );
-  const columns = [...baseColumns, { name: "stripe_live_session_id", type: "TEXT", notnull: 0 }];
+  const columns = [...baseColumns, { name: "stripe_live_session_id", type: "TEXT", notnull: 0, dflt_value: null }];
   assert.deepEqual(assertStripeSchemaState({
     appliedNames: [AI_RUN_MIGRATION, STRIPE_LIVE_CHECKOUT_MIGRATION],
     tableSql,
@@ -109,4 +117,13 @@ test("Stripe schema check rejects migration ledger/schema drift and a widened le
     tableSql: baseSql.replace("'cs_test_*'", "'cs_*'"),
     columns: baseColumns,
   }), /STRIPE_CHECKOUT_BASE_SCHEMA_MISMATCH/);
+  const liveSql = baseSql.replace(
+    ") STRICT",
+    ", stripe_live_session_id TEXT CHECK (stripe_live_session_id IS NULL OR stripe_live_session_id GLOB 'cs_live_*')) STRICT",
+  );
+  assert.throws(() => assertStripeSchemaState({
+    appliedNames: [AI_RUN_MIGRATION, STRIPE_LIVE_CHECKOUT_MIGRATION],
+    tableSql: liveSql,
+    columns: [...baseColumns, { name: "stripe_live_session_id", type: "TEXT", notnull: 0, dflt_value: "'cs_live_default'" }],
+  }), /STRIPE_LIVE_CHECKOUT_COLUMN_MISMATCH/);
 });

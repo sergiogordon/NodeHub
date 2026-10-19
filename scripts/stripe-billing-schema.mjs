@@ -25,14 +25,24 @@ export function assertStripeMigrationInventory(applied, migrations = readMigrati
   if (!Array.isArray(migrations) || migrations.some(row => typeof row.name !== "string")) {
     throw new Error("STRIPE_MIGRATION_SOURCE_INVALID");
   }
-  const names = new Set(applied.map(row => row.name));
+  const migrationNames = migrations.map(row => row.name).sort();
+  const appliedNames = applied.map(row => row.name);
+  if (new Set(migrationNames).size !== migrationNames.length) throw new Error("STRIPE_MIGRATION_SOURCE_DUPLICATE");
+  if (new Set(appliedNames).size !== appliedNames.length) throw new Error("STRIPE_MIGRATION_INVENTORY_DUPLICATE");
+  const sourceNames = new Set(migrationNames);
+  if (appliedNames.some(name => !sourceNames.has(name))) throw new Error("STRIPE_UNKNOWN_APPLIED_MIGRATION");
+  const names = new Set(appliedNames);
   if (!names.has(AI_RUN_MIGRATION)) throw new Error("STRIPE_AI_METER_MIGRATION_REQUIRED");
   if (!migrations.some(row => row.name === STRIPE_LIVE_CHECKOUT_MIGRATION)) {
     throw new Error("STRIPE_LIVE_CHECKOUT_MIGRATION_MISSING");
   }
-  const pending = migrations.filter(row => !names.has(row.name)).map(row => row.name);
+  const pending = migrationNames.filter(name => !names.has(name));
   if (pending.some(name => name !== STRIPE_LIVE_CHECKOUT_MIGRATION)) {
     throw new Error("STRIPE_UNREVIEWED_PENDING_MIGRATION");
+  }
+  const expectedAppliedNames = migrationNames.slice(0, appliedNames.length);
+  if (expectedAppliedNames.length !== appliedNames.length || expectedAppliedNames.some((name, index) => name !== appliedNames[index])) {
+    throw new Error("STRIPE_MIGRATION_LEDGER_OUT_OF_ORDER");
   }
   return pending;
 }
@@ -61,6 +71,7 @@ export function assertStripeSchemaState({ appliedNames, tableSql, columns }) {
   if (liveColumn && (
     String(liveColumn.type).toUpperCase() !== "TEXT"
     || liveColumn.notnull !== 0
+    || liveColumn.dflt_value !== null
     || !/\bstripe_live_session_id\s+TEXT\b/i.test(tableSql)
     || !LIVE_SESSION_CHECK.test(tableSql)
   )) {
