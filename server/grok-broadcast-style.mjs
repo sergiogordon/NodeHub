@@ -6,7 +6,7 @@ export const GROK_BROADCAST_STYLE_GUIDE = Object.freeze([
   "Write a warm operator announcement to many ULOs, not a one-to-one support reply.",
   "Use natural spoken English with contractions.",
   "Do not use em dashes, en dashes, semicolons, or stiff list formatting.",
-  "Open with a friendly line; close with one short encouraging sentence.",
+  "Open with a friendly line. An encouraging close is optional and does not block a send.",
   "Stay factual; do not invent uptime, rewards, or policy details.",
 ]);
 
@@ -14,7 +14,7 @@ export function lintGrokBroadcastBody(text) {
   const issues = [];
   if (typeof text !== "string" || !text.trim()) {
     issues.push("empty_body");
-    return { ok: false, issues };
+    return { ok: false, issues, warnings: [] };
   }
   const normalized = text.trim();
   if (normalized.length > 5000) issues.push("body_too_long");
@@ -26,10 +26,13 @@ export function lintGrokBroadcastBody(text) {
   const sentences = normalized.split(/(?<=[.!?])\s+/).filter(Boolean);
   if (sentences.length < 2) issues.push("too_short");
   const last = sentences.at(-1) ?? "";
+  const warnings = [];
+  // 1:1 ULO replies still require this close. A broadcast Serg already approved
+  // must not fail the send because the last sentence uses a different blessing.
   if (!/(thanks|appreciate|here for you|keep going|rooting|cheering|glad|happy to|reach out|let us know|we've got|you've got)/i.test(last)) {
-    issues.push("missing_encouraging_close");
+    warnings.push("missing_encouraging_close");
   }
-  return { ok: issues.length === 0, issues };
+  return { ok: issues.length === 0, issues, warnings };
 }
 
 export function polishGrokBroadcastBody(text) {

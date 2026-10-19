@@ -1,0 +1,20 @@
+{
+  "baselineSource": "f3913f77b701df02bd8d59d17a4e223487c17e13",
+  "baselineTree": "cc237425826048fc2dae4322caa48a96512b2a37",
+  "scope": "source-only-grok-broadcast-encouraging-close-warning",
+  "purpose": "Downgrade the broadcast encouraging-close check to a warning so an approved announcement can send. One-to-one ULO reply lint is unchanged.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/grok-broadcast-style.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/grok-broadcast-style.mjs": {
+        "before": "e29b39f9c706771b619f9487a784ec4c65cdf0dca2fea86da7f33c2ee7db5e89",
+        "after": "9f1548c08d9a846cf6bc9de016ff92f1e98482ab9dc8b3f8c0b74ee09a1d079d"
+      }
+    }
+  }
+}
