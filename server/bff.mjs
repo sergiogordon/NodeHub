@@ -2005,12 +2005,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const assertPlatformPricingCurrent = () => {
       if (fundingMode === "platform" && !lunaRatesCurrent()) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
     };
+    const beforeProviderFetch = async () => {
+      // Meter dispatch awaits D1, so repeat caller-controlled BYOK revocation,
+      // knowledge revision, and platform-price checks at the final egress edge.
+      await current();
+      assertPlatformPricingCurrent();
+    };
     const meter = apiKey ? await createAiMeter({
       session,
       purpose: "support_run",
       idempotencyKey: input.aiRunIdempotencyKey ?? randomUUID(),
       fundingMode,
-      beforeFetch: assertPlatformPricingCurrent,
+      beforeFetch: beforeProviderFetch,
     }) : null;
     const guardedFetch = async (...args) => {
       await current();

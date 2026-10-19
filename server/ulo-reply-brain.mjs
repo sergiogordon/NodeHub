@@ -52,10 +52,14 @@ export function createUloReplyDraftPreparer({
     let extra = [];
     let apiKey = null;
     let fundingMode = null;
+    let settingsRevision = null;
+    let knowledgeSnapshot = null;
     if (selfServiceLuna && lunaSettings && lunaKnowledge && typeof retrieveKnowledgeFn === "function") {
       try {
         const settings = await lunaSettings.runtime(session);
         const snapshot = await lunaKnowledge.snapshot(session);
+        settingsRevision = settings?.revision ?? null;
+        knowledgeSnapshot = snapshot;
         extra = retrieveKnowledgeFn(snapshot, messages ?? []);
         if (settings?.apiKey) {
           apiKey = settings.apiKey;
@@ -74,7 +78,7 @@ export function createUloReplyDraftPreparer({
       apiKey = openAiApiKey;
       fundingMode = "platform";
     }
-    if (apiKey) return { apiKey, fundingMode, policyPack: supportReplyPolicyPackWithExtra(extra), meter: null };
+    if (apiKey) return { apiKey, fundingMode, settingsRevision, knowledgeSnapshot, policyPack: supportReplyPolicyPackWithExtra(extra), meter: null };
     return {
       draftProvider: createSupportReplyDeterministicDraftProvider(),
       policyPack: supportReplyPolicyPackWithExtra(extra),
@@ -95,18 +99,32 @@ export function createUloReplyDraftPreparer({
     const resolved = await resolveDraftProvider(session, input.messages);
     let { draftProvider, policyPack, meter } = resolved;
     if (resolved.apiKey) {
-      const assertPlatformPricingCurrent = () => {
+      const assertProviderAuthorization = async () => {
         if (resolved.fundingMode === "platform" && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+        if (resolved.fundingMode === "byok") {
+          try {
+            if (typeof resolved.settingsRevision !== "string" || !resolved.settingsRevision) throw new Error("SETTINGS_REVISION_UNAVAILABLE");
+            await lunaSettings.runtime(session, resolved.settingsRevision);
+          } catch {
+            throw Object.assign(new Error("MODEL_SETTINGS_CHANGED"), { code: "MODEL_SETTINGS_CHANGED" });
+          }
+          try {
+            if (!resolved.knowledgeSnapshot || typeof lunaKnowledge?.assertSnapshot !== "function") throw new Error("KNOWLEDGE_SNAPSHOT_UNAVAILABLE");
+            await lunaKnowledge.assertSnapshot(session, resolved.knowledgeSnapshot);
+          } catch {
+            throw Object.assign(new Error("MODEL_KNOWLEDGE_CHANGED"), { code: "MODEL_KNOWLEDGE_CHANGED" });
+          }
+        }
       };
       meter = typeof createAiMeter === "function" ? await createAiMeter({
         session,
         purpose: "ulo_scheduled_draft",
         idempotencyKey: aiRunIdempotencyKey ?? `${session.tenantId}:${threadId}:${input.messages.at(-1)?.id ?? "latest"}`,
         fundingMode: resolved.fundingMode,
-        beforeFetch: assertPlatformPricingCurrent,
+        beforeFetch: assertProviderAuthorization,
       }) : null;
       draftProvider = createSupportReplyOpenAIProvider({ apiKey: resolved.apiKey, fetchImpl: async (...args) => {
-        assertPlatformPricingCurrent();
+        await assertProviderAuthorization();
         return meter?.fetchImpl ? meter.fetchImpl(...args) : upstreamFetch(...args);
       } });
     }

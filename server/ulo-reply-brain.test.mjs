@@ -403,3 +403,71 @@ test("deployment-key ULO blocks its next provider request when pricing expires m
   assert.equal(result.errorCode, "MODEL_PRICING_REVIEW_REQUIRED");
   assert.equal(result.provenance?.provider, "openai-responses");
 });
+
+test("scheduled ULO revalidates BYOK settings before generation and tone-review egress", async t => {
+  const preparedReply = {
+    replyNeeded: true,
+    intent: "status",
+    issueSummary: "A brief courtesy response.",
+    customerDraft: "Thanks for reaching out.",
+    escalationRecommended: false,
+    escalationReason: null,
+    missingFacts: [],
+    usedPolicyIds: [],
+    claimSupport: [],
+    toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
+  };
+  for (const rotateAfter of ["input_tokens", "generation"]) {
+    await t.test(`key rotation after ${rotateAfter} blocks the next provider request`, async () => {
+      let revision = "settings-revision-one";
+      let meterCreations = 0, providerCalls = 0, settingsChecks = 0, settledOutcome = null;
+      const prepare = createUloReplyDraftPreparer({
+        store: createInMemorySupportBrainStore(),
+        supportBrainThreadInput,
+        selfServiceLuna: true,
+        lunaSettings: {
+          async runtime(_session, expectedRevision = null) {
+            settingsChecks += 1;
+            if (!revision || expectedRevision && expectedRevision !== revision) throw Object.assign(new Error("LUNA_SETTINGS_CHANGED"), { code: "LUNA_SETTINGS_CHANGED" });
+            return { apiKey: "synthetic-byok-key", revision };
+          },
+        },
+        lunaKnowledge: {
+          async snapshot() { return { snapshotId: "snapshot-one" }; },
+          async assertSnapshot(_session, expected) { assert.equal(expected.snapshotId, "snapshot-one"); return {}; },
+        },
+        retrieveKnowledge: () => [],
+        createAiMeter: async options => {
+          meterCreations += 1;
+          assert.equal(options.fundingMode, "byok");
+          return {
+            get phase() { return "dispatched"; },
+            fetchImpl: async url => {
+              providerCalls += 1;
+              if (url.endsWith("/input_tokens")) {
+                if (rotateAfter === "input_tokens" && providerCalls === 1) revision = "settings-revision-two";
+                return Response.json({ input_tokens: 1 });
+              }
+              if (rotateAfter === "generation") revision = "settings-revision-two";
+              return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(preparedReply) }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: {}, output_tokens_details: {} } });
+            },
+            async settle(outcome) { settledOutcome = outcome; },
+            async fail() {},
+          };
+        },
+      });
+      const result = await prepare({
+        session: SESSION,
+        target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+        conversation: FIXTURE_CONVERSATION("Thanks for your help."),
+        threadId: "conv-fixture",
+      });
+      assert.equal(meterCreations, 1);
+      assert.equal(providerCalls, rotateAfter === "input_tokens" ? 1 : 2, "the next model request is blocked before reaching the meter");
+      assert.equal(settingsChecks, providerCalls + 2, "the stored setting revision is rechecked before every provider request");
+      assert.equal(settledOutcome, "failed");
+      assert.equal(result.errorCode, "MODEL_SETTINGS_CHANGED");
+      assert.equal(result.provenance?.provider, "openai-responses");
+    });
+  }
+});

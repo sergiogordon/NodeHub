@@ -87,7 +87,7 @@ export function createD1AiRunLedger({ db, now = Date.now } = {}) {
           SELECT a.id AS tenant_id, MIN(${ACCOUNT_MONTHLY_RUN_LIMIT}, ?) AS max_runs
           FROM accounts AS a
           LEFT JOIN subscriptions AS s ON s.account_id=a.id
-          WHERE a.id=?
+          WHERE a.id=? AND a.status='active'
         )
         INSERT INTO ai_run_reservations (
           tenant_id, reservation_id, utc_month, idempotency_key_hash, purpose,
@@ -132,13 +132,15 @@ export function createD1AiRunLedger({ db, now = Date.now } = {}) {
       const tenantLimit = await db.prepare(`
         SELECT MIN(${ACCOUNT_MONTHLY_RUN_LIMIT}, ?) AS maxRuns
         FROM accounts AS a LEFT JOIN subscriptions AS s ON s.account_id=a.id
-        WHERE a.id=?
+        WHERE a.id=? AND a.status='active'
       `).bind(input.maxRuns, input.tenantId).first();
       const tenantUsage = await db.prepare(`SELECT COUNT(*) AS runs,
         COALESCE(SUM(reserved_micro_usd),0) AS reservedMicroUsd
         FROM ai_run_reservations WHERE tenant_id=? AND utc_month=?`).bind(input.tenantId, period).first();
       if (!tenantLimit || !tenantUsage || tenantUsage.runs >= tenantLimit.maxRuns
         || tenantUsage.reservedMicroUsd + cost > tenantLimit.maxRuns * AI_RUN_RESERVATION_MICRO_USD) {
+        const account = await db.prepare("SELECT status FROM accounts WHERE id=?").bind(input.tenantId).first();
+        if (account?.status === "suspended") throw failure("AI_RUN_ACCOUNT_SUSPENDED", 403);
         throw failure("AI_RUN_MONTHLY_LIMIT_REACHED", 429);
       }
       if (cost > 0) {

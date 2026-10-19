@@ -54,3 +54,71 @@ test("community monthly cap denies before beta ticket or cumulative support rese
   assert.equal(denial.account_id, owner.tenantId);
   assert.deepEqual(JSON.parse(denial.metadata), { purpose: "community_generation", reason: "AI_RUN_MONTHLY_LIMIT_REACHED" });
 });
+
+test("community BYOK settings rotation between provider authorization and metered egress blocks the request", async t => {
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  t.after(() => db.close());
+  const owner = { tenantId: `acct_${"b".repeat(32)}`, subjectId: "community-owner-rotation", walletAddress: `0x${"2".repeat(40)}` };
+  const stamp = "2026-10-01T00:00:00.000Z";
+  await db.prepare("INSERT INTO accounts(id,unetwork_subject,wallet_address,status,plan_id,created_at,updated_at) VALUES(?,?,?,'active','free',?,?)")
+    .bind(owner.tenantId, owner.subjectId, owner.walletAddress, stamp, stamp).run();
+
+  const proof = { betaAccountId: "acct_beta", sessionId: "synthetic-session", sessionUpdatedAt: stamp, acceptanceRevision: "synthetic-revision" };
+  const jobId = "c".repeat(64);
+  const packet = { purpose: "community_generation", category: "general", tone: "friendly", policies: [], transcript: [] };
+  let revision = "settings-revision-before";
+  let rotateAfterCurrent = false;
+  let providerCalls = 0;
+  const ledger = createD1AiRunLedger({ db, now: () => Date.parse("2026-10-19T12:00:00.000Z") });
+  const guardedLedger = {
+    ...ledger,
+    async dispatch(input) {
+      const result = await ledger.dispatch(input);
+      rotateAfterCurrent = true;
+      return result;
+    },
+  };
+  const api = createCommunityProductionApi({
+    env: { DB: db, NODEHUB_STORAGE_KEY: "ab".repeat(32), OWNER_COMMUNITY_GENERATION: "1" },
+    context: {
+      async claim() {
+        return {
+          ticketId: "12345678-1234-4234-8234-123456789012",
+          packet,
+          betaAccountId: proof.betaAccountId,
+          job: { row: { job_id: jobId, tenant_id: owner.tenantId } },
+          proof,
+        };
+      },
+      async assertTicket() {},
+      async fail() {},
+    },
+    fetchImpl: async () => { providerCalls += 1; return Response.json({}); },
+    accepted: true,
+    dependencies: {
+      stores: { async resolveOwner() { return owner; }, async assertOwner() {} },
+      proofs: { async authorizeCommunity() { return proof; }, async assertCurrentCommunity() {} },
+      settings: {
+        async runtime(_session, expectedRevision) {
+          if (expectedRevision && expectedRevision !== revision) throw Object.assign(new Error("MODEL_SETTINGS_CHANGED"), { code: "MODEL_SETTINGS_CHANGED" });
+          const current = { revision, apiKey: "synthetic-byok-key" };
+          if (rotateAfterCurrent) {
+            rotateAfterCurrent = false;
+            revision = "settings-revision-after";
+          }
+          return current;
+        },
+      },
+      knowledge: { async snapshot() { return { snapshotId: "published-snapshot" }; }, async assertSnapshot() { return { revision: "knowledge-revision" }; } },
+      aiRunLedger: guardedLedger,
+      budget: { async reserve() { return { reservationId: "synthetic-legacy-reservation" }; } },
+    },
+  });
+
+  await assert.rejects(api.generate({ sessionId: proof.sessionId, accessToken: "synthetic" }, {
+    jobId, revision: "job-revision", idempotencyKey: "community-settings-rotation",
+  }), { code: "MODEL_SETTINGS_CHANGED" });
+  assert.equal(providerCalls, 0);
+  assert.equal((await ledger.usage(owner.tenantId)).runs, 1, "the already-dispatched BYOK reservation remains counted");
+});

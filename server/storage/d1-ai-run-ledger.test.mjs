@@ -115,6 +115,49 @@ test("provider egress rechecks caller authorization after reservation dispatch",
   assert.equal((await ledger.usage(reserveInput().tenantId)).dispatchedRuns, 1, "the attempted provider run remains conservatively charged");
 });
 
+test("BYOK revocation during the asynchronous dispatch window blocks provider egress", async t => {
+  const { ledger } = fixture(t);
+  let settingsRevision = "revision-before";
+  let providerCalls = 0;
+  const delayedLedger = {
+    ...ledger,
+    async dispatch(input) {
+      const result = await ledger.dispatch(input);
+      settingsRevision = "revision-after";
+      return result;
+    },
+  };
+  const meter = createMeteredAiRun({
+    ledger: delayedLedger,
+    ...reserveInput({ idempotencyKey: "byok-revoked-during-dispatch", fundingMode: "byok" }),
+    beforeFetch: () => {
+      if (settingsRevision !== "revision-before") throw Object.assign(new Error("MODEL_SETTINGS_CHANGED"), { code: "MODEL_SETTINGS_CHANGED" });
+    },
+    fetchImpl: async () => { providerCalls += 1; return Response.json({}); },
+  });
+  await assert.rejects(meter.fetchImpl("https://api.openai.com/v1/responses", { method: "POST" }), { code: "MODEL_SETTINGS_CHANGED" });
+  assert.equal(providerCalls, 0);
+  assert.equal(meter.phase, "dispatched");
+  assert.deepEqual(await ledger.usage(reserveInput().tenantId), {
+    utcMonth: "2026-10", runs: 1, reservedMicroUsd: 0, platformRuns: 0, byokRuns: 1, dispatchedRuns: 1,
+  });
+});
+
+test("an account suspended in another isolate cannot reserve or dispatch AI usage", async t => {
+  const { db, ledger } = fixture(t);
+  const tenantId = reserveInput().tenantId;
+  await db.prepare("UPDATE accounts SET status='suspended' WHERE id=?").bind(tenantId).run();
+  let providerCalls = 0;
+  const meter = createMeteredAiRun({
+    ledger,
+    ...reserveInput({ idempotencyKey: "suspended-account", fundingMode: "byok" }),
+    fetchImpl: async () => { providerCalls += 1; return Response.json({}); },
+  });
+  await assert.rejects(meter.fetchImpl("https://api.openai.com/v1/responses", { method: "POST" }), { code: "AI_RUN_ACCOUNT_SUSPENDED", status: 403 });
+  assert.equal(providerCalls, 0);
+  assert.equal((await ledger.usage(tenantId)).runs, 0);
+});
+
 test("meter failure releases only reservations that have not been dispatched", async t => {
   const { ledger } = fixture(t);
   const meter = createMeteredAiRun({ ledger, ...reserveInput({ idempotencyKey: "pre-egress-meter-failure" }) });

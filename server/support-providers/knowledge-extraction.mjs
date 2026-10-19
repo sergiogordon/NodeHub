@@ -50,19 +50,24 @@ export function createKnowledgeExtractor({
     guide = false,
     onDispatch = async () => {},
   }) => {
-    if (now() >= Date.parse(LUNA_TERMS.pricingValidUntil)) throw fail();
+    const assertPricingCurrent = () => {
+      if (now() >= Date.parse(LUNA_TERMS.pricingValidUntil)) throw fail();
+    };
+    assertPricingCurrent();
     const initial = await settings.runtime(session);
+    const current = async () => {
+      await assertSession();
+      await settings.runtime(session, initial.revision);
+      assertPricingCurrent();
+    };
     const meter = typeof createAiMeter === "function" ? await createAiMeter({
       session,
       purpose: "openai_visual_extraction",
       idempotencyKey: attemptId,
       fundingMode: "byok",
+      beforeFetch: current,
     }) : null;
     const providerFetch = meter?.fetchImpl ?? fetchImpl;
-    const current = async () => {
-      await assertSession();
-      await settings.runtime(session, initial.revision);
-    };
     const request = {
       model: LUNA_TERMS.model,
       store: false,

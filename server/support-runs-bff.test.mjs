@@ -15,6 +15,26 @@ const origin = "http://localhost:5173";
 const route = "/api/licenses/messaging/support-brain/runs";
 const fixtureClocks = new WeakSet();
 
+function withAiDispatchHook(db, hook) {
+  const wrapStatement = (sql, statement) => ({
+    bind: (...values) => wrapStatement(sql, statement.bind(...values)),
+    all: (...args) => statement.all(...args),
+    first: (...args) => statement.first(...args),
+    __execute: (...args) => statement.__execute(...args),
+    async run(...args) {
+      const result = await statement.run(...args);
+      if (/UPDATE\s+ai_run_reservations/i.test(sql) && /SET\s+phase\s*=\s*'dispatched'/i.test(sql)) await hook();
+      return result;
+    },
+  });
+  return {
+    prepare: sql => wrapStatement(sql, db.prepare(sql)),
+    batch: (...args) => db.batch(...args),
+    exec: (...args) => db.exec(...args),
+    close: (...args) => db.close(...args),
+  };
+}
+
 test("memory-only Node startup refuses native paid assistance on every restart before any provider call", () => {
   let calls = 0;
   const env = { NODE_ENV: "development", BFF_MODE: "live", SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: "synthetic-tenant", SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" };
@@ -86,7 +106,8 @@ async function harness(t, gates = {}) {
     }
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
   };
-  const env = { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db };
+  const handlerDb = gates.onAiDispatch ? withAiDispatchHook(db, async () => gates.onAiDispatch(state)) : db;
+  const env = { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: handlerDb };
   let handler = createBffRequestHandler({ env, upstreamFetch });
   const call = async (path, body, requestOrigin = origin) => {
     const response = await runNodeHandler(handler, new Request(origin + path, { method: body === undefined ? "GET" : "POST", headers: { origin: requestOrigin, cookie: state.cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) }));
@@ -455,6 +476,24 @@ test("revocation during generation prevents the second phase and publication, wh
   const id = await h.db.prepare("SELECT run_id FROM support_runs").first();
   const persisted = await createD1SupportBrainStore({ db: h.db, storageKey: "ab".repeat(32) }).getRun(h.tenantId, id.run_id);
   assert.equal(persisted.customerDraft, null); assert.equal(persisted.reason, "SUPPORT_ASSIST_DISABLED");
+});
+
+test("BYOK settings revocation during D1 dispatch blocks the first support provider request", async t => {
+  const h = await configuredLuna(t, {
+    onAiDispatch: async state => {
+      const result = await state.disable();
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+    },
+  });
+  h.state.disable = () => h.call("/api/settings/luna", { action: "disable", revision: h.state.settingsRevision });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 503, JSON.stringify(response.body));
+  assert.equal(response.body.error.code, "SUPPORT_ASSIST_DISABLED");
+  assert.equal(h.state.modelRequests ?? 0, 0, "the BYOK key was revoked after dispatch but before provider egress");
+  assert.equal(h.state.calls.length, 0);
+  const status = await h.call("/api/settings/luna");
+  assert.equal(status.body.data.enabled, false);
+  assert.equal(status.body.data.usedRuns, 1, "the dispatched reservation remains conservatively charged");
 });
 
 test("Settings rejects cross-origin/query/forged fields and expired sessions without saving or model traffic", async t => {

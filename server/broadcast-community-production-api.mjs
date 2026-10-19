@@ -55,7 +55,7 @@ export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl
    const maxRuns=Number.isSafeInteger(plan?.limits?.monthlyAiRuns)&&plan.limits.monthlyAiRuns>0?plan.limits.monthlyAiRuns:planId==='pilot'?supportPilotForTenant(owner.tenantId).maxRuns:null;
    if(!maxRuns)throw communityFailure('AI_RUN_PLAN_LIMIT_UNAVAILABLE',503);
    const aiLedger=dependencies?.aiRunLedger??createD1AiRunLedger({db,now});
-   aiMeter=createMeteredAiRun({ledger:aiLedger,tenantId:owner.tenantId,maxRuns,idempotencyKey:raw.idempotencyKey,purpose:'community_generation',provider:'openai-responses',fundingMode:'byok',onDenied:auditAiRunDenial,fetchImpl});
+   aiMeter=createMeteredAiRun({ledger:aiLedger,tenantId:owner.tenantId,maxRuns,idempotencyKey:raw.idempotencyKey,purpose:'community_generation',provider:'openai-responses',fundingMode:'byok',onDenied:auditAiRunDenial,beforeFetch:current,fetchImpl});
    // Reserve the monthly AI allowance before claiming a beta ticket or the
    // legacy cumulative support budget. A cap denial therefore leaves both
    // retryable; the reservation is released if a later pre-egress gate fails.
