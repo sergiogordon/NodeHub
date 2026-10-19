@@ -10,6 +10,19 @@ import {
 } from "./messaging-mass-recipients.mjs";
 import { GROK_BROADCAST_STORE_MAX_PENDING_BATCH } from "./storage/d1-grok-broadcast-store.mjs";
 import { lintGrokBroadcastBody, polishGrokBroadcastBody } from "./grok-broadcast-style.mjs";
+import {
+  BULK_MIN_INTERVAL_MS,
+  BULK_RATE_LIMIT_BACKOFF_MS,
+  MASS_DELIVERY_UNCONFIRMED,
+  bulkChunkSize,
+  classifyRecipientLease,
+  deliveredConversationIds,
+  isMassOptInRefusal,
+  isMassRateLimit,
+  massLeaseIndex,
+  postMassMessage,
+  readMassConversations,
+} from "./messaging-mass-send.mjs";
 import { parseGrokBotSecret } from "./ulo-reply-hmac.mjs";
 
 export const GROK_BROADCAST_AUDIENCE_ROUTE = "/api/automation/grok-broadcast/audience";
@@ -27,10 +40,6 @@ export const GROK_BROADCAST_MAX_RECIPIENTS = GROK_BROADCAST_STORE_MAX_PENDING_BA
 export const GROK_BROADCAST_AUDIENCE_CACHE_TTL_MS = 15 * 60 * 1000;
 export const GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE = 15;
 export const GROK_MASS_VERIFICATION_SAMPLE_SIZE = 5;
-
-const BATCH_SIZE = MESSAGING_BROADCAST_CONTRACT.concurrency;
-const RATE_LIMIT_CODES = new Set(["MESSAGING_RATE_LIMITED", "MESSAGING_BROADCAST_RATE_LIMITED"]);
-const RECONCILE_AFTER_MS = 5 * 60 * 1000;
 
 export function grokBroadcastGlobalConfig(env = {}) {
   const allowedTenant = typeof env.NODEHUB_GROK_BROADCAST_TENANT_ID === "string" && env.NODEHUB_GROK_BROADCAST_TENANT_ID
@@ -57,38 +66,6 @@ function audit(auditLog, eventType, accountId, metadata) {
 
 function assertTenant(config, tenantId) {
   if (!config?.allowedTenantId || tenantId !== config.allowedTenantId) throw new ProviderError("GROK_BROADCAST_TENANT_FORBIDDEN", 403);
-}
-
-function tenantContext(session, tenantSessions) {
-  const tenantId = session.tenantId;
-  const requireCurrentSession = async () => {
-    if (typeof tenantSessions?.requireTenantSession !== "function") return session;
-    const current = await tenantSessions.requireTenantSession(tenantId);
-    if (current !== session) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
-    return current;
-  };
-  const assertCurrentSession = (_context, expected) => {
-    if (expected !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
-    if (typeof tenantSessions?.assertCurrentTenantSession === "function") {
-      return tenantSessions.assertCurrentTenantSession(tenantId, expected);
-    }
-    return undefined;
-  };
-  return {
-    origin: session.origin,
-    cookieHeader: "",
-    sessions: {
-      requireSession: requireCurrentSession,
-      assertCurrentSession,
-      confirmationSessionKey: (_context, expected) => {
-        assertCurrentSession(null, expected);
-        if (typeof tenantSessions?.tenantConfirmationSessionKey !== "function") {
-          throw new ProviderError("MESSAGING_SESSION_BINDING_UNAVAILABLE", 503);
-        }
-        return tenantSessions.tenantConfirmationSessionKey(tenantId, expected);
-      },
-    },
-  };
 }
 
 function segmentFromScan(scan, maxRecipients) {
@@ -149,11 +126,11 @@ export function createGrokBroadcastAutomation({
   readMessagingEligibility = null,
   messagingForTenantSession,
   requireTenantSession,
-  tenantSessions = null,
   authorizeAccount,
   onRecipientDispatched,
   auditLog = null,
   config,
+  request = null,
   previewPacing = createGrokPreviewPacing(),
   audienceCacheTtlMs = GROK_BROADCAST_AUDIENCE_CACHE_TTL_MS,
   now = Date.now,
@@ -175,16 +152,6 @@ export function createGrokBroadcastAutomation({
       throw new ProviderError("GROK_BROADCAST_OWNER_APPROVAL_REQUIRED", 403);
     }
     await ownerApproval.assertCurrent();
-  }
-
-  async function previewBudget(tenantId) {
-    if (typeof store.countOutboxPreviewsSince === "function") {
-      const sinceMs = now() - 60000;
-      const used = await store.countOutboxPreviewsSince({ tenantId, sinceMs });
-      const until = now() + 60000;
-      return { remaining: Math.max(0, GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE - used), until };
-    }
-    return previewPacing.remaining(tenantId);
   }
 
   async function verifyMassSample(session, massRows, tenantId) {
@@ -297,108 +264,18 @@ export function createGrokBroadcastAutomation({
     };
   }
 
-  async function sendBatch({ tenantId, draftId, session, draft, confirmSend, ownerApproval = null }) {
-    if (confirmSend) await store.setDraftState({ tenantId, draftId, state: "sending" });
-    else if (draft.state === "pending") {
-      throw new ProviderError("GROK_BROADCAST_DRAFT_NOT_SENDABLE", 409);
-    }
-
-    const ctx = tenantContext(session, tenantSessions);
-    const messaging = messagingForTenantSession(session, ctx.sessions);
-    const budget = await previewBudget(tenantId);
-    // An unresolved thread must retain its confirmation, while other recipients
-    // can still progress. Leave capacity for a new claim when previews are
-    // available instead of letting one full batch of unknown outcomes starve it.
-    const reconciliationLimit = budget.remaining > 0 ? Math.max(1, BATCH_SIZE - 1) : BATCH_SIZE;
-    const recovering = (await store.listRecipientsForReconciliation({
-      tenantId, draftId, limit: reconciliationLimit, staleBefore: now() - RECONCILE_AFTER_MS,
-    })).filter(recipient => recipient.state !== "unconfirmed" || recipient.confirmationId);
-    const claimLimit = Math.min(BATCH_SIZE - recovering.length, budget.remaining, GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE);
-    const claimed = claimLimit > 0
-      ? await store.claimPendingRecipients({ tenantId, draftId, limit: claimLimit })
-      : [];
-    const work = [...recovering, ...claimed].slice(0, BATCH_SIZE);
-
-    let rateLimited = work.length === 0 && budget.remaining === 0;
-    let pacingUntil = budget.until;
-    const releaseUnstartedClaims = async (startIndex) => {
-      for (const recipient of work.slice(startIndex)) {
-        if (recipient.state === "sending" && !recipient.confirmationId) {
-          await store.releaseRecipientClaim({ tenantId, draftId, licenseId: recipient.licenseId });
-        }
-      }
+  function bulkFields({ chunkSize, attempted = 0, providerSentCount = null, verified = 0, alreadyDelivered = 0, completedBatches = 0 }) {
+    return {
+      chunkSize,
+      attempted,
+      providerSentCount,
+      verified,
+      alreadyDelivered,
+      nextChunkSize: bulkChunkSize(completedBatches),
     };
+  }
 
-    for (let index = 0; index < work.length; index += 1) {
-      const recipient = work[index];
-      const { licenseId } = recipient;
-      let confirmationId = recipient.confirmationId;
-      if (!confirmationId) {
-        const currentBudget = await previewBudget(tenantId);
-        pacingUntil = currentBudget.until;
-        if (currentBudget.remaining === 0) {
-          rateLimited = true;
-          await releaseUnstartedClaims(index);
-          break;
-        }
-        if (typeof store.countOutboxPreviewsSince !== "function") {
-          const reserved = previewPacing.reserve(tenantId, 1);
-          if (reserved.allowed !== 1) {
-            rateLimited = true;
-            pacingUntil = reserved.until;
-            await releaseUnstartedClaims(index);
-            break;
-          }
-        }
-        try {
-          const preview = await messaging.preview(ctx, { licenseId, page: 1, body: draft.body });
-          if (typeof preview?.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(preview.confirmationId)) {
-            throw new ProviderError("GROK_BROADCAST_PREVIEW_INVALID", 502);
-          }
-          confirmationId = await store.saveRecipientConfirmation({ tenantId, draftId, licenseId, confirmationId: preview.confirmationId });
-          if (!confirmationId) throw new ProviderError("GROK_BROADCAST_CONFIRMATION_NOT_SAVED", 503);
-        } catch (error) {
-          const code = typeof error?.code === "string" ? error.code : "GROK_BROADCAST_PREVIEW_FAILED";
-          if (RATE_LIMIT_CODES.has(code)) {
-            await store.releaseRecipientClaim({ tenantId, draftId, licenseId });
-            await releaseUnstartedClaims(index + 1);
-            rateLimited = true;
-            break;
-          }
-          await store.markRecipient({ tenantId, draftId, licenseId, state: "failed", errorCode: code });
-          continue;
-        }
-      }
-
-      let confirmed;
-      try {
-        // Interactive sends must still belong to the same signed-in owner at
-        // the provider confirmation boundary. Scheduled continuation only
-        // runs for drafts whose owner confirmation was durably recorded.
-        if (ownerApproval) await assertOwnerApproval(tenantId, ownerApproval);
-        if (confirmSend) {
-          // Persist the owner's continue authorization only after the fresh
-          // session check and immediately before the provider confirmation.
-          await store.setDraftSendConfirmed({ tenantId, draftId, autoSend: true });
-          confirmSend = false;
-        }
-        confirmed = await messaging.confirm(ctx, { confirmationId });
-      } catch (error) {
-        if (error?.code === "SIGN_IN_REQUIRED" || error?.code === "GROK_BROADCAST_OWNER_APPROVAL_REQUIRED") throw error;
-        const code = typeof error?.code === "string" ? error.code : "GROK_BROADCAST_SEND_FAILED";
-        await store.markRecipient({ tenantId, draftId, licenseId, state: "unconfirmed", confirmationId, errorCode: code });
-        continue;
-      }
-      if (confirmed?.state === "verified") {
-        const marked = await store.markRecipient({ tenantId, draftId, licenseId, state: "sent", messageId: confirmed.messageId ?? null, confirmationId });
-        if (marked) await onRecipientDispatched?.(session, { licenseId });
-      } else {
-        const code = typeof confirmed?.state === "string" && /^[A-Z0-9_]{1,80}$/.test(confirmed.state)
-          ? confirmed.state : "GROK_BROADCAST_SEND_UNCONFIRMED";
-        await store.markRecipient({ tenantId, draftId, licenseId, state: "unconfirmed", confirmationId, errorCode: code });
-      }
-    }
-
+  async function finishDraft(tenantId, draftId, bulk) {
     const status = await store.status({ tenantId, draftId });
     if (status.pending === 0) {
       const terminal = status.failed > 0 && status.sent === 0 ? "failed" : "completed";
@@ -410,7 +287,151 @@ export function createGrokBroadcastAutomation({
     } else {
       audit(auditLog, "grok_broadcast_send_progress", tenantId, { state: "sending", quantity: status.sent });
     }
-    return { status, rateLimited, pacingUntil };
+    return { status, bulk };
+  }
+
+  // One mass-send call for the next chunk. Sent rows stay sent. A conversation
+  // whose latest text is already this body is marked sent and left out of the
+  // call. Unconfirmed rows are read back and are never claimed again.
+  async function sendMassBatch({ tenantId, draftId, session, draft, confirmSend, ownerApproval = null }) {
+    if (confirmSend) await store.setDraftState({ tenantId, draftId, state: "sending" });
+    else if (draft.state === "pending") throw new ProviderError("GROK_BROADCAST_DRAFT_NOT_SENDABLE", 409);
+
+    const current = await store.getDraft({ tenantId, draftId });
+    const nextAt = Date.parse(current?.nextBulkAt ?? "");
+    if (typeof request !== "function") throw new ProviderError("MESSAGING_MASS_SEND_UNAVAILABLE", 503);
+    if (Number.isFinite(nextAt) && nextAt > now()) {
+      const finished = await finishDraft(tenantId, draftId, bulkFields({
+        chunkSize: 0,
+        completedBatches: current.bulkBatches,
+      }));
+      return { ...finished, rateLimited: true, pacingUntil: nextAt };
+    }
+
+    const open = typeof store.listMutableRecipients === "function"
+      ? await store.listMutableRecipients({ tenantId, draftId })
+      : [];
+    const promoted = open.filter(row => row.state === "sending").map(row => ({
+      licenseId: row.licenseId,
+      state: "unconfirmed",
+      leaseId: row.leaseId,
+      conversationId: row.conversationId,
+      errorCode: row.confirmationId ? (row.errorCode ?? "GROK_BROADCAST_SEND_UNCONFIRMED") : MASS_DELIVERY_UNCONFIRMED,
+    }));
+    if (promoted.length) await store.applyRecipientUpdates({ tenantId, draftId, updates: promoted });
+
+    const bundle = await messagingBroadcast.massAudienceBundleForSession(session);
+    const byLicense = massLeaseIndex(bundle.massRows);
+    const mutable = typeof store.listMutableRecipients === "function"
+      ? await store.listMutableRecipients({ tenantId, draftId })
+      : [];
+    const leaseUpdates = [];
+    for (const row of mutable) {
+      if (row.state === "sent") continue;
+      const decision = classifyRecipientLease(row, byLicense);
+      if (decision.action === "fail") {
+        if (row.state !== "unconfirmed") leaseUpdates.push({ ...row, state: "failed", errorCode: decision.errorCode });
+        continue;
+      }
+      if (row.leaseId !== decision.leaseId || row.conversationId !== decision.conversationId) {
+        leaseUpdates.push({ ...row, leaseId: decision.leaseId, conversationId: decision.conversationId });
+      }
+    }
+    if (leaseUpdates.length) await store.applyRecipientUpdates({ tenantId, draftId, updates: leaseUpdates });
+
+    const conversations = await readMassConversations(request, session);
+    const alreadyIds = deliveredConversationIds(conversations, current.body);
+    const refreshed = await store.listMutableRecipients({ tenantId, draftId });
+    const deliveredUpdates = refreshed.filter(row => row.state !== "sent" && row.conversationId && alreadyIds.has(row.conversationId))
+      .map(row => ({ ...row, state: "sent", errorCode: null }));
+    if (deliveredUpdates.length) await store.applyRecipientUpdates({ tenantId, draftId, updates: deliveredUpdates });
+
+    const chunkSize = bulkChunkSize(current.bulkBatches);
+    if (ownerApproval) await assertOwnerApproval(tenantId, ownerApproval);
+    const claimed = await store.claimMassRecipients({ tenantId, draftId, limit: chunkSize });
+    if (claimed.length === 0) {
+      const finished = await finishDraft(tenantId, draftId, bulkFields({
+        chunkSize,
+        alreadyDelivered: deliveredUpdates.length,
+        completedBatches: current.bulkBatches,
+      }));
+      return { ...finished, rateLimited: false, pacingUntil: now() };
+    }
+
+    const dispatchStart = now();
+    const windowAt = new Date(dispatchStart + BULK_MIN_INTERVAL_MS).toISOString();
+    if (confirmSend) await store.setDraftSendConfirmed({ tenantId, draftId, autoSend: true });
+    await store.reserveBulkWindow({ tenantId, draftId, nextBulkAt: windowAt });
+
+    let providerSentCount;
+    try {
+      const result = await postMassMessage({
+        request,
+        session,
+        leaseIds: claimed.map(row => row.leaseId),
+        body: current.body,
+      });
+      providerSentCount = result.sentCount;
+    } catch (error) {
+      if (error?.code === "SIGN_IN_REQUIRED" || error?.code === "GROK_BROADCAST_OWNER_APPROVAL_REQUIRED") throw error;
+      if (isMassRateLimit(error)) {
+        await store.releaseMassClaims({ tenantId, draftId, licenseIds: claimed.map(row => row.licenseId) });
+        const backoffAt = new Date(now() + BULK_RATE_LIMIT_BACKOFF_MS).toISOString();
+        await store.reserveBulkWindow({ tenantId, draftId, nextBulkAt: backoffAt });
+        const finished = await finishDraft(tenantId, draftId, bulkFields({
+          chunkSize,
+          attempted: claimed.length,
+          alreadyDelivered: deliveredUpdates.length,
+          completedBatches: current.bulkBatches,
+        }));
+        return { ...finished, rateLimited: true, pacingUntil: Date.parse(backoffAt) };
+      }
+      if (isMassOptInRefusal(error)) {
+        await store.releaseMassClaims({ tenantId, draftId, licenseIds: claimed.map(row => row.licenseId) });
+        throw error;
+      }
+      await store.applyRecipientUpdates({
+        tenantId,
+        draftId,
+        updates: claimed.map(row => ({ ...row, state: "unconfirmed", errorCode: MASS_DELIVERY_UNCONFIRMED })),
+      });
+      const finished = await finishDraft(tenantId, draftId, bulkFields({
+        chunkSize,
+        attempted: claimed.length,
+        alreadyDelivered: deliveredUpdates.length,
+        completedBatches: current.bulkBatches,
+      }));
+      return { ...finished, rateLimited: false, pacingUntil: Date.parse(windowAt) };
+    }
+
+    let verifiedIds;
+    try {
+      verifiedIds = deliveredConversationIds(await readMassConversations(request, session), current.body, dispatchStart);
+    } catch {
+      verifiedIds = new Set();
+    }
+    const verifiedRows = [];
+    const uncertainRows = [];
+    for (const row of claimed) {
+      if (row.conversationId && verifiedIds.has(row.conversationId)) verifiedRows.push({ ...row, state: "sent", errorCode: null });
+      else uncertainRows.push({ ...row, state: "unconfirmed", errorCode: MASS_DELIVERY_UNCONFIRMED });
+    }
+    if (verifiedRows.length || uncertainRows.length) {
+      await store.applyRecipientUpdates({ tenantId, draftId, updates: [...verifiedRows, ...uncertainRows] });
+    }
+    for (const row of verifiedRows) {
+      try { await onRecipientDispatched?.(session, { licenseId: row.licenseId }); } catch { /* delivery already recorded */ }
+    }
+    await store.recordBulkBatch({ tenantId, draftId, nextBulkAt: windowAt });
+    const finished = await finishDraft(tenantId, draftId, bulkFields({
+      chunkSize,
+      attempted: claimed.length,
+      providerSentCount,
+      verified: verifiedRows.length,
+      alreadyDelivered: deliveredUpdates.length,
+      completedBatches: current.bulkBatches + 1,
+    }));
+    return { ...finished, rateLimited: false, pacingUntil: Date.parse(windowAt) };
   }
 
   async function sendDraft({ tenantId, draftId, confirm, ownerApproval, hmacAuthorized = false }) {
@@ -425,7 +446,7 @@ export function createGrokBroadcastAutomation({
 
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
-    const { status, rateLimited, pacingUntil } = await sendBatch({
+    const { status, rateLimited, pacingUntil, bulk } = await sendMassBatch({
       tenantId,
       draftId,
       session,
@@ -433,10 +454,8 @@ export function createGrokBroadcastAutomation({
       confirmSend: !draft.sendConfirmed,
       ownerApproval: hmacAuthorized === true ? null : ownerApproval,
     });
-    if (rateLimited || (status.pending > 0 && (await previewBudget(tenantId)).remaining === 0)) {
-      return { ...status, ...pacingFields(pacingUntil, now()) };
-    }
-    return status;
+    if (rateLimited) return { ...status, bulk, ...pacingFields(pacingUntil, now()) };
+    return { ...status, bulk };
   }
 
   async function draftStatus({ tenantId, draftId, hmacAuthorized = false }) {
@@ -459,9 +478,7 @@ export function createGrokBroadcastAutomation({
     for (const draftId of draftIds) {
       const draft = await store.getDraft({ tenantId, draftId });
       if (!draft || !draft.autoSend || !draft.sendConfirmed || draft.pendingCount === 0) continue;
-      // Saved confirmations only reconcile through readback and do not consume
-      // preview capacity. sendBatch applies the budget before claiming new work.
-      await sendBatch({ tenantId, draftId, session, draft, confirmSend: false });
+      await sendMassBatch({ tenantId, draftId, session, draft, confirmSend: false });
       sendBatches += 1;
     }
     return { audiencePages: 0, sendBatches, scheduledTime };

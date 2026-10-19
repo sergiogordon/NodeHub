@@ -7,6 +7,19 @@ import {
   massAudienceToBroadcastEnvelope,
   MESSAGING_MASS_AUDIENCE_MAX_RECIPIENTS,
 } from "./messaging-mass-recipients.mjs";
+import {
+  BULK_MIN_INTERVAL_MS,
+  BULK_RATE_LIMIT_BACKOFF_MS,
+  MESSAGING_MASS_SEND_CONTRACT,
+  bulkChunkSize,
+  deliveredConversationIds,
+  isMassOptInRefusal,
+  isMassRateLimit,
+  massLeaseIndex,
+  planMassTargets,
+  postMassMessage,
+  readMassConversations,
+} from "./messaging-mass-send.mjs";
 
 export const MESSAGING_BROADCAST_AUDIENCE_ROUTE = "/api/licenses/messaging/broadcast/audience";
 export const MESSAGING_BROADCAST_PREVIEW_ROUTE = "/api/licenses/messaging/broadcast/preview";
@@ -39,17 +52,13 @@ const AUDIENCE_ALIASES = new Map([
   [MESSAGING_BROADCAST_AUDIENCE_BOUND_COMMUNICATIONS_ENABLED, MESSAGING_BROADCAST_AUDIENCE_BOUND_COMMUNICATIONS_ENABLED],
 ]);
 
-// The provider command that sends one message to one lease is captured and
-// implemented for a single license. No provider command that addresses a set of
-// leases in one call has been captured, so a broadcast cannot be sent at all
-// today: the audience and the exact text are bound and reviewed, and the confirm
-// step refuses with `LIVE_BROADCAST_NOT_ACCEPTED` instead of looping the
-// single-lease command over an audience without its own authorization,
-// idempotency, and rate-limit evidence. `sendImplemented` is the single switch a
-// future broadcast command contract has to flip.
+// Dashboard broadcasts use messaging_mass_message_send. The single-lease
+// command stays the 1:1 conversation reply. Confirm refuses with
+// LIVE_BROADCAST_NOT_ACCEPTED only when this process has no provider request
+// to make that mass call.
 export const MESSAGING_BROADCAST_CONTRACT = Object.freeze({
   id: "messaging.broadcast",
-  sendImplemented: false,
+  sendImplemented: true,
   liveAccepted: false,
   confirmationRequired: true,
   readbackRequired: true,
@@ -187,8 +196,9 @@ export function createMessagingBroadcast({
   readLicenseIdentities,
   readMessagingEligibility,
   readMassMessageRecipients = null,
+  request = null,
   now = Date.now,
-  liveAccepted = MESSAGING_BROADCAST_CONTRACT.liveAccepted,
+  liveAccepted = true,
   maxRecipients = MESSAGING_BROADCAST_MAX_RECIPIENTS,
   massMaxRecipients = MESSAGING_MASS_AUDIENCE_MAX_RECIPIENTS,
   sampleSize = MESSAGING_BROADCAST_CONTRACT.sampleSize,
@@ -206,6 +216,8 @@ export function createMessagingBroadcast({
 
   const previews = new Map();
   const limits = new WeakMap();
+  const bulkPace = new Map();
+  const massSendReady = typeof request === "function" && liveAccepted !== false && MESSAGING_MASS_SEND_CONTRACT.bulkSendImplemented;
 
   function limit(session) {
     const timestamp = now();
@@ -470,23 +482,184 @@ export function createMessagingBroadcast({
       expiresAt: new Date(expiresAt).toISOString(),
       confirmationRequired: true,
       readbackRequired: MESSAGING_BROADCAST_CONTRACT.readbackRequired,
-      liveAccepted: liveAccepted === true && MESSAGING_BROADCAST_CONTRACT.sendImplemented === true,
+      liveAccepted: massSendReady,
     };
+  }
+
+  function continuationPreview(previewValue, { licenseIds, bulkBatches, acceptedCount, failedCount }) {
+    const confirmationId = randomBytes(32).toString("base64url");
+    previews.set(confirmationId, {
+      session: previewValue.session,
+      audience: previewValue.audience,
+      licenseIds,
+      body: previewValue.body,
+      expiresAt: now() + TTL_MS,
+      bulkBatches,
+      originalRecipientCount: previewValue.originalRecipientCount ?? previewValue.licenseIds.length,
+      acceptedCount,
+      failedCount,
+    });
+    return confirmationId;
   }
 
   async function confirm(context, body) {
     const session = await currentSession(context);
-    limit(session);
     exact(body, ["confirmationId"]);
     if (typeof body.confirmationId !== "string" || !CONFIRMATION_ID.test(body.confirmationId)) throw new ProviderError("MESSAGING_BROADCAST_CONFIRMATION_INVALID", 400);
     const previewValue = previews.get(body.confirmationId);
     if (!previewValue || previewValue.session !== session || previewValue.expiresAt <= now()) throw new ProviderError("MESSAGING_BROADCAST_CONFIRMATION_INVALID", 409);
     previews.delete(body.confirmationId);
-    // The audience, the exact text, and the session are now bound together and
-    // single-use, but no provider command can address this audience: the portal
-    // only publishes the per-lease send. The broadcast stops here rather than
-    // fanning out the single-lease command without its own accepted contract.
-    throw new ProviderError("LIVE_BROADCAST_NOT_ACCEPTED", 503);
+    if (!massSendReady || typeof readMassMessageRecipients !== "function") throw new ProviderError("LIVE_BROADCAST_NOT_ACCEPTED", 503);
+    const pacedUntil = bulkPace.get(session.subjectId) ?? 0;
+    if (pacedUntil > now()) {
+      previews.set(body.confirmationId, previewValue);
+      throw new ProviderError("MESSAGING_BROADCAST_RATE_LIMITED", 429);
+    }
+
+    const resolved = await resolveAudienceFromMass(session, previewValue.audience, { skipLimit: true });
+    const byLicense = massLeaseIndex(resolved.massRows);
+    const before = await readMassConversations(request, session);
+    const delivered = deliveredConversationIds(before, previewValue.body);
+    const planned = planMassTargets({
+      licenseIds: previewValue.licenseIds,
+      byLicense,
+      deliveredIds: delivered,
+      limit: bulkChunkSize(previewValue.bulkBatches ?? 0),
+    });
+    const originalRecipientCount = previewValue.originalRecipientCount ?? previewValue.licenseIds.length;
+    const acceptedBefore = previewValue.acceptedCount ?? 0;
+    const failedBefore = previewValue.failedCount ?? 0;
+    const checkedAt = new Date(now()).toISOString();
+    const dispatchStart = now();
+
+    if (planned.chunk.length === 0) {
+      const acceptedCount = acceptedBefore + planned.already.length;
+      const failedCount = failedBefore + planned.failed.length;
+      const pendingCount = planned.remaining.length;
+      if (pendingCount > 0) {
+        const continuationConfirmationId = continuationPreview(previewValue, {
+          licenseIds: planned.remaining.map(row => row.licenseId),
+          bulkBatches: previewValue.bulkBatches ?? 0,
+          acceptedCount,
+          failedCount,
+        });
+        return {
+          state: "partial",
+          recipientCount: originalRecipientCount,
+          acceptedCount,
+          failedCount,
+          pendingCount,
+          chunkSize: 0,
+          nextChunkSize: bulkChunkSize(previewValue.bulkBatches ?? 0),
+          continuationConfirmationId,
+          retryAfterMs: 0,
+          checkedAt,
+        };
+      }
+      return {
+        state: failedCount + acceptedCount === originalRecipientCount ? "verified" : "unconfirmed",
+        recipientCount: originalRecipientCount,
+        acceptedCount,
+        failedCount,
+        pendingCount: 0,
+        chunkSize: 0,
+        checkedAt,
+      };
+    }
+
+    bulkPace.set(session.subjectId, now() + BULK_MIN_INTERVAL_MS);
+    let providerSentCount = 0;
+    try {
+      const result = await postMassMessage({
+        request,
+        session,
+        leaseIds: planned.chunk.map(row => row.leaseId),
+        body: previewValue.body,
+      });
+      providerSentCount = result.sentCount;
+    } catch (error) {
+      if (isMassRateLimit(error) || isMassOptInRefusal(error)) {
+        if (isMassRateLimit(error)) bulkPace.set(session.subjectId, now() + BULK_RATE_LIMIT_BACKOFF_MS);
+        previews.set(body.confirmationId, {
+          ...previewValue,
+          licenseIds: [...planned.chunk, ...planned.remaining].map(row => row.licenseId),
+          acceptedCount: acceptedBefore + planned.already.length,
+          failedCount: failedBefore + planned.failed.length,
+          originalRecipientCount,
+          expiresAt: now() + TTL_MS,
+        });
+        throw error?.code === "MESSAGING_BROADCAST_RATE_LIMITED" || isMassRateLimit(error)
+          ? new ProviderError("MESSAGING_BROADCAST_RATE_LIMITED", 429)
+          : error;
+      }
+      const acceptedCount = acceptedBefore + planned.already.length;
+      const failedCount = failedBefore + planned.failed.length;
+      const pendingCount = planned.remaining.length;
+      const continuationConfirmationId = pendingCount > 0 ? continuationPreview(previewValue, {
+        licenseIds: planned.remaining.map(row => row.licenseId),
+        bulkBatches: (previewValue.bulkBatches ?? 0) + 1,
+        acceptedCount,
+        failedCount,
+      }) : undefined;
+      return {
+        state: pendingCount > 0 ? "partial" : "unconfirmed",
+        recipientCount: originalRecipientCount,
+        acceptedCount,
+        failedCount,
+        pendingCount,
+        unconfirmedCount: planned.chunk.length,
+        chunkSize: planned.chunk.length,
+        providerSentCount,
+        ...(continuationConfirmationId ? { continuationConfirmationId, nextChunkSize: bulkChunkSize((previewValue.bulkBatches ?? 0) + 1), retryAfterMs: BULK_MIN_INTERVAL_MS } : {}),
+        checkedAt,
+      };
+    }
+
+    let verifiedIds = new Set();
+    try {
+      verifiedIds = deliveredConversationIds(await readMassConversations(request, session), previewValue.body, dispatchStart);
+    } catch {
+      verifiedIds = new Set();
+    }
+    const verified = planned.chunk.filter(row => row.conversationId && verifiedIds.has(row.conversationId));
+    const unconfirmed = planned.chunk.length - verified.length;
+    const acceptedCount = acceptedBefore + planned.already.length + verified.length;
+    const failedCount = failedBefore + planned.failed.length;
+    const pendingCount = planned.remaining.length;
+    const nextBatches = (previewValue.bulkBatches ?? 0) + 1;
+    if (pendingCount > 0) {
+      const continuationConfirmationId = continuationPreview(previewValue, {
+        licenseIds: planned.remaining.map(row => row.licenseId),
+        bulkBatches: nextBatches,
+        acceptedCount,
+        failedCount,
+      });
+      return {
+        state: "partial",
+        recipientCount: originalRecipientCount,
+        acceptedCount,
+        failedCount,
+        pendingCount,
+        unconfirmedCount: unconfirmed,
+        chunkSize: planned.chunk.length,
+        nextChunkSize: bulkChunkSize(nextBatches),
+        providerSentCount,
+        continuationConfirmationId,
+        retryAfterMs: BULK_MIN_INTERVAL_MS,
+        checkedAt,
+      };
+    }
+    return {
+      state: unconfirmed === 0 && acceptedCount + failedCount === originalRecipientCount ? "verified" : "unconfirmed",
+      recipientCount: originalRecipientCount,
+      acceptedCount,
+      failedCount,
+      pendingCount: 0,
+      unconfirmedCount: unconfirmed,
+      chunkSize: planned.chunk.length,
+      providerSentCount,
+      checkedAt,
+    };
   }
 
   // Community planning uses the same owned bound/leased audience and provider

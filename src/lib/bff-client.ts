@@ -1331,14 +1331,18 @@ export type LicenseBroadcastPreview = {
   liveAccepted: boolean;
 };
 
-// `confirm` is fail-closed: it refuses with LIVE_BROADCAST_NOT_ACCEPTED until a
-// provider mass-send contract is accepted, so no verified payload has been
-// observed yet. This is the minimum the review surface needs when one lands.
+// Confirm delivers one mass-send chunk. `partial` carries the next single-use
+// confirmation so the dashboard can send the rest after retryAfterMs.
 export type LicenseBroadcastResult = {
-  state: "verified" | "unconfirmed";
+  state: "verified" | "unconfirmed" | "partial";
   recipientCount: number;
   acceptedCount?: number;
   failedCount?: number;
+  pendingCount?: number;
+  chunkSize?: number;
+  nextChunkSize?: number;
+  continuationConfirmationId?: string;
+  retryAfterMs?: number;
   broadcastId?: string;
   checkedAt?: string;
 };
@@ -1379,7 +1383,7 @@ export function licenseMessagingErrorMessage(code: string) {
     LIVE_MESSAGING_NOT_ACCEPTED: "Live messaging is not enabled for this local NodeHub session. No message was sent.",
     MESSAGING_BODY_INVALID: "Enter a message with 1–5000 characters. Control characters are not allowed.",
     MESSAGING_RATE_LIMITED: "Too many message requests. Wait a minute before trying again.",
-    LIVE_BROADCAST_NOT_ACCEPTED: "NodeHub resolved the audience and bound this exact text, but no provider command can address a whole audience yet, so nothing was sent. Message operators one at a time from their conversation.",
+    LIVE_BROADCAST_NOT_ACCEPTED: "This session cannot send a broadcast. Nothing was sent. Message one operator from their conversation.",
     MESSAGING_BROADCAST_EMPTY_AUDIENCE: "No license qualifies for this broadcast audience right now, so there is nothing to send.",
     MESSAGING_BROADCAST_PARTIAL_AUDIENCE: "NodeHub could not check every license for this audience, so it will not prepare a broadcast. Refresh and try again.",
     MESSAGING_BROADCAST_CAPACITY: "Too many broadcast reviews are open for this account. Wait a moment, then start a fresh review.",
@@ -1731,9 +1735,9 @@ export function previewLicenseBroadcast(audience: LicenseBroadcastAudienceId, bo
 
 export function confirmLicenseBroadcast(confirmationId: string, signal?: AbortSignal, fetcher?: typeof fetch) {
   return messagingCommand<LicenseBroadcastResult>("/api/licenses/messaging/broadcast/confirm", { confirmationId }, result => {
-    if ((result.state !== "verified" && result.state !== "unconfirmed") || safeBroadcastCount(result.recipientCount) === null || result.recipientCount < 1) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
+    if ((result.state !== "verified" && result.state !== "unconfirmed" && result.state !== "partial") || safeBroadcastCount(result.recipientCount) === null || result.recipientCount < 1) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
     if (result.state === "verified" && (safeBroadcastCount(result.acceptedCount) === null || safeBroadcastCount(result.failedCount) === null || result.acceptedCount + result.failedCount !== result.recipientCount || !safeMessagingTime(result.checkedAt) || (result.broadcastId !== undefined && !safeMessagingId(result.broadcastId)))) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
-    if (result.state === "unconfirmed" && result.checkedAt !== undefined) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
+    if (result.state === "partial" && (safeBroadcastCount(result.acceptedCount) === null || safeBroadcastCount(result.failedCount) === null || safeBroadcastCount(result.pendingCount) === null || result.pendingCount < 1 || typeof result.continuationConfirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.continuationConfirmationId) || !safeMessagingTime(result.checkedAt))) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
     return result as LicenseBroadcastResult;
   }, signal, fetcher);
 }

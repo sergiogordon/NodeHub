@@ -183,8 +183,24 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
     const controller = new AbortController(); request.current = controller;
     setBusy(true); setNotice(""); setSend({ phase: "sending" }); setConfirmationOpen(false);
     try {
-      const value = await confirmLicenseBroadcast(preview.confirmationId, controller.signal);
-      if (controller.signal.aborted) return;
+      let confirmationId: string | undefined = preview.confirmationId;
+      let value = null;
+      while (confirmationId) {
+        value = await confirmLicenseBroadcast(confirmationId, controller.signal);
+        if (controller.signal.aborted || !value) return;
+        if (value.state === "partial" && value.continuationConfirmationId) {
+          setNotice(`Delivered ${value.acceptedCount?.toLocaleString() ?? 0} of ${value.recipientCount.toLocaleString()}. The next chunk follows a short pause.`);
+          const wait = Math.min(Math.max(value.retryAfterMs ?? 0, 0), 60_000);
+          if (wait > 0) await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, wait);
+            controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); }, { once: true });
+          });
+          confirmationId = value.continuationConfirmationId;
+          continue;
+        }
+        break;
+      }
+      if (!value) return;
       setPreview(null); setConfirmed(false);
       if (value.state === "verified") { setSend({ phase: "sent", result: value }); setDraft(""); }
       else setSend({ phase: "unconfirmed", result: value });
@@ -266,7 +282,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
       </div>}
 
       {notice && <p role="alert" className="message-broadcast-notice">{notice}</p>}
-      <p className="message-target-boundary">NodeHub selects the audience from your account on the server and re-derives it when it binds a review. Delivery through this dashboard stays disabled until the provider's mass-send contract is accepted; nothing is scheduled and nothing sends without an accepted command.</p>
+      <p className="message-target-boundary">NodeHub selects the audience on the server. A confirmed broadcast goes out through Unetwork's mass send, first in a small chunk and then in larger ones. A single conversation still uses its own reply.</p>
     </CardContent>
   </Card>;
 }

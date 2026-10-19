@@ -1,0 +1,49 @@
+{
+  "baselineSource": "f1d19580cc7b841112618e5c5ca49cc44c621090",
+  "baselineTree": "1adb4642d31ab18a0690b52a43da4eaf2d925593",
+  "scope": "source-only-grok-and-dashboard-broadcast-mass-send",
+  "purpose": "Send every multi-recipient NodeHub broadcast through messaging_mass_message_send. Dashboard confirm, signed Grok send, and scheduled dispatch share one chunked bulk call. Single-conversation replies stay on messaging_send_message.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/grok-broadcast-automation.mjs",
+    "server/license-broadcast.mjs",
+    "server/messaging-mass-send.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/messaging-mass-send.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0048_grok_broadcast_mass_send.sql",
+      "sha256": "a03f1d208e600c72b6ebaefae1aed8283057c68cdfc8aa81d62ee7538bd22c12"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "7e26f7a95dc5ea6884ef2fb8c12744ad99dddd644286f86211fe0fbe825ba2d2",
+        "after": "932e84f93a0f1d82c56bebfddd389ce886db74a9680bc13a153adab33132bf3d"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "e7c9c56b6143706e97d5c3d378090c1a8a98f49d6e516efd576684fdfac81bc0",
+        "after": "40ec23d892960a4b9d459bdeea0c75ea1af3c00d75919447089b94c346a26214"
+      },
+      "server/license-broadcast.mjs": {
+        "before": "3d98319532f51a9390fe19579487d13d8dcdd25c01795780a1bc8e05d611cce2",
+        "after": "d373e1ea5d5b194f12a5abcbdedd4c93220f017d2d66b49575ef0831c6891937"
+      },
+      "server/messaging-mass-send.mjs": {
+        "before": null,
+        "after": "b4af559edf03bc859cda8561be58acc255602863a3b6b1b50066a666cf3296e0"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "c508203a514485ee79346d7fc34e4c21e3f7b72e8ea0bd8bdae51058d8726af4",
+        "after": "27e79102ba45051b02570ca1901677eaed2b372d8fe2dc71f38d353fd4257c24"
+      }
+    }
+  }
+}

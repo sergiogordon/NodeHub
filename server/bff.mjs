@@ -1864,16 +1864,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
     readMessagingConversation: liveData.readMessagingConversation,
   });
-  // The broadcast adapter owns audience selection, the preview binding and the
-  // fail-closed confirm. It is given no request function at all: until a provider
-  // broadcast command is captured there is nothing here that could write, so the
-  // refusal is structural rather than a flag.
+  // Dashboard confirm and Grok send both call messaging_mass_message_send.
+  // Single-conversation replies keep messaging_send_message.
   const messagingBroadcast = createMessagingBroadcast({
     sessions: accountSessions,
     readMessagingOptIn: liveData.readMessagingOptIn,
     readLicenseIdentities: liveData.readLicenseIdentities,
     readMessagingEligibility: liveData.readMessagingEligibility,
     readMassMessageRecipients: liveData.readMassMessageRecipients,
+    request: providerRequest,
   });
   const communityStore = communityReviewEnabled ? createD1BroadcastCommunityStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const assertCommunityOwner = session => {
@@ -2236,6 +2235,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       messagingBroadcast,
       readMessagingEligibility: liveData.readMessagingEligibility,
       messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
+      request: providerRequest,
       requireTenantSession: walletSessions.requireTenantSession,
       tenantSessions: walletSessions,
       authorizeAccount,

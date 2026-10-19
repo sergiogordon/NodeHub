@@ -404,7 +404,7 @@ test("fixture mode serves the audience and still refuses to send", async (t) => 
   assert.equal(confirmBody.error.code, "LIVE_BROADCAST_NOT_ACCEPTED");
 });
 
-test("the live BFF resolves the audience from the account, gates it, and never sends", async (t) => {
+test("the live BFF resolves the audience from the account and confirms it with one mass send", async (t) => {
   const walletAccount = privateKeyToAccount(generatePrivateKey());
   const origin = "http://localhost:5173";
   const subjectId = "unit-user";
@@ -414,6 +414,8 @@ test("the live BFF resolves the audience from the account, gates it, and never s
     { id: "license-c", alias: "Gamma", isBound: false, isLeased: true, attested: null },
   ];
   let writeAttempts = 0;
+  let massSends = 0;
+  let massPosted = false;
   const upstreamFetch = async (url, options = {}) => {
     const parsed = new URL(url);
     const body = options.body ? JSON.parse(options.body) : undefined;
@@ -445,9 +447,22 @@ test("the live BFF resolves the audience from the account, gates it, and never s
         uloOptedIn: true,
       }]);
     }
-    // Any other call — a send, a conversation read, a lease read — is a contract
-    // violation this test must fail on rather than silently allow.
-    if (parsed.pathname.startsWith("/functions/v1/")) writeAttempts += 1;
+    if (parsed.pathname.endsWith("messaging_conversations_list")) {
+      assert.equal(body.p_role, "uno");
+      return Response.json([
+        { id: "conv-a", licenseId: "license-a", lastMessageBody: massPosted ? "Planned maintenance." : "older", lastMessageAt: new Date().toISOString() },
+        { id: "conv-b", licenseId: "license-b", lastMessageBody: massPosted ? "Planned maintenance." : "older", lastMessageAt: new Date().toISOString() },
+      ]);
+    }
+    if (parsed.pathname.endsWith("messaging_mass_message_send")) {
+      massSends += 1;
+      assert.deepEqual([...body.leaseIds].sort(), ["lease-license-a", "lease-license-b"]);
+      assert.equal(body.body, "Planned maintenance.");
+      assert.equal(Object.keys(body).sort().join(), "body,leaseIds");
+      massPosted = true;
+      return Response.json({ sentCount: body.leaseIds.length });
+    }
+    if (parsed.pathname.endsWith("messaging_send_message") || parsed.pathname.startsWith("/functions/v1/")) writeAttempts += 1;
     throw new Error(`Unexpected upstream path: ${parsed.pathname}`);
   };
   const server = (await import("./bff.mjs")).createBffServer({ config: { mode: "live", allowedOrigins: [origin], messagingLiveAccepted: true, messagingIdempotencyAccepted: true }, upstreamFetch });
@@ -501,10 +516,15 @@ test("the live BFF resolves the audience from the account, gates it, and never s
   assert.equal(preview.body.audience.eligibleLicenses, 2);
   assert.equal(preview.body.recipients.length, 2);
   assert.equal(preview.body.messageLength, "Planned maintenance.".length);
+  assert.equal(preview.body.liveAccepted, true);
 
   const confirm = await call(MESSAGING_BROADCAST_CONFIRM_ROUTE, { method: "POST", body: { confirmationId: preview.body.confirmationId } });
-  assert.equal(confirm.status, 503);
-  assert.equal(confirm.body.error.code, "LIVE_BROADCAST_NOT_ACCEPTED");
+  assert.equal(confirm.status, 200);
+  assert.equal(confirm.body.state, "verified");
+  assert.equal(confirm.body.recipientCount, 2);
+  assert.equal(confirm.body.acceptedCount, 2);
+  assert.equal(confirm.body.failedCount, 0);
+  assert.equal(massSends, 1);
   assert.equal(writeAttempts, 0);
 });
 
@@ -528,6 +548,140 @@ test("grokAudiencePageForSession dedupes operators across pages", async () => {
   const first = await service.grokAudiencePageForSession(session, ALL_ULOS, null, []);
   const second = await service.grokAudiencePageForSession(session, ALL_ULOS, first.nextCursor, first.selectedUloIds);
   assert.equal(first.recipients.length + second.recipients.length, second.selectedUloIds.length);
+});
+
+test("dashboard confirm sends one mass chunk and never a per-recipient 1:1 message", async () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `license-${String(index).padStart(2, "0")}`);
+  const rows = ids.map((id) => ({
+    licenseId: id,
+    licenseAlias: `Alias ${id}`,
+    leaseId: `lease-${id}`,
+    conversationId: `conv-${id}`,
+    uloUserId: `ulo-${id}`,
+  }));
+  const calls = [];
+  const delivered = new Set();
+  let clock = Date.parse("2026-10-15T12:00:00.000Z");
+  const text = "Planned maintenance tonight.";
+  const { service } = harness({
+    identities: ids.map((id) => identity(id, `Alias ${id}`)),
+    liveAccepted: true,
+    now: () => clock,
+    rateLimitPerMinute: 1,
+    readMassMessageRecipients: async () => rows,
+    request: async (path, options) => {
+      calls.push({ path, body: options.body });
+      if (String(path).includes("messaging_send_message")) throw new Error("broadcast must not use 1:1 send");
+      if (String(path).includes("messaging_conversations_list")) {
+        return rows.map((row) => ({
+          id: row.conversationId,
+          licenseId: row.licenseId,
+          lastMessageBody: delivered.has(row.conversationId) ? text : "older",
+          lastMessageAt: new Date(clock).toISOString(),
+        }));
+      }
+      if (String(path).includes("messaging_mass_message_send")) {
+        for (const leaseId of options.body.leaseIds) delivered.add(`conv-${String(leaseId).slice("lease-".length)}`);
+        return { sentCount: options.body.leaseIds.length };
+      }
+      throw new Error(`unexpected provider path ${path}`);
+    },
+  });
+  const preview = await service.preview({}, { audience: BOUND, body: `  ${text}  ` });
+  assert.equal(preview.liveAccepted, true);
+  assert.equal(preview.recipientCount, 12);
+  const first = await service.confirm({}, { confirmationId: preview.confirmationId });
+  assert.equal(first.state, "partial");
+  assert.equal(first.chunkSize, 10);
+  assert.equal(first.pendingCount, 2);
+  assert.equal(first.nextChunkSize, 50);
+  assert.match(first.continuationConfirmationId, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(first.retryAfterMs, 10_000);
+  const massCalls = calls.filter((call) => String(call.path).includes("messaging_mass_message_send"));
+  assert.equal(massCalls.length, 1);
+  assert.equal(massCalls[0].body.leaseIds.length, 10);
+  assert.equal(massCalls[0].body.body, text);
+  assert.equal(calls.some((call) => String(call.path).includes("messaging_send_message")), false);
+  await assert.rejects(service.confirm({}, { confirmationId: first.continuationConfirmationId }), { code: "MESSAGING_BROADCAST_RATE_LIMITED", status: 429 });
+  clock += 10_000;
+  const second = await service.confirm({}, { confirmationId: first.continuationConfirmationId });
+  assert.equal(second.state, "verified");
+  assert.equal(second.acceptedCount, 12);
+  assert.equal(second.failedCount, 0);
+  assert.equal(calls.filter((call) => String(call.path).includes("messaging_mass_message_send")).length, 2);
+});
+
+test("dashboard confirm restores the same confirmation when the provider rate limits the mass call", async () => {
+  const rows = [{
+    licenseId: "license-a",
+    licenseAlias: "Alpha",
+    leaseId: "lease-a",
+    conversationId: "conv-a",
+    uloUserId: "ulo-a",
+  }];
+  let clock = Date.parse("2026-10-15T12:00:00.000Z");
+  let sends = 0;
+  const { service } = harness({
+    identities: [identity("license-a", "Alpha")],
+    liveAccepted: true,
+    now: () => clock,
+    readMassMessageRecipients: async () => rows,
+    request: async (path) => {
+      if (String(path).includes("messaging_conversations_list")) return [];
+      if (String(path).includes("messaging_mass_message_send")) {
+        sends += 1;
+        throw new ProviderError("PROVIDER_HTTP_429", 429);
+      }
+      throw new Error(`unexpected provider path ${path}`);
+    },
+  });
+  const preview = await service.preview({}, { audience: BOUND, body: "Planned maintenance tonight." });
+  await assert.rejects(service.confirm({}, { confirmationId: preview.confirmationId }), { code: "MESSAGING_BROADCAST_RATE_LIMITED", status: 429 });
+  assert.equal(sends, 1);
+  clock += 10_000;
+  await assert.rejects(service.confirm({}, { confirmationId: preview.confirmationId }), { code: "MESSAGING_BROADCAST_RATE_LIMITED", status: 429 });
+  assert.equal(sends, 1);
+  clock += 50_000;
+  await assert.rejects(service.confirm({}, { confirmationId: preview.confirmationId }), { code: "MESSAGING_BROADCAST_RATE_LIMITED", status: 429 });
+  assert.equal(sends, 2);
+});
+
+test("dashboard confirm counts a conversation that already has the body and omits its lease", async () => {
+  const rows = ["license-a", "license-b"].map((id) => ({
+    licenseId: id,
+    licenseAlias: id,
+    leaseId: `lease-${id}`,
+    conversationId: `conv-${id}`,
+    uloUserId: `ulo-${id}`,
+  }));
+  const text = "Planned maintenance tonight.";
+  const calls = [];
+  const { service } = harness({
+    identities: rows.map((row) => identity(row.licenseId, row.licenseId)),
+    liveAccepted: true,
+    now: () => Date.parse("2026-10-15T12:00:00.000Z"),
+    readMassMessageRecipients: async () => rows,
+    request: async (path, options) => {
+      calls.push({ path, body: options.body });
+      if (String(path).includes("messaging_conversations_list")) {
+        return rows.map((row) => ({
+          id: row.conversationId,
+          licenseId: row.licenseId,
+          lastMessageBody: row.licenseId === "license-a" || calls.some((call) => String(call.path).includes("messaging_mass_message_send")) ? text : "older",
+          lastMessageAt: "2026-10-15T12:00:00.000Z",
+        }));
+      }
+      if (String(path).includes("messaging_mass_message_send")) return { sentCount: options.body.leaseIds.length };
+      throw new Error(`unexpected provider path ${path}`);
+    },
+  });
+  const preview = await service.preview({}, { audience: BOUND, body: text });
+  const result = await service.confirm({}, { confirmationId: preview.confirmationId });
+  const mass = calls.filter((call) => String(call.path).includes("messaging_mass_message_send"));
+  assert.deepEqual(mass[0].body.leaseIds, ["lease-license-b"]);
+  assert.equal(result.state, "verified");
+  assert.equal(result.acceptedCount, 2);
+  assert.equal(result.failedCount, 0);
 });
 
 test("audienceBundleForSession does not read cookies from context", async () => {
