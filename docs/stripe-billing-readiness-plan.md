@@ -1,6 +1,6 @@
 # NodeHub tiers and Stripe billing readiness
 
-**Status as of 2026-10-19:** Implementation and local acceptance are in progress from verified main `fe1c2cb6844a63542eee02bef5ebd59f887553ca`. Production billing stays disabled until Stripe live onboarding, live Products/Prices, webhook, portal configuration, and secure Worker inputs are verified. No migration, production subscription change, or customer charge has been made for this work.
+**Status as of 2026-10-19:** Source implementation and local acceptance are complete from verified main `fe1c2cb6844a63542eee02bef5ebd59f887553ca`; draft review, exact-head CI, and production rollout remain pending. Production billing stays disabled until Stripe live onboarding, live Products/Prices, webhook, portal configuration, and secure Worker inputs are verified. No migration, production subscription change, or customer charge has been made for this work.
 
 ## Product and entitlement decisions
 
@@ -12,7 +12,7 @@ The owner delegated tier limits and approved the intended public prices and posi
 | Starter | $9/month USD | 3–7 nodes | 50 per UTC calendar month |
 | Pro | $19/month USD | 8+ nodes or larger active ULO operations | 125 per UTC calendar month |
 
-All plans retain current dashboard features. AI usage is included and capped, with no overage billing. An atomic per-tenant reservation happens before OpenAI egress; each platform-funded run holds a conservative $0.10 envelope, while BYOK runs hold $0 platform cost and still use the tier's run allowance. Failed or uncertain dispatched attempts remain counted. The Account view shows included use, remaining runs, and the UTC period. The `message.assist` success counter remains distinct from real model-run cost accounting.
+All plans retain current dashboard features. AI usage is included and capped, with no overage billing. An atomic per-tenant reservation happens before OpenAI egress; each platform-funded run holds a conservative $0.10 envelope, while BYOK runs hold $0 platform cost and still use the tier's run allowance. A second atomic D1 predicate limits all platform-funded OpenAI reservations across the production database to $25 per UTC month; BYOK does not consume that deployment-wide ceiling. At most 250 full $0.10 platform reservations can be admitted. Failed or uncertain dispatched attempts remain counted, and a dispatch-write ambiguity is retained conservatively. Reservations that fail before any dispatch attempt can be released. The Account view shows included use, remaining runs, and the UTC period. The `message.assist` success counter remains distinct from real model-run cost accounting.
 
 Legacy stored `operator` IDs resolve to Starter entitlements without changing the stored ID. Existing Owner pilot and Trial identities/data remain intact. Missing or `not_configured` subscription state preserves a legacy stored entitlement. Nonactive paid subscription states, including canceled, unpaid, past-due, incomplete, or expired setup, fall back to Free; a paid plan with `cancel_at_period_end` remains active until Stripe reports it ended. No earnings or rewards are promised by these plans.
 
@@ -21,10 +21,10 @@ The OpenAI catalog model is `gpt-6-luna`. The current official Standard text rat
 ## Implemented behavior
 
 - Server-owned Free/Starter/Pro catalog and effective-plan mapping used by Account, checkout, webhook reconciliation, support assistance, and monthly AI limits.
-- Durable D1 reservation and settlement ledger keyed by tenant, UTC month, and caller idempotency key. The reservation is created before the first OpenAI request, applies under concurrent isolates, and is not refunded after failed/uncertain provider attempts.
+- Durable D1 reservation and settlement ledger keyed by tenant, UTC month, and caller idempotency key. The reservation is created before the first OpenAI request; both the tenant plan quota and the $25 shared platform budget apply under concurrent isolates. Dispatched or ambiguous attempts remain counted.
 - Metered OpenAI paths include support runs and BFF drafts, scheduled ULO drafts, OpenAI visual guide/image extraction, and community generation. Jev remains unavailable on customer-funded paths because it has no reviewed per-run price. The legacy Owner pilot remains under its original bounded cumulative allowance.
 - Google Cloud Vision remains a separately consented pilot with its existing 100-unit and $0.15 tenant/global ceilings through 2026-11-05. It is not included in the OpenAI run price or silently enabled for plans.
-- Account shows actual AI usage and the UTC reset. Reaching the cap blocks provider egress and explains when usage resumes. A visual guide paused at the cap remains private and resumable after the monthly reset or a plan change.
+- Account shows actual AI usage and the UTC reset. Reaching a tenant cap blocks provider egress with a reset/upgrade explanation. If the deployment-wide platform cap is reached first, platform-funded AI pauses for the rest of that UTC month without consuming the tenant's run allowance. A visual guide paused at either cap remains private and resumable after the monthly reset or a plan change.
 - Account-scoped Stripe Checkout, signed webhook handling, event replay/idempotency, current-Subscription reconciliation, invoice history, customer portal, upgrade/downgrade, payment failure/recovery, period-end cancellation, and deleted-subscription fallback are covered by synthetic end-to-end acceptance.
 - `scripts/cloudflare-local-acceptance.mjs` runs the real Worker against an ephemeral migrated D1, explicit loopback origin, synthetic auth/Stripe responses, and deny-by-default provider egress. `cf:accept` never writes to production or staging.
 

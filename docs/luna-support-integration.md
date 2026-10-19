@@ -229,9 +229,9 @@ still required, and real model quality remains unvalidated until an approved pro
    and prove no live send. Rollback is `SUPPORT_ASSIST_ENABLED=0`, which returns
    Suggest to deterministic assistance without dropping tables or changing PR41.
 
-The enforced envelope bounds this component, not other API-key/project usage or an arbitrary future tariff. Under the approved Standard tariff (US$0.10 input / US$0.50 output per million tokens), even charging all input at the higher US$0.125 cache-write rate and a 10% regional premium, each maximum run costs at most `2 Ã— (128000 Ã— 0.125 + 2200 Ã— 0.50) / 1000000 Ã— 1.10 = US$0.03762`; ten total runs are at most **US$0.3762**, below the **US$1** reserved envelope, excluding unrelated usage/taxes. This is a rate-card calculation, not a measured invoice or account-wide hard-dollar cap. Verify the actual project tariff/tier and that token-count preflight has no additional charge before activation; any discrepancy blocks the proposed budget acceptance. Use a restricted project credential and reconcile measured usage after the approved probe.
+The per-run envelope bounds this component, not unrelated API-key/project usage or an arbitrary future tariff. Under the current Standard tariff, even charging all input at the higher cache-write rate and a 10% regional premium, each maximum two-phase support run costs at most US$0.03762. The platform-funded D1 ledger separately caps all controlled deployment usage at $25 in reserved envelopes per UTC month. This is a hard reservation ceiling, not a measured invoice or a limit on unrelated project usage, taxes, or provider account spend. Verify the actual project tariff/tier and that token-count preflight has no additional charge before activation; any discrepancy blocks the proposed budget acceptance. Use a restricted project credential and reconcile measured usage after the approved probe.
 
-Public protocol/pricing checked 2026-10-02: [GPT-6 Luna model](https://developers.openai.com/api/docs/models/gpt-6-luna), [exact input-token count fields](https://developers.openai.com/api/reference/ruby/resources/responses/subresources/input_tokens/methods/count), [Standard service tier and output cap](https://developers.openai.com/api/reference/ruby/resources/responses/methods/create), [OpenAI per-run controller guidance](https://developers.openai.com/cookbook/articles/per_run_spending_controller_responses_api). Provider/project access, latency and real model quality still require the separately approved no-send live probe.
+Public protocol/pricing rechecked 2026-10-19: [GPT-6 Luna model](https://developers.openai.com/api/docs/models/gpt-6-luna), [exact input-token count fields](https://developers.openai.com/api/reference/ruby/resources/responses/subresources/input_tokens/methods/count), [Standard service tier and output cap](https://developers.openai.com/api/reference/ruby/resources/responses/methods/create), [OpenAI per-run controller guidance](https://developers.openai.com/cookbook/articles/per_run_spending_controller_responses_api). Provider/project access, latency and real model quality still require the separately approved no-send live probe.
 ## Current plan quota boundary (2026-10-19)
 
 The account-plan AI-run allowance is Free 10, Starter 50 and Pro 125 runs per UTC
@@ -239,15 +239,20 @@ month. A legacy stored `operator` plan resolves to Starter. Paid plans receive
 their allowance only while the subscription is active or trialing; other paid
 subscription states resolve to Free. OpenAI-backed platform-funded requests
 reserve US$0.10 and BYOK requests reserve US$0 while both consume one tenant-wide
-monthly run. The durable D1 receipt is created before provider egress; failures
-and uncertain dispatched attempts remain counted. The support-run daily ceiling
+monthly run. A shared D1 predicate also caps all platform-funded OpenAI runs at
+US$25 per deployment per UTC month (250 full run envelopes); BYOK does not use
+that budget. The durable D1 receipt is created before provider egress; failed,
+dispatched, and ambiguous attempts remain counted, while a known pre-dispatch
+failure can release its reservation. The support-run daily ceiling
 matches the effective plan allowance, while the legacy owner pilot keeps its
 10-per-day ceiling and separate cumulative 10-run allowance (50 for the reviewed
 CCV exception). The old `SUPPORT_ASSIST_MAX_DAILY_RUNS` knob applies only to that
 legacy pilot path.
 
-The platform-funded OpenAI boundary covers support runs and brain drafts,
-scheduled ULO drafts, OpenAI visual-extraction fallback and community generation.
+The platform-funded OpenAI boundary is limited to the configured support tenant's
+support runs, brain drafts, and scheduled ULO drafts. Customer visual extraction
+and community generation use BYOK and share the tenant run allowance without
+using the platform budget.
 The explicitly consented Google Cloud Vision OCR pilot remains a separate,
 independently capped capability: at most 100 OCR units and US$0.15 per tenant and
 globally, for its single approved tenant, with terms expiring 2026-11-05. It has

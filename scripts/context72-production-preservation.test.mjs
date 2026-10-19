@@ -153,13 +153,21 @@ assert.equal(nodehubTiersBilling.scope,'source-only-nodehub-tiers-ai-meter-and-s
 assert.equal(nodehubTiersBilling.productionPackageSeal,false);
 assert.equal(nodehubTiersBilling.productionDeploymentVerified,false);
 assert.equal(nodehubTiersBilling.productionMigrationApplied,false);
-assert.deepEqual(nodehubTiersBilling.allowedPaths,['server/ai-run-meter.mjs','server/bff.mjs','server/broadcast-community-production-api.mjs','server/entitlements.mjs','server/luna-guides.mjs','server/storage/d1-ai-run-ledger.mjs','server/storage/d1-support-brain-store.mjs','server/storage/d1-tenant-store.mjs','server/storage/stripe-checkout-reservation-store.mjs','server/stripe-billing.mjs','server/support-brain.mjs','server/support-providers/knowledge-extraction.mjs','server/support-providers/openai-responses.mjs','server/support-runs.mjs','server/tenant-directory.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-brain.mjs']);
+assert.deepEqual(nodehubTiersBilling.allowedPaths,['server/ai-run-meter.mjs','server/audit-log.mjs','server/bff.mjs','server/broadcast-community-production-api.mjs','server/entitlements.mjs','server/luna-guides.mjs','server/owner-context72-broadcast-community-production-api.mjs','server/storage/d1-ai-run-ledger.mjs','server/storage/d1-audit-store.mjs','server/storage/d1-support-brain-store.mjs','server/storage/d1-tenant-store.mjs','server/storage/stripe-checkout-reservation-store.mjs','server/stripe-billing.mjs','server/support-brain.mjs','server/support-providers/knowledge-extraction.mjs','server/support-providers/openai-responses.mjs','server/support-runs.mjs','server/tenant-directory.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-brain.mjs']);
 assert.deepEqual(nodehubTiersBilling.addedRuntimeFiles,['server/ai-run-meter.mjs','server/storage/d1-ai-run-ledger.mjs']);
 assert.deepEqual(nodehubTiersBilling.addedMigrations,[{path:'migrations/0046_ai_run_reservations.sql',sha256:'4425a101695a2ddeacf889c3da8dafa334bf099cf525e0c249de8d282c93e524'}]);
 for(const migration of nodehubTiersBilling.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'AI reservation migration is pinned by exact bytes');
 }
+const context72CommunityEntry='server/owner-context72-community-worker.mjs';
+const context72CommunityGraph=nodehubTiersBilling.graphs[context72CommunityEntry];
+assert.ok(context72CommunityGraph,'the opt-in context72 community Worker has its own reviewed source graph');
+for(const [path,change] of Object.entries(context72CommunityGraph)) {
+ assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'context72 community billing changes stay in the reviewed runtime');
+ assert.equal(change.after,localGraph(root,context72CommunityEntry)[path]??null,'context72 community source bytes match the pinned candidate');
+}
+assert.equal(context72CommunityGraph['server/owner-context72-broadcast-community-production-api.mjs']?.before,'e4fc5f335e55582bf6dfe425a8bede316b879f714bf16a43aa824a8ab419fd53','context72 community API starts from the verified NodeHub baseline');
 const previewConfig=readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8');
 assert.deepEqual(uloRejectedDraft.previewConfig,{path:'wrangler.jsonc',before:'37de499f5ad01049c6680968f54d3b912ed0d8dd42af295dedbae0704c61bba0',after:'4a1f88a81d525ea4485e5b0ad2ab438e77c7bec31179b6ae2effe95e7d8dd0bf'});
 assert.equal(createHash('sha256').update(previewConfig).digest('hex'),uloRejectedDraft.previewConfig.after);

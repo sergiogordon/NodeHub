@@ -4,7 +4,7 @@
 // success meter below.
 export const DEFAULT_PLAN_ID = "free";
 
-const PLAN_ALIASES = Object.freeze({ operator: "starter" });
+export const PLAN_ALIASES = Object.freeze({ operator: "starter" });
 
 function definePlan({ id, label, recommendedFor, monthlyPrice, monthlyAiRuns, monthlyMessageAssist, maxMembers, requiresActiveSubscription }) {
   return Object.freeze({

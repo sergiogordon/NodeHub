@@ -26,6 +26,7 @@ export function createMeteredAiRun({
   purpose,
   provider = "openai-responses",
   fundingMode = "platform",
+  onDenied = null,
   fetchImpl = globalThis.fetch,
 } = {}) {
   if (!ledger || typeof ledger.reserve !== "function" || typeof ledger.dispatch !== "function"
@@ -34,27 +35,61 @@ export function createMeteredAiRun({
 
   let phase = "not_started";
   let receipt = null;
-  let startup = null;
+  let reservation = null;
+  let dispatching = null;
   let lastError = null;
 
-  async function start() {
-    if (startup) return startup;
-    startup = (async () => {
+  async function reserve() {
+    if (receipt) return { ...receipt };
+    if (reservation) return reservation;
+    if (phase === "released" || phase === "denied") throw lastError ?? fail("AI_RUN_ALREADY_RESERVED", 409);
+    reservation = (async () => {
       receipt = await ledger.reserve({ tenantId, maxRuns, idempotencyKey, purpose, provider, fundingMode });
       phase = "reserved";
-      await ledger.dispatch({ tenantId, reservationId: receipt.reservationId });
-      phase = "dispatched";
-    })().catch(error => {
+      return { ...receipt };
+    })().catch(async error => {
       lastError = error;
       if (!receipt) phase = "denied";
+      if (["AI_RUN_MONTHLY_LIMIT_REACHED", "AI_RUN_PLATFORM_BUDGET_REACHED"].includes(error?.code) && typeof onDenied === "function") {
+        try { await onDenied({ tenantId, purpose, reason: error.code }); } catch { /* Audit loss must not change a fail-closed quota result. */ }
+      }
       throw error;
     });
-    return startup;
+    return reservation;
+  }
+
+  async function dispatch() {
+    if (phase === "dispatched") return { ...receipt };
+    if (phase === "uncertain" || phase === "settled" || phase === "released" || phase === "denied") {
+      throw lastError ?? fail("AI_RUN_ALREADY_RESERVED", 409);
+    }
+    if (dispatching) return dispatching;
+    dispatching = (async () => {
+      await reserve();
+      await ledger.dispatch({ tenantId, reservationId: receipt.reservationId });
+      phase = "dispatched";
+      return { ...receipt };
+    })().catch(async error => {
+      lastError = error;
+      // The dispatch write may have committed even when its response failed.
+      // Keep the quota receipt conservatively and never treat that ambiguity
+      // as a pre-egress reservation that can be released.
+      if (receipt && phase === "reserved") {
+        try { await ledger.markUncertain({ tenantId, reservationId: receipt.reservationId }); } catch { /* The reservation still counts if D1 is unavailable. */ }
+        phase = "uncertain";
+      }
+      throw error;
+    });
+    return dispatching;
+  }
+
+  async function start() {
+    await dispatch();
   }
 
   const meteredFetch = async (input, init) => {
     openAiRequest(input);
-    if (phase === "uncertain" || phase === "settled") throw fail("AI_RUN_ALREADY_RESERVED", 409);
+    if (phase === "uncertain" || phase === "settled" || phase === "released") throw fail("AI_RUN_ALREADY_RESERVED", 409);
     if (phase === "denied") throw lastError ?? fail("AI_RUN_ALREADY_RESERVED", 409);
     await start();
     try {
@@ -71,9 +106,22 @@ export function createMeteredAiRun({
 
   return Object.freeze({
     fetchImpl: meteredFetch,
+    async reserve() {
+      return reserve();
+    },
+    async dispatch() {
+      await dispatch();
+      return { phase: "dispatched" };
+    },
     async reserveAndDispatch() {
       await start();
       return { ...receipt };
+    },
+    async release() {
+      if (!receipt || phase !== "reserved") return { phase };
+      await ledger.release({ tenantId, reservationId: receipt.reservationId });
+      phase = "released";
+      return { phase };
     },
     get phase() { return phase; },
     get reservationId() { return receipt?.reservationId ?? null; },
@@ -86,6 +134,11 @@ export function createMeteredAiRun({
       return result;
     },
     async fail() {
+      if (phase === "reserved") {
+        await ledger.release({ tenantId, reservationId: receipt.reservationId });
+        phase = "released";
+        return { phase };
+      }
       if (!receipt || !["dispatched", "uncertain"].includes(phase)) return { phase };
       if (phase === "dispatched") {
         try { await ledger.markUncertain({ tenantId, reservationId: receipt.reservationId }); } catch { /* Dispatched receipt still counts. */ }

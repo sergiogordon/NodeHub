@@ -553,9 +553,14 @@ test("BFF enforces the Free monthly AI ledger before provider egress", async t =
   const ledger = createD1AiRunLedger({ db: h.db });
   for (let index = 0; index < 10; index++) await ledger.reserve({ tenantId: h.tenantId, idempotencyKey: `preexisting-ai-run-${index}`, purpose: "support_run", provider: "openai-responses", fundingMode: "platform", maxRuns: 10 });
   const denied = await h.call(route, h.input);
-  assert.equal(denied.status, 429); assert.equal(denied.body.error.code, "AI_RUN_MONTHLY_LIMIT_REACHED");
+  assert.equal(denied.status, 200, JSON.stringify(denied.body)); assert.equal(denied.body.data.reason, "AI_RUN_MONTHLY_LIMIT_REACHED");
+  assert.equal(denied.body.data.customerDraft, null);
   assert.equal(h.state.modelRequests ?? 0, 0);
   assert.equal((await ledger.usage(h.tenantId)).runs, 10);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1, "the terminal cap receipt lets the UI clear this idempotency attempt");
+  const denial = await h.db.prepare("SELECT account_id,event_type,metadata FROM audit_events WHERE event_type='ai_run_denied'").first();
+  assert.equal(denial.account_id, h.tenantId);
+  assert.deepEqual(JSON.parse(denial.metadata), { purpose: "support_run", reason: "AI_RUN_MONTHLY_LIMIT_REACHED" });
 });
 
 test("legacy pilot still enforces its cumulative ten-run envelope before an eleventh external generation", async t => {

@@ -130,10 +130,10 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     const unanswered = windowMessages.slice(lastOperator + 1).filter(message => !message.isMine);
     const stamp = historyWindow.endAt;
     const tenantRunLimit = typeof maxTenantRunsForSession === "function"
-      ? maxTenantRunsForSession(session)
+      ? await maxTenantRunsForSession(session)
       : Number.isSafeInteger(maxTenantRuns) ? maxTenantRuns : supportPilotForTenant(tenantId).maxRuns;
     const dailyRunLimit = typeof maxDailyRunsForSession === "function"
-      ? maxDailyRunsForSession(session)
+      ? await maxDailyRunsForSession(session)
       : maxDailyRuns;
     if (!Number.isSafeInteger(dailyRunLimit) || dailyRunLimit < 1 || dailyRunLimit > 125) {
       throw failure("SUPPORT_RUN_DAILY_LIMIT_INVALID", 503);
@@ -175,8 +175,12 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
             guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {}, supportData: dataView,
           }, { session, assertSession });
         } catch (error) {
-          if (typeof error?.code === "string" && error.code.startsWith("AI_RUN_")) throw error;
-          reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
+          // A plan-cap denial happens before provider egress. Return a terminal
+          // run receipt so the client can clear its idempotency attempt, show
+          // the UTC reset guidance, and start a new run after reset or upgrade.
+          if (["AI_RUN_MONTHLY_LIMIT_REACHED", "AI_RUN_PLATFORM_BUDGET_REACHED"].includes(error?.code)) reason = error.code;
+          else if (typeof error?.code === "string" && error.code.startsWith("AI_RUN_")) throw error;
+          else reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
         }
       }
       // A long model call can outlive a reply, lease change or permission change.

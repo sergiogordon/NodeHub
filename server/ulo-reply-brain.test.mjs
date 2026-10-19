@@ -248,3 +248,30 @@ test("polish strips dashes from raw model output", () => {
   const raw = "Sure thing — we will take a look.";
   assert.equal(polishUloReplyDraft(raw).includes("\u2014"), false);
 });
+
+test("deployment-key ULO drafts are restricted to the configured account and never replace failed BYOK", async () => {
+  for (const selfServiceLuna of [false, true]) {
+    let meterCreations = 0;
+    const prepare = createUloReplyDraftPreparer({
+      store: createInMemorySupportBrainStore(),
+      supportBrainThreadInput,
+      now: () => NOW + 60_000,
+      selfServiceLuna,
+      supportConsent: true,
+      supportBudgetApproved: true,
+      platformTenantId: "acct_designated",
+      openAiApiKey: "synthetic-platform-key",
+      lunaSettings: selfServiceLuna ? { runtime: async () => { throw Object.assign(new Error("BYOK is disabled"), { code: "SUPPORT_ASSIST_DISABLED" }); } } : null,
+      lunaKnowledge: selfServiceLuna ? { snapshot: async () => ({ snapshotId: "synthetic" }), assertSnapshot: async () => ({}) } : null,
+      createAiMeter: async () => { meterCreations += 1; throw new Error("Platform key must not be used for this account"); },
+    });
+    const result = await prepare({
+      session: SESSION,
+      target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+      conversation: FIXTURE_CONVERSATION("My uptime is not updating. Can you help?"),
+      threadId: "conv-fixture",
+    });
+    assert.equal(meterCreations, 0);
+    assert.notEqual(result.provenance?.provider, "openai-responses");
+  }
+});

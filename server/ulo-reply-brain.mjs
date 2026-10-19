@@ -32,6 +32,7 @@ export function createUloReplyDraftPreparer({
   selfServiceLuna = false,
   supportConsent = false,
   supportBudgetApproved = false,
+  platformTenantId = null,
   openAiApiKey = null,
   decisionLayer = null,
   draftProviderOverride = null,
@@ -59,11 +60,16 @@ export function createUloReplyDraftPreparer({
           apiKey = settings.apiKey;
           fundingMode = "byok";
         }
-      } catch {
-        /* fall through to deployment credentials or deterministic */
+        } catch {
+        // A self-service BYOK failure is not authorization to send the same
+        // conversation through the deployment key. Fall through only to the
+        // deterministic provider below.
       }
     }
-    if (!apiKey && supportConsent && supportBudgetApproved && typeof openAiApiKey === "string" && openAiApiKey.length > 0) {
+    if (!apiKey && !selfServiceLuna && supportConsent && supportBudgetApproved
+      && typeof platformTenantId === "string" && platformTenantId.length > 0
+      && (session?.tenantId ?? session?.subjectId) === platformTenantId
+      && typeof openAiApiKey === "string" && openAiApiKey.length > 0) {
       apiKey = openAiApiKey;
       fundingMode = "platform";
     }
@@ -88,7 +94,7 @@ export function createUloReplyDraftPreparer({
     const resolved = await resolveDraftProvider(session, input.messages);
     let { draftProvider, policyPack, meter } = resolved;
     if (resolved.apiKey) {
-      meter = typeof createAiMeter === "function" ? createAiMeter({
+      meter = typeof createAiMeter === "function" ? await createAiMeter({
         session,
         purpose: "ulo_scheduled_draft",
         idempotencyKey: aiRunIdempotencyKey ?? `${session.tenantId}:${threadId}:${input.messages.at(-1)?.id ?? "latest"}`,

@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createD1AiRunLedger } from "./d1-ai-run-ledger.mjs";
+import { AI_RUN_PLATFORM_MONTHLY_BUDGET_MICRO_USD, createD1AiRunLedger } from "./d1-ai-run-ledger.mjs";
+import { createD1TenantDirectory } from "./d1-tenant-store.mjs";
 import { createMeteredAiRun } from "../ai-run-meter.mjs";
+import { effectivePlanId } from "../entitlements.mjs";
 import { createSqliteD1 } from "./d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./migration-fixtures.mjs";
 
@@ -96,4 +98,137 @@ test("provider network failures are marked uncertain and retain the reservation"
   assert.equal(meter.phase, "uncertain");
   assert.equal((await ledger.usage(reserveInput().tenantId)).reservedMicroUsd, 100_000);
   await assert.rejects(meter.fetchImpl("https://api.openai.com/v1/responses", { method: "POST" }), { code: "AI_RUN_ALREADY_RESERVED" });
+});
+
+test("meter failure releases only reservations that have not been dispatched", async t => {
+  const { ledger } = fixture(t);
+  const meter = createMeteredAiRun({ ledger, ...reserveInput({ idempotencyKey: "pre-egress-meter-failure" }) });
+  await meter.reserve();
+  await meter.fail();
+  assert.equal(meter.phase, "released");
+  assert.equal((await ledger.usage(reserveInput().tenantId)).runs, 0);
+});
+
+test("an ambiguous dispatch write retains its quota receipt and cannot be released or replayed", async t => {
+  const { ledger } = fixture(t);
+  const flakyLedger = {
+    ...ledger,
+    async dispatch(input) {
+      await ledger.dispatch(input);
+      throw new TypeError("dispatch response lost");
+    },
+  };
+  const meter = createMeteredAiRun({ ledger: flakyLedger, ...reserveInput({ idempotencyKey: "ambiguous-dispatch" }) });
+  await assert.rejects(meter.reserveAndDispatch(), /dispatch response lost/);
+  assert.equal(meter.phase, "uncertain");
+  assert.equal((await ledger.usage(reserveInput().tenantId)).dispatchedRuns, 1);
+  await meter.fail();
+  assert.equal((await ledger.usage(reserveInput().tenantId)).runs, 1);
+  await assert.rejects(meter.fetchImpl("https://api.openai.com/v1/responses", { method: "POST" }), { code: "AI_RUN_ALREADY_RESERVED" });
+});
+
+test("a warm Pro directory cannot reserve above the current Free allowance after another isolate records past_due", async t => {
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  const now = () => Date.parse("2026-10-31T23:59:59.000Z");
+  const storageKey = "ab".repeat(32);
+  t.after(() => db.close());
+
+  const writer = createD1TenantDirectory({ db, storageKey, now });
+  await writer.hydrate();
+  const created = writer.provisionForIdentity({ subjectId: "fresh-billing-owner", walletAddress: `0x${"9".repeat(40)}` });
+  writer.applySubscriptionEvent({ eventId: "evt_ai_active", accountId: created.accountId, status: "active", planId: "pro", customerId: "cus_ai", subscriptionId: "sub_ai" });
+  await writer.flush();
+
+  const warm = createD1TenantDirectory({ db, storageKey, now });
+  await warm.hydrate();
+  const session = { tenantId: created.accountId, organizationId: created.organizationId, subjectId: created.owner.subjectId, walletAddress: created.owner.walletAddress };
+  assert.equal(effectivePlanId(warm.resolveSession(session).plan, warm.resolveSession(session).subscription.status), "pro");
+
+  writer.applySubscriptionEvent({ eventId: "evt_ai_past_due", accountId: created.accountId, status: "past_due", planId: "pro", customerId: "cus_ai", subscriptionId: "sub_ai" });
+  await writer.flush();
+  // The isolate-local tenant snapshot still says Pro, which is why the meter
+  // itself must derive the quota from D1 instead of trusting this argument.
+  assert.equal(effectivePlanId(warm.resolveSession(session).plan, warm.resolveSession(session).subscription.status), "pro");
+  const ledger = createD1AiRunLedger({ db, now });
+  for (let index = 0; index < 10; index += 1) await ledger.reserve(reserveInput({ idempotencyKey: `stale-pro-${index}`, maxRuns: 125, tenantId: created.accountId }));
+  await assert.rejects(ledger.reserve(reserveInput({ idempotencyKey: "stale-pro-over-cap", maxRuns: 125, tenantId: created.accountId })), { code: "AI_RUN_MONTHLY_LIMIT_REACHED", status: 429 });
+
+  const refreshed = await warm.refreshBillingState(created.accountId);
+  assert.equal(effectivePlanId(refreshed.plan, refreshed.subscription.status), "free");
+});
+
+test("an undispatched reservation can be released, but dispatched reservations cannot", async t => {
+  const { ledger } = fixture(t);
+  const pending = await ledger.reserve(reserveInput({ idempotencyKey: "pre-egress", maxRuns: 1 }));
+  assert.deepEqual(await ledger.release({ tenantId: pending.tenantId, reservationId: pending.reservationId }), { phase: "released" });
+  assert.equal((await ledger.usage(pending.tenantId)).runs, 0);
+
+  const dispatched = await ledger.reserve(reserveInput({ idempotencyKey: "billable", maxRuns: 1 }));
+  await ledger.dispatch({ tenantId: dispatched.tenantId, reservationId: dispatched.reservationId });
+  await assert.rejects(ledger.release({ tenantId: dispatched.tenantId, reservationId: dispatched.reservationId }), { code: "AI_RUN_RELEASE_INVALID", status: 409 });
+  assert.equal((await ledger.usage(pending.tenantId)).runs, 1);
+});
+
+test("platform-funded reservations share one atomic deployment-wide monthly budget across tenants", async t => {
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  const now = () => Date.parse("2026-10-31T23:59:59.000Z");
+  const directory = createD1TenantDirectory({ db, storageKey: "cd".repeat(32), now });
+  await directory.hydrate();
+  t.after(() => db.close());
+  const tenants = Array.from({ length: 3 }, (_, index) => directory.provisionForIdentity({
+    subjectId: `ai-platform-owner-${index}`,
+    walletAddress: `0x${String(index + 1).repeat(40)}`,
+  }));
+  tenants.forEach((tenant, index) => directory.applySubscriptionEvent({
+    eventId: `evt_ai_platform_${index}`,
+    accountId: tenant.accountId,
+    status: "active",
+    planId: "pro",
+    customerId: `cus_ai_platform_${index}`,
+    subscriptionId: `sub_ai_platform_${index}`,
+  }));
+  await directory.flush();
+  const ledger = createD1AiRunLedger({ db, now });
+  let reserved = 0;
+  for (; reserved < AI_RUN_PLATFORM_MONTHLY_BUDGET_MICRO_USD / 100_000 - 5; reserved += 1) {
+    const tenant = tenants[reserved % tenants.length];
+    await ledger.reserve(reserveInput({
+      tenantId: tenant.accountId,
+      idempotencyKey: `deployment-budget-${reserved}`,
+      maxRuns: 125,
+    }));
+  }
+
+  const burst = await Promise.allSettled(Array.from({ length: 20 }, (_, index) => {
+    const tenant = tenants[index % tenants.length];
+    return ledger.reserve(reserveInput({
+      tenantId: tenant.accountId,
+      idempotencyKey: `deployment-budget-burst-${index}`,
+      maxRuns: 125,
+    }));
+  }));
+  assert.equal(burst.filter(result => result.status === "fulfilled").length, 5);
+  assert.ok(burst.filter(result => result.status === "rejected").every(result => result.reason.code === "AI_RUN_PLATFORM_BUDGET_REACHED"));
+  const totalPlatformMicros = (await ledger.usage(tenants[0].accountId)).reservedMicroUsd
+    + (await ledger.usage(tenants[1].accountId)).reservedMicroUsd
+    + (await ledger.usage(tenants[2].accountId)).reservedMicroUsd;
+  assert.equal(totalPlatformMicros, AI_RUN_PLATFORM_MONTHLY_BUDGET_MICRO_USD);
+
+  const denials = [];
+  let providerCalls = 0;
+  const blocked = createMeteredAiRun({
+    ledger,
+    tenantId: tenants[0].accountId,
+    maxRuns: 125,
+    idempotencyKey: "deployment-budget-denial-audit",
+    purpose: "support_run",
+    fundingMode: "platform",
+    onDenied: event => denials.push(event),
+    fetchImpl: async () => { providerCalls += 1; return Response.json({}); },
+  });
+  await assert.rejects(blocked.fetchImpl("https://api.openai.com/v1/responses", { method: "POST" }), { code: "AI_RUN_PLATFORM_BUDGET_REACHED", status: 503 });
+  assert.equal(providerCalls, 0);
+  assert.deepEqual(denials, [{ tenantId: tenants[0].accountId, purpose: "support_run", reason: "AI_RUN_PLATFORM_BUDGET_REACHED" }]);
 });

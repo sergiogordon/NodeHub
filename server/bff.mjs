@@ -1388,12 +1388,24 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // too rather than relying on the broker's narrower check.
   assertTenantDirectory(tenantDirectory);
   const aiRunLedger = d1DatabaseFromEnv(env) ? createD1AiRunLedger({ db: d1DatabaseFromEnv(env) }) : null;
-  const effectiveAiPlanForSession = session => {
+  const refreshTenantBillingForSession = async session => {
     const tenant = tenantDirectory.resolveSession(session);
+    if (typeof tenantDirectory.refreshBillingState !== "function") return tenant;
+    try {
+      // A warm isolate may have hydrated before another isolate applied a
+      // Stripe event. Flush this isolate's queued writes, then refresh the
+      // billing-owned columns before choosing a displayed or enforced limit.
+      await flushBillingStorage();
+      return await tenantDirectory.refreshBillingState(tenant.accountId);
+    } catch {
+      throw new ProviderError("AI_RUN_ENTITLEMENT_REFRESH_FAILED", 503);
+    }
+  };
+  const effectiveAiPlanForSession = async session => {
+    const tenant = await refreshTenantBillingForSession(session);
     return { tenant, planId: effectivePlanId(tenant.plan, tenant.subscription.status) };
   };
-  const aiRunLimitForSession = session => {
-    const { tenant, planId } = effectiveAiPlanForSession(session);
+  const aiRunLimitForPlan = (tenant, planId) => {
     const plan = getPlanDefinition(planId);
     const configuredLimit = plan?.limits?.monthlyAiRuns;
     if (Number.isSafeInteger(configuredLimit) && configuredLimit > 0) return configuredLimit;
@@ -1402,18 +1414,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     if (planId === "pilot") return supportPilotForTenant(tenant.accountId).maxRuns;
     throw new ProviderError("AI_RUN_PLAN_LIMIT_UNAVAILABLE", 503);
   };
-  const supportRunTenantLimitForSession = session => {
-    const { tenant, planId } = effectiveAiPlanForSession(session);
+  const aiRunLimitForSession = async session => {
+    const { tenant, planId } = await effectiveAiPlanForSession(session);
+    return aiRunLimitForPlan(tenant, planId);
+  };
+  const supportRunTenantLimitForSession = async session => {
+    const { tenant, planId } = await effectiveAiPlanForSession(session);
     return planId === "pilot" ? supportPilotForTenant(tenant.accountId).maxRuns : 100_000;
   };
-  const supportRunDailyLimitForSession = session => {
-    const { tenant, planId } = effectiveAiPlanForSession(session);
+  const supportRunDailyLimitForSession = async session => {
+    const { tenant, planId } = await effectiveAiPlanForSession(session);
     if (planId === "pilot") {
       return boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, {
         fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID",
       });
     }
-    return aiRunLimitForSession(session);
+    return aiRunLimitForPlan(tenant, planId);
   };
   const publicAiRunUsageForSession = async (session, limit) => {
     if (!aiRunLedger || !Number.isSafeInteger(limit) || limit < 1) return null;
@@ -1434,14 +1450,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return null;
     }
   };
-  const createAiMeter = ({ session, ...options } = {}) => {
+  const createAiMeter = async ({ session, ...options } = {}) => {
     if (!aiRunLedger) throw new ProviderError("AI_RUN_LEDGER_UNAVAILABLE", 503);
     const tenant = tenantDirectory.resolveSession(session);
     return createMeteredAiRun({
       ...options,
       ledger: aiRunLedger,
       tenantId: tenant.accountId,
-      maxRuns: aiRunLimitForSession(session),
+      maxRuns: await aiRunLimitForSession(session),
+      onDenied: ({ purpose, reason }) => auditLog.record({
+        eventType: "ai_run_denied",
+        accountId: tenant.accountId,
+        metadata: { purpose, reason },
+      }),
       fetchImpl: upstreamFetch,
     });
   };
@@ -1978,7 +1999,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     };
     const apiKey = settings?.apiKey ?? (supportConsent && supportBudgetApproved && env.OPENAI_API_KEY ? env.OPENAI_API_KEY : null);
     const fundingMode = settings?.apiKey ? "byok" : "platform";
-    const meter = apiKey ? createAiMeter({
+    const meter = apiKey ? await createAiMeter({
       session,
       purpose: "support_run",
       idempotencyKey: input.aiRunIdempotencyKey ?? randomUUID(),
@@ -2173,6 +2194,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       selfServiceLuna,
       supportConsent,
       supportBudgetApproved,
+      platformTenantId: supportAssistTenant,
       openAiApiKey: env.OPENAI_API_KEY,
       createAiMeter,
       decisionLayer: supportDecisionLayer,
@@ -2388,6 +2410,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const session = demoSessionForRequest ? demoSessionView() : await walletSessions.session(sessionContext);
           if (session.authenticated && !demoSessionForRequest) {
             const expected = walletSessions.currentSession(sessionContext);
+            await refreshTenantBillingForSession(expected);
             const publicTenant = tenantDirectory.publicSession(expected);
             const monthlyAiRunLimit = publicTenant.entitlements.limits.monthlyAiRuns;
             const aiRunUsage = await publicAiRunUsageForSession(expected, monthlyAiRunLimit);
@@ -2555,6 +2578,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (!isRead && requestOrigin !== hostOrigin) throw new StripeBillingError("BILLING_ORIGIN_REQUIRED", 403);
         if (!isRead && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new StripeBillingError("JSON_CONTENT_TYPE_REQUIRED", 415);
         const session = await walletSessions.requireSession(sessionContext);
+        await refreshTenantBillingForSession(session);
         billingSession = session;
         let data;
         if (url.pathname === BILLING_STATUS_ROUTE) data = await stripeBilling.status(session);

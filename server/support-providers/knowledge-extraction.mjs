@@ -52,7 +52,7 @@ export function createKnowledgeExtractor({
   }) => {
     if (now() >= Date.parse(LUNA_TERMS.pricingValidUntil)) throw fail();
     const initial = await settings.runtime(session);
-    const meter = typeof createAiMeter === "function" ? createAiMeter({
+    const meter = typeof createAiMeter === "function" ? await createAiMeter({
       session,
       purpose: "openai_visual_extraction",
       idempotencyKey: attemptId,
