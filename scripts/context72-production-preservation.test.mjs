@@ -86,6 +86,7 @@ const uloRejectedDraft=JSON.parse(readFileSync(new URL('../docs/context72-produc
 const nodehubTiersBilling=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-tiers-billing-delta.json',import.meta.url)));
 const nodehubLiveBillingActivation=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-live-billing-activation-delta.json',import.meta.url)));
 const nodehubLiveCheckoutReservationRelease=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-live-checkout-reservation-release-delta.json',import.meta.url)));
+const grokBroadcastCloseWarning=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-close-warning-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 const assertHistoricalCandidate=(entry,path,change,message)=>{
  if(nodehubTiersBilling.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the NodeHub tiers and billing delta`);
@@ -565,7 +566,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(signedAutomation.graphs[entry]??{})) {
    assert.ok(signedAutomation.allowedPaths.includes(path),'signed automation replay stays within the HMAC decide and send runtime');
    assert.equal(expected[path]??null,change.before,'signed automation replay starts from the exact preserved 2025 security graph');
-   assert.equal(change.after,nodehubTiersBilling.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'signed automation replay pins the exact local source bytes before the tier billing overlay');
+   assert.equal(change.after,nodehubTiersBilling.graphs[entry]?.[path]?.before??grokBroadcastCloseWarning.graphs[entry]?.[path]?.before??localGraph(root,entry)[path],'signed automation replay pins the exact local source bytes before the tier billing overlay');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(retrievalScreening.graphs[entry]??{})) {
@@ -595,7 +596,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(nodehubLiveCheckoutReservationRelease.graphs[entry]??{})) {
    assert.ok(nodehubLiveCheckoutReservationRelease.allowedPaths.includes(path),'checkout reservation retryability stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'checkout reservation retryability starts from the exact live activation graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'checkout reservation retryability binds the exact local source bytes');
+   assert.equal(change.after,grokBroadcastCloseWarning.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'checkout reservation retryability binds the exact local source bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokBroadcastCloseWarning.graphs[entry]??{})) {
+   assert.ok(grokBroadcastCloseWarning.allowedPaths.includes(path),'broadcast close warning stays within the reviewed broadcast runtime');
+   assert.equal(expected[path]??null,change.before,'broadcast close warning starts from the pinned broadcast style graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'broadcast close warning binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

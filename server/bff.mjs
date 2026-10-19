@@ -2898,7 +2898,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             rawBody: "",
           });
           const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
-          const data = await grokBroadcastAutomation.listAudiences({ tenantId });
+          const data = await grokBroadcastAutomation.listAudiences({ tenantId, hmacAuthorized: true });
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }
@@ -2919,7 +2919,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
           const draftId = url.searchParams.get("draftId");
           if (typeof draftId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(draftId)) throw new ProviderError("GROK_BROADCAST_DRAFT_INVALID", 400);
-          const data = await grokBroadcastAutomation.draftStatus({ tenantId, draftId });
+          const data = await grokBroadcastAutomation.draftStatus({ tenantId, draftId, hmacAuthorized: true });
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }
@@ -2948,7 +2948,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const tenantId = assertGrokTenantId(body.tenantId);
           if (typeof body.audience !== "string" || !body.audience) throw new ProviderError("GROK_BROADCAST_AUDIENCE_INVALID", 400);
           if (typeof body.body !== "string" || !body.body.trim()) throw new ProviderError("GROK_BROADCAST_BODY_INVALID", 400);
-          const data = await grokBroadcastAutomation.createDraft({ tenantId, audience: body.audience, body: body.body });
+          const data = await grokBroadcastAutomation.createDraft({ tenantId, audience: body.audience, body: body.body, hmacAuthorized: true });
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }
