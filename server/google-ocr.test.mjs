@@ -9,6 +9,7 @@ import { syntheticPDF } from "./fixtures/knowledge-files.mjs";
 import { configureSyntheticGoogle } from "./fixtures/google-ocr.mjs";
 import { createD1GoogleOCRStore } from "./storage/d1-google-ocr.mjs";
 import { createD1KnowledgeStore } from "./storage/d1-luna-knowledge.mjs";
+import { createGoogleVision } from "./support-providers/google-vision.mjs";
 const root = "/api/settings/luna/knowledge",
   guides = root + "/guides";
 const okay = (r) => {
@@ -173,6 +174,49 @@ test("Google screenshot and mixed PDF use separate consent, local native pages, 
     h.state.calls.every((c) => !Array.isArray(c.body.input)),
     "OCR must not silently fall back to OpenAI",
   );
+});
+
+for (const change of ["session", "consent"]) test(`Google Vision rechecks ${change} after awaited ledger dispatch`, async t => {
+  const h = await knowledgeHarness({ guideGate: true });
+  t.after(() => h.db.close());
+  const consent = await configureSyntheticGoogle(h);
+  await createD1KnowledgeStore({ db: h.db, storageKey: h.env.NODEHUB_STORAGE_KEY }).save(
+    h.tenantId, null, { revision: "knowledge-revision", jobs: [] },
+  );
+  assert.equal((await h.db.prepare("SELECT revision FROM luna_knowledge WHERE tenant_id=?").bind(h.tenantId).first()).revision, "knowledge-revision");
+  const vision = createGoogleVision({ env: h.env, fetchImpl: h.upstreamFetch });
+  let changed = false;
+  const prepare = h.db.prepare.bind(h.db);
+  h.db.prepare = sql => {
+    const statement = prepare(sql);
+    if (!sql.startsWith("UPDATE luna_ocr_reservations SET phase='dispatched'")) return statement;
+    const bind = statement.bind;
+    statement.bind = (...values) => {
+      const bound = bind(...values);
+      return { ...bound, async run() {
+        const result = await bound.run();
+        changed = true;
+        if (change === "consent") consent.consent = false;
+        return result;
+      } };
+    };
+    return statement;
+  };
+  const session = { ...h.session };
+  await assert.rejects(vision.extract({
+    session,
+    image: syntheticPNG,
+    mime: "image/png",
+    pageCount: 1,
+    attemptId: randomUUID(),
+    consent,
+    assertSession: async () => {
+      if (change === "session" && changed) throw Object.assign(new Error("SESSION_REVOKED"), { code: "SESSION_REVOKED", status: 401 });
+      return { revision: "knowledge-revision" };
+    },
+  }), { code: change === "session" ? "SESSION_REVOKED" : "GOOGLE_OCR_CONSENT_REQUIRED" });
+  assert.equal(changed, true);
+  assert.equal(h.state.googleCalls.length, 0, "no source image reached the Vision annotation endpoint");
 });
 test("native guides are free; old OpenAI consent cannot dispatch Google; uncertain retries consume a separate bounded budget", async (t) => {
   const h = await knowledgeHarness({ guideGate: true });

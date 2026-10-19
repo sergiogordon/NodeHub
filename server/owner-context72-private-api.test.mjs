@@ -45,6 +45,25 @@ async function publish(service, session, text, key) {
   const draft = await service.command(session, { action: 'save', revision: status.revision, text });
   return service.command(session, { action: 'publish', revision: draft.revision, draftId: draft.draft.id, reviewed: true, reviewedIssues: draft.draft.issues, idempotencyKey: key });
 }
+function hookOwnerBetaTestingRead(db, readNumber, effect) {
+  const prepare = db.prepare.bind(db);
+  let reads = 0;
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    if (sql !== 'SELECT * FROM owner_beta_testing WHERE beta_account_id=?') return statement;
+    return {
+      bind(...values) {
+        const bound = statement.bind(...values);
+        return { ...bound, async first() {
+          const row = await bound.first();
+          reads++;
+          if (reads === readNumber) await effect();
+          return row;
+        } };
+      },
+    };
+  };
+}
 async function harness(t, { resumed = true } = {}) {
   const canonicalDb = createSqliteD1(), betaDb = createSqliteD1();
   for (const db of [canonicalDb, betaDb]) db.exec(readMigrationSql());
@@ -304,6 +323,18 @@ for (const phase of ['claim', 'complete']) test(`last encrypted ${phase} envelop
     const row = await h.canonicalDb.prepare('SELECT run_id FROM support_runs').first();
     const run = await h.stores.runStore.getRun(OWNER.tenantId, row.run_id); assert.equal(run.customerDraft, null); assert.equal(run.deliveryPermission, 'prohibited');
   }
+});
+
+test('72-hour owner-manual rechecks BYOK settings after its awaited beta dispatch guard', async t => {
+  const h = await harness(t);
+  let changed = false;
+  hookOwnerBetaTestingRead(h.betaDb, 3, async () => { changed = true; await h.settings({ apiKey: 'sk-rotated-synthetic-model-key-only' }); });
+  const run = await h.api().create(credentials, input());
+  assert.equal(changed, true);
+  assert.equal(run.availability, 'unavailable');
+  assert.equal(run.reason, 'LUNA_SETTINGS_CHANGED');
+  assert.equal(h.state.calls.filter(c => new URL(c.url).hostname === 'api.openai.com').length, 0);
+  assert.equal(await h.count(), 1, 'the durable run reservation is retained after authorization is revoked');
 });
 
 test('structured private RPC preserves native success and safe rejection without serializing Error or bearer details', async t => {

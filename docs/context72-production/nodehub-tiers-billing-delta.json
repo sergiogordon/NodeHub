@@ -13,6 +13,8 @@
     "server/entitlements.mjs",
     "server/luna-guides.mjs",
     "server/owner-context72-broadcast-community-production-api.mjs",
+    "server/owner-context72-owner-manual-api.mjs",
+    "server/owner-manual-api.mjs",
     "server/storage/d1-ai-run-ledger.mjs",
     "server/storage/d1-audit-store.mjs",
     "server/storage/d1-support-brain-store.mjs",
@@ -21,6 +23,7 @@
     "server/stripe-billing.mjs",
     "server/support-ai-settings.mjs",
     "server/support-brain.mjs",
+    "server/support-providers/google-vision.mjs",
     "server/support-providers/knowledge-extraction.mjs",
     "server/support-providers/openai-responses.mjs",
     "server/support-runs.mjs",
@@ -111,6 +114,10 @@
       "server/ulo-reply-brain.mjs": {
         "before": "5d8483baa123233a7523ac65648d087cef3990955c549079d8c1a9a3dbed9c25",
         "after": "9340ed2bcf9377bfd81f9088530592df564578b8e3ee0c97a099a2cce450d2e5"
+      },
+      "server/support-providers/google-vision.mjs": {
+        "before": "52ed4fdc8ef6dd2164d5d15944ce392a53ac5d65f506accf0c32aab1ea916a9a",
+        "after": "f8c3b5f73212aa31a30fe9171ddd11252e7b9a1cffb569b2789c1113855f8654"
       }
     },
     "server/owner-manual-api.mjs": {
@@ -129,6 +136,10 @@
       "server/support-runs.mjs": {
         "before": "9e64e50f1cfac59c32f04eb2254ac1113ea56b57b23d8116489a4b00a677a9ac",
         "after": "1d57ef1a0ffebf32e6aa8c9fc0c326f8555366a19f36a70bb3ca20f3e4563c52"
+      },
+      "server/owner-manual-api.mjs": {
+        "before": "eaa86986125cc11c93b009f4093b60d4250042cb508c0289986c98891d37e2ce",
+        "after": "0dfb17214f6a41738657ba9a75eac4e4ee9f38fd87f8c68e7b17ea68dae4608f"
       }
     },
     "server/broadcast-community-production-api.mjs": {
@@ -209,6 +220,20 @@
       "server/support-runs.mjs": {
         "before": "9e64e50f1cfac59c32f04eb2254ac1113ea56b57b23d8116489a4b00a677a9ac",
         "after": "1d57ef1a0ffebf32e6aa8c9fc0c326f8555366a19f36a70bb3ca20f3e4563c52"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/owner-manual-api.mjs": {
+        "before": "eaa86986125cc11c93b009f4093b60d4250042cb508c0289986c98891d37e2ce",
+        "after": "0dfb17214f6a41738657ba9a75eac4e4ee9f38fd87f8c68e7b17ea68dae4608f"
+      },
+      "server/owner-context72-owner-manual-api.mjs": {
+        "before": "bb3a9dd02304c8de72baa633615f6f7743cacb5c8140ad9856a75c2c2ff01fc0",
+        "after": "159d6e91bc6bf7cdcbf479e6731780b7890a0550f363716cf52925159b433a1f"
+      },
+      "server/support-providers/google-vision.mjs": {
+        "before": "52ed4fdc8ef6dd2164d5d15944ce392a53ac5d65f506accf0c32aab1ea916a9a",
+        "after": "f8c3b5f73212aa31a30fe9171ddd11252e7b9a1cffb569b2789c1113855f8654"
       }
     }
   }

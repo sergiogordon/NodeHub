@@ -153,7 +153,7 @@ assert.equal(nodehubTiersBilling.scope,'source-only-nodehub-tiers-ai-meter-and-s
 assert.equal(nodehubTiersBilling.productionPackageSeal,false);
 assert.equal(nodehubTiersBilling.productionDeploymentVerified,false);
 assert.equal(nodehubTiersBilling.productionMigrationApplied,false);
-assert.deepEqual(nodehubTiersBilling.allowedPaths,['server/ai-run-meter.mjs','server/audit-log.mjs','server/bff.mjs','server/broadcast-community-production-api.mjs','server/entitlements.mjs','server/luna-guides.mjs','server/owner-context72-broadcast-community-production-api.mjs','server/storage/d1-ai-run-ledger.mjs','server/storage/d1-audit-store.mjs','server/storage/d1-support-brain-store.mjs','server/storage/d1-tenant-store.mjs','server/storage/stripe-checkout-reservation-store.mjs','server/stripe-billing.mjs','server/support-ai-settings.mjs','server/support-brain.mjs','server/support-providers/knowledge-extraction.mjs','server/support-providers/openai-responses.mjs','server/support-runs.mjs','server/tenant-directory.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-brain.mjs']);
+assert.deepEqual(nodehubTiersBilling.allowedPaths,['server/ai-run-meter.mjs','server/audit-log.mjs','server/bff.mjs','server/broadcast-community-production-api.mjs','server/entitlements.mjs','server/luna-guides.mjs','server/owner-context72-broadcast-community-production-api.mjs','server/owner-context72-owner-manual-api.mjs','server/owner-manual-api.mjs','server/storage/d1-ai-run-ledger.mjs','server/storage/d1-audit-store.mjs','server/storage/d1-support-brain-store.mjs','server/storage/d1-tenant-store.mjs','server/storage/stripe-checkout-reservation-store.mjs','server/stripe-billing.mjs','server/support-ai-settings.mjs','server/support-brain.mjs','server/support-providers/google-vision.mjs','server/support-providers/knowledge-extraction.mjs','server/support-providers/openai-responses.mjs','server/support-runs.mjs','server/tenant-directory.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-brain.mjs']);
 assert.deepEqual(nodehubTiersBilling.addedRuntimeFiles,['server/ai-run-meter.mjs','server/storage/d1-ai-run-ledger.mjs']);
 assert.deepEqual(nodehubTiersBilling.addedMigrations,[{path:'migrations/0046_ai_run_reservations.sql',sha256:'4425a101695a2ddeacf889c3da8dafa334bf099cf525e0c249de8d282c93e524'}]);
 for(const migration of nodehubTiersBilling.addedMigrations) {
@@ -168,6 +168,18 @@ for(const [path,change] of Object.entries(context72CommunityGraph)) {
  assert.equal(change.after,localGraph(root,context72CommunityEntry)[path]??null,'context72 community source bytes match the pinned candidate');
 }
 assert.equal(context72CommunityGraph['server/owner-context72-broadcast-community-production-api.mjs']?.before,'e4fc5f335e55582bf6dfe425a8bede316b879f714bf16a43aa824a8ab419fd53','context72 community API starts from the verified NodeHub baseline');
+const ownerManualProductionEntry='server/owner-manual-production-worker.mjs';
+const ownerManualProductionGraph=nodehubTiersBilling.graphs[ownerManualProductionEntry];
+assert.ok(ownerManualProductionGraph,'the production owner-manual Worker pins both standard and context72 provider paths');
+assert.deepEqual(Object.keys(ownerManualProductionGraph).sort(),['server/owner-context72-owner-manual-api.mjs','server/owner-manual-api.mjs','server/support-providers/google-vision.mjs']);
+for(const [path,change] of Object.entries(ownerManualProductionGraph)) {
+ assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'owner-manual final-edge guards stay within the reviewed runtime');
+ assert.match(change.before,/^[0-9a-f]{64}$/);
+ assert.equal(change.after,localGraph(root,ownerManualProductionEntry)[path],'owner-manual final-edge guard sources match the exact candidate bytes');
+}
+assert.equal(ownerManualProductionGraph['server/owner-manual-api.mjs'].before,'eaa86986125cc11c93b009f4093b60d4250042cb508c0289986c98891d37e2ce');
+assert.equal(ownerManualProductionGraph['server/owner-context72-owner-manual-api.mjs'].before,'bb3a9dd02304c8de72baa633615f6f7743cacb5c8140ad9856a75c2c2ff01fc0');
+assert.equal(ownerManualProductionGraph['server/support-providers/google-vision.mjs'].before,'52ed4fdc8ef6dd2164d5d15944ce392a53ac5d65f506accf0c32aab1ea916a9a');
 const previewConfig=readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8');
 assert.deepEqual(uloRejectedDraft.previewConfig,{path:'wrangler.jsonc',before:'37de499f5ad01049c6680968f54d3b912ed0d8dd42af295dedbae0704c61bba0',after:'4a1f88a81d525ea4485e5b0ad2ab438e77c7bec31179b6ae2effe95e7d8dd0bf'});
 assert.equal(createHash('sha256').update(previewConfig).digest('hex'),uloRejectedDraft.previewConfig.after);
