@@ -155,9 +155,9 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
       <section id="pricing" className="landing-section landing-container" aria-labelledby="landing-pricing-title">
         <div className="landing-section-head">
           <h2 id="landing-pricing-title">One console, with a plan for every fleet.</h2>
-          <p>All current NodeHub features are included across plans. Recommended node ranges are guidance for choosing a fit. Included AI reply usage increases by plan; exact limits are still being confirmed, and there are no surprise overage charges.</p>
+          <p>All current NodeHub features are planned to remain available across plans. Recommended node ranges are guidance for choosing a fit. Planned AI reply allowances will increase by plan; exact limits are being finalized before those terms take effect.</p>
         </div>
-        <p className="landing-pricing-availability">Starter and Pro are planned at the monthly prices shown. Paid checkout is not available yet.</p>
+        <p className="landing-pricing-availability">The prices and AI allowances below describe planned plan terms. New accounts currently start on the Owner pilot; Starter and Pro checkout is not available yet. No surprise AI overage charges will be added.</p>
 
         <div className="landing-pricing-grid">
           <article className="landing-plan" aria-labelledby="landing-plan-free">
@@ -171,10 +171,10 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
             <p className="landing-plan-fit">Recommended for 1–2 nodes</p>
             <ul className="landing-plan-details">
               <li>All current NodeHub features</li>
-              <li>Limited AI replies</li>
-              <li>Ongoing plan; may change in the future with notice</li>
+              <li>Planned AI allowance is being finalized</li>
+              <li>Ongoing plan; terms may change in the future with notice</li>
             </ul>
-            <Button asChild className="landing-button landing-plan-action"><a href="#/overview">Open NodeHub</a></Button>
+            <Button asChild className="landing-button landing-plan-action"><a href="#/overview">{authenticated ? 'Open NodeHub' : 'Open current Owner pilot'}</a></Button>
           </article>
 
           <article className="landing-plan" aria-labelledby="landing-plan-starter">
@@ -188,7 +188,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
             <p className="landing-plan-fit">Recommended for 3–7 nodes</p>
             <ul className="landing-plan-details">
               <li>All current NodeHub features</li>
-              <li>More included AI usage</li>
+              <li>More included AI usage when plan terms take effect</li>
               <li>Paid access is not available yet</li>
             </ul>
           </article>
@@ -204,7 +204,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
             <p className="landing-plan-fit">Recommended for larger UNOs, more active ULOs, or 8+ nodes</p>
             <ul className="landing-plan-details">
               <li>All current NodeHub features</li>
-              <li>Highest included AI usage</li>
+              <li>Highest included AI usage when plan terms take effect</li>
               <li>Paid access is not available yet</li>
             </ul>
           </article>
@@ -219,7 +219,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
         <div className="landing-faq-list">
           <details>
             <summary>Do paid plans unlock more features?</summary>
-            <p>No. All current NodeHub features are available across plans. Plans differ in recommended fleet fit and included AI usage.</p>
+            <p>No. All current NodeHub features are planned to remain available across plans. Plans are expected to differ in recommended fleet fit and included AI usage.</p>
           </details>
           <details>
             <summary>Are the node ranges hard limits?</summary>
@@ -227,7 +227,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
           </details>
           <details>
             <summary>How does included AI usage work?</summary>
-            <p>AI replies are limited on every plan, with more included as the plan level increases. Exact limits are still being confirmed. AI usage will not create surprise overage charges.</p>
+            <p>New accounts currently start on the Owner pilot. AI reply limits for the planned Free, Starter, and Pro terms are still being finalized; once those terms take effect, included usage will increase by plan. Exact limits will be confirmed before the terms change, and there will be no surprise overage charges.</p>
           </details>
           <details>
             <summary>Can I get Starter or Pro now?</summary>
@@ -235,7 +235,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
           </details>
           <details>
             <summary>Is the Free plan a trial?</summary>
-            <p>No. Free is an ongoing plan, not a 30-day trial. The Free offering may change in the future with notice.</p>
+            <p>No. Free is an ongoing plan, not a 30-day trial. The Free offering may change in the future with notice. New accounts currently enter the Owner pilot while Free plan terms are being finalized.</p>
           </details>
         </div>
       </section>
