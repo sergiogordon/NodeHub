@@ -2,15 +2,25 @@
   "baselineSource": "f3913f77b701df02bd8d59d17a4e223487c17e13",
   "baselineTree": "cc237425826048fc2dae4322caa48a96512b2a37",
   "scope": "source-only-grok-broadcast-encouraging-close-warning",
-  "purpose": "Downgrade the broadcast encouraging-close check to a warning so an approved announcement can send. One-to-one ULO reply lint is unchanged.",
+  "purpose": "Downgrade the broadcast encouraging-close check to a warning so an approved announcement can send, and let a signed one-off ignore a paused tenant while scheduled sends stay closed. One-to-one ULO reply lint is unchanged.",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
   "productionMigrationApplied": false,
   "allowedPaths": [
+    "server/bff.mjs",
+    "server/grok-broadcast-automation.mjs",
     "server/grok-broadcast-style.mjs"
   ],
   "graphs": {
     "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "9fc003b96ec74c67040f0bc1f8c2d9cccda727a903ad5e55bd128a81019b0d10",
+        "after": "7e26f7a95dc5ea6884ef2fb8c12744ad99dddd644286f86211fe0fbe825ba2d2"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "68287c699d18b02e826f2b5fa3705a88d4010e2a7b0d2988a3e361d6e43aa7ea",
+        "after": "e7c9c56b6143706e97d5c3d378090c1a8a98f49d6e516efd576684fdfac81bc0"
+      },
       "server/grok-broadcast-style.mjs": {
         "before": "e29b39f9c706771b619f9487a784ec4c65cdf0dca2fea86da7f33c2ee7db5e89",
         "after": "9f1548c08d9a846cf6bc9de016ff92f1e98482ab9dc8b3f8c0b74ee09a1d079d"

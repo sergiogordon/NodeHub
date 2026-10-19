@@ -314,6 +314,35 @@ test("contract exposes scaled recipient ceiling", () => {
   assert.equal(GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE, 15);
 });
 
+test("a signed one-off can pass a paused tenant while the cron stays closed", async () => {
+  const config = grokBroadcastGlobalConfig({ NODEHUB_GROK_BROADCASTS: "1", NODEHUB_GROK_BROADCAST_TENANT_ID: TENANT });
+  const paused = { grokBroadcastEnabled: true, grokBroadcastPaused: true };
+  assert.equal(grokBroadcastAllowed(config, paused), false);
+  assert.equal(grokBroadcastAllowed(config, paused, { ignorePause: true }), true);
+  let sessions = 0;
+  const { service } = harness({
+    deps: {
+      getPreferences: async () => paused,
+      requireTenantSession: async () => { sessions += 1; return { tenantId: TENANT, subjectId: "subject-1", origin: "https://manage.unetworknodes.io" }; },
+    },
+  });
+  await assert.rejects(service.listAudiences({ tenantId: TENANT }), { code: "GROK_BROADCAST_DISABLED", status: 503 });
+  const listed = await service.listAudiences({ tenantId: TENANT, hmacAuthorized: true });
+  assert.ok(listed.segments.length > 0);
+  const approved = "Hey everyone, we're sending a note to the whole fleet. Hope everyone has a blessed week!";
+  const draft = await service.createDraft({
+    tenantId: TENANT,
+    audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS,
+    body: approved,
+    hmacAuthorized: true,
+  });
+  assert.equal(draft.lint.ok, true);
+  assert.deepEqual(draft.lint.issues, []);
+  const cron = await service.dispatchScheduledWork();
+  assert.equal(cron.sendBatches, 0);
+  assert.equal(sessions, 2);
+});
+
 test("listAudiences loads complete mass audience immediately", async () => {
   const { service, mass } = harness();
   const listed = await service.listAudiences({ tenantId: TENANT });

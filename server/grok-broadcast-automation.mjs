@@ -44,9 +44,10 @@ export function grokBroadcastGlobalConfig(env = {}) {
   });
 }
 
-export function grokBroadcastAllowed(config, preferences) {
+export function grokBroadcastAllowed(config, preferences, { ignorePause = false } = {}) {
   if (!config?.masterEnabled || config.killSwitch) return false;
-  if (!preferences?.grokBroadcastEnabled || preferences?.grokBroadcastPaused) return false;
+  if (!preferences?.grokBroadcastEnabled) return false;
+  if (!ignorePause && preferences?.grokBroadcastPaused) return false;
   return true;
 }
 
@@ -164,9 +165,9 @@ export function createGrokBroadcastAutomation({
   if (typeof messagingForTenantSession !== "function") throw new Error("GROK_BROADCAST_MESSAGING_INVALID");
   if (typeof requireTenantSession !== "function") throw new Error("GROK_BROADCAST_SESSION_INVALID");
 
-  async function assertOperational(tenantId) {
+  async function assertOperational(tenantId, { ignorePause = false } = {}) {
     assertTenant(config, tenantId);
-    if (!grokBroadcastAllowed(config, await getPreferences({ tenantId }))) throw new ProviderError("GROK_BROADCAST_DISABLED", 503);
+    if (!grokBroadcastAllowed(config, await getPreferences({ tenantId }), { ignorePause })) throw new ProviderError("GROK_BROADCAST_DISABLED", 503);
   }
 
   async function assertOwnerApproval(tenantId, ownerApproval) {
@@ -244,8 +245,8 @@ export function createGrokBroadcastAutomation({
     }
   }
 
-  async function listAudiences({ tenantId }) {
-    await assertOperational(tenantId);
+  async function listAudiences({ tenantId, hmacAuthorized = false }) {
+    await assertOperational(tenantId, { ignorePause: hmacAuthorized === true });
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
     await ensureMassAudienceLoaded(session, tenantId);
@@ -265,8 +266,8 @@ export function createGrokBroadcastAutomation({
     };
   }
 
-  async function createDraft({ tenantId, audience, body }) {
-    await assertOperational(tenantId);
+  async function createDraft({ tenantId, audience, body, hmacAuthorized = false }) {
+    await assertOperational(tenantId, { ignorePause: hmacAuthorized === true });
     if (!MESSAGING_BROADCAST_AUDIENCES.includes(audience)) throw new ProviderError("GROK_BROADCAST_AUDIENCE_INVALID", 400);
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
@@ -414,7 +415,7 @@ export function createGrokBroadcastAutomation({
 
   async function sendDraft({ tenantId, draftId, confirm, ownerApproval, hmacAuthorized = false }) {
     if (hmacAuthorized !== true) await assertOwnerApproval(tenantId, ownerApproval);
-    await assertOperational(tenantId);
+    await assertOperational(tenantId, { ignorePause: hmacAuthorized === true });
     if (confirm !== true) throw new ProviderError("GROK_BROADCAST_CONFIRM_REQUIRED", 400);
     const draft = await store.getDraft({ tenantId, draftId });
     if (!draft) throw new ProviderError("GROK_BROADCAST_DRAFT_NOT_FOUND", 404);
@@ -438,8 +439,8 @@ export function createGrokBroadcastAutomation({
     return status;
   }
 
-  async function draftStatus({ tenantId, draftId }) {
-    await assertOperational(tenantId);
+  async function draftStatus({ tenantId, draftId, hmacAuthorized = false }) {
+    await assertOperational(tenantId, { ignorePause: hmacAuthorized === true });
     const status = await store.status({ tenantId, draftId });
     if (!status) throw new ProviderError("GROK_BROADCAST_DRAFT_NOT_FOUND", 404);
     return status;
