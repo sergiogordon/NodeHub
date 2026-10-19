@@ -7,12 +7,33 @@ import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { createD1AiRunLedger } from "./storage/d1-ai-run-ledger.mjs";
 import { LUNA_TERMS } from "./support-ai-settings.mjs";
 import { signGrokBotRequest } from "./ulo-reply-hmac.mjs";
 
 const origin = "http://localhost:5173";
 const route = "/api/licenses/messaging/support-brain/runs";
 const fixtureClocks = new WeakSet();
+
+function withAiDispatchHook(db, hook) {
+  const wrapStatement = (sql, statement) => ({
+    bind: (...values) => wrapStatement(sql, statement.bind(...values)),
+    all: (...args) => statement.all(...args),
+    first: (...args) => statement.first(...args),
+    __execute: (...args) => statement.__execute(...args),
+    async run(...args) {
+      const result = await statement.run(...args);
+      if (/UPDATE\s+ai_run_reservations/i.test(sql) && /SET\s+phase\s*=\s*'dispatched'/i.test(sql)) await hook();
+      return result;
+    },
+  });
+  return {
+    prepare: sql => wrapStatement(sql, db.prepare(sql)),
+    batch: (...args) => db.batch(...args),
+    exec: (...args) => db.exec(...args),
+    close: (...args) => db.close(...args),
+  };
+}
 
 test("memory-only Node startup refuses native paid assistance on every restart before any provider call", () => {
   let calls = 0;
@@ -27,17 +48,18 @@ test("memory-only Node startup refuses native paid assistance on every restart b
 async function harness(t, gates = {}) {
   // This fixture's October 2 transcript tests binding, not wall-clock expiry.
   if (!fixtureClocks.has(t)) {
-    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-03T12:00:00Z") });
+    t.mock.timers.enable({ apis: ["Date"], now: gates.clock ?? new Date("2026-10-03T12:00:00Z") });
     fixtureClocks.add(t);
   }
   const account = privateKeyToAccount(generatePrivateKey());
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
   if (gates.omitSupportTable) db.exec("DROP TABLE support_runs");
   const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "", optedIn: true, archived: false, eligible: true };
-  const record = () => ({ conversation: { id: "conversation-one", ...(gates.omitConversationLicense ? {} : { licenseId: gates.recordLicenseId ?? "license-one" }), leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
-    { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
-    { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: state.inbound ?? "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
-    ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: "2026-10-02T11:00:00Z", readAt: null }] : []),
+  const messageTime = gates.messageTime ?? Date.parse("2026-10-02T10:00:00Z");
+  const record = () => ({ conversation: { id: "conversation-one", ...(gates.omitConversationLicense ? {} : { licenseId: gates.recordLicenseId ?? "license-one" }), leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: new Date(messageTime).toISOString() }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
+    { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: new Date(messageTime - 60 * 60_000).toISOString(), readAt: null },
+    { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: state.inbound ?? "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: new Date(messageTime).toISOString(), readAt: null },
+    ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: new Date(messageTime + 60 * 60_000).toISOString(), readAt: null }] : []),
     ...(state.sentMessage && !state.hideSentMessage ? [state.sentMessage] : []),
   ] });
   const upstreamFetch = async (url, options = {}) => {
@@ -84,7 +106,8 @@ async function harness(t, gates = {}) {
     }
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
   };
-  const env = { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db };
+  const handlerDb = gates.onAiDispatch ? withAiDispatchHook(db, async () => gates.onAiDispatch(state)) : db;
+  const env = { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: handlerDb };
   let handler = createBffRequestHandler({ env, upstreamFetch });
   const call = async (path, body, requestOrigin = origin) => {
     const response = await runNodeHandler(handler, new Request(origin + path, { method: body === undefined ? "GET" : "POST", headers: { origin: requestOrigin, cookie: state.cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) }));
@@ -431,6 +454,8 @@ test("self-service account key enables native flagged drafts with no auto-send, 
   assert.equal(response.body.data.deliveryPermission, "copy_only"); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.call(route, h.input)).body.data.runId, response.body.data.runId); assert.equal(h.state.calls.length, 2);
   const status = await h.call("/api/settings/luna"); assert.equal(status.body.data.usedRuns, 1); assert.doesNotMatch(JSON.stringify(status.body), /synthetic-personal|apiKey/);
+  const accountSession = await h.call("/api/session");
+  assert.deepEqual(accountSession.body.data.aiRunUsage, { period: "2026-10", used: 1, limit: 10, remaining: 9, resetsAt: "2026-11-01T00:00:00.000Z" });
   const disabled = await h.call("/api/settings/luna", { action: "disable", revision: h.state.settingsRevision }); assert.equal(disabled.status, 200);
   assert.equal((await h.call(route, h.input)).status, 503);
   const messaging = await h.call("/api/licenses/messaging?licenseId=license-one&page=1"); assert.equal(messaging.status, 200); assert.equal(messaging.body.data.replyAssist.mode, "legacy");
@@ -451,6 +476,24 @@ test("revocation during generation prevents the second phase and publication, wh
   const id = await h.db.prepare("SELECT run_id FROM support_runs").first();
   const persisted = await createD1SupportBrainStore({ db: h.db, storageKey: "ab".repeat(32) }).getRun(h.tenantId, id.run_id);
   assert.equal(persisted.customerDraft, null); assert.equal(persisted.reason, "SUPPORT_ASSIST_DISABLED");
+});
+
+test("BYOK settings revocation during D1 dispatch blocks the first support provider request", async t => {
+  const h = await configuredLuna(t, {
+    onAiDispatch: async state => {
+      const result = await state.disable();
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+    },
+  });
+  h.state.disable = () => h.call("/api/settings/luna", { action: "disable", revision: h.state.settingsRevision });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 503, JSON.stringify(response.body));
+  assert.equal(response.body.error.code, "SUPPORT_ASSIST_DISABLED");
+  assert.equal(h.state.modelRequests ?? 0, 0, "the BYOK key was revoked after dispatch but before provider egress");
+  assert.equal(h.state.calls.length, 0);
+  const status = await h.call("/api/settings/luna");
+  assert.equal(status.body.data.enabled, false);
+  assert.equal(status.body.data.usedRuns, 1, "the dispatched reservation remains conservatively charged");
 });
 
 test("Settings rejects cross-origin/query/forged fields and expired sessions without saving or model traffic", async t => {
@@ -487,6 +530,33 @@ test("native run requires separate consent, budget and server credential without
   }
 });
 
+test("platform-funded BFF support fails closed at the verified model-price expiry", async t => {
+  const h = await harness(t, { clock: new Date(LUNA_TERMS.pricingValidUntil), messageTime: Date.parse(LUNA_TERMS.pricingValidUntil) - 60_000, env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(response.body.data.reason, "MODEL_PRICING_REVIEW_REQUIRED");
+  assert.equal(h.state.modelRequests ?? 0, 0);
+  const ledger = createD1AiRunLedger({ db: h.db });
+  assert.equal((await ledger.usage(h.tenantId)).runs, 0);
+});
+
+test("platform-funded BFF rechecks pricing before each provider request", async t => {
+  const expiresAt = Date.parse(LUNA_TERMS.pricingValidUntil);
+  const h = await harness(t, {
+    clock: new Date(expiresAt - 1),
+    messageTime: expiresAt - 60_000,
+    env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" },
+    onModel: async state => { if (state.calls.length === 1) t.mock.timers.setTime(expiresAt); },
+  });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(response.body.data.reason, "MODEL_PRICING_REVIEW_REQUIRED");
+  assert.equal(h.state.calls.length, 1, "only the first model generation starts before expiry");
+  assert.equal(h.state.modelRequests, 2, "the later token-count request is blocked before provider egress");
+  const ledger = createD1AiRunLedger({ db: h.db });
+  assert.equal((await ledger.usage(h.tenantId, "2026-10")).runs, 1, "the already-dispatched first generation remains charged in its original UTC month");
+});
+
 test("native BFF draft binds redacted current context and persists before response, never sends", async t => {
   const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key", SUPPORT_ASSIST_MAX_DAILY_RUNS: "1" } });
   const foreign = await h.call(route, h.input, "https://foreign.example"); assert.equal(foreign.status, 403); assert.equal(h.state.calls.length, 0);
@@ -505,7 +575,11 @@ test("native BFF draft binds redacted current context and persists before respon
   assert.equal(packet.evidence.find(item => item.id === "evidence:dailyLicenseHistory").measurementWindow.timezone, "UTC");
   assert.ok(await h.db.prepare("SELECT run_id FROM support_runs WHERE run_id = ?").bind(run.runId).first());
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2);
-  assert.equal((await h.call(route, { ...h.input, idempotencyKey: "over-budget" })).status, 429); assert.equal(h.state.calls.length, 2);
+  const secondRun = await h.call(route, { ...h.input, idempotencyKey: "second-free-run" });
+  assert.equal(secondRun.status, 200, JSON.stringify(secondRun.body));
+  assert.equal(h.state.calls.length, 4, "the legacy 1/day environment knob cannot undercut Free's 10/month allowance");
+  assert.equal((await h.call(route, { ...h.input, idempotencyKey: "second-free-run" })).body.data.runId, secondRun.body.data.runId);
+  assert.equal(h.state.calls.length, 4);
 });
 
 test("default-off D1 dashboard works before the separately approved support-run migration", async t => {
@@ -541,8 +615,25 @@ test("native D1 persists only encrypted run review state and never plaintext int
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2, "restart/review/copy/idempotent read make no further model calls or sends");
 });
 
-test("BFF enforces the cumulative ten-run envelope before an eleventh external generation", async t => {
+test("BFF enforces the Free monthly AI ledger before provider egress", async t => {
   const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const ledger = createD1AiRunLedger({ db: h.db });
+  for (let index = 0; index < 10; index++) await ledger.reserve({ tenantId: h.tenantId, idempotencyKey: `preexisting-ai-run-${index}`, purpose: "support_run", provider: "openai-responses", fundingMode: "platform", maxRuns: 10 });
+  const denied = await h.call(route, h.input);
+  assert.equal(denied.status, 200, JSON.stringify(denied.body)); assert.equal(denied.body.data.reason, "AI_RUN_MONTHLY_LIMIT_REACHED");
+  assert.equal(denied.body.data.customerDraft, null);
+  assert.equal(h.state.modelRequests ?? 0, 0);
+  assert.equal((await ledger.usage(h.tenantId)).runs, 10);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1, "the terminal cap receipt lets the UI clear this idempotency attempt");
+  const denial = await h.db.prepare("SELECT account_id,event_type,metadata FROM audit_events WHERE event_type='ai_run_denied'").first();
+  assert.equal(denial.account_id, h.tenantId);
+  assert.deepEqual(JSON.parse(denial.metadata), { purpose: "support_run", reason: "AI_RUN_MONTHLY_LIMIT_REACHED" });
+});
+
+test("legacy pilot still enforces its cumulative ten-run envelope before an eleventh external generation", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  await h.db.prepare("UPDATE accounts SET plan_id='pilot' WHERE id=?").bind(h.tenantId).run();
+  h.restart();
   for (let index = 0; index < 10; index++) {
     const response = await h.call(route, { ...h.input, idempotencyKey: `pilot-${index}` });
     assert.equal(response.status, 200, JSON.stringify(response.body));

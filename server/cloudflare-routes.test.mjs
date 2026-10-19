@@ -365,7 +365,9 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     assert.equal(data.authenticated, true);
     assert.equal(data.accountId, tenantAccountId);
     assert.equal(data.walletAddress, account.address);
-    assert.equal(data.planId, "pilot");
+    assert.equal(data.planId, "free");
+    assert.equal(data.entitlements.limits.monthlyAiRuns, 10);
+    assert.equal(data.entitlements.recommendedFor, "1–2 nodes");
     assert.deepEqual(data.entitlements.capabilities, ["account.read", "message.assist"]);
   });
 
@@ -486,8 +488,9 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
 
     const session = await call(env, "/api/session", { headers: { origin: WORKER_ORIGIN, cookie: sessionCookie } });
     const data = (await session.json()).data;
-    assert.equal(data.planId, "operator");
+    assert.equal(data.planId, "starter");
     assert.equal(data.entitlements.limits.monthlyMessageAssist, 5_000);
+    assert.equal(data.entitlements.limits.monthlyAiRuns, 50);
   });
 
   it("the applied plan and the session survive into a fresh isolate over the same D1 database", async () => {
@@ -508,7 +511,7 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     assert.equal(data.authenticated, true);
     assert.equal(data.accountId, tenantAccountId);
     assert.equal(data.walletAddress, account.address);
-    assert.equal(data.planId, "operator");
+    assert.equal(data.planId, "starter");
   });
 
   it("POST /api/auth/logout clears the session cookies and stays idempotent when anonymous", async () => {

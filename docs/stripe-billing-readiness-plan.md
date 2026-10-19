@@ -1,45 +1,57 @@
-# Stripe billing readiness plan
+# NodeHub tiers and Stripe billing readiness
 
-## Current state
+**Status as of 2026-10-19:** The source candidate is on draft PR #138, based on verified main `fe1c2cb6844a63542eee02bef5ebd59f887553ca`; isolated local acceptance passes. Exact-head review, hosted CI, and production rollout remain pending. Production billing stays disabled until Stripe live onboarding, live Products/Prices, webhook, portal configuration, and secure Worker inputs are verified. No production migration, subscription change, or customer charge has been made for this work.
 
-Baseline: `origin/main` (`0551a05`). The Account/Billing implementation was added at `db6ad0e`; follow-up security fixes and evidence are tracked on draft PR #131.
+## Product and entitlement decisions
 
-- Before the implementation, NodeHub had account/organization provisioning, plan entitlements, a bounded raw-body webhook route, signature verification, and a durable billing-event ledger. It did not have a standalone Account or Billing destination, invoice history, Stripe Checkout, or a customer portal action. The account/plan summary was duplicated in Settings and Security.
-- The dashboard now has distinct **Account** and **Billing** destinations. Account presents the signed-in owner, plan, subscription status, usage, and account identifiers. Billing presents server-reported subscription and renewal/cancellation state, invoices, Checkout for configured plans, and a hosted Stripe portal action.
-- The plan catalog defines capability limits only. It does not approve prices, billing interval, currency, trial duration, tax behavior, cancellation/proration/refund terms, or customer support policy. This implementation does not invent those terms.
-- The saved environment contains no verified Stripe account configuration, Price IDs, API keys, or webhook secret. This work does not create Stripe resources or make financial calls.
+The owner delegated tier limits and approved the intended public prices and positioning:
 
-## Implementation
+| Plan | Price | Recommended fit | Included platform AI runs |
+|---|---:|---|---:|
+| Free | $0 ongoing | 1–2 nodes | 10 per UTC calendar month |
+| Starter | $9/month USD | 3–7 nodes | 50 per UTC calendar month |
+| Pro | $19/month USD | 8+ nodes or larger active ULO operations | 125 per UTC calendar month |
 
-1. **Implemented.** Add Account and Billing destinations. Move the existing identity, plan, and usage summary into Account. Keep Billing focused on the server-reported subscription, renewal/cancellation state, invoices, and actions.
-2. **Implemented.** Add the same-origin authenticated BFF contract for billing status, invoice history, Checkout, and the Stripe customer portal. Derive the tenant only from the verified session. Use Stripe-hosted pages for payment collection, plan changes, payment methods, and cancellation; never accept a customer/account ID or redirect URL from the browser.
-3. **Implemented.** Keep product prices as server-side Stripe Price IDs mapped to the existing plan catalog. The client can select only a configured plan. The server rejects pilot, unknown, mismatched, and multi-price subscriptions. Stripe Price configuration, not client input or mutable metadata, determines the entitlement.
-4. **Implemented; live activation remains blocked.** Require an explicit Stripe mode and matching secret-key prefix. Test mode is opt-in and must use `sk_test_` plus test-mode webhooks. Live Checkout, portal, and invoice actions remain disabled by the source-controlled gate. Existing live webhooks use read-only Stripe GET reconciliation when configured; that does not enable new purchases or portal changes.
-5. **Implemented.** Verify signatures over the exact bounded raw body. Test events reconcile the current Subscription through Stripe's API, bind its Stripe customer and configured Price to one NodeHub account, and commit subscription changes with the event replay row in D1. Legacy live events also reconcile current Stripe state under a durable per-account lock. Under that lock, the D1 directory refreshes its stored subscription snapshot; a delayed event for an older subscription is recorded for replay protection without replacing the currently linked subscription. D1 checks the replay ledger directly so a warm isolate recognizes an event committed by another isolate. These protections require the listed migrations before a D1 deployment can use them.
-6. Make browser actions retry-safe. Reuse an idempotency key when a Checkout/portal request has an uncertain outcome, prevent repeated clicks while pending, handle Stripe return/cancel navigation, and refresh the server status after returning. A durable D1 account reservation reuses the same Checkout idempotency key across tabs and permits a new session only after Stripe confirms the earlier session expired. Retrieve the configured customer-portal configuration and verify it is active and test-mode, limited to approved Price IDs and price-only updates, with no proration, payment-method updates, invoice history, plan changes, and end-of-period cancellation enabled before creating a portal session.
-7. **Implemented and verified.** Lint, typecheck, build, the full BFF and CI suites, security/contract/client audits, focused D1 ordering and replay tests, and the Account/Billing browser check pass locally. Browser checks cover five assertions and 16 layouts at 375, 768, 1280, and 1440 pixels in both themes. GitHub Verify and the isolated Cloudflare preview also pass on draft PR head `4e1b6b77375eebb4b2b463c8206bc92752b5c493`; keep the PR in draft for owner review.
+All plans retain current dashboard features. AI usage is included and capped, with no overage billing. An atomic per-tenant reservation happens before OpenAI egress; each platform-funded run holds a conservative $0.10 envelope, while BYOK runs hold $0 platform cost and still use the tier's run allowance. A second atomic D1 predicate limits all platform-funded OpenAI reservations across the production database to $25 per UTC month; BYOK does not consume that deployment-wide ceiling. At most 250 full $0.10 platform reservations can be admitted. Failed or uncertain dispatched attempts remain counted, and a dispatch-write ambiguity is retained conservatively. Reservations that fail before any dispatch attempt can be released. The Account view shows included use, remaining runs, and the UTC period. The `message.assist` success counter remains distinct from real model-run cost accounting.
 
-## Remaining readiness work
+Legacy stored `operator` IDs resolve to Starter entitlements without changing the stored ID. Existing Owner pilot and Trial identities/data remain intact. Missing or `not_configured` subscription state preserves a legacy stored entitlement. Nonactive paid subscription states, including canceled, unpaid, past-due, incomplete, or expired setup, fall back to Free; a paid plan with `cancel_at_period_end` remains active until Stripe reports it ended. No earnings or rewards are promised by these plans.
 
-- Configure test Products/Prices, a customer portal, and test webhook registration in a verified Stripe test account. Install only test-mode secrets through the approved secure deployment process, then rerun the end-to-end Stripe test-mode flow. No such account settings or credentials were available in this workspace, so local validation did not make Stripe API calls or complete a hosted Checkout transaction.
-- Apply the additive billing migrations only after the exact target D1 inventory and release procedure are reviewed. This implementation did not apply a production migration or deploy a Worker.
-- Obtain written decisions for sellable plans, amounts, interval, currency, tax/address collection, trials, payment-failure/grace behavior, cancellation timing, proration, refunds/disputes, support and retention terms, and permitted portal features. The source-controlled live gate stays closed until these decisions and production configuration are reviewed.
-- Verify the production Stripe account, live webhook registrations, customer/Price mapping, Cloudflare settings, D1 backups and audit alerting through authorized deployment evidence. Production state was not accessible from this environment.
+The OpenAI catalog model is `gpt-6-luna`. The current official Standard text rates are $0.10 per million input tokens, $0.01 cached input, $0.125 cache writes, and $0.50 output. The implementation uses at most 128,000 input and 2,200 output tokens per support generation phase, and 8,000 output tokens for visual extraction. Even pricing the full input as cache writes and adding the documented 10% regional premium, one support run with two maximum generation phases is bounded at $0.03762; one visual extraction phase is bounded at $0.022. Both fit the $0.10 reservation. This bounds only the controlled run, not unrelated API-project traffic, taxes, or external account spend. Self-service BYOK and platform-funded BFF/ULO assistance fail closed when the shared rate window expires on 2026-11-01; a reviewed price update is required before those model calls resume. Review the [current model pricing](https://developers.openai.com/api/docs/models/gpt-6-luna) before that date.
 
-## Activation gates outside this code change
+## Implemented behavior
 
-Before any test Stripe credentials are installed, configure a test-mode Stripe account with approved test Products/Prices and an approved test customer-portal configuration, then install only `sk_test_...` and the test endpoint `whsec_...` as staging Worker Secrets. No credentials are present in this workspace, so no Stripe API call is made here.
+- Server-owned Free/Starter/Pro catalog and effective-plan mapping used by Account, checkout, webhook reconciliation, support assistance, and monthly AI limits.
+- Durable D1 reservation and settlement ledger keyed by tenant, UTC month, and caller idempotency key. The reservation is created before the first OpenAI request; both the tenant plan quota and the $25 shared platform budget apply under concurrent isolates. Dispatched or ambiguous attempts remain counted.
+- Metered OpenAI paths include support runs and BFF drafts, scheduled ULO drafts, OpenAI visual guide/image extraction, and community generation. Jev remains unavailable on customer-funded paths because it has no reviewed per-run price. The legacy Owner pilot remains under its original bounded cumulative allowance.
+- Google Cloud Vision remains a separately consented pilot with its existing 100-unit and $0.15 tenant/global ceilings through 2026-11-05. It is not included in the OpenAI run price or silently enabled for plans.
+- Account shows actual AI usage and the UTC reset. Reaching a tenant cap blocks provider egress with a reset/upgrade explanation. If the deployment-wide platform cap is reached first, platform-funded AI pauses for the rest of that UTC month without consuming the tenant's run allowance. A visual guide paused at either cap remains private and resumable after the monthly reset or a plan change.
+- Account-scoped Stripe Checkout, signed webhook handling, event replay/idempotency, current-Subscription reconciliation, invoice history, customer portal, upgrade/downgrade, payment failure/recovery, period-end cancellation, and deleted-subscription fallback are covered by synthetic end-to-end acceptance.
+- `scripts/cloudflare-local-acceptance.mjs` runs the real Worker against an ephemeral migrated D1, explicit loopback origin, synthetic auth/Stripe responses, and deny-by-default provider egress. `cf:accept` never writes to production or staging.
 
-Before new live purchases, the owner must approve and verify the sellable plans and quotas, recurring interval, currency, trial policy, Stripe Tax/address collection, payment-failure/grace-period behavior, cancellation timing, proration, refund/dispute handling, customer support and retention terms, portal features, and exact production Stripe account/Price IDs. Production secret installation, new webhook registration or any change to an existing endpoint, live gate removal, D1 migration application, and deployment remain separate reviewed actions. This implementation does not perform them. Existing production Stripe configuration was not accessible in this workspace; confirm whether a live webhook is registered and which subscriptions depend on it before changing those existing secrets or endpoint settings.
+## Stripe live setup and release gates
+
+Sandbox Starter and Pro Price records were previously identified as `price_1US3tmFBpaLc9xqGcL9CUAK1` ($9/month) and `price_1US3uFFBpaLc9xqGeHJyjT53` ($19/month). These are sandbox IDs and must never be used in live mode. Live Price IDs, Stripe's active live webhook, live portal configuration, and live credentials remain unverified. The last account onboarding view showed business type incomplete. Test-mode Checkout and webhook/portal configuration also need a real sandbox session before hosted Stripe testing can be claimed.
+
+The production webhook endpoint is `https://manage.unetworknodes.io/api/billing/webhook`. Subscribe only to `customer.subscription.created`, `customer.subscription.updated`, and `customer.subscription.deleted`; reconciliation fetches the current Subscription before committing the event. The portal policy is price-only plan changes, no proration, payment method and invoice history, and cancellation at period end. Do not alter an existing live endpoint until its dependent subscriptions and current configuration are confirmed.
+
+Required secure Worker inputs (names only; never place values in chat, source, or logs):
+
+- `STRIPE_BILLING_MODE` — remains `disabled` until all gates pass.
+- `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
+- `STRIPE_PRICE_STARTER` and `STRIPE_PRICE_PRO`; optional `STRIPE_PRICE_OPERATOR` only if an explicitly supported legacy mapping is needed.
+- `STRIPE_PORTAL_CONFIGURATION_ID`.
+
+The external handoff must complete Stripe business onboarding, create/verify live Products and monthly USD Prices, configure the portal, register the exact webhook/events, and enter the required secrets through the approved Cloudflare secret input. Do not share secret values in chat. Confirm public billing, cancellation, payment-failure, tax, refund/dispute, support, privacy, and retention terms before accepting real payments. The source gate and production Worker mode remain closed until configuration and live reconciliation are verified.
+
+Migration `0046_ai_run_reservations.sql` is additive and is required before metered provider paths run in production. It has not been applied remotely. Preserve existing D1 rows and applied migration history. Deployment must follow local isolated acceptance and exact-head CI, merge normally, then request the existing `NodeHub production (manual)` Workers Builds publisher for that exact merged SHA. Finish with GET-only `cf:smoke` against `https://manage.unetworknodes.io`. Keep `staging.unetworknodes.io` blocked; do not bypass its WAF or use a substitute host. The GitHub workflow is a read-only readiness report, not a deployer.
+
+The public pricing page still describes the old Owner pilot and says the new tiers are planned. Do not make it claim that paid billing is live until the production Price mapping, webhook reconciliation, portal, and end-to-end live acceptance are verified. No sandbox IDs or live secrets belong in frontend code.
 
 ## Stripe references
 
 - [Create a Checkout Session](https://docs.stripe.com/api/checkout/sessions/create)
-- [Checkout Session expiration limits](https://docs.stripe.com/api/checkout/sessions/create#checkout_session_create-expires_at)
-- [Customer portal](https://docs.stripe.com/customer-management)
-- [Configure portal features](https://docs.stripe.com/customer-management/configure-portal)
-- [Stripe subscription prorations](https://docs.stripe.com/billing/subscriptions/prorations)
+- [Customer portal configuration](https://docs.stripe.com/customer-management/configure-portal)
 - [Retrieve a portal configuration](https://docs.stripe.com/api/customer_portal/configurations/retrieve)
-- [Webhooks: event ordering and best practices](https://docs.stripe.com/webhooks)
+- [Subscription webhooks and event ordering](https://docs.stripe.com/webhooks)
 - [Idempotent requests](https://docs.stripe.com/api/idempotent_requests)
 - [Cloudflare D1 `batch()`](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)

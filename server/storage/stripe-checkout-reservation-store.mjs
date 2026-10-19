@@ -1,5 +1,5 @@
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
-const PLAN_ID = /^(?:operator|pro)$/;
+const PLAN_ID = /^(?:starter|pro)$/;
 const REQUEST_ID = /^[A-Za-z0-9_-]{16,128}$/;
 const SESSION_ID = /^cs_test_[A-Za-z0-9_]{1,120}$/;
 const RESERVATION_SECONDS = 24 * 60 * 60;
@@ -18,6 +18,7 @@ const CLAIM = `
     created_at = CASE WHEN stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL THEN excluded.created_at ELSE stripe_checkout_reservations.created_at END
   WHERE (stripe_checkout_reservations.expires_at <= excluded.created_at AND stripe_checkout_reservations.stripe_session_id IS NULL)
      OR stripe_checkout_reservations.plan_id = excluded.plan_id
+     OR (stripe_checkout_reservations.plan_id = 'operator' AND excluded.plan_id = 'starter')
   RETURNING account_id, plan_id, idempotency_key, stripe_session_id, session_expires_at, expires_at
 `;
 
@@ -73,7 +74,9 @@ function rowsOf(result) {
 function reservationFromRow(row) {
   return Object.freeze({
     accountId: row.account_id,
-    planId: row.plan_id,
+    // Existing in-flight rows keep their stored identity; expose the canonical
+    // equivalent so a Starter retry can reuse the same reservation and key.
+    planId: row.plan_id === "operator" ? "starter" : row.plan_id,
     idempotencyKey: row.idempotency_key,
     sessionId: row.stripe_session_id ?? null,
     sessionExpiresAt: row.session_expires_at,
@@ -92,9 +95,12 @@ export function createD1StripeCheckoutReservationStore({ db } = {}) {
   async function claim(input) {
     validateClaim(input);
     const { accountId, planId, idempotencyKey, nowSeconds } = input;
+    // Migration 0043's immutable CHECK constraint persists the legacy `operator`
+    // ID. Store Starter as that compatibility key and normalize it on reads.
+    const storedPlanId = planId === "starter" ? "operator" : planId;
     const result = await db.prepare(CLAIM).bind(
       accountId,
-      planId,
+      storedPlanId,
       idempotencyKey,
       nowSeconds + RESERVATION_SECONDS,
       nowSeconds + RESERVATION_SECONDS + RESERVATION_GRACE_SECONDS,

@@ -594,6 +594,8 @@ export function createGuideService({
       latest.error = [
         "GUIDE_BUDGET_EXHAUSTED",
         "OCR_BUDGET_EXHAUSTED",
+        "AI_RUN_MONTHLY_LIMIT_REACHED",
+        "AI_RUN_PLATFORM_BUDGET_REACHED",
         "OCR_ATTEMPT_UNCERTAIN",
         "GOOGLE_OCR_CONSENT_REQUIRED",
         "GOOGLE_OCR_CREDENTIAL_REQUIRED",

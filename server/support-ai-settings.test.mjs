@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
-import { createLunaSettings, LUNA_TERMS, parseLunaSettingsCommand, verifyLunaModelAccess } from "./support-ai-settings.mjs";
+import { createLunaSettings, LUNA_TERMS, lunaRatesCurrent, platformSupportFundingAvailable, parseLunaSettingsCommand, verifyLunaModelAccess } from "./support-ai-settings.mjs";
 
 const KEY = "sk-" + "synthetic-key-only-for-tests";
 const SESSION = { tenantId: "acct_settings_one", subjectId: "owner-one" };
@@ -99,6 +99,18 @@ test("expired pricing pauses previously enabled settings and refuses enable with
   assert.equal((await expired.status(SESSION)).enabled, false);
   await assert.rejects(expired.runtime(SESSION), { code: "LUNA_PRICING_REVIEW_REQUIRED" });
   await assert.rejects(expired.command(SESSION, enable(active.revision)), { code: "LUNA_PRICING_REVIEW_REQUIRED" });
+});
+
+test("platform-funded support fails closed outside the verified model-price window", () => {
+  const now = value => () => Date.parse(value);
+  const valid = { consent: true, budgetApproved: true, apiKey: "synthetic-platform-key" };
+  assert.equal(lunaRatesCurrent(now(LUNA_TERMS.pricingVerifiedAt)), true);
+  assert.equal(platformSupportFundingAvailable({ ...valid, now: now(LUNA_TERMS.pricingVerifiedAt) }), true);
+  assert.equal(lunaRatesCurrent(now(LUNA_TERMS.pricingValidUntil)), false);
+  assert.equal(platformSupportFundingAvailable({ ...valid, now: now(LUNA_TERMS.pricingValidUntil) }), false);
+  assert.equal(platformSupportFundingAvailable({ ...valid, consent: false, now: now("2026-10-15T00:00:00Z") }), false);
+  assert.equal(platformSupportFundingAvailable({ ...valid, budgetApproved: false, now: now("2026-10-15T00:00:00Z") }), false);
+  assert.equal(platformSupportFundingAvailable({ ...valid, apiKey: "", now: now("2026-10-15T00:00:00Z") }), false);
 });
 
 test("model checks cannot echo provider secrets, follow redirects, accept wrong models or unbounded responses", async () => {

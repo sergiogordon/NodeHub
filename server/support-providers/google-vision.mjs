@@ -231,6 +231,10 @@ export function createGoogleVision({
         tenantMicros: tenant.maxMicros,
       },
     );
+    // Ledger dispatch awaits D1. Recheck the browser session, current job/lease,
+    // and provider consent at the last edge before sending source image bytes.
+    await assertSession();
+    await authorize(session, consent);
     const pdf = mime === "application/pdf",
       request = pdf
         ? {

@@ -248,7 +248,7 @@ test("legacy live compatibility has no snapshot-only fallback when the read-only
     legacyLiveCompatibility: true,
   });
   await assert.rejects(boundary.receive({ rawBody: JSON.stringify(signedLiveEvent), signature: "valid-live-signature" }), { code: "BILLING_LIVE_RECONCILIATION_NOT_CONFIGURED", status: 503 });
-  assert.equal(directory.getTenant(tenant.accountId).plan, "pilot");
+  assert.equal(directory.getTenant(tenant.accountId).plan, "free");
   assert.equal(directory.getTenant(tenant.accountId).subscription.status, "not_configured");
 });
 

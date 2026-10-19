@@ -3,11 +3,15 @@ import { getInjectedWalletProvider, readWalletConnection, requestWalletSignature
 export type AccountEntitlements = {
   planId: string | null;
   planLabel: string | null;
+  recommendedFor: string | null;
+  monthlyPrice: { currency: string; unitAmount: number; interval: string } | null;
+  requiresActiveSubscription: boolean;
   capabilities: string[];
   usage: { period: string; monthlyMessageAssist: number };
-  limits: { monthlyMessageAssist: number | null; maxMembers: number };
+  limits: { monthlyAiRuns: number | null; monthlyMessageAssist: number | null; maxMembers: number };
 };
-export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; lunaSettingsAvailable?: boolean; communityAvailable?: boolean };
+export type AccountAiRunUsage = { period: string; used: number; limit: number; remaining: number; resetsAt: string };
+export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; aiRunUsage?: AccountAiRunUsage | null; lunaSettingsAvailable?: boolean; communityAvailable?: boolean };
 export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
 
 export const authMessage = (code: string) => ({
@@ -100,6 +104,11 @@ export async function getAccountSession(signal?: AbortSignal): Promise<AccountSe
   if (response.status === 401) return signedOutSession;
   if (!response.ok || !result?.data || !["unetwork", "synthetic-fixture"].includes(result.data.source)) throw new SignInError("AUTH_INVALID_RESPONSE");
   const session = result.data;
+  if (session.aiRunUsage !== undefined && session.aiRunUsage !== null) {
+    const usage = session.aiRunUsage;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(usage.period) || ![usage.used, usage.limit, usage.remaining].every(value => Number.isSafeInteger(value) && value >= 0)
+      || usage.remaining !== Math.max(0, usage.limit - usage.used) || !Number.isFinite(Date.parse(usage.resetsAt))) throw new SignInError("AUTH_INVALID_RESPONSE");
+  }
   if (session.communityAvailable !== undefined && typeof session.communityAvailable !== "boolean") throw new SignInError("AUTH_INVALID_RESPONSE");
   if (session.lunaSettingsAvailable !== undefined && typeof session.lunaSettingsAvailable !== "boolean") throw new SignInError("AUTH_INVALID_RESPONSE");
   if (session.demo && session.source !== "synthetic-fixture") throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");

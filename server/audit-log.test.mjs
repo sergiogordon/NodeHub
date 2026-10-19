@@ -96,6 +96,7 @@ describe("audit boundary", () => {
       "fleet_scan_started",
       "fleet_scan_completed",
       "message_assist_used",
+      "ai_run_denied",
       "message_scan_started",
       "message_scan_discovered",
       "message_scan_completed",
@@ -259,7 +260,7 @@ describe("audit boundary", () => {
     // kind accepts, in every event, still encodes far inside `MAX_METADATA_BYTES`.
     // Deliberately not hex-only: a 64-character hex string is refused as a key
     // shape, which is the behaviour the case above relies on.
-    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), action: "x".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
+    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), action: "x".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), purpose: "u".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
     for (const eventType of AUDIT_EVENT_TYPES) {
       const metadata = Object.fromEntries(AUDIT_METADATA_FIELDS[eventType].map(field => [field, longest[field]]));
       const normalized = normalizeAuditEvent({ eventType, accountId: ACCOUNT_A, metadata });
@@ -560,10 +561,10 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
     const created = rows.find(row => row.event_type === "account_created");
     assert.equal(created.account_id, accountRow.id);
-    assert.deepEqual(JSON.parse(created.metadata), { planId: "pilot" });
+    assert.deepEqual(JSON.parse(created.metadata), { planId: "free" });
     const login = rows.find(row => row.event_type === "login_success");
     assert.equal(login.account_id, accountRow.id);
-    assert.deepEqual(JSON.parse(login.metadata), { chainId: 8453, origin: ORIGIN, planId: "pilot" });
+    assert.deepEqual(JSON.parse(login.metadata), { chainId: 8453, origin: ORIGIN, planId: "free" });
 
     // A second sign-in for the same identity, from an isolate that has to read
     // the account back out of D1: the account was reused, so only the login is
@@ -613,26 +614,25 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     assert.equal(countOf(rows, "billing_event_processed"), 2, "both deliveries are recorded");
     assert.deepEqual(JSON.parse(rows.find(row => row.event_type === "subscription_changed").metadata), {
       eventId: "evt_audit_1",
-      planId: "operator",
+      planId: "starter",
       status: "active",
     });
     const deliveries = rows.filter(row => row.event_type === "billing_event_processed").map(row => JSON.parse(row.metadata).state);
     assert.deepEqual(deliveries, ["applied", "duplicate"]);
     assert.equal(rows.filter(row => row.event_type === "billing_event_processed")[1].account_id, accountRow.id, "a duplicate delivery remains bound to the account stored for the original event");
 
-    // A past-due subscription then refuses an authorized read, and the refusal is
-    // what the trail records — with the account the session was bound to, not the
-    // wallet that presented the session.
+    // A past-due paid subscription falls back to Free, so the account remains
+    // readable and no subscription-denial audit row is recorded.
     const pastDue = subscriptionBody("evt_audit_2", accountRow.id, { status: "past_due" });
     assert.equal((await deliver(pastDue)).status, 200);
-    const read = await call(handler, "/api/licenses", { headers: { origin: ORIGIN, cookie: sessionCookie } });
-    assert.equal(read.status, 402);
-    assert.equal((await read.json()).error.code, "SUBSCRIPTION_INACTIVE");
+    const read = await call(handler, "/api/session", { headers: { origin: ORIGIN, cookie: sessionCookie } });
+    assert.equal(read.status, 200, await read.clone().text());
+    const accountStatus = await read.json();
+    assert.equal(accountStatus.data.entitlements.planId, "free");
+    assert.equal(accountStatus.data.subscriptionStatus, "past_due");
 
     rows = await auditRows();
-    const denied = rows.find(row => row.event_type === "authorization_denied");
-    assert.equal(denied.account_id, accountRow.id);
-    assert.deepEqual(JSON.parse(denied.metadata), { capability: "account.read", reason: "SUBSCRIPTION_INACTIVE" });
+    assert.equal(countOf(rows, "authorization_denied"), 0);
     assert.equal(countOf(rows, "subscription_changed"), 2);
   });
 
@@ -731,9 +731,10 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     assert.equal(rows.find(row => row.event_type === "message_assist_used").account_id, accountRow.id);
     assert.deepEqual(JSON.parse(rows.find(row => row.event_type === "message_assist_used").metadata), { route: "draft", quantity: 1 });
 
-    // Operator carries a 5,000-unit monthly limit. The plan moves through the
-    // webhook, the counter is written where a metered month would have left it,
-    // and an isolate that has to read both out of D1 is the one that refuses.
+    // The legacy Operator Stripe Price maps to Starter's 5,000-unit
+    // message-assist limit. The plan moves through the webhook, the counter is
+    // written where a metered month would have left it, and an isolate that has
+    // to read both out of D1 is the one that refuses.
     const operator = subscriptionBody("evt_audit_operator", accountRow.id);
     assert.equal((await deliver(operator, metered)).status, 200);
     const timestamp = new Date().toISOString();

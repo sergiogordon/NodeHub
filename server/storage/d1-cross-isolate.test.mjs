@@ -376,7 +376,7 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
       assert.equal(data.source, "unetwork");
       assert.equal(data.accountId, account.id);
       assert.equal(data.walletAddress, owner.address);
-      assert.equal(data.planId, "pilot");
+      assert.equal(data.planId, "free");
     } finally {
       isolates.close();
     }

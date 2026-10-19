@@ -9,6 +9,7 @@ import {
 } from "./support-reply-draft.mjs";
 import { retrieveKnowledge } from "./luna-knowledge.mjs";
 import { annotateOperatorMessages } from "./ulo-reply-thread.mjs";
+import { lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 
 function draftBodyFromPrepare(result) {
   if (!result?.draft) return null;
@@ -32,9 +33,11 @@ export function createUloReplyDraftPreparer({
   selfServiceLuna = false,
   supportConsent = false,
   supportBudgetApproved = false,
+  platformTenantId = null,
   openAiApiKey = null,
   decisionLayer = null,
   draftProviderOverride = null,
+  createAiMeter = null,
   loadLicenseMetrics = null,
   now = Date.now,
 } = {}) {
@@ -44,37 +47,46 @@ export function createUloReplyDraftPreparer({
 
   async function resolveDraftProvider(session, messages) {
     if (draftProviderOverride) {
-      return { draftProvider: draftProviderOverride, policyPack: supportReplyPolicyPackWithExtra() };
+      return { draftProvider: draftProviderOverride, policyPack: supportReplyPolicyPackWithExtra(), meter: null };
     }
     let extra = [];
+    let apiKey = null;
+    let fundingMode = null;
+    let settingsRevision = null;
+    let knowledgeSnapshot = null;
     if (selfServiceLuna && lunaSettings && lunaKnowledge && typeof retrieveKnowledgeFn === "function") {
       try {
         const settings = await lunaSettings.runtime(session);
         const snapshot = await lunaKnowledge.snapshot(session);
+        settingsRevision = settings?.revision ?? null;
+        knowledgeSnapshot = snapshot;
         extra = retrieveKnowledgeFn(snapshot, messages ?? []);
         if (settings?.apiKey) {
-          return {
-            draftProvider: createSupportReplyOpenAIProvider({ apiKey: settings.apiKey, fetchImpl: upstreamFetch }),
-            policyPack: supportReplyPolicyPackWithExtra(extra),
-          };
+          apiKey = settings.apiKey;
+          fundingMode = "byok";
         }
-      } catch {
-        /* fall through to deployment credentials or deterministic */
+        } catch {
+        // A self-service BYOK failure is not authorization to send the same
+        // conversation through the deployment key. Fall through only to the
+        // deterministic provider below.
       }
     }
-    if (supportConsent && supportBudgetApproved && typeof openAiApiKey === "string" && openAiApiKey.length > 0) {
-      return {
-        draftProvider: createSupportReplyOpenAIProvider({ apiKey: openAiApiKey, fetchImpl: upstreamFetch }),
-        policyPack: supportReplyPolicyPackWithExtra(extra),
-      };
+    if (!apiKey && !selfServiceLuna && platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: openAiApiKey, now })
+      && typeof platformTenantId === "string" && platformTenantId.length > 0
+      && (session?.tenantId ?? session?.subjectId) === platformTenantId
+    ) {
+      apiKey = openAiApiKey;
+      fundingMode = "platform";
     }
+    if (apiKey) return { apiKey, fundingMode, settingsRevision, knowledgeSnapshot, policyPack: supportReplyPolicyPackWithExtra(extra), meter: null };
     return {
       draftProvider: createSupportReplyDeterministicDraftProvider(),
       policyPack: supportReplyPolicyPackWithExtra(extra),
+      meter: null,
     };
   }
 
-  return async function prepareUloReplyDraft({ session, target, conversation, threadId, unansweredMessageIds = null }) {
+  return async function prepareUloReplyDraft({ session, target, conversation, threadId, unansweredMessageIds = null, aiRunIdempotencyKey = null }) {
     const operatorSubjectId = session?.subjectId;
     const baseInput = supportBrainThreadInput(session, target, conversation, { threadId });
     const messages = annotateOperatorMessages(baseInput.messages ?? [], operatorSubjectId);
@@ -84,7 +96,38 @@ export function createUloReplyDraftPreparer({
       baseInput,
       loadLicenseMetrics,
     });
-    const { draftProvider, policyPack } = await resolveDraftProvider(session, input.messages);
+    const resolved = await resolveDraftProvider(session, input.messages);
+    let { draftProvider, policyPack, meter } = resolved;
+    if (resolved.apiKey) {
+      const assertProviderAuthorization = async () => {
+        if (resolved.fundingMode === "platform" && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+        if (resolved.fundingMode === "byok") {
+          try {
+            if (typeof resolved.settingsRevision !== "string" || !resolved.settingsRevision) throw new Error("SETTINGS_REVISION_UNAVAILABLE");
+            await lunaSettings.runtime(session, resolved.settingsRevision);
+          } catch {
+            throw Object.assign(new Error("MODEL_SETTINGS_CHANGED"), { code: "MODEL_SETTINGS_CHANGED" });
+          }
+          try {
+            if (!resolved.knowledgeSnapshot || typeof lunaKnowledge?.assertSnapshot !== "function") throw new Error("KNOWLEDGE_SNAPSHOT_UNAVAILABLE");
+            await lunaKnowledge.assertSnapshot(session, resolved.knowledgeSnapshot);
+          } catch {
+            throw Object.assign(new Error("MODEL_KNOWLEDGE_CHANGED"), { code: "MODEL_KNOWLEDGE_CHANGED" });
+          }
+        }
+      };
+      meter = typeof createAiMeter === "function" ? await createAiMeter({
+        session,
+        purpose: "ulo_scheduled_draft",
+        idempotencyKey: aiRunIdempotencyKey ?? `${session.tenantId}:${threadId}:${input.messages.at(-1)?.id ?? "latest"}`,
+        fundingMode: resolved.fundingMode,
+        beforeFetch: assertProviderAuthorization,
+      }) : null;
+      draftProvider = createSupportReplyOpenAIProvider({ apiKey: resolved.apiKey, fetchImpl: async (...args) => {
+        await assertProviderAuthorization();
+        return meter?.fetchImpl ? meter.fetchImpl(...args) : upstreamFetch(...args);
+      } });
+    }
     const brain = createSupportBrain({
       store,
       decisionLayer: jev,
@@ -94,11 +137,21 @@ export function createUloReplyDraftPreparer({
       groundedModelContext: draftProvider.provider === "openai-responses",
       now,
     });
-    const result = await brain.prepare({
-      ...input,
-      messages: annotateOperatorMessages(input.messages ?? baseInput.messages ?? [], operatorSubjectId),
-      unansweredMessageIds: Array.isArray(unansweredMessageIds) ? unansweredMessageIds : [],
-    });
+    let result;
+    try {
+      result = await brain.prepare({
+        ...input,
+        messages: annotateOperatorMessages(input.messages ?? baseInput.messages ?? [], operatorSubjectId),
+        unansweredMessageIds: Array.isArray(unansweredMessageIds) ? unansweredMessageIds : [],
+      });
+      if (meter) {
+        if (meter.phase === "uncertain") await meter.fail();
+        else await meter.settle(result?.errorCode ? "failed" : "succeeded");
+      }
+    } catch (error) {
+      if (meter) await meter.fail();
+      throw error;
+    }
     // Preserve the legacy style fallback for outputs that passed the support
     // brain's post-generation safety gate. Rejected output is stored with a
     // null originalDraft, so it cannot be restored as a queueable reply.

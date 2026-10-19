@@ -9,7 +9,7 @@ const messages = [
   { id: "m2", senderUserId: "ulo-1", sentAt: "2026-09-29T10:01:00.000Z", body: "Why are my rewards low?" },
 ];
 
-function harness({ rows = messages, conversationId = "conversation-1", leaseId = "lease-1", uloUserId = "ulo-1", eligible = true, manualSendEnabled = false, onPrepare = () => {}, clock = () => Date.parse("2026-09-29T11:00:00.000Z"), onTarget = () => {} } = {}) {
+function harness({ rows = messages, conversationId = "conversation-1", leaseId = "lease-1", uloUserId = "ulo-1", eligible = true, manualSendEnabled = false, onPrepare = () => {}, clock = () => Date.parse("2026-09-29T11:00:00.000Z"), onTarget = () => {}, maxDailyRunsForSession = null, maxTenantRunsForSession = null } = {}) {
   const store = createInMemorySupportBrainStore();
   const calls = [];
   const target = { licenseId: "license-1", conversationId, leaseId, eligibility: { isEligible: eligible, uloUserId: "ulo-1" } };
@@ -19,7 +19,7 @@ function harness({ rows = messages, conversationId = "conversation-1", leaseId =
     await onPrepare({ target, conversation });
     return { state: "hold", draft: "I can help with that.\n\nRegards", summary: "Low rewards", decision: { route: "review", reason: "Jev unavailable" }, provenance: { draftId: "draft-1", provider: "openai-responses", modelVersion: "gpt-6-luna", policyVersionIds: ["low-rewards:ccv-2026-09-29"], evidenceIds: [] } };
   } };
-  const service = createSupportRuns({ store, brain, loadTarget: async () => { onTarget({ target, conversation }); return target; }, loadConversation: async () => conversation, manualSendEnabled, now: clock });
+  const service = createSupportRuns({ store, brain, loadTarget: async () => { onTarget({ target, conversation }); return target; }, loadConversation: async () => conversation, manualSendEnabled, now: clock, maxDailyRunsForSession, maxTenantRunsForSession });
   return { service, calls, store, target, conversation };
 }
 
@@ -136,6 +136,41 @@ test("daily reservation limit is tenant-scoped and idempotent", async () => {
   assert.equal(store.claimRun(value, { maxDailyRuns: 1 }).runId, "run-one");
   assert.throws(() => store.claimRun({ ...value, runId: "two", idempotencyKey: "second" }, { maxDailyRuns: 1 }), /SUPPORT_RUN_DAILY_LIMIT/);
   assert.equal(store.claimRun({ ...value, tenantId: "other", runId: "other" }, { maxDailyRuns: 1 }).runId, "other");
+});
+
+test("session daily limit can match a canonical plan allowance above the pilot daily cap", async () => {
+  const h = harness({ maxDailyRunsForSession: () => 50, maxTenantRunsForSession: () => 100_000 });
+  for (let index = 0; index < 50; index++) {
+    const run = await h.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: `starter-${index}` });
+    assert.equal(run.availability, "generated");
+  }
+  assert.equal(h.calls.length, 50);
+  await assert.rejects(h.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "starter-over-daily-cap" }), { code: "SUPPORT_RUN_DAILY_LIMIT" });
+  assert.equal(h.calls.length, 50);
+});
+
+test("AI monthly cap is returned as a terminal run reason and a fresh key starts a new attempt", async () => {
+  let preparations = 0;
+  const store = createInMemorySupportBrainStore();
+  const target = { licenseId: "license-1", conversationId: "conversation-1", leaseId: "lease-1", eligibility: { isEligible: true, uloUserId: "ulo-1" } };
+  const service = createSupportRuns({
+    store,
+    brain: { async prepare() { preparations += 1; throw Object.assign(new Error("cap"), { code: "AI_RUN_MONTHLY_LIMIT_REACHED", status: 429 }); } },
+    loadTarget: async () => target,
+    loadConversation: async () => ({ conversation: { id: "conversation-1", licenseId: "license-1", leaseId: "lease-1", unoUserId: "uno-1", uloUserId: "ulo-1" }, messages, hasMore: false }),
+    now: () => Date.parse("2026-09-29T11:00:00.000Z"),
+    maxDailyRunsForSession: async () => 50,
+    maxTenantRunsForSession: async () => 100_000,
+  });
+  const input = { session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "monthly-cap" };
+  const denied = await service.create(input);
+  assert.equal(denied.reason, "AI_RUN_MONTHLY_LIMIT_REACHED");
+  assert.equal(denied.availability, "unavailable");
+  assert.equal(denied.customerDraft, null);
+  assert.equal((await service.create(input)).runId, denied.runId);
+  const fresh = await service.create({ ...input, idempotencyKey: "monthly-cap-new-attempt" });
+  assert.notEqual(fresh.runId, denied.runId);
+  assert.equal(preparations, 2);
 });
 
 test("in-memory cumulative envelope cannot reset by changing day or raising a daily option", () => {

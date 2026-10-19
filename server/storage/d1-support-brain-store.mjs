@@ -268,16 +268,17 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
       const row = await db.prepare(RUN_BY_KEY).bind(tenantId, scopeId, idempotencyKey).first();
       return row ? assertProductionRun(await runFromRow(row)) : null;
     },
-    async claimRun(value, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+    async claimRun(value, { maxDailyRuns = SUPPORT_PILOT.maxRuns, maxTenantRuns = supportPilotForTenant(value?.tenantId).maxRuns } = {}) {
       assertProductionRun(value);
       if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
+      if (!Number.isSafeInteger(maxTenantRuns) || maxTenantRuns < 1 || maxTenantRuns > maxRows) throw new Error("SUPPORT_RUN_TENANT_LIMIT_INVALID");
       const start = value.createdAt.slice(0, 10) + "T00:00:00.000Z";
       const end = new Date(Date.parse(start) + 86_400_000).toISOString();
-      await db.prepare(RUN_CLAIM).bind(...await sealRunParams(runParams(value)), value.tenantId, start, end, maxDailyRuns, value.tenantId, supportPilotForTenant(value.tenantId).maxRuns).run();
+      await db.prepare(RUN_CLAIM).bind(...await sealRunParams(runParams(value)), value.tenantId, start, end, maxDailyRuns, value.tenantId, maxTenantRuns).run();
       const row = await db.prepare(RUN_BY_KEY).bind(value.tenantId, value.scopeId, value.idempotencyKey).first();
       if (!row) {
         const total = await db.prepare(RUN_COUNT).bind(value.tenantId).first();
-        const code = total?.count >= supportPilotForTenant(value.tenantId).maxRuns ? "SUPPORT_RUN_PILOT_LIMIT" : "SUPPORT_RUN_DAILY_LIMIT";
+        const code = total?.count >= maxTenantRuns ? "SUPPORT_RUN_PILOT_LIMIT" : "SUPPORT_RUN_DAILY_LIMIT";
         throw Object.assign(new Error(code), { code, status: 429 });
       }
       const claimed = assertProductionRun(await runFromRow(row));

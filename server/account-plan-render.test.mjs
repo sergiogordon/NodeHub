@@ -10,7 +10,7 @@ const bundle = await build({ entryPoints: [fileURLToPath(new URL("../src/compone
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
 const render = session => renderToStaticMarkup(createElement(compiled.exports.AccountPlanSummary, { session }));
-const session = { authenticated: true, planId: "trial", subscriptionStatus: "trialing", walletAddress: `0x${"a".repeat(40)}`, accountId: "acct_test", organizationId: "org_test", entitlements: { planLabel: "Trial", usage: { period: "2026-09", monthlyMessageAssist: 99 }, limits: { monthlyMessageAssist: 100 } } };
+const session = { authenticated: true, planId: "trial", subscriptionStatus: "trialing", walletAddress: `0x${"a".repeat(40)}`, accountId: "acct_test", organizationId: "org_test", entitlements: { planLabel: "Trial", recommendedFor: null, monthlyPrice: null, requiresActiveSubscription: true, usage: { period: "2026-09", monthlyMessageAssist: 99 }, limits: { monthlyAiRuns: 100, monthlyMessageAssist: 100 } } };
 
 test("account plan displays bounded allowance and never invents an upgrade action", () => {
   const html = render(session);
@@ -27,4 +27,26 @@ test("account plan distinguishes missing values, unlimited plans, exhausted and 
   assert.match(render({ ...session, planId: "pilot", entitlements: { ...session.entitlements, limits: { monthlyMessageAssist: null } } }), /no monthly cap/);
   assert.match(render({ ...session, demo: true }), /Demo mode has no paid subscription/);
   assert.doesNotMatch(render({ ...session, demo: true }), /acct_test|99 of 100/);
+});
+
+test("Free account status uses the server-provided subscription requirement", () => {
+  const html = render({
+    ...session,
+    planId: "free",
+    subscriptionStatus: "not_configured",
+    entitlements: {
+      ...session.entitlements,
+      planId: "free",
+      planLabel: "Free",
+      recommendedFor: "1–2 nodes",
+      monthlyPrice: { currency: "USD", unitAmount: 0, interval: "month" },
+      requiresActiveSubscription: false,
+      limits: { ...session.entitlements.limits, monthlyAiRuns: 10, monthlyMessageAssist: null },
+    },
+  });
+  assert.match(html, /Free/);
+  assert.match(html, /1–2 nodes/);
+  assert.match(html, /AI runs this month/);
+  assert.match(html, /10 included · usage unavailable/);
+  assert.doesNotMatch(html, /Subscription access is unavailable/);
 });

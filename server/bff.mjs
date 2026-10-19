@@ -64,7 +64,11 @@ import { cap1PilotIssuingEnabled } from "./license-pass-cap1-pilot.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
-import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery } from "./support-ai-settings.mjs";
+import { createD1AiRunLedger } from "./storage/d1-ai-run-ledger.mjs";
+import { createMeteredAiRun } from "./ai-run-meter.mjs";
+import { effectivePlanId, getPlanDefinition } from "./entitlements.mjs";
+import { supportPilotForTenant } from "./support-pilot-budget.mjs";
+import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery, lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createD1UloReplyStore } from "./storage/d1-ulo-reply-store.mjs";
@@ -109,7 +113,7 @@ import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
 import { createGuideService } from './luna-guides.mjs';
 import { createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
 import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
-import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
+import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
@@ -1383,6 +1387,85 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // The request boundary authorizes through this object, so it is asserted here
   // too rather than relying on the broker's narrower check.
   assertTenantDirectory(tenantDirectory);
+  const aiRunLedger = d1DatabaseFromEnv(env) ? createD1AiRunLedger({ db: d1DatabaseFromEnv(env) }) : null;
+  const refreshTenantBillingForSession = async session => {
+    const tenant = tenantDirectory.resolveSession(session);
+    if (typeof tenantDirectory.refreshBillingState !== "function") return tenant;
+    try {
+      // A warm isolate may have hydrated before another isolate applied a
+      // Stripe event. Flush this isolate's queued writes, then refresh the
+      // billing-owned columns before choosing a displayed or enforced limit.
+      await flushBillingStorage();
+      return await tenantDirectory.refreshBillingState(tenant.accountId);
+    } catch {
+      throw new ProviderError("AI_RUN_ENTITLEMENT_REFRESH_FAILED", 503);
+    }
+  };
+  const effectiveAiPlanForSession = async session => {
+    const tenant = await refreshTenantBillingForSession(session);
+    return { tenant, planId: effectivePlanId(tenant.plan, tenant.subscription.status) };
+  };
+  const aiRunLimitForPlan = (tenant, planId) => {
+    const plan = getPlanDefinition(planId);
+    const configuredLimit = plan?.limits?.monthlyAiRuns;
+    if (Number.isSafeInteger(configuredLimit) && configuredLimit > 0) return configuredLimit;
+    // Legacy owner pilot accounts remain accepted under their existing fixed
+    // cumulative support allowance; new canonical plans use the monthly tier.
+    if (planId === "pilot") return supportPilotForTenant(tenant.accountId).maxRuns;
+    throw new ProviderError("AI_RUN_PLAN_LIMIT_UNAVAILABLE", 503);
+  };
+  const aiRunLimitForSession = async session => {
+    const { tenant, planId } = await effectiveAiPlanForSession(session);
+    return aiRunLimitForPlan(tenant, planId);
+  };
+  const supportRunTenantLimitForSession = async session => {
+    const { tenant, planId } = await effectiveAiPlanForSession(session);
+    return planId === "pilot" ? supportPilotForTenant(tenant.accountId).maxRuns : 100_000;
+  };
+  const supportRunDailyLimitForSession = async session => {
+    const { tenant, planId } = await effectiveAiPlanForSession(session);
+    if (planId === "pilot") {
+      return boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, {
+        fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID",
+      });
+    }
+    return aiRunLimitForPlan(tenant, planId);
+  };
+  const publicAiRunUsageForSession = async (session, limit) => {
+    if (!aiRunLedger || !Number.isSafeInteger(limit) || limit < 1) return null;
+    try {
+      const tenant = tenantDirectory.resolveSession(session);
+      const usage = await aiRunLedger.usage(tenant.accountId);
+      const [year, month] = usage.utcMonth.split("-").map(Number);
+      return Object.freeze({
+        period: usage.utcMonth,
+        used: usage.runs,
+        limit,
+        remaining: Math.max(0, limit - usage.runs),
+        resetsAt: new Date(Date.UTC(year, month, 1)).toISOString(),
+      });
+    } catch {
+      // A usage read must not make an otherwise valid authenticated session
+      // unavailable. Generation independently fails closed if D1 is absent.
+      return null;
+    }
+  };
+  const createAiMeter = async ({ session, ...options } = {}) => {
+    if (!aiRunLedger) throw new ProviderError("AI_RUN_LEDGER_UNAVAILABLE", 503);
+    const tenant = tenantDirectory.resolveSession(session);
+    return createMeteredAiRun({
+      ...options,
+      ledger: aiRunLedger,
+      tenantId: tenant.accountId,
+      maxRuns: await aiRunLimitForSession(session),
+      onDenied: ({ purpose, reason }) => auditLog.record({
+        eventType: "ai_run_denied",
+        accountId: tenant.accountId,
+        metadata: { purpose, reason },
+      }),
+      fetchImpl: upstreamFetch,
+    });
+  };
   const checkoutReservationStore = env.DB
     ? createD1StripeCheckoutReservationStore({ db: env.DB })
     : createMemoryStripeCheckoutReservationStore();
@@ -1814,17 +1897,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readMessagingEligibility: async () => fixture.messagingDetail.eligibility,
   });
   const fixtureMessagingBroadcast = createFixtureMessagingBroadcast(authenticatedFixture);
-  // The Jev key is read only from server/Worker secrets. With no configured
-  // endpoint/key the adapter is unavailable and the decision layer fails closed
-  // to human review; draft generation can still use the bounded provider.
-  const jevClient = createTypeSafeJevClient({
-    endpoint: safeTypesafeJevEndpoint(env.TYPESAFE_JEV_URL),
-    apiKey: env.TYPESAFE_JEV_API_KEY,
-    fetchImpl: upstreamFetch,
-    timeoutMs: boundedInteger(env.TYPESAFE_JEV_TIMEOUT_MS, { fallback: 1_500, min: 100, max: 10_000, errorCode: "JEV_TIMEOUT_INVALID" }),
-    maxRetries: boundedInteger(env.TYPESAFE_JEV_MAX_RETRIES, { fallback: 1, min: 0, max: 2, errorCode: "JEV_RETRIES_INVALID" }),
-  });
-  const supportDecisionLayer = createSupportDecisionLayer({ jev: jevClient });
+  // TypeSafe/Jev has no reviewed per-run price and accepts no customer-owned
+  // credential, so it is intentionally unavailable on paid customer paths.
+  // Deterministic policy checks remain active; an unpriced judge cannot make a
+  // provider request outside the per-tenant AI ledger.
+  const supportDecisionLayer = createSupportDecisionLayer();
   const supportBrain = createSupportBrain({
     store: supportBrainStore,
     decisionLayer: supportDecisionLayer,
@@ -1861,7 +1938,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     ocrProfile:googleOCR?.profile,
     authorizeImport: googleOCR ? (session,body)=>googleOCR.authorize(session,body) : (session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);return lunaSettings.runtime(session);},
     imageEnabled: !knowledgeTextOnly && (googleOCR ? googleEnabled : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1'),
-    extract: googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}) : null,
+    extract: googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch,createAiMeter}) : null,
     retentionDays: boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS, { fallback: 7, min: 1, max: 30, errorCode: 'KNOWLEDGE_RETENTION_INVALID' }),
     store: knowledgeStore,
     assertOwner: session => {
@@ -1875,7 +1952,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     retentionDays:boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS,{fallback:7,min:1,max:30,errorCode:'KNOWLEDGE_RETENTION_INVALID'}),
     assertOwner:session=>{authorizeAccount(session,'account.read');const tenant=tenantDirectory.resolveSession(session);if(tenant.owner.subjectId!==session.subjectId||tenant.owner.walletAddress!==session.walletAddress.toLowerCase())throw new ProviderError('LUNA_OWNER_REQUIRED',403);},
     authorizeVisual:googleOCR ? async(session,body)=>{if(!googleEnabled)throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return googleOCR.authorize(session,body);} : async(session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);if(!selfServiceLuna||env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED!=='1'||env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED!=='1')throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return lunaSettings.runtime(session);},
-    extract:googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}):null,
+    extract:googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch,createAiMeter}):null,
   });
   const broadcastCommunity = createBroadcastCommunity({
     store: communityStore,
@@ -1912,6 +1989,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
   const supportRunBrain = { async prepare(input, { session, assertSession = () => {} } = {}) {
     const settings = selfServiceLuna ? await lunaSettings.runtime(session) : null;
+    const pricingCheckedAt = Date.now();
+    const pricingClock = () => pricingCheckedAt;
+    const platformPricingCurrent = lunaRatesCurrent(pricingClock);
     const knowledgeSnapshot = await lunaKnowledge.snapshot(session);
     const current = async () => {
       assertSession();
@@ -1920,24 +2000,54 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       await lunaKnowledge.assertSnapshot(session, knowledgeSnapshot);
       assertSession();
     };
-    const guardedFetch = async (...args) => { await current(); return upstreamFetch(...args); };
+    const apiKey = settings?.apiKey ?? (platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: env.OPENAI_API_KEY, now: pricingClock }) ? env.OPENAI_API_KEY : null);
+    const fundingMode = settings?.apiKey ? "byok" : "platform";
+    const assertPlatformPricingCurrent = () => {
+      if (fundingMode === "platform" && !lunaRatesCurrent()) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+    };
+    const beforeProviderFetch = async () => {
+      // Meter dispatch awaits D1, so repeat caller-controlled BYOK revocation,
+      // knowledge revision, and platform-price checks at the final egress edge.
+      await current();
+      assertPlatformPricingCurrent();
+    };
+    const meter = apiKey ? await createAiMeter({
+      session,
+      purpose: "support_run",
+      idempotencyKey: input.aiRunIdempotencyKey ?? randomUUID(),
+      fundingMode,
+      beforeFetch: beforeProviderFetch,
+    }) : null;
+    const guardedFetch = async (...args) => {
+      await current();
+      assertPlatformPricingCurrent();
+      return meter ? meter.fetchImpl(...args) : upstreamFetch(...args);
+    };
     const relevantPolicies=retrieveKnowledge(knowledgeSnapshot,input.messages);
     const modelBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
-      draftProvider: settings ? createSupportReplyOpenAIProvider({ apiKey: settings.apiKey, fetchImpl: guardedFetch })
-        : supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
-          ? createSupportReplyOpenAIProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: guardedFetch })
-          : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
+      draftProvider: apiKey ? createSupportReplyOpenAIProvider({ apiKey, fetchImpl: guardedFetch })
+          : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : !platformPricingCurrent ? "MODEL_PRICING_REVIEW_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
       policyPack: supportReplyPolicyPackWithExtra(relevantPolicies) });
     const brain = wrapBrainWithSupportReplyStyle(modelBrain, { loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics });
-    const result = await brain.prepare(input, { session, assertSession });
-    await current();
-    return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, policySources:(result.provenance?.policySources??[]).map(source=>{const p=relevantPolicies.find(p=>p.policyId===source.policyId);return p?.fileId?{...source,fileId:p.fileId,page:p.page,pageRevision:p.pageRevision,evidenceSourceIds:p.evidenceSourceIds,extractionProvider:p.extractionProvider,extractionTermsVersion:p.extractionTermsVersion}:p?.extractionProviders?{...source,extractionProviders:p.extractionProviders}:source;}), knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
+    try {
+      const result = await brain.prepare(input, { session, assertSession });
+      if (meter) {
+        if (meter.phase === "uncertain") await meter.fail();
+        else await meter.settle(result?.errorCode ? "failed" : "succeeded");
+      }
+      await current();
+      return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, policySources:(result.provenance?.policySources??[]).map(source=>{const p=relevantPolicies.find(p=>p.policyId===source.policyId);return p?.fileId?{...source,fileId:p.fileId,page:p.page,pageRevision:p.pageRevision,evidenceSourceIds:p.evidenceSourceIds,extractionProvider:p.extractionProvider,extractionTermsVersion:p.extractionTermsVersion}:p?.extractionProviders?{...source,extractionProviders:p.extractionProviders}:source;}), knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
+    } catch (error) {
+      if (meter) await meter.fail();
+      throw error;
+    }
   } };
   const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
     draftProvider: createSyntheticSupportProvider(), policyPack: supportReplyPolicyPackWithExtra(), exampleRetrievalEnabled: false, groundedModelContext: true });
   const runDependencies = {
     store: supportBrainStore, manualSendEnabled: runtimeConfig.hostedMessagingEnabled || runtimeConfig.messagingLiveAccepted,
-    maxDailyRuns: boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, { fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID" }),
+    maxDailyRunsForSession: supportRunDailyLimitForSession,
+    maxTenantRunsForSession: supportRunTenantLimitForSession,
     loadTarget: async (session, selection) => {
       const target = session.supportFixture
         ? fixtureMessagingTarget({ licenseId: selection.licenseId, page: 1 }, session.supportFixture)
@@ -2098,7 +2208,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       selfServiceLuna,
       supportConsent,
       supportBudgetApproved,
+      platformTenantId: supportAssistTenant,
       openAiApiKey: env.OPENAI_API_KEY,
+      createAiMeter,
       decisionLayer: supportDecisionLayer,
     })
     : null;
@@ -2312,13 +2424,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const session = demoSessionForRequest ? demoSessionView() : await walletSessions.session(sessionContext);
           if (session.authenticated && !demoSessionForRequest) {
             const expected = walletSessions.currentSession(sessionContext);
+            await refreshTenantBillingForSession(expected);
+            const publicTenant = tenantDirectory.publicSession(expected);
+            const monthlyAiRunLimit = publicTenant.entitlements.limits.monthlyAiRuns;
+            const aiRunUsage = await publicAiRunUsageForSession(expected, monthlyAiRunLimit);
             return () => {
               try {
                 walletSessions.assertCurrentSession(sessionContext, expected);
                 const tenant = tenantDirectory.resolveSession(expected);
                 const lunaSettingsAvailable = selfServiceLuna && Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
                 const communityAvailable = communityAccess.allows(expected) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
-                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
+                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, ...publicTenant, aiRunUsage, lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
               }
@@ -2476,6 +2592,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (!isRead && requestOrigin !== hostOrigin) throw new StripeBillingError("BILLING_ORIGIN_REQUIRED", 403);
         if (!isRead && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new StripeBillingError("JSON_CONTENT_TYPE_REQUIRED", 415);
         const session = await walletSessions.requireSession(sessionContext);
+        await refreshTenantBillingForSession(session);
         billingSession = session;
         let data;
         if (url.pathname === BILLING_STATUS_ROUTE) data = await stripeBilling.status(session);

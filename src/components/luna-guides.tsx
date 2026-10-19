@@ -91,6 +91,10 @@ const messages: Record<string, string> = {
     "A page exceeds the per-page guidance limit. Re-export a simpler page and try again.",
   GUIDE_BATCH_FILE_LIMIT:
     "The selected two-page PDF exceeds the 2 MiB visual-batch limit. Re-export a smaller, lower-resolution section; no visual batch was sent.",
+  AI_RUN_MONTHLY_LIMIT_REACHED:
+    "This plan's AI run allowance is used for this UTC month. The saved guide is private and can resume after the monthly reset or a plan change; no visual provider request was sent for the paused batch.",
+  AI_RUN_PLATFORM_BUDGET_REACHED:
+    "Platform-funded AI is at its monthly capacity. The saved guide is private and can resume after the next UTC-month reset; no visual provider request was sent for the paused batch.",
   KNOWLEDGE_PDF_INVALID:
     "This PDF is malformed. Re-export it from its source application and try again.",
   KNOWLEDGE_PDF_ENCRYPTED:

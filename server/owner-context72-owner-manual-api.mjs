@@ -95,7 +95,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
       const policies = retrieveKnowledge({ ...canonical, policies: [...canonical.policies, ...betaPolicies] }, input.messages);
       const providerFetch = async (url, init) => {
         if (!modelUrls.has(String(url)) || init?.method !== 'POST' || init?.redirect !== 'manual') throw fail('OWNER_BETA_MODEL_OPERATION_DENIED', 403);
-        await guard(); await dispatchGuard(); return safeFetch(url, init);
+        await guard(); await dispatchGuard(); await guard(); return safeFetch(url, init);
       };
       const result = await createSupportBrain({ now, decisionLayer: createSupportDecisionLayer(), exampleRetrievalEnabled: false, groundedModelContext: true,
         draftProvider: createOpenAIResponsesProvider({ apiKey: runtime.apiKey, fetchImpl: providerFetch }), policyPack: policies }).prepare(input);

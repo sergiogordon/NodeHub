@@ -1070,8 +1070,10 @@ export type AccountStatus = {
 };
 
 export type BillingAvailablePlan = {
-  planId: "operator" | "pro";
+  planId: "starter" | "pro";
   label: string;
+  recommendedFor: string;
+  monthlyAiRuns: number;
   monthlyMessageAssist: number;
   currency: string;
   amount: number;
@@ -1081,7 +1083,13 @@ export type BillingStatus = {
   mode: "disabled" | "test" | "live";
   configured: boolean;
   liveBillingBlocked: boolean;
-  currentPlan: { id: string; label: string };
+  currentPlan: {
+    id: string;
+    label: string;
+    recommendedFor: string | null;
+    monthlyAiRuns: number | null;
+    monthlyPrice: { currency: string; unitAmount: number; interval: string } | null;
+  };
   subscription: { status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; customerLinked: boolean };
   availablePlans: BillingAvailablePlan[];
   checkoutAvailable: boolean;

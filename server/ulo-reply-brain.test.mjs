@@ -7,6 +7,7 @@ import { uloReplyQueuePayload } from "./ulo-reply-automation.mjs";
 import { uloReplySupportPolicyPack, uloReplySupportSkillChunkCount } from "./ulo-reply-policy.mjs";
 import { lintUloReplyDraft, polishUloReplyDraft } from "./ulo-reply-style.mjs";
 import { uloReplyMetricsOperatorGuidance } from "./ulo-reply-license-metrics.mjs";
+import { LUNA_TERMS } from "./support-ai-settings.mjs";
 
 const TENANT = "acct_" + "b".repeat(32);
 const SESSION = { tenantId: TENANT, subjectId: "op-1" };
@@ -247,4 +248,226 @@ test("Jev-rejected output stays hidden from ULO queue and persisted recovery", a
 test("polish strips dashes from raw model output", () => {
   const raw = "Sure thing — we will take a look.";
   assert.equal(polishUloReplyDraft(raw).includes("\u2014"), false);
+});
+
+test("deployment-key ULO drafts are restricted to the configured account and never replace failed BYOK", async () => {
+  for (const selfServiceLuna of [false, true]) {
+    let meterCreations = 0;
+    const prepare = createUloReplyDraftPreparer({
+      store: createInMemorySupportBrainStore(),
+      supportBrainThreadInput,
+      now: () => NOW + 60_000,
+      selfServiceLuna,
+      supportConsent: true,
+      supportBudgetApproved: true,
+      platformTenantId: "acct_designated",
+      openAiApiKey: "synthetic-platform-key",
+      lunaSettings: selfServiceLuna ? { runtime: async () => { throw Object.assign(new Error("BYOK is disabled"), { code: "SUPPORT_ASSIST_DISABLED" }); } } : null,
+      lunaKnowledge: selfServiceLuna ? { snapshot: async () => ({ snapshotId: "synthetic" }), assertSnapshot: async () => ({}) } : null,
+      createAiMeter: async () => { meterCreations += 1; throw new Error("Platform key must not be used for this account"); },
+    });
+    const result = await prepare({
+      session: SESSION,
+      target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+      conversation: FIXTURE_CONVERSATION("My uptime is not updating. Can you help?"),
+      threadId: "conv-fixture",
+    });
+    assert.equal(meterCreations, 0);
+    assert.notEqual(result.provenance?.provider, "openai-responses");
+  }
+});
+
+test("deployment-key ULO drafts stop when the verified model-price window expires", async () => {
+  let meterCreations = 0;
+  const prepare = createUloReplyDraftPreparer({
+    store: createInMemorySupportBrainStore(),
+    supportBrainThreadInput,
+    now: () => Date.parse(LUNA_TERMS.pricingValidUntil),
+    supportConsent: true,
+    supportBudgetApproved: true,
+    platformTenantId: TENANT,
+    openAiApiKey: "synthetic-platform-key",
+    createAiMeter: async () => { meterCreations += 1; throw new Error("Expired platform pricing must not meter or call a provider"); },
+  });
+  const result = await prepare({
+    session: SESSION,
+    target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+    conversation: { messages: [{ id: "m1", body: "My uptime is not updating. Can you help?", sentAt: new Date(Date.parse(LUNA_TERMS.pricingValidUntil) - 60_000).toISOString(), senderUserId: "ulo-1" }] },
+    threadId: "conv-fixture",
+  });
+  assert.equal(meterCreations, 0);
+  assert.notEqual(result.provenance?.provider, "openai-responses");
+});
+
+test("deployment-key ULO drafts may use only the configured tenant during verified pricing", async () => {
+  let meterCreations = 0, providerCalls = 0;
+  const preparedReply = {
+    replyNeeded: false,
+    intent: "status",
+    issueSummary: "No reply is needed.",
+    customerDraft: null,
+    escalationRecommended: false,
+    escalationReason: null,
+    missingFacts: [],
+    usedPolicyIds: [],
+    claimSupport: [],
+    toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
+  };
+  const prepare = createUloReplyDraftPreparer({
+    store: createInMemorySupportBrainStore(),
+    supportBrainThreadInput,
+    now: () => NOW + 60_000,
+    supportConsent: true,
+    supportBudgetApproved: true,
+    platformTenantId: TENANT,
+    openAiApiKey: "synthetic-platform-key",
+    createAiMeter: async options => {
+      meterCreations += 1;
+      assert.equal(options.fundingMode, "platform");
+      return {
+        get phase() { return "dispatched"; },
+        fetchImpl: async url => {
+          providerCalls += 1;
+          assert.equal(new URL(url).origin, "https://api.openai.com");
+          if (url.endsWith("/input_tokens")) return Response.json({ input_tokens: 1 });
+          return Response.json({
+            status: "completed",
+            output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(preparedReply) }] }],
+            usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: {}, output_tokens_details: {} },
+          });
+        },
+        async settle(outcome) { assert.equal(outcome, "succeeded"); },
+        async fail() {},
+      };
+    },
+  });
+  const result = await prepare({
+    session: SESSION,
+    target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+    conversation: FIXTURE_CONVERSATION("Thanks, that answers my question."),
+    threadId: "conv-fixture",
+  });
+  assert.equal(meterCreations, 1);
+  assert.equal(providerCalls, 2);
+  assert.equal(result.provenance?.provider, "openai-responses");
+});
+
+test("deployment-key ULO blocks its next provider request when pricing expires mid-run", async () => {
+  const expiresAt = Date.parse(LUNA_TERMS.pricingValidUntil);
+  let clock = expiresAt - 1;
+  let meterCreations = 0, providerCalls = 0, settledOutcome = null;
+  const preparedReply = {
+    replyNeeded: true,
+    intent: "status",
+    issueSummary: "A brief courtesy response.",
+    customerDraft: "Thanks for reaching out.",
+    escalationRecommended: false,
+    escalationReason: null,
+    missingFacts: [],
+    usedPolicyIds: [],
+    claimSupport: [],
+    toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
+  };
+  const prepare = createUloReplyDraftPreparer({
+    store: createInMemorySupportBrainStore(),
+    supportBrainThreadInput,
+    now: () => clock,
+    supportConsent: true,
+    supportBudgetApproved: true,
+    platformTenantId: TENANT,
+    openAiApiKey: "synthetic-platform-key",
+    createAiMeter: async () => {
+      meterCreations += 1;
+      return {
+        get phase() { return "dispatched"; },
+        fetchImpl: async url => {
+          providerCalls += 1;
+          if (url.endsWith("/input_tokens")) return Response.json({ input_tokens: 1 });
+          clock = expiresAt;
+          return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(preparedReply) }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: {}, output_tokens_details: {} } });
+        },
+        async settle(outcome) { settledOutcome = outcome; },
+        async fail() {},
+      };
+    },
+  });
+  const result = await prepare({
+    session: SESSION,
+    target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+    conversation: FIXTURE_CONVERSATION("Thanks for your help."),
+    threadId: "conv-fixture",
+  });
+  assert.equal(meterCreations, 1);
+  assert.equal(providerCalls, 2, "the next token-count request is blocked before reaching the meter");
+  assert.equal(settledOutcome, "failed");
+  assert.equal(result.errorCode, "MODEL_PRICING_REVIEW_REQUIRED");
+  assert.equal(result.provenance?.provider, "openai-responses");
+});
+
+test("scheduled ULO revalidates BYOK settings before generation and tone-review egress", async t => {
+  const preparedReply = {
+    replyNeeded: true,
+    intent: "status",
+    issueSummary: "A brief courtesy response.",
+    customerDraft: "Thanks for reaching out.",
+    escalationRecommended: false,
+    escalationReason: null,
+    missingFacts: [],
+    usedPolicyIds: [],
+    claimSupport: [],
+    toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
+  };
+  for (const rotateAfter of ["input_tokens", "generation"]) {
+    await t.test(`key rotation after ${rotateAfter} blocks the next provider request`, async () => {
+      let revision = "settings-revision-one";
+      let meterCreations = 0, providerCalls = 0, settingsChecks = 0, settledOutcome = null;
+      const prepare = createUloReplyDraftPreparer({
+        store: createInMemorySupportBrainStore(),
+        supportBrainThreadInput,
+        selfServiceLuna: true,
+        lunaSettings: {
+          async runtime(_session, expectedRevision = null) {
+            settingsChecks += 1;
+            if (!revision || expectedRevision && expectedRevision !== revision) throw Object.assign(new Error("LUNA_SETTINGS_CHANGED"), { code: "LUNA_SETTINGS_CHANGED" });
+            return { apiKey: "synthetic-byok-key", revision };
+          },
+        },
+        lunaKnowledge: {
+          async snapshot() { return { snapshotId: "snapshot-one" }; },
+          async assertSnapshot(_session, expected) { assert.equal(expected.snapshotId, "snapshot-one"); return {}; },
+        },
+        retrieveKnowledge: () => [],
+        createAiMeter: async options => {
+          meterCreations += 1;
+          assert.equal(options.fundingMode, "byok");
+          return {
+            get phase() { return "dispatched"; },
+            fetchImpl: async url => {
+              providerCalls += 1;
+              if (url.endsWith("/input_tokens")) {
+                if (rotateAfter === "input_tokens" && providerCalls === 1) revision = "settings-revision-two";
+                return Response.json({ input_tokens: 1 });
+              }
+              if (rotateAfter === "generation") revision = "settings-revision-two";
+              return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(preparedReply) }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: {}, output_tokens_details: {} } });
+            },
+            async settle(outcome) { settledOutcome = outcome; },
+            async fail() {},
+          };
+        },
+      });
+      const result = await prepare({
+        session: SESSION,
+        target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+        conversation: FIXTURE_CONVERSATION("Thanks for your help."),
+        threadId: "conv-fixture",
+      });
+      assert.equal(meterCreations, 1);
+      assert.equal(providerCalls, rotateAfter === "input_tokens" ? 1 : 2, "the next model request is blocked before reaching the meter");
+      assert.equal(settingsChecks, providerCalls + 2, "the stored setting revision is rechecked before every provider request");
+      assert.equal(settledOutcome, "failed");
+      assert.equal(result.errorCode, "MODEL_SETTINGS_CHANGED");
+      assert.equal(result.provenance?.provider, "openai-responses");
+    });
+  }
 });

@@ -63,6 +63,9 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   fleet_scan_started: Object.freeze(["status"]),
   fleet_scan_completed: Object.freeze(["status", "durationMs"]),
   message_assist_used: Object.freeze(["route", "quantity"]),
+  // AI cap denials name only the bounded route purpose and stable error code;
+  // prompt text, idempotency keys and provider credentials never enter audit.
+  ai_run_denied: Object.freeze(["purpose", "reason"]),
   message_scan_started: Object.freeze(["state"]),
   message_scan_discovered: Object.freeze(["state", "quantity"]),
   message_scan_completed: Object.freeze(["state"]),
@@ -183,6 +186,7 @@ const FIELD_KINDS = Object.freeze({
   state: "code",
   coverage: "code",
   route: "code",
+  purpose: "code",
   quantity: "count",
   capability: "code",
   conversationId: "identifier",

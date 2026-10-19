@@ -11,6 +11,13 @@ export const LUNA_TERMS = Object.freeze({
   maxInputTokensPerCall: SUPPORT_PILOT.maxInputTokensPerCall, maxOutputTokensPerCall: SUPPORT_PILOT.maxOutputTokensPerCall,
   maxGenerationCallsPerRun: 2, maxTokenCountCallsPerRun: 2,
 });
+export function lunaRatesCurrent(now = Date.now) {
+  const checkedAt = now();
+  return checkedAt >= Date.parse(LUNA_TERMS.pricingVerifiedAt) && checkedAt < Date.parse(LUNA_TERMS.pricingValidUntil);
+}
+export function platformSupportFundingAvailable({ consent = false, budgetApproved = false, apiKey = null, now = Date.now } = {}) {
+  return consent === true && budgetApproved === true && typeof apiKey === "string" && apiKey.length > 0 && lunaRatesCurrent(now);
+}
 const failure = (code, status = 400) => Object.assign(new Error(code), { code, status });
 const revisionValid = value => value === null || typeof value === "string" && /^[0-9a-f-]{36}$/.test(value);
 const keyValid = value => typeof value === "string" && /^sk-[A-Za-z0-9_-]{16,500}$/.test(value);
@@ -66,7 +73,7 @@ export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, a
     if (!store) throw failure("LUNA_STORAGE_UNAVAILABLE", 503);
     return [session.tenantId, session.subjectId];
   }
-  const ratesCurrent = () => now() < Date.parse(LUNA_TERMS.pricingValidUntil) && now() >= Date.parse(LUNA_TERMS.pricingVerifiedAt);
+  const ratesCurrent = () => lunaRatesCurrent(now);
   async function status(session) {
     const ids = owner(session);
     const policy = supportPilotForTenant(ids[0]);

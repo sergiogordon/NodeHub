@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { isAbsoluteStorageFilePath, writePrivateFileSync } from "./private-file.mjs";
 import { dirname } from "node:path";
-import { checkEntitlement, DEFAULT_PLAN_ID, getPlanDefinition, publicEntitlements, usagePeriod } from "./entitlements.mjs";
+import { checkEntitlement, DEFAULT_PLAN_ID, effectivePlanId, getPlanDefinition, planIdForSubscriptionStatus, publicEntitlements, usagePeriod } from "./entitlements.mjs";
 
 const PERSISTED_VERSION = 1;
 const MAX_PERSISTED_BYTES = 16 * 1024 * 1024;
@@ -209,10 +209,8 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
 
   function authorize(session, capability, quantity = 1) {
     const tenant = resolveTenant(session);
-    if (tenant.plan !== DEFAULT_PLAN_ID && !["active", "trialing"].includes(tenant.subscription.status)) {
-      throw new TenantDirectoryError("SUBSCRIPTION_INACTIVE", 402);
-    }
-    const decision = checkEntitlement(tenant, capability, { quantity, now });
+    const effectiveTenant = { ...tenant, plan: effectivePlanId(tenant.plan, tenant.subscription.status) };
+    const decision = checkEntitlement(effectiveTenant, capability, { quantity, now });
     if (!decision.allowed) throw new TenantDirectoryError(decision.code, decision.code === "PLAN_USAGE_LIMIT_REACHED" ? 429 : 402);
     return decision;
   }
@@ -254,6 +252,7 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
     // database migration is required once this single-process store is full.
     if (billingEvents.size >= MAX_BILLING_EVENTS) throw new TenantDirectoryError("BILLING_EVENT_CAPACITY", 503);
     const timestamp = nowIso(now);
+    const statusValue = typeof status === "string" && status ? status : "unknown";
     const replaceableSubscriptionStates = new Set(["not_configured", "canceled", "incomplete_expired"]);
     if (tenant.subscription.subscriptionId && subscriptionId !== tenant.subscription.subscriptionId
       && !replaceableSubscriptionStates.has(tenant.subscription.status)) {
@@ -265,8 +264,8 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
       persist();
       return { state: "stale", eventId: normalizedEventId, accountId: targetAccountId, subscriptionId: tenant.subscription.subscriptionId };
     }
-    tenant.plan = planId;
-    tenant.subscription = { provider, status: typeof status === "string" && status ? status : "unknown", customerId, subscriptionId, currentPeriodEnd, cancelAtPeriodEnd: cancelAtPeriodEnd === true, updatedAt: timestamp };
+    tenant.plan = planIdForSubscriptionStatus(planId, statusValue, tenant.plan);
+    tenant.subscription = { provider, status: statusValue, customerId, subscriptionId, currentPeriodEnd, cancelAtPeriodEnd: cancelAtPeriodEnd === true, updatedAt: timestamp };
     tenant.updatedAt = timestamp;
     billingEvents.set(normalizedEventId, { accountId: targetAccountId, eventType, processedAt: timestamp, digest });
     persist();

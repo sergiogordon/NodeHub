@@ -282,6 +282,7 @@ export function createUloReplyAutomation({
         conversation,
         threadId: candidate.conversationId,
         unansweredMessageIds: thread.unansweredMessageIds,
+        aiRunIdempotencyKey: `ulo-${createHash("sha256").update(`${tenantId}\u0000${candidate.conversationId}\u0000${inbound.id}`).digest("hex")}`,
       });
       const queuePayload = uloReplyQueuePayload(prepared);
       const inboundPreview = thread.inboundPreview;

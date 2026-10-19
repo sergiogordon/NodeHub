@@ -21,6 +21,7 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      - run: npm run cf:accept
       - run: npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle
       # Build and test tools execute in CI too; audit the full installed tree.
       - run: npm audit --audit-level=high

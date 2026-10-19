@@ -539,10 +539,11 @@ export function createInMemorySupportBrainStore() {
     findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
       return clone([...runs.values()].find(run => run.tenantId === tenantId && run.scopeId === scopeId && run.idempotencyKey === idempotencyKey) ?? null);
     },
-    claimRun(run, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+    claimRun(run, { maxDailyRuns = SUPPORT_PILOT.maxRuns, maxTenantRuns = supportPilotForTenant(run?.tenantId).maxRuns } = {}) {
       const existing = [...runs.values()].find(value => value.tenantId === run.tenantId && value.scopeId === run.scopeId && value.idempotencyKey === run.idempotencyKey);
       if (existing) return clone(existing);
-      if ([...runs.values()].filter(value => value.tenantId === run.tenantId).length >= supportPilotForTenant(run.tenantId).maxRuns) throw Object.assign(new Error("SUPPORT_RUN_PILOT_LIMIT"), { code: "SUPPORT_RUN_PILOT_LIMIT", status: 429 });
+      if (!Number.isSafeInteger(maxTenantRuns) || maxTenantRuns < 1) throw new Error("SUPPORT_RUN_TENANT_LIMIT_INVALID");
+      if ([...runs.values()].filter(value => value.tenantId === run.tenantId).length >= maxTenantRuns) throw Object.assign(new Error("SUPPORT_RUN_PILOT_LIMIT"), { code: "SUPPORT_RUN_PILOT_LIMIT", status: 429 });
       if ([...runs.values()].filter(value => value.tenantId === run.tenantId && value.createdAt.slice(0, 10) === run.createdAt.slice(0, 10)).length >= maxDailyRuns) throw Object.assign(new Error("SUPPORT_RUN_DAILY_LIMIT"), { code: "SUPPORT_RUN_DAILY_LIMIT", status: 429 });
       runs.set(key(run.tenantId, run.runId), clone(run));
       return clone(run);

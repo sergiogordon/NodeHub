@@ -23,6 +23,7 @@ export async function knowledgeHarness({
   const state = {
     cookie: "",
     calls: [],
+    aiEgress: [],
     extraction: "Restart the app and check your connection.",
     onGeneration: null,
   };
@@ -67,6 +68,7 @@ export async function knowledgeHarness({
   const upstreamFetch = async (url, options = {}) => {
     const parsed = new URL(url),
       rpc = parsed.pathname.split("/").at(-1);
+    if (parsed.hostname === "api.openai.com") state.aiEgress.push(parsed.pathname);
     if (state.externalFetch && ["vision.googleapis.com", "oauth2.googleapis.com"].includes(parsed.hostname)) return state.externalFetch(url, options);
     if (parsed.hostname === "api.openai.com") {
       if (rpc === "gpt-6-luna")

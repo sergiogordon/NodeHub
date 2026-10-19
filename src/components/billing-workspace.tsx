@@ -140,7 +140,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
   useEffect(() => { if (!session.demo) void refresh(); }, [refresh, retry, session.demo]);
   useEffect(() => {
     if (!session.accountId || !status?.subscription.customerLinked) return;
-    for (const planId of ["operator", "pro"]) clearBillingKey(session.accountId, "checkout", planId);
+    for (const planId of ["starter", "operator", "pro"]) clearBillingKey(session.accountId, "checkout", planId);
   }, [session.accountId, status?.subscription.customerLinked]);
   useEffect(() => {
     const restore = () => {
@@ -218,6 +218,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
       <CardContent>
         <dl className="settings-facts">
           <div><dt>Plan</dt><dd>{status.currentPlan.label}</dd></div>
+          {status.currentPlan.recommendedFor && <div><dt>Recommended for</dt><dd>{status.currentPlan.recommendedFor}</dd></div>}
           <div><dt>Subscription status</dt><dd>{currentStatus}</dd></div>
           <div><dt>{periodLabel}</dt><dd>{periodValue}</dd></div>
         </dl>
@@ -236,7 +237,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
       <CardHeader><CardTitle>Available plans</CardTitle><p className="panel-note mt-1">Confirm the amount and recurring interval on Stripe Checkout before purchasing.</p></CardHeader>
       <CardContent><ul className="divide-y divide-[var(--border-soft)]">
         {status.availablePlans.map(plan => <li key={plan.planId} className="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0"><h3 className="font-semibold text-[var(--text-strong)]">{plan.label}</h3><p className="panel-note mt-1">{plan.monthlyMessageAssist.toLocaleString()} message-assist checks per UTC month</p><p className="mt-2 font-mono text-sm tabular-nums">{formatAmount(plan.amount, plan.currency)} / {plan.interval}</p></div>
+          <div className="min-w-0"><h3 className="font-semibold text-[var(--text-strong)]">{plan.label}</h3><p className="panel-note mt-1">{plan.monthlyAiRuns.toLocaleString()} AI runs per UTC month · Recommended for {plan.recommendedFor}</p><p className="mt-2 font-mono text-sm tabular-nums">{formatAmount(plan.amount, plan.currency)} / {plan.interval}</p></div>
           <Button className="w-full sm:w-auto" onClick={() => void startCheckout(plan)} disabled={busy !== null} aria-busy={busy === `checkout:${plan.planId}`}>
             {busy === `checkout:${plan.planId}` ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : null}Continue to secure checkout
           </Button>
