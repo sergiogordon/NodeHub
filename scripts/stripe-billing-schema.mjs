@@ -37,6 +37,15 @@ export function assertStripeMigrationInventory(applied, migrations = readMigrati
   return pending;
 }
 
+export function assertStripeExpectedHead({ expectedHead, actualHead, mainHead }) {
+  if (typeof expectedHead !== "string" || !/^[a-f0-9]{40}$/.test(expectedHead)) {
+    throw new Error("STRIPE_SCHEMA_EXPECTED_HEAD_INVALID");
+  }
+  if (actualHead !== expectedHead) throw new Error("STRIPE_SCHEMA_SOURCE_HEAD_MISMATCH");
+  if (mainHead !== expectedHead) throw new Error("STRIPE_SCHEMA_MAIN_HEAD_MISMATCH");
+  return expectedHead;
+}
+
 export function assertStripeSchemaState({ appliedNames, tableSql, columns }) {
   if (!Array.isArray(appliedNames) || !Array.isArray(columns) || typeof tableSql !== "string") {
     throw new Error("STRIPE_CHECKOUT_SCHEMA_INVENTORY_INVALID");
@@ -97,12 +106,25 @@ function inspect() {
 
 function verifyExpectedHead() {
   const expected = process.env.STRIPE_SCHEMA_EXPECTED_HEAD;
+  const repository = process.env.GITHUB_REPOSITORY;
   if (typeof expected !== "string" || !/^[a-f0-9]{40}$/.test(expected)) {
     throw new Error("STRIPE_SCHEMA_EXPECTED_HEAD_INVALID");
   }
+  if (typeof repository !== "string" || repository.split("/").length !== 2 || repository.includes(" ")) {
+    throw new Error("STRIPE_SCHEMA_REPOSITORY_INVALID");
+  }
   const actual = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  if (actual !== expected) throw new Error("STRIPE_SCHEMA_SOURCE_HEAD_MISMATCH");
-  return expected;
+  let mainHead;
+  try {
+    mainHead = execFileSync("gh", ["api", `repos/${repository}/commits/main`, "--jq", ".sha"], {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024,
+      env: { GH_TOKEN: process.env.GH_TOKEN },
+    }).trim();
+  } catch {
+    throw new Error("STRIPE_SCHEMA_MAIN_HEAD_UNVERIFIED");
+  }
+  return assertStripeExpectedHead({ expectedHead: expected, actualHead: actual, mainHead });
 }
 
 async function main() {
@@ -121,6 +143,9 @@ async function main() {
   }));
 
   if (operation === "inspect") return;
+  // Recheck main after remote inspection and immediately before the migration
+  // command so stale workflow inputs cannot apply against a newer source head.
+  verifyExpectedHead();
   if (before.pending.length) run(["migrations", "apply", STRIPE_DATABASE]);
   const after = inspect();
   if (after.pending.length || !after.state.migrationApplied || !after.state.liveColumnPresent) {

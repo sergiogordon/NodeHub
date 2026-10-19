@@ -35,9 +35,9 @@ jobs:
     steps:
       - name: Validate main, exact source, and successful Verify
         env:
-          GH_TOKEN: \${{ github.token }}
-          REPOSITORY: \${{ github.repository }}
-          EXPECTED_HEAD: \${{ inputs.expected_head }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/heads/main" ]]
@@ -48,7 +48,7 @@ jobs:
           [[ "$verify_count" -ge 1 ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: \${{ inputs.expected_head }}
+          ref: ${{ inputs.expected_head }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -58,10 +58,11 @@ jobs:
       - run: npm run build
       - name: Inspect or apply the single reviewed Stripe migration
         env:
-          CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          STRIPE_SCHEMA_OPERATION: \${{ inputs.operation }}
-          STRIPE_SCHEMA_EXPECTED_HEAD: \${{ inputs.expected_head }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          STRIPE_SCHEMA_OPERATION: ${{ inputs.operation }}
+          STRIPE_SCHEMA_EXPECTED_HEAD: ${{ inputs.expected_head }}
         run: node scripts/stripe-billing-schema.mjs
 
   production-smoke:
@@ -72,9 +73,9 @@ jobs:
     steps:
       - name: Validate and pin exact main source
         env:
-          GH_TOKEN: \${{ github.token }}
-          REPOSITORY: \${{ github.repository }}
-          EXPECTED_HEAD: \${{ inputs.expected_head }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/heads/main" ]]
@@ -83,7 +84,7 @@ jobs:
           [[ "$EXPECTED_HEAD" == "$current_main_sha" ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: \${{ inputs.expected_head }}
+          ref: ${{ inputs.expected_head }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:

@@ -1,12 +1,24 @@
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   AI_RUN_MIGRATION,
   STRIPE_LIVE_CHECKOUT_MIGRATION,
+  assertStripeExpectedHead,
   assertStripeMigrationInventory,
   assertStripeSchemaState,
 } from "./stripe-billing-schema.mjs";
 import { readMigrations } from "../server/storage/migration-fixtures.mjs";
+
+const workflow = readFileSync(new URL("../.github/workflows/stripe-billing-schema.yml", import.meta.url), "utf8");
+
+test("Stripe migration workflow uses executable GitHub expressions and an in-script exact-main recheck", () => {
+  const expressionStart = "${{";
+  assert.equal(workflow.includes("\\" + expressionStart), false);
+  assert.ok(workflow.includes("GH_TOKEN: " + expressionStart + " github.token }}"));
+  assert.ok(workflow.includes("STRIPE_SCHEMA_EXPECTED_HEAD: " + expressionStart + " inputs.expected_head }}"));
+  assert.match(workflow, /node scripts\/stripe-billing-schema\.mjs/);
+});
 
 const baseColumns = [
   "account_id",
@@ -40,6 +52,23 @@ test("Stripe migration inventory allows only the reviewed 0047 migration and req
   assert.throws(
     () => assertStripeMigrationInventory([{}]),
     /STRIPE_MIGRATION_INVENTORY_INVALID/,
+  );
+});
+
+test("Stripe exact-head guard rejects source and main ref drift before apply", () => {
+  const expectedHead = "a".repeat(40);
+  assert.equal(assertStripeExpectedHead({ expectedHead, actualHead: expectedHead, mainHead: expectedHead }), expectedHead);
+  assert.throws(
+    () => assertStripeExpectedHead({ expectedHead, actualHead: "b".repeat(40), mainHead: expectedHead }),
+    /STRIPE_SCHEMA_SOURCE_HEAD_MISMATCH/,
+  );
+  assert.throws(
+    () => assertStripeExpectedHead({ expectedHead, actualHead: expectedHead, mainHead: "b".repeat(40) }),
+    /STRIPE_SCHEMA_MAIN_HEAD_MISMATCH/,
+  );
+  assert.throws(
+    () => assertStripeExpectedHead({ expectedHead: "invalid", actualHead: "invalid", mainHead: "invalid" }),
+    /STRIPE_SCHEMA_EXPECTED_HEAD_INVALID/,
   );
 });
 
