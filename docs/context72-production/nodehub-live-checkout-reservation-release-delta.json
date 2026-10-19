@@ -1,0 +1,26 @@
+{
+  "baselineSource": "fd5f9cde9558315b623d0e4718856ee0301e39e1",
+  "baselineTree": "370997e832d8b1a337a0c4cd426262bd5795fb97",
+  "scope": "source-only-live-checkout-reservation-release-retryability",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/stripe-billing.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "1ca9912a559a2be58cad56000b5724c660d3944b1e2977d4a81c8532fd70d2cb",
+        "after": "9fc003b96ec74c67040f0bc1f8c2d9cccda727a903ad5e55bd128a81019b0d10"
+      },
+      "server/stripe-billing.mjs": {
+        "before": "da1b6bf32bf4d84c703b014fa21439c2cde728c1b36f6abd6987cd3168e6ccf5",
+        "after": "a602ce19d43c5efc83c19a6f2ba52c9dc6b57f159883efd761d3e7188554f8e1"
+      }
+    }
+  }
+}

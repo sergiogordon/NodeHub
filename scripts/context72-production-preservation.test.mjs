@@ -85,6 +85,7 @@ const retrievalScreening=JSON.parse(readFileSync(new URL('../docs/context72-prod
 const uloRejectedDraft=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-rejected-draft-guard-delta.json',import.meta.url)));
 const nodehubTiersBilling=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-tiers-billing-delta.json',import.meta.url)));
 const nodehubLiveBillingActivation=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-live-billing-activation-delta.json',import.meta.url)));
+const nodehubLiveCheckoutReservationRelease=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-live-checkout-reservation-release-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 const assertHistoricalCandidate=(entry,path,change,message)=>{
  if(nodehubTiersBilling.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the NodeHub tiers and billing delta`);
@@ -259,6 +260,15 @@ assert.equal(nodehubLiveBillingActivation.baselineTree,'287984a368592680af6b9bbb
 assert.equal(nodehubLiveBillingActivation.productionPackageSeal,false);
 assert.equal(nodehubLiveBillingActivation.productionDeploymentVerified,false);
 assert.equal(nodehubLiveBillingActivation.productionMigrationApplied,false);
+assert.equal(nodehubLiveCheckoutReservationRelease.baselineSource,'fd5f9cde9558315b623d0e4718856ee0301e39e1');
+assert.equal(nodehubLiveCheckoutReservationRelease.baselineTree,'370997e832d8b1a337a0c4cd426262bd5795fb97');
+assert.equal(nodehubLiveCheckoutReservationRelease.scope,'source-only-live-checkout-reservation-release-retryability');
+assert.equal(nodehubLiveCheckoutReservationRelease.productionPackageSeal,false);
+assert.equal(nodehubLiveCheckoutReservationRelease.productionDeploymentVerified,false);
+assert.equal(nodehubLiveCheckoutReservationRelease.productionMigrationApplied,false);
+assert.deepEqual(nodehubLiveCheckoutReservationRelease.allowedPaths,['server/bff.mjs','server/stripe-billing.mjs']);
+assert.deepEqual(nodehubLiveCheckoutReservationRelease.addedRuntimeFiles,[]);
+assert.deepEqual(nodehubLiveCheckoutReservationRelease.addedMigrations,[]);
 assert.deepEqual(nodehubLiveBillingActivation.addedMigrations,[
  {path:'migrations/0047_stripe_live_checkout_reservations.sql',sha256:nodehubLiveBillingActivation.addedMigrations[0].sha256}
 ]);
@@ -573,13 +583,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(nodehubTiersBilling.graphs[entry]??{})) {
    assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'NodeHub tiers and billing stay within their explicitly reviewed runtime');
    assert.equal(expected[path]??null,change.before,'NodeHub tiers and billing begin from the exact pinned current-main graph');
-   assert.equal(change.after,nodehubLiveBillingActivation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'NodeHub tiers and billing bind the exact source bytes before the live activation follow-up');
+   assert.equal(change.after,nodehubLiveBillingActivation.graphs[entry]?.[path]?.before??nodehubLiveCheckoutReservationRelease.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'NodeHub tiers and billing bind the exact source bytes before the live activation and checkout follow-ups');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(nodehubLiveBillingActivation.graphs[entry]??{})) {
    assert.ok(nodehubLiveBillingActivation.allowedPaths.includes(path),'live billing activation stays within its explicitly reviewed runtime');
    assert.equal(expected[path]??null,change.before,'live billing activation starts from verified merged main');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'live billing activation binds the exact local source bytes');
+   assert.equal(change.after,nodehubLiveCheckoutReservationRelease.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'live billing activation binds the exact source bytes before the checkout follow-up');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(nodehubLiveCheckoutReservationRelease.graphs[entry]??{})) {
+   assert.ok(nodehubLiveCheckoutReservationRelease.allowedPaths.includes(path),'checkout reservation retryability stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'checkout reservation retryability starts from the exact live activation graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'checkout reservation retryability binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

@@ -2540,12 +2540,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         const rawBody = await readRawBody(req, BILLING_MAX_BODY_BYTES);
         const result = await billingWebhook.receive({ rawBody, signature: req.headers["stripe-signature"] });
-        // Two events, because they answer two different questions: the delivery
-        // was processed exactly once (and the duplicate path is the replay guard
-        // visible in the trail), and the subscription actually moved. A duplicate
-        // carries no account id, because the boundary reports the replay as an
-        // event id and a state rather than re-deriving the tenant it already
-        // applied.
+        // Record a subscription change only on first application. A verified
+        // duplicate still returns the stored account id, which lets reservation
+        // cleanup retry safely without applying the subscription state twice.
         if (result.state === "applied") {
           auditLog.record({
             eventType: "subscription_changed",
@@ -2553,14 +2550,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             metadata: { eventId: result.eventId, planId: result.planId, status: result.subscriptionStatus },
           });
         }
-        if (result.accountId && stripeBilling.configuration.mode === "test" && stripeBilling.configuration.active) {
+        if (result.accountId
+          && ["test", "live"].includes(stripeBilling.configuration.mode)
+          && stripeBilling.configuration.active) {
           // The reservation may only be released after the corresponding
           // subscription state is durably committed. Retries are safe because
           // the reservation release checks its Stripe Checkout session link.
-          await flushStorage();
-          let currentSubscriptionId = null;
-          try { currentSubscriptionId = tenantDirectory.getTenant(result.accountId).subscription.subscriptionId; } catch { /* The event has already failed closed at apply time. */ }
-          if (currentSubscriptionId) await stripeBilling.releaseCheckoutReservationForSubscription({ accountId: result.accountId, subscriptionId: currentSubscriptionId });
+          try { await flushStorage(); }
+          catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+          let currentSubscriptionId;
+          try { currentSubscriptionId = tenantDirectory.getTenant(result.accountId).subscription.subscriptionId; }
+          catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+          if (!currentSubscriptionId) throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503);
+          await stripeBilling.releaseCheckoutReservationForSubscription({ accountId: result.accountId, subscriptionId: currentSubscriptionId });
         }
         auditLog.record({
           eventType: "billing_event_processed",
