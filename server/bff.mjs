@@ -2540,12 +2540,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         const rawBody = await readRawBody(req, BILLING_MAX_BODY_BYTES);
         const result = await billingWebhook.receive({ rawBody, signature: req.headers["stripe-signature"] });
-        // Two events, because they answer two different questions: the delivery
-        // was processed exactly once (and the duplicate path is the replay guard
-        // visible in the trail), and the subscription actually moved. A duplicate
-        // carries no account id, because the boundary reports the replay as an
-        // event id and a state rather than re-deriving the tenant it already
-        // applied.
+        // Record a subscription change only on first application. A verified
+        // duplicate still returns the stored account id, which lets reservation
+        // cleanup retry safely without applying the subscription state twice.
         if (result.state === "applied") {
           auditLog.record({
             eventType: "subscription_changed",
