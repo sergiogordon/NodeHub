@@ -53,9 +53,10 @@ test("Stripe migration inventory allows only the reviewed 0047 migration and req
     () => assertStripeMigrationInventory([...baseline, { name: "0099_remote_only.sql" }]),
     /STRIPE_UNKNOWN_APPLIED_MIGRATION/,
   );
-  assert.throws(
-    () => assertStripeMigrationInventory([...baseline].reverse()),
-    /STRIPE_MIGRATION_LEDGER_OUT_OF_ORDER/,
+  assert.deepEqual(
+    assertStripeMigrationInventory([...baseline].reverse()),
+    [STRIPE_LIVE_CHECKOUT_MIGRATION],
+    "legacy D1 ledger order is preserved while its applied name set stays within the local prefix",
   );
   assert.throws(
     () => assertStripeMigrationInventory([{}]),

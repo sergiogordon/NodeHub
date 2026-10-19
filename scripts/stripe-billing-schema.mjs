@@ -40,9 +40,13 @@ export function assertStripeMigrationInventory(applied, migrations = readMigrati
   if (pending.some(name => name !== STRIPE_LIVE_CHECKOUT_MIGRATION)) {
     throw new Error("STRIPE_UNREVIEWED_PENDING_MIGRATION");
   }
-  const expectedAppliedNames = migrationNames.slice(0, appliedNames.length);
-  if (expectedAppliedNames.length !== appliedNames.length || expectedAppliedNames.some((name, index) => name !== appliedNames[index])) {
-    throw new Error("STRIPE_MIGRATION_LEDGER_OUT_OF_ORDER");
+  // Wrangler records the order migrations were applied, which can differ from
+  // filename order in this database's legacy history. Require the exact known
+  // source prefix by name while preserving the provider's historical ledger order.
+  const pendingNames = new Set(pending);
+  const expectedAppliedNames = new Set(migrationNames.filter(name => !pendingNames.has(name)));
+  if (expectedAppliedNames.size !== names.size || [...expectedAppliedNames].some(name => !names.has(name))) {
+    throw new Error("STRIPE_MIGRATION_LEDGER_PREFIX_MISMATCH");
   }
   return pending;
 }
