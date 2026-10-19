@@ -27,11 +27,12 @@ export function createMeteredAiRun({
   provider = "openai-responses",
   fundingMode = "platform",
   onDenied = null,
+  beforeFetch = null,
   fetchImpl = globalThis.fetch,
 } = {}) {
   if (!ledger || typeof ledger.reserve !== "function" || typeof ledger.dispatch !== "function"
     || typeof ledger.settle !== "function" || typeof ledger.markUncertain !== "function"
-    || typeof fetchImpl !== "function") throw fail("AI_RUN_LEDGER_UNAVAILABLE");
+    || typeof fetchImpl !== "function" || beforeFetch !== null && typeof beforeFetch !== "function") throw fail("AI_RUN_LEDGER_UNAVAILABLE");
 
   let phase = "not_started";
   let receipt = null;
@@ -92,6 +93,9 @@ export function createMeteredAiRun({
     if (phase === "uncertain" || phase === "settled" || phase === "released") throw fail("AI_RUN_ALREADY_RESERVED", 409);
     if (phase === "denied") throw lastError ?? fail("AI_RUN_ALREADY_RESERVED", 409);
     await start();
+    // Recheck caller-specific authorization after the asynchronous ledger
+    // dispatch and immediately before crossing the provider boundary.
+    if (beforeFetch) await beforeFetch();
     try {
       return await fetchImpl(input, init);
     } catch (error) {

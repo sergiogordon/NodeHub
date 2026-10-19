@@ -2002,14 +2002,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     };
     const apiKey = settings?.apiKey ?? (platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: env.OPENAI_API_KEY, now: pricingClock }) ? env.OPENAI_API_KEY : null);
     const fundingMode = settings?.apiKey ? "byok" : "platform";
+    const assertPlatformPricingCurrent = () => {
+      if (fundingMode === "platform" && !lunaRatesCurrent()) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+    };
     const meter = apiKey ? await createAiMeter({
       session,
       purpose: "support_run",
       idempotencyKey: input.aiRunIdempotencyKey ?? randomUUID(),
       fundingMode,
+      beforeFetch: assertPlatformPricingCurrent,
     }) : null;
     const guardedFetch = async (...args) => {
       await current();
+      assertPlatformPricingCurrent();
       return meter ? meter.fetchImpl(...args) : upstreamFetch(...args);
     };
     const relevantPolicies=retrieveKnowledge(knowledgeSnapshot,input.messages);

@@ -9,7 +9,7 @@ import {
 } from "./support-reply-draft.mjs";
 import { retrieveKnowledge } from "./luna-knowledge.mjs";
 import { annotateOperatorMessages } from "./ulo-reply-thread.mjs";
-import { platformSupportFundingAvailable } from "./support-ai-settings.mjs";
+import { lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 
 function draftBodyFromPrepare(result) {
   if (!result?.draft) return null;
@@ -95,13 +95,20 @@ export function createUloReplyDraftPreparer({
     const resolved = await resolveDraftProvider(session, input.messages);
     let { draftProvider, policyPack, meter } = resolved;
     if (resolved.apiKey) {
+      const assertPlatformPricingCurrent = () => {
+        if (resolved.fundingMode === "platform" && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+      };
       meter = typeof createAiMeter === "function" ? await createAiMeter({
         session,
         purpose: "ulo_scheduled_draft",
         idempotencyKey: aiRunIdempotencyKey ?? `${session.tenantId}:${threadId}:${input.messages.at(-1)?.id ?? "latest"}`,
         fundingMode: resolved.fundingMode,
+        beforeFetch: assertPlatformPricingCurrent,
       }) : null;
-      draftProvider = createSupportReplyOpenAIProvider({ apiKey: resolved.apiKey, fetchImpl: meter?.fetchImpl ?? upstreamFetch });
+      draftProvider = createSupportReplyOpenAIProvider({ apiKey: resolved.apiKey, fetchImpl: async (...args) => {
+        assertPlatformPricingCurrent();
+        return meter?.fetchImpl ? meter.fetchImpl(...args) : upstreamFetch(...args);
+      } });
     }
     const brain = createSupportBrain({
       store,

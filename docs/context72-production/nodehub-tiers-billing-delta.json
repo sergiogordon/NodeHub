@@ -42,7 +42,7 @@
     "server/cloudflare-worker.mjs": {
       "server/ai-run-meter.mjs": {
         "before": null,
-        "after": "2098d8fcbf643e9af1d0134fba031d4f3a3eae9e037af9a9b41b55f4861a0fdc"
+        "after": "51be27e0d383e2814c30240cea10da09dde0c8fe249ee77125da8fa443a01c26"
       },
       "server/audit-log.mjs": {
         "before": "10354e7d4b55eb8ca151ac1422f153fe2c35eacfbccd73fa8c125634244abfdc",
@@ -50,7 +50,7 @@
       },
       "server/bff.mjs": {
         "before": "f57466ba923a2182cffa81ed03e47e59747e8186cbb84a5675dcbb4ecc62300a",
-        "after": "340f40251c5e1fc81d13b609e407058dd1a92c8ab8227b68ea49b59cd1de2236"
+        "after": "90871074c9930e6b5a7dd6025f800eec46076516819c6fd714272fd3b2da74c3"
       },
       "server/entitlements.mjs": {
         "before": "6dc95b0a3987eb2a98cf942379d4f9d398c584eacdb096df1e9701ef938c46fc",
@@ -110,7 +110,7 @@
       },
       "server/ulo-reply-brain.mjs": {
         "before": "5d8483baa123233a7523ac65648d087cef3990955c549079d8c1a9a3dbed9c25",
-        "after": "e189dceb3e2c19cd7bf5ac59b09453a5c8d86034ee1b9bb902895f0cca53e0dc"
+        "after": "8c29511c56662e9f76fde2902f51243d37cd25367661d199a2ccb0cd958fdd8f"
       }
     },
     "server/owner-manual-api.mjs": {
@@ -134,7 +134,7 @@
     "server/broadcast-community-production-api.mjs": {
       "server/ai-run-meter.mjs": {
         "before": null,
-        "after": "2098d8fcbf643e9af1d0134fba031d4f3a3eae9e037af9a9b41b55f4861a0fdc"
+        "after": "51be27e0d383e2814c30240cea10da09dde0c8fe249ee77125da8fa443a01c26"
       },
       "server/audit-log.mjs": {
         "before": null,
@@ -172,7 +172,7 @@
     "server/owner-context72-community-worker.mjs": {
       "server/ai-run-meter.mjs": {
         "before": null,
-        "after": "2098d8fcbf643e9af1d0134fba031d4f3a3eae9e037af9a9b41b55f4861a0fdc"
+        "after": "51be27e0d383e2814c30240cea10da09dde0c8fe249ee77125da8fa443a01c26"
       },
       "server/audit-log.mjs": {
         "before": null,

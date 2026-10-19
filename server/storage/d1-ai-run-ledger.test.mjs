@@ -100,6 +100,21 @@ test("provider network failures are marked uncertain and retain the reservation"
   await assert.rejects(meter.fetchImpl("https://api.openai.com/v1/responses", { method: "POST" }), { code: "AI_RUN_ALREADY_RESERVED" });
 });
 
+test("provider egress rechecks caller authorization after reservation dispatch", async t => {
+  const { ledger } = fixture(t);
+  let providerCalls = 0;
+  const meter = createMeteredAiRun({
+    ledger,
+    ...reserveInput({ idempotencyKey: "authorization-expiry-at-egress" }),
+    beforeFetch: () => { throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" }); },
+    fetchImpl: async () => { providerCalls += 1; return Response.json({}); },
+  });
+  await assert.rejects(meter.fetchImpl("https://api.openai.com/v1/responses", { method: "POST" }), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+  assert.equal(providerCalls, 0);
+  assert.equal(meter.phase, "dispatched");
+  assert.equal((await ledger.usage(reserveInput().tenantId)).dispatchedRuns, 1, "the attempted provider run remains conservatively charged");
+});
+
 test("meter failure releases only reservations that have not been dispatched", async t => {
   const { ledger } = fixture(t);
   const meter = createMeteredAiRun({ ledger, ...reserveInput({ idempotencyKey: "pre-egress-meter-failure" }) });

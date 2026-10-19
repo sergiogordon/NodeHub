@@ -501,6 +501,23 @@ test("platform-funded BFF support fails closed at the verified model-price expir
   assert.equal((await ledger.usage(h.tenantId)).runs, 0);
 });
 
+test("platform-funded BFF rechecks pricing before each provider request", async t => {
+  const expiresAt = Date.parse(LUNA_TERMS.pricingValidUntil);
+  const h = await harness(t, {
+    clock: new Date(expiresAt - 1),
+    messageTime: expiresAt - 60_000,
+    env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" },
+    onModel: async state => { if (state.calls.length === 1) t.mock.timers.setTime(expiresAt); },
+  });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(response.body.data.reason, "MODEL_PRICING_REVIEW_REQUIRED");
+  assert.equal(h.state.calls.length, 1, "only the first model generation starts before expiry");
+  assert.equal(h.state.modelRequests, 2, "the later token-count request is blocked before provider egress");
+  const ledger = createD1AiRunLedger({ db: h.db });
+  assert.equal((await ledger.usage(h.tenantId, "2026-10")).runs, 1, "the already-dispatched first generation remains charged in its original UTC month");
+});
+
 test("native BFF draft binds redacted current context and persists before response, never sends", async t => {
   const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key", SUPPORT_ASSIST_MAX_DAILY_RUNS: "1" } });
   const foreign = await h.call(route, h.input, "https://foreign.example"); assert.equal(foreign.status, 403); assert.equal(h.state.calls.length, 0);

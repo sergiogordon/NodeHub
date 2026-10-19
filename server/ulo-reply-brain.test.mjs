@@ -351,3 +351,55 @@ test("deployment-key ULO drafts may use only the configured tenant during verifi
   assert.equal(providerCalls, 2);
   assert.equal(result.provenance?.provider, "openai-responses");
 });
+
+test("deployment-key ULO blocks its next provider request when pricing expires mid-run", async () => {
+  const expiresAt = Date.parse(LUNA_TERMS.pricingValidUntil);
+  let clock = expiresAt - 1;
+  let meterCreations = 0, providerCalls = 0, settledOutcome = null;
+  const preparedReply = {
+    replyNeeded: true,
+    intent: "status",
+    issueSummary: "A brief courtesy response.",
+    customerDraft: "Thanks for reaching out.",
+    escalationRecommended: false,
+    escalationReason: null,
+    missingFacts: [],
+    usedPolicyIds: [],
+    claimSupport: [],
+    toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
+  };
+  const prepare = createUloReplyDraftPreparer({
+    store: createInMemorySupportBrainStore(),
+    supportBrainThreadInput,
+    now: () => clock,
+    supportConsent: true,
+    supportBudgetApproved: true,
+    platformTenantId: TENANT,
+    openAiApiKey: "synthetic-platform-key",
+    createAiMeter: async () => {
+      meterCreations += 1;
+      return {
+        get phase() { return "dispatched"; },
+        fetchImpl: async url => {
+          providerCalls += 1;
+          if (url.endsWith("/input_tokens")) return Response.json({ input_tokens: 1 });
+          clock = expiresAt;
+          return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(preparedReply) }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: {}, output_tokens_details: {} } });
+        },
+        async settle(outcome) { settledOutcome = outcome; },
+        async fail() {},
+      };
+    },
+  });
+  const result = await prepare({
+    session: SESSION,
+    target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+    conversation: FIXTURE_CONVERSATION("Thanks for your help."),
+    threadId: "conv-fixture",
+  });
+  assert.equal(meterCreations, 1);
+  assert.equal(providerCalls, 2, "the next token-count request is blocked before reaching the meter");
+  assert.equal(settledOutcome, "failed");
+  assert.equal(result.errorCode, "MODEL_PRICING_REVIEW_REQUIRED");
+  assert.equal(result.provenance?.provider, "openai-responses");
+});
