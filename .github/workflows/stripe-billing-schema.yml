@@ -1,0 +1,93 @@
+name: Stripe live-checkout schema
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Inspect remote state or apply only the reviewed 0047 migration
+        type: choice
+        options: [inspect, apply]
+        default: inspect
+        required: true
+      expected_head:
+        description: Exact verified main SHA containing the reviewed migration
+        type: string
+        required: true
+      run_production_smoke:
+        description: Run the GET-only production smoke against the canonical host
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  schema:
+    if: github.ref == 'refs/heads/main'
+    environment: Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate main, exact source, and successful Verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          [[ "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          current_main_sha="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha')"
+          [[ "$EXPECTED_HEAD" == "$current_main_sha" ]]
+          verify_count="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$EXPECTED_HEAD&per_page=100" | jq -r --arg sha "$EXPECTED_HEAD" '[.workflow_runs[] | select(.name == "Verify" and .event == "push" and .head_sha == $sha and .conclusion == "success")] | length')"
+          [[ "$verify_count" -ge 1 ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.expected_head }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Inspect or apply the single reviewed Stripe migration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          STRIPE_SCHEMA_OPERATION: ${{ inputs.operation }}
+          STRIPE_SCHEMA_EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: node scripts/stripe-billing-schema.mjs
+
+  production-smoke:
+    if: github.ref == 'refs/heads/main' && inputs.run_production_smoke
+    needs: schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate and pin exact main source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          [[ "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          current_main_sha="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha')"
+          [[ "$EXPECTED_HEAD" == "$current_main_sha" ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.expected_head }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Run GET-only smoke against the canonical production origin
+        run: npm run cf:smoke -- https://manage.unetworknodes.io
