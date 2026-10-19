@@ -6,6 +6,7 @@ import { knowledgeHarness } from "./fixtures/knowledge-harness.mjs";
 import { syntheticPDF } from "./fixtures/knowledge-files.mjs";
 import { createGuideService } from "./luna-guides.mjs";
 import { createD1GuideStore } from "./storage/d1-luna-guides.mjs";
+import { createD1AiRunLedger } from "./storage/d1-ai-run-ledger.mjs";
 import { createD1KnowledgeStore } from "./storage/d1-luna-knowledge.mjs";
 import {
   createKnowledgeService,
@@ -69,6 +70,10 @@ test("20-page native and mixed guides cover all pages through preview, publicati
   const h = await knowledgeHarness({ guideGate: true });
   t.after(() => h.db.close());
   await h.setup();
+  await h.db
+    .prepare("UPDATE accounts SET plan_id='starter' WHERE id=?")
+    .bind(h.tenantId)
+    .run();
   let first;
   for (const mixed of [false, true]) {
     let j = okay(
@@ -161,6 +166,59 @@ test("20-page native and mixed guides cover all pages through preview, publicati
       .length,
     0,
   );
+});
+
+test("Free guide processing pauses at the monthly AI cap and resumes after a plan change", async (t) => {
+  const h = await knowledgeHarness({ guideGate: true });
+  t.after(() => h.db.close());
+  await h.setup();
+  h.state.aiEgress.length = 0;
+  const ledger = createD1AiRunLedger({ db: h.db });
+  for (let i = 0; i < 10; i++) {
+    const receipt = await ledger.reserve({
+      tenantId: h.tenantId,
+      maxRuns: 10,
+      idempotencyKey: `free-run-${i}`,
+      purpose: "support_run",
+      provider: "openai-responses",
+      fundingMode: "byok",
+    });
+    await ledger.dispatch({ tenantId: h.tenantId, reservationId: receipt.reservationId });
+  }
+
+  let job = okay(
+    await h.call(route, {
+      mime: "application/pdf",
+      name: "capped-guide.pdf",
+      file: syntheticPDF([
+        { text: "Native first page." },
+        { text: "Native second page.", image: true },
+      ]),
+      consent: true,
+      idempotencyKey: randomUUID(),
+    }),
+  );
+  assert.deepEqual(h.state.aiEgress, []);
+  job = okay(await h.call(`${route}/${job.id}/step`, {}));
+  assert.equal(job.state, "paused");
+  assert.equal(job.error, "AI_RUN_MONTHLY_LIMIT_REACHED");
+  assert.equal(job.pending.phase, "reserved");
+  assert.deepEqual(h.state.aiEgress, [], "monthly cap blocks provider egress");
+
+  await h.db
+    .prepare("UPDATE accounts SET plan_id='starter' WHERE id=?")
+    .bind(h.tenantId)
+    .run();
+  h.restart();
+  job = await action(h, job, "resume", { consent: true });
+  job = okay(await h.call(`${route}/${job.id}/step`, {}));
+  assert.equal(job.state, "ready", job.error);
+  assert.equal(job.completedPages, 2);
+  assert.deepEqual(h.state.aiEgress, [
+    "/v1/responses/input_tokens",
+    "/v1/responses",
+  ]);
+  assert.equal((await ledger.usage(h.tenantId)).runs, 11);
 });
 test("private guide evidence, new tenants, origin and membership checks, stale drafts, page edits and publication CAS", async (t) => {
   const a = await knowledgeHarness(),

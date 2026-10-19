@@ -316,7 +316,7 @@ test("provisioning writes exactly one account, organization, member and subscrip
   assert.equal(account.unetwork_subject, SUBJECT_A);
   assert.equal(account.wallet_address, WALLET_A);
   assert.equal(account.status, "active");
-  assert.equal(account.plan_id, "pilot");
+  assert.equal(account.plan_id, "free");
 
   const organization = [...db.tables.organizations.values()][0];
   assert.equal(organization.id, tenant.organizationId);
@@ -331,10 +331,23 @@ test("provisioning writes exactly one account, organization, member and subscrip
 
   const subscription = [...db.tables.subscriptions.values()][0];
   assert.equal(subscription.account_id, tenant.accountId);
-  assert.equal(subscription.plan_id, "pilot");
+  assert.equal(subscription.plan_id, "free");
   assert.equal(subscription.status, "not_configured");
   assert.equal(subscription.provider, null);
   assert.equal(subscription.provider_customer_id, null);
+});
+
+test("an existing D1 pilot with no subscription remains authorized after the default changes", async () => {
+  const db = new FakeD1();
+  seedTenant(db, { account: { planId: "pilot" } });
+  const store = storeOn(db);
+  await store.hydrate();
+  const tenant = store.getTenant(ACCOUNT_A);
+
+  assert.equal(tenant.plan, "pilot");
+  assert.equal(tenant.subscription.status, "not_configured");
+  assert.doesNotThrow(() => store.authorize(sessionFor(tenant), "account.read"));
+  assert.equal(store.publicSession(sessionFor(tenant)).entitlements.planId, "pilot");
 });
 
 test("an identity is reused while a different subject gets its own account", async () => {
@@ -516,6 +529,71 @@ test("a subscription event applies once, replays as duplicate, and rejects a cha
     () => store.applySubscriptionEvent({ eventId: "evt_foreign_customer", accountId: tenantB.accountId, status: "active", planId: "operator", customerId: "cus_shared" }),
     /BILLING_CUSTOMER_MISMATCH/,
   );
+});
+
+test("D1 keeps a cancel-at-period-end Starter active, then falls back to Free with linkage intact", async () => {
+  const db = new FakeD1();
+  const store = storeOn(db);
+  await store.hydrate();
+  const tenant = store.provisionForIdentity({ subjectId: SUBJECT_A, walletAddress: WALLET_A });
+  const session = sessionFor(tenant);
+
+  store.applySubscriptionEvent({
+    eventId: "evt_d1_cancel_scheduled",
+    accountId: tenant.accountId,
+    planId: "operator",
+    status: "active",
+    customerId: "cus_d1_transition",
+    subscriptionId: "sub_d1_transition",
+    cancelAtPeriodEnd: true,
+  });
+  assert.equal(store.getTenant(tenant.accountId).plan, "operator");
+  assert.equal(store.publicSession(session).entitlements.planId, "starter");
+  assert.doesNotThrow(() => store.authorize(session, "account.read"));
+
+  store.applySubscriptionEvent({
+    eventId: "evt_d1_canonical_starter",
+    accountId: tenant.accountId,
+    planId: "starter",
+    status: "active",
+    customerId: "cus_d1_transition",
+    subscriptionId: "sub_d1_transition",
+    cancelAtPeriodEnd: true,
+  });
+  assert.equal(store.getTenant(tenant.accountId).plan, "operator", "canonical Starter reconciliation preserves the stored legacy ID");
+
+  store.applySubscriptionEvent({
+    eventId: "evt_d1_cancel_effective",
+    accountId: tenant.accountId,
+    planId: "starter",
+    status: "canceled",
+    customerId: "cus_d1_transition",
+    subscriptionId: "sub_d1_transition",
+    cancelAtPeriodEnd: false,
+  });
+  assert.equal(store.getTenant(tenant.accountId).plan, "free");
+  assert.equal(store.getTenant(tenant.accountId).subscription.customerId, "cus_d1_transition");
+  assert.equal(store.getTenant(tenant.accountId).subscription.subscriptionId, "sub_d1_transition");
+  assert.equal(store.publicSession(session).entitlements.limits.monthlyAiRuns, 10);
+  assert.doesNotThrow(() => store.authorize(session, "account.read"));
+
+  store.applySubscriptionEvent({
+    eventId: "evt_d1_past_due",
+    accountId: tenant.accountId,
+    planId: "starter",
+    status: "past_due",
+    customerId: "cus_d1_transition",
+    subscriptionId: "sub_d1_transition",
+  });
+  assert.equal(store.getTenant(tenant.accountId).plan, "free");
+  await store.flush();
+  const reader = storeOn(db);
+  await reader.hydrate();
+  const restored = reader.getTenant(tenant.accountId);
+  assert.equal(restored.plan, "free");
+  assert.equal(restored.subscription.status, "past_due");
+  assert.equal(restored.subscription.customerId, "cus_d1_transition");
+  assert.equal(restored.subscription.subscriptionId, "sub_d1_transition");
 });
 
 test("a signed payload digest persists through D1 and origin/main event digests still replay", async () => {

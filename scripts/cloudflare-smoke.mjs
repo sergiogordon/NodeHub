@@ -16,8 +16,8 @@
  *     harness it is safe to point at the production origin;
  *   - nothing here can print a credential, because nothing here is sent one.
  *
- * Target resolution reuses `acceptanceBaseUrl` from `./acceptance-target.mjs`,
- * so it resolves exactly as the harness does: `SMOKE_BASE_URL` wins, a
+ * Target resolution reuses the production-capable helper from
+ * `./acceptance-target.mjs`: `SMOKE_BASE_URL` wins, a
  * positional argument (`npm run cf:smoke -- <url>`) is next, and
  * `PRODUCTION_BASE_URL` is the last resort. Trailing slashes are stripped by
  * that same helper, so request paths never build a doubled slash.

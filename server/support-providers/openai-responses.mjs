@@ -237,6 +237,10 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           toneCheck: parsed.toneCheck, knowledgeVersion: SHARED_REVISION, usage,
         };
       } catch (error) {
+        // The request-scoped AI quota gate sits directly on the provider
+        // transport. Preserve its denial so callers can return 429 without
+        // disguising it as an ordinary model outage.
+        if (typeof error?.code === "string" && error.code.startsWith("AI_RUN_")) throw error;
         return fail(error?.name === "AbortError" ? "MODEL_TIMEOUT" : typeof error?.code === "string" && error.code.startsWith("MODEL_") ? error.code : "MODEL_UNAVAILABLE");
       } finally {
         clearTimeout(timer);

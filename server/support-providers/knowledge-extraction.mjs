@@ -36,6 +36,7 @@ async function boundedJSON(response, limit = 48000) {
 export function createKnowledgeExtractor({
   settings,
   fetchImpl = fetch,
+  createAiMeter = null,
   now = Date.now,
 } = {}) {
   return async ({
@@ -43,6 +44,7 @@ export function createKnowledgeExtractor({
     image,
     mime,
     pageCount,
+    attemptId,
     signal,
     assertSession = () => {},
     guide = false,
@@ -50,6 +52,13 @@ export function createKnowledgeExtractor({
   }) => {
     if (now() >= Date.parse(LUNA_TERMS.pricingValidUntil)) throw fail();
     const initial = await settings.runtime(session);
+    const meter = typeof createAiMeter === "function" ? createAiMeter({
+      session,
+      purpose: "openai_visual_extraction",
+      idempotencyKey: attemptId,
+      fundingMode: "byok",
+    }) : null;
+    const providerFetch = meter?.fetchImpl ?? fetchImpl;
     const current = async () => {
       await assertSession();
       await settings.runtime(session, initial.revision);
@@ -132,8 +141,9 @@ export function createKnowledgeExtractor({
     };
     await current();
     const { model, instructions, input, reasoning, text } = request;
+    try {
     const count = await boundedJSON(
-      await fetchImpl("https://api.openai.com/v1/responses/input_tokens", {
+      await providerFetch("https://api.openai.com/v1/responses/input_tokens", {
         ...options,
         body: JSON.stringify({ model, instructions, input, reasoning, text }),
       }),
@@ -148,7 +158,7 @@ export function createKnowledgeExtractor({
     await onDispatch();
     await current();
     const result = await boundedJSON(
-      await fetchImpl("https://api.openai.com/v1/responses", {
+      await providerFetch("https://api.openai.com/v1/responses", {
         ...options,
         body: JSON.stringify(request),
       }),
@@ -204,7 +214,7 @@ export function createKnowledgeExtractor({
       typeof value.uncertain !== "boolean"
     )
       throw fail();
-    return {
+    const extraction = {
       ...value,
       usage: {
         inputTokens: usage.input_tokens,
@@ -212,5 +222,11 @@ export function createKnowledgeExtractor({
         model: LUNA_TERMS.model,
       },
     };
+    await meter?.settle("succeeded");
+    return extraction;
+    } catch (error) {
+      if (meter) await meter.fail();
+      throw error;
+    }
   };
 }

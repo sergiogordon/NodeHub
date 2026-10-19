@@ -45,7 +45,7 @@
     "test:live:index": "node scripts/license-index-live-check.mjs",
     "cf:dev": "wrangler dev",
     "cf:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
-    "cf:accept": "node scripts/cloudflare-acceptance.mjs",
+    "cf:accept": "node scripts/cloudflare-local-acceptance.mjs",
     "cf:browser": "node scripts/browser-acceptance.mjs",
     "cf:smoke": "node scripts/cloudflare-smoke.mjs"
   },

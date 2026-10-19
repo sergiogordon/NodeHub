@@ -1,38 +1,123 @@
-// Plan capabilities are deliberately expressed without prices. Pricing and
-// checkout are commercial decisions that belong behind the billing boundary.
-// These limits are enforcement contracts, not a promise that every upstream
-// Unetwork operation is available to NodeHub.
-export const DEFAULT_PLAN_ID = "pilot";
+// Plan capabilities are deliberately expressed without relying on Stripe for
+// authorization. The monthly AI quota is catalog data for the separately
+// reserved AI execution path; it is not charged through the message-assist
+// success meter below.
+export const DEFAULT_PLAN_ID = "free";
+
+const PLAN_ALIASES = Object.freeze({ operator: "starter" });
+
+function definePlan({ id, label, recommendedFor, monthlyPrice, monthlyAiRuns, monthlyMessageAssist, maxMembers, requiresActiveSubscription }) {
+  return Object.freeze({
+    id,
+    label,
+    recommendedFor,
+    monthlyPrice: monthlyPrice ? Object.freeze({ ...monthlyPrice }) : null,
+    requiresActiveSubscription,
+    capabilities: Object.freeze(["account.read", "message.assist"]),
+    limits: Object.freeze({ monthlyAiRuns, monthlyMessageAssist, maxMembers }),
+  });
+}
+
+const MONTHLY_USD = amount => ({ currency: "USD", unitAmount: amount, interval: "month" });
 
 export const PLAN_DEFINITIONS = Object.freeze({
-  pilot: Object.freeze({
-    id: "pilot",
-    label: "Owner pilot",
-    capabilities: Object.freeze(["account.read", "message.assist"]),
-    limits: Object.freeze({ monthlyMessageAssist: null, maxMembers: 1 }),
+  free: definePlan({
+    id: "free",
+    label: "Free",
+    recommendedFor: "1–2 nodes",
+    monthlyPrice: MONTHLY_USD(0),
+    monthlyAiRuns: 10,
+    // This existing upstream message-assist allowance is independent of the
+    // new monthly AI-run quota. Keep Free reads available without inventing a
+    // second cap for that separate feature.
+    monthlyMessageAssist: null,
+    maxMembers: 1,
+    requiresActiveSubscription: false,
   }),
-  trial: Object.freeze({
+  trial: definePlan({
     id: "trial",
     label: "Trial",
-    capabilities: Object.freeze(["account.read", "message.assist"]),
-    limits: Object.freeze({ monthlyMessageAssist: 100, maxMembers: 1 }),
+    recommendedFor: null,
+    monthlyPrice: null,
+    monthlyAiRuns: 100,
+    monthlyMessageAssist: 100,
+    maxMembers: 1,
+    requiresActiveSubscription: true,
   }),
-  operator: Object.freeze({
-    id: "operator",
-    label: "Operator",
-    capabilities: Object.freeze(["account.read", "message.assist"]),
-    limits: Object.freeze({ monthlyMessageAssist: 5_000, maxMembers: 3 }),
+  starter: definePlan({
+    id: "starter",
+    label: "Starter",
+    recommendedFor: "3–7 nodes",
+    monthlyPrice: MONTHLY_USD(900),
+    monthlyAiRuns: 50,
+    monthlyMessageAssist: 5_000,
+    maxMembers: 3,
+    requiresActiveSubscription: true,
   }),
-  pro: Object.freeze({
+  pro: definePlan({
     id: "pro",
     label: "Pro",
-    capabilities: Object.freeze(["account.read", "message.assist"]),
-    limits: Object.freeze({ monthlyMessageAssist: 25_000, maxMembers: 10 }),
+    recommendedFor: "8+ nodes or a larger ULO",
+    monthlyPrice: MONTHLY_USD(1_900),
+    monthlyAiRuns: 125,
+    monthlyMessageAssist: 25_000,
+    maxMembers: 10,
+    requiresActiveSubscription: true,
+  }),
+  pilot: definePlan({
+    id: "pilot",
+    label: "Owner pilot",
+    recommendedFor: null,
+    monthlyPrice: null,
+    monthlyAiRuns: null,
+    monthlyMessageAssist: null,
+    maxMembers: 1,
+    // Existing owner-pilot AI reservations remain the controlling budget.
+    requiresActiveSubscription: false,
   }),
 });
 
+export function canonicalPlanId(planId) {
+  return typeof planId === "string" && Object.hasOwn(PLAN_ALIASES, planId)
+    ? PLAN_ALIASES[planId]
+    : planId;
+}
+
 export function getPlanDefinition(planId) {
-  return Object.hasOwn(PLAN_DEFINITIONS, planId) ? PLAN_DEFINITIONS[planId] : null;
+  const canonicalId = canonicalPlanId(planId);
+  return Object.hasOwn(PLAN_DEFINITIONS, canonicalId) ? PLAN_DEFINITIONS[canonicalId] : null;
+}
+
+export function requiresActiveSubscription(planId) {
+  return getPlanDefinition(planId)?.requiresActiveSubscription ?? true;
+}
+
+export function hasActiveSubscription(status) {
+  return status === "active" || status === "trialing";
+}
+
+export function effectivePlanId(planId, subscriptionStatus) {
+  const plan = getPlanDefinition(planId);
+  if (!plan) return planId;
+  // The pre-Stripe catalog persisted `trial`, `operator`, and `pro` directly
+  // on accounts without a subscription row. Preserve those legacy grants
+  // until Stripe has actually reported a subscription state for the account.
+  if (subscriptionStatus === undefined || subscriptionStatus === null || subscriptionStatus === "not_configured") return plan.id;
+  if (plan.requiresActiveSubscription && !hasActiveSubscription(subscriptionStatus)) return DEFAULT_PLAN_ID;
+  return plan.id;
+}
+
+export function planIdForSubscriptionStatus(planId, subscriptionStatus, existingPlanId = null) {
+  if (subscriptionStatus === undefined || subscriptionStatus === null || subscriptionStatus === "not_configured") return planId;
+  if (requiresActiveSubscription(planId) && !hasActiveSubscription(subscriptionStatus)) return DEFAULT_PLAN_ID;
+  if (existingPlanId === "operator" && canonicalPlanId(planId) === "starter") return existingPlanId;
+  return planId;
+}
+
+export function tenantRequiresActiveSubscription(planId, subscriptionStatus) {
+  if (subscriptionStatus === undefined || subscriptionStatus === null || subscriptionStatus === "not_configured") return false;
+  const effectivePlan = getPlanDefinition(effectivePlanId(planId, subscriptionStatus));
+  return effectivePlan?.requiresActiveSubscription ?? true;
 }
 
 export function usagePeriod(now = Date.now()) {
@@ -78,13 +163,16 @@ export function checkEntitlement(tenant, capability, { quantity = 1, now = Date.
 }
 
 export function publicEntitlements(tenant, now = Date.now()) {
-  const plan = getPlanDefinition(tenant?.plan);
+  const plan = getPlanDefinition(effectivePlanId(tenant?.plan, tenant?.subscription?.status));
   const usage = currentUsage(tenant, now);
   return {
     planId: plan?.id ?? null,
     planLabel: plan?.label ?? null,
+    recommendedFor: plan?.recommendedFor ?? null,
+    monthlyPrice: plan?.monthlyPrice ?? null,
+    requiresActiveSubscription: tenantRequiresActiveSubscription(tenant?.plan, tenant?.subscription?.status),
     capabilities: plan ? [...plan.capabilities] : [],
     usage: { period: usage.period, monthlyMessageAssist: usage.monthlyMessageAssist },
-    limits: plan ? { ...plan.limits } : { monthlyMessageAssist: 0, maxMembers: 0 },
+    limits: plan ? { ...plan.limits } : { monthlyAiRuns: 0, monthlyMessageAssist: 0, maxMembers: 0 },
   };
 }

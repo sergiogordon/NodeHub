@@ -1,4 +1,4 @@
-import { getPlanDefinition } from "./entitlements.mjs";
+import { canonicalPlanId, effectivePlanId, getPlanDefinition } from "./entitlements.mjs";
 import { TenantDirectoryError } from "./tenant-directory.mjs";
 import { createMemoryStripeCheckoutReservationStore } from "./storage/stripe-checkout-reservation-store.mjs";
 
@@ -7,7 +7,6 @@ export const BILLING_INVOICES_ROUTE = "/api/billing/invoices";
 export const BILLING_CHECKOUT_ROUTE = "/api/billing/checkout";
 export const BILLING_PORTAL_ROUTE = "/api/billing/portal";
 
-const PLAN_PRICE_VARS = Object.freeze({ operator: "STRIPE_PRICE_OPERATOR", pro: "STRIPE_PRICE_PRO" });
 const PRICE_ID = /^price_[A-Za-z0-9]{1,120}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,120}$/;
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,120}$/;
@@ -36,11 +35,25 @@ function configFromEnv(env = {}) {
   const mode = env.STRIPE_BILLING_MODE === "test" || env.STRIPE_BILLING_MODE === "live" ? env.STRIPE_BILLING_MODE : "disabled";
   const secretKey = typeof env.STRIPE_SECRET_KEY === "string" ? env.STRIPE_SECRET_KEY : "";
   const webhookSecret = typeof env.STRIPE_WEBHOOK_SECRET === "string" ? env.STRIPE_WEBHOOK_SECRET : "";
-  const priceEntries = Object.entries(PLAN_PRICE_VARS)
-    .map(([planId, variable]) => [planId, typeof env[variable] === "string" ? env[variable] : ""])
-    .filter(([, value]) => value.length > 0);
-  const duplicatePrices = new Set(priceEntries.map(([, value]) => value)).size !== priceEntries.length;
-  const prices = new Map(priceEntries.filter(([, value]) => PRICE_ID.test(value)));
+  const configuredPrice = key => typeof env[key] === "string" && PRICE_ID.test(env[key]) ? env[key] : null;
+  const starterPrice = configuredPrice("STRIPE_PRICE_STARTER");
+  const legacyOperatorPrice = configuredPrice("STRIPE_PRICE_OPERATOR");
+  const proPrice = configuredPrice("STRIPE_PRICE_PRO");
+  // Checkout and the portal expose canonical plans only. The legacy Operator
+  // Price remains reconciliation-only so existing subscriptions keep their
+  // Starter entitlement without allowing old plan IDs in new Checkout requests.
+  const prices = new Map([
+    ...(starterPrice ? [["starter", starterPrice]] : []),
+    ...(proPrice ? [["pro", proPrice]] : []),
+  ]);
+  const reconciliationEntries = [
+    ...(starterPrice ? [["starter", starterPrice]] : []),
+    ...(legacyOperatorPrice ? [["starter", legacyOperatorPrice]] : []),
+    ...(proPrice ? [["pro", proPrice]] : []),
+  ];
+  const duplicatePrices = reconciliationEntries.some(([planId, priceId], index) =>
+    reconciliationEntries.slice(index + 1).some(([otherPlanId, otherPriceId]) => priceId === otherPriceId && planId !== otherPlanId));
+  const reconciliationPrices = new Map(reconciliationEntries.map(([planId, priceId]) => [priceId, planId]));
   const portalConfiguration = typeof env.STRIPE_PORTAL_CONFIGURATION_ID === "string" && PORTAL_CONFIGURATION_ID.test(env.STRIPE_PORTAL_CONFIGURATION_ID)
     ? env.STRIPE_PORTAL_CONFIGURATION_ID
     : null;
@@ -51,6 +64,7 @@ function configFromEnv(env = {}) {
     secretKey,
     webhookSecret,
     prices,
+    reconciliationPrices,
     portalConfiguration,
     duplicatePrices,
     active: testModeReady || liveModeReady,
@@ -83,6 +97,16 @@ function intervalLabel(interval, count) {
 function moneyAmount(price) {
   if (Number.isSafeInteger(price?.unit_amount) && price.unit_amount >= 0) return price.unit_amount;
   return null;
+}
+
+function verifiedPlanPrice(price, priceId, definition) {
+  const amount = moneyAmount(price);
+  const interval = intervalLabel(price?.recurring?.interval, price?.recurring?.interval_count);
+  const expected = definition?.monthlyPrice;
+  if (price?.id !== priceId || price?.active !== true || price?.type !== "recurring" || price?.billing_scheme !== "per_unit"
+    || amount === null || interval === null || typeof price.currency !== "string" || !/^[a-z]{3}$/.test(price.currency)
+    || !expected || price.currency.toUpperCase() !== expected.currency || amount !== expected.unitAmount || interval !== expected.interval) return null;
+  return { amount, currency: price.currency.toUpperCase(), interval };
 }
 
 function safeHostedUrl(value) {
@@ -227,7 +251,8 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
 
   function accountStatus(session) {
     const tenant = tenantFor(session, tenantDirectory);
-    const plan = getPlanDefinition(tenant.plan);
+    const resolvedPlanId = effectivePlanId(tenant.plan, tenant.subscription.status);
+    const plan = getPlanDefinition(resolvedPlanId);
     const checkoutStateAllowed = new Set(["not_configured", "canceled", "incomplete_expired"]).has(tenant.subscription.status);
     const choices = config.active && !config.duplicatePrices && checkoutStateAllowed
       ? [...config.prices].map(([planId, priceId]) => ({ planId, priceId, definition: getPlanDefinition(planId) })).filter(choice => choice.definition)
@@ -238,14 +263,26 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
       mode: config.mode,
       configured: config.active,
       liveBillingBlocked: config.mode === "live" && !LIVE_BILLING_ACCEPTED,
-      currentPlan: { id: tenant.plan, label: plan?.label ?? "Unknown plan" },
+      currentPlan: {
+        id: plan?.id ?? canonicalPlanId(resolvedPlanId),
+        label: plan?.label ?? "Unknown plan",
+        recommendedFor: plan?.recommendedFor ?? null,
+        monthlyAiRuns: plan?.limits.monthlyAiRuns ?? null,
+        monthlyPrice: plan?.monthlyPrice ?? null,
+      },
       subscription: {
         status: tenant.subscription.status,
         currentPeriodEnd: tenant.subscription.currentPeriodEnd,
         cancelAtPeriodEnd: tenant.subscription.cancelAtPeriodEnd === true,
         customerLinked: typeof tenant.subscription.customerId === "string",
       },
-      availablePlans: choices.map(({ planId, definition }) => ({ planId, label: definition.label, monthlyMessageAssist: definition.limits.monthlyMessageAssist })),
+      availablePlans: choices.map(({ planId, definition }) => ({
+        planId,
+        label: definition.label,
+        recommendedFor: definition.recommendedFor,
+        monthlyAiRuns: definition.limits.monthlyAiRuns,
+        monthlyMessageAssist: definition.limits.monthlyMessageAssist,
+      })),
       checkoutAvailable: choices.length > 0,
       portalAvailable,
       portalUnavailableReason: portalAvailable ? null : config.active && tenant.subscription.customerId ? "The Stripe customer portal is not configured." : null,
@@ -262,10 +299,9 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
       const priceId = config.prices.get(configured.planId);
       try {
         const price = await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
-        const amount = moneyAmount(price);
-        const interval = intervalLabel(price?.recurring?.interval, price?.recurring?.interval_count);
-        if (price?.id !== priceId || price?.active !== true || price?.type !== "recurring" || price?.billing_scheme !== "per_unit" || amount === null || interval === null || typeof price.currency !== "string" || !/^[a-z]{3}$/.test(price.currency)) continue;
-        availablePlans.push({ ...configured, currency: price.currency.toUpperCase(), amount, interval });
+        const verified = verifiedPlanPrice(price, priceId, getPlanDefinition(configured.planId));
+        if (!verified) continue;
+        availablePlans.push({ ...configured, ...verified });
       } catch (error) {
         if (error instanceof StripeBillingError) throw error;
         throw new StripeBillingError("STRIPE_PRICE_READ_FAILED", 502);
@@ -304,6 +340,9 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     if (!config.active) requireStripe();
     if (typeof planId !== "string" || !config.prices.has(planId) || !getPlanDefinition(planId)) throw new StripeBillingError("BILLING_PLAN_NOT_AVAILABLE", 400);
     if (config.mode !== "test") throw new StripeBillingError("LIVE_BILLING_NOT_ACCEPTED", 503);
+    const priceId = config.prices.get(planId);
+    const currentPrice = await stripeRequest("GET", `/prices/${encodeURIComponent(priceId)}`);
+    if (!verifiedPlanPrice(currentPrice, priceId, getPlanDefinition(planId))) throw new StripeBillingError("BILLING_PRICE_NOT_READY", 503);
     if (typeof idempotencyKey !== "string" || !REQUEST_ID.test(idempotencyKey)) throw new StripeBillingError("BILLING_IDEMPOTENCY_KEY_INVALID", 400);
     if (!new Set(["not_configured", "canceled", "incomplete_expired"]).has(tenant.subscription.status)) throw new StripeBillingError("BILLING_SUBSCRIPTION_ALREADY_EXISTS", 409);
     if (tenant.subscription.customerId && !CUSTOMER_ID.test(tenant.subscription.customerId)) throw new StripeBillingError("BILLING_CUSTOMER_ID_INVALID", 503);
@@ -330,7 +369,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     reservation = claim.reservation;
     const params = {
       mode: "subscription",
-      "line_items[0][price]": config.prices.get(planId),
+      "line_items[0][price]": priceId,
       "line_items[0][quantity]": "1",
       "client_reference_id": tenant.accountId,
       "metadata[nodehubAccountId]": tenant.accountId,
@@ -400,7 +439,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     const items = subscription.items?.data;
     if (!Array.isArray(items) || items.length !== 1 || (items[0].quantity ?? 1) !== 1) throw new StripeBillingError("BILLING_SUBSCRIPTION_ITEMS_UNSUPPORTED", 400);
     const priceId = typeof items[0].price === "string" ? items[0].price : items[0].price?.id;
-    const planId = [...config.prices].find(([, configuredPriceId]) => configuredPriceId === priceId)?.[0];
+    const planId = config.reconciliationPrices.get(priceId);
     if (!planId) throw new StripeBillingError("BILLING_PRICE_UNRECOGNIZED", 400);
     const currentPeriodEnd = subscription.current_period_end === null || subscription.current_period_end === undefined
       ? null
@@ -444,7 +483,7 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     const eventObject = event?.data?.object;
     const subscriptionId = typeof eventObject?.id === "string" ? eventObject.id : "";
     if (event?.livemode !== true || !SUBSCRIPTION_ID.test(subscriptionId)) throw new StripeBillingError("BILLING_LIVE_EVENT_INVALID", 400);
-    if (!config.secretKey.startsWith("sk_live_") || config.duplicatePrices || config.prices.size === 0) {
+    if (!config.secretKey.startsWith("sk_live_") || config.duplicatePrices || config.reconciliationPrices.size === 0) {
       throw new StripeBillingError("BILLING_LIVE_RECONCILIATION_NOT_CONFIGURED", 503);
     }
 

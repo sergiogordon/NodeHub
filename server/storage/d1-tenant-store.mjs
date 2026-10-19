@@ -44,7 +44,7 @@
  * so a later flush cannot "clean up" data an operator still needs.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { DEFAULT_PLAN_ID, checkEntitlement, getPlanDefinition, publicEntitlements, usagePeriod } from "../entitlements.mjs";
+import { DEFAULT_PLAN_ID, checkEntitlement, effectivePlanId, getPlanDefinition, planIdForSubscriptionStatus, publicEntitlements, usagePeriod } from "../entitlements.mjs";
 import { ACCOUNT_ID, MAX_TENANTS, ORGANIZATION_ID, TenantDirectoryError, normalizeTenantWallet } from "../tenant-directory.mjs";
 
 const MAX_BILLING_EVENTS = 50_000;
@@ -518,10 +518,8 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
 
   function authorize(session, capability, quantity = 1) {
     const tenant = resolveTenant(session);
-    if (tenant.plan !== DEFAULT_PLAN_ID && !["active", "trialing"].includes(tenant.subscription.status)) {
-      throw new TenantDirectoryError("SUBSCRIPTION_INACTIVE", 402);
-    }
-    const decision = checkEntitlement(tenant, capability, { quantity, now });
+    const effectiveTenant = { ...tenant, plan: effectivePlanId(tenant.plan, tenant.subscription.status) };
+    const decision = checkEntitlement(effectiveTenant, capability, { quantity, now });
     if (!decision.allowed) throw new TenantDirectoryError(decision.code, decision.code === "PLAN_USAGE_LIMIT_REACHED" ? 429 : 402);
     return decision;
   }
@@ -598,7 +596,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     billingText(providerValue, 512);
     billingText(statusValue, 512);
     return withRecordUndo(tenant, () => {
-      tenant.plan = planId;
+      tenant.plan = planIdForSubscriptionStatus(planId, statusValue, tenant.plan);
       tenant.subscription = {
         provider: providerValue,
         status: statusValue,

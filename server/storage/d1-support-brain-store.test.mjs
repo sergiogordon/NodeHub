@@ -192,6 +192,26 @@ test("durable run reservations enforce daily budget across instances without cha
   } finally { db.close(); }
 });
 
+test("support run history ceiling is injectable for monthly-plan accounts without weakening the legacy pilot default", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const store = createD1SupportBrainStore({ db, storageKey: KEY });
+    for (let index = 0; index < 12; index += 1) {
+      const day = String(index + 1).padStart(2, "0");
+      const value = { tenantId: TENANT, runId: `monthly-plan-${index}`, scopeId: "monthly-plan", idempotencyKey: `monthly-plan-${index}`, conversationId: "conversation", licenseId: "license", createdAt: `2026-10-${day}T10:00:00.000Z`, updatedAt: `2026-10-${day}T10:00:00.000Z` };
+      await store.claimRun(value, { maxDailyRuns: 100, maxTenantRuns: 100 });
+    }
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM support_runs WHERE tenant_id=?").bind(TENANT).first()).count, 12);
+    const pilot = { tenantId: "acct_0123456789abcdef0123456789abcdef", runId: "legacy-pilot-11", scopeId: "legacy-pilot", idempotencyKey: "legacy-pilot-11", conversationId: "conversation", licenseId: "license", createdAt: "2026-10-13T10:00:00.000Z", updatedAt: "2026-10-13T10:00:00.000Z" };
+    for (let index = 0; index < 10; index += 1) {
+      const day = String(index + 1).padStart(2, "0");
+      await store.claimRun({ ...pilot, runId: `legacy-pilot-${index}`, idempotencyKey: `legacy-pilot-${index}`, createdAt: `2026-10-${day}T10:00:00.000Z`, updatedAt: `2026-10-${day}T10:00:00.000Z` }, { maxDailyRuns: 100 });
+    }
+    await assert.rejects(store.claimRun(pilot, { maxDailyRuns: 100 }), { code: "SUPPORT_RUN_PILOT_LIMIT" });
+  } finally { db.close(); }
+});
+
 test("D1 support brain store round-trips tenant-scoped context, examples, and drafts", async () => {
   const db = createSqliteD1();
   try {

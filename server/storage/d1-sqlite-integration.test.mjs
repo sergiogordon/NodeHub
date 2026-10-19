@@ -139,7 +139,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     const tables = await schemaDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
     const names = tables.results.map((row) => row.name).filter((name) => !name.startsWith("sqlite_"));
     assert.deepEqual(names, [
-      "accounts", "audit_events", "auth_challenges", "auth_login_attempts", "auth_session_activity", "automation_hmac_replays", "automation_preferences", "automation_runs",
+      "accounts", "ai_run_reservations", "audit_events", "auth_challenges", "auth_login_attempts", "auth_session_activity", "automation_hmac_replays", "automation_preferences", "automation_runs",
       "automation_work_items", "billing_events", "community_delivery_reservations", "community_jobs", "community_model_reservations", "community_records",
       "dashboard_layouts", "early_match_audience_rows", "early_match_license_rows", "early_match_snapshots", "earning_history", "fleet_scan_jobs", "grok_broadcast_audience_cache", "grok_broadcast_audience_members", "grok_broadcast_audience_scans", "grok_broadcast_drafts", "grok_broadcast_recipients", "integration_tokens", "lease_extension_actions", "license_index_build_leases",
       "license_index_records",
@@ -209,7 +209,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     accountRow = await db.prepare("SELECT id, wallet_address, plan_id, status FROM accounts WHERE unetwork_subject = ?").bind("subject-one").first();
     assert.ok(accountRow, "the account row must be in the database, not only in isolate memory");
     assert.equal(accountRow.wallet_address, firstAccount.address.toLowerCase());
-    assert.equal(accountRow.plan_id, "pilot");
+    assert.equal(accountRow.plan_id, "free");
     assert.equal(accountRow.status, "active");
 
     const organization = await db.prepare("SELECT id FROM organizations WHERE account_id = ?").bind(accountRow.id).first();
@@ -221,7 +221,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     // counter becomes positive, and a missing row reads back as zero.
     assert.equal((await db.prepare("SELECT count(*) AS n FROM usage_counters WHERE account_id = ?").bind(accountRow.id).first()).n, 0);
     const subscription = await db.prepare("SELECT plan_id, status FROM subscriptions WHERE account_id = ?").bind(accountRow.id).first();
-    assert.equal(subscription.plan_id, "pilot");
+    assert.equal(subscription.plan_id, "free");
     assert.equal(subscription.status, "not_configured");
 
     const session = await db.prepare("SELECT account_id, organization_id, encrypted_access_token, encrypted_refresh_token FROM sessions").first();
@@ -247,7 +247,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     const data = (await session.json()).data;
     assert.equal(data.authenticated, true);
     assert.equal(data.accountId, accountRow.id);
-    assert.equal(data.planId, "pilot");
+    assert.equal(data.planId, "free");
     assert.deepEqual(data.entitlements.capabilities, ["account.read", "message.assist"]);
   });
 

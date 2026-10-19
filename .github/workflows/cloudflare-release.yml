@@ -1,4 +1,4 @@
-name: Cloudflare production release
+name: Cloudflare publisher readiness
 
 on:
   workflow_run:
@@ -13,167 +13,46 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloudflare-production-release
+  group: cloudflare-production-readiness
   cancel-in-progress: false
   queue: max
 
 jobs:
-  staging:
+  publish-ready:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    outputs:
-      released: ${{ steps.staging_deploy_guard.outputs.current }}
+    timeout-minutes: 5
     steps:
-      - name: Check out the exact verified commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          persist-credentials: false
-
-      - name: Check whether this verified commit is still main
-        id: staging_checkout_guard
+      - name: Confirm the verified SHA is still the main tip
+        id: main_tip
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
           current_main_sha="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha')"
-          if [[ "$SOURCE_SHA" == "$current_main_sha" ]]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
+          if [[ "$SOURCE_SHA" != "$current_main_sha" ]]; then
             echo "current=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping stale release commit $SOURCE_SHA; main is at $current_main_sha."
+            echo "::notice::Not ready to publish stale SHA $SOURCE_SHA; main is at $current_main_sha."
+            exit 0
           fi
+          echo "current=true" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: steps.staging_checkout_guard.outputs.current == 'true'
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install locked dependencies
-        if: steps.staging_checkout_guard.outputs.current == 'true'
-        run: npm ci
-
-      - name: Build the verified commit
-        if: steps.staging_checkout_guard.outputs.current == 'true'
-        run: npm run build
-
-      - name: Recheck main before staging publish
-        id: staging_deploy_guard
-        if: steps.staging_checkout_guard.outputs.current == 'true'
+      - name: Record the approved Cloudflare publisher
+        if: steps.main_tip.outputs.current == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          current_main_sha="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha')"
-          if [[ "$SOURCE_SHA" == "$current_main_sha" ]]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "current=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping stale staging publish for $SOURCE_SHA; main is at $current_main_sha."
-          fi
-
-      - name: Deploy staging
-        if: steps.staging_deploy_guard.outputs.current == 'true'
-        run: npx wrangler deploy --env staging --message "$SOURCE_SHA"
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
-
-      - name: Wait for read-only staging health readiness
-        if: steps.staging_deploy_guard.outputs.current == 'true'
-        run: node scripts/cloudflare-staging-readiness.mjs
-
-      - name: Run signed acceptance against the exact staging origin
-        if: steps.staging_deploy_guard.outputs.current == 'true'
-        run: npm run cf:accept
-        env:
-          ACCEPT_BASE_URL: https://staging.unetworknodes.io
-          ACCEPT_STATE_FILE: ${{ runner.temp }}/nodehub-staging-acceptance.json
-
-  production:
-    needs: staging
-    if: >-
-      needs.staging.outputs.released == 'true' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    environment: Production
-    steps:
-      - name: Check out the exact verified commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          persist-credentials: false
-
-      - name: Check whether this verified commit is still main
-        id: production_checkout_guard
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          current_main_sha="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha')"
-          if [[ "$SOURCE_SHA" == "$current_main_sha" ]]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "current=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping stale production release $SOURCE_SHA; main is at $current_main_sha."
-          fi
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: steps.production_checkout_guard.outputs.current == 'true'
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install locked dependencies
-        if: steps.production_checkout_guard.outputs.current == 'true'
-        run: npm ci
-
-      - name: Build the verified commit
-        if: steps.production_checkout_guard.outputs.current == 'true'
-        run: npm run build
-
-      - name: Recheck main before production publish
-        id: production_deploy_guard
-        if: steps.production_checkout_guard.outputs.current == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          current_main_sha="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha')"
-          if [[ "$SOURCE_SHA" == "$current_main_sha" ]]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "current=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping stale production publish for $SOURCE_SHA; main is at $current_main_sha."
-          fi
-
-      - name: Deploy production
-        if: steps.production_deploy_guard.outputs.current == 'true'
-        run: npx wrangler deploy --env production --message "$SOURCE_SHA"
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
-
-      - name: Run read-only production smoke checks
-        if: steps.production_deploy_guard.outputs.current == 'true'
-        run: npm run cf:smoke
-        env:
-          SMOKE_BASE_URL: https://manage.unetworknodes.io
+          {
+            echo "## Cloudflare production publisher is ready"
+            echo
+            echo "Verified main SHA: \`$SOURCE_SHA\`"
+            echo
+            echo "Publish this exact SHA with the existing Cloudflare Workers Builds trigger \`NodeHub production (manual)\` (\`41eac24b-8389-43f0-b5b8-f5b4adf93210\`). Do not publish through the retired staging host. After the build succeeds, run only the GET-only production smoke check against \`https://manage.unetworknodes.io\`."
+          } >> "$GITHUB_STEP_SUMMARY"

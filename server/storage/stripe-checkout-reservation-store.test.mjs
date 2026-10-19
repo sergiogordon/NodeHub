@@ -18,8 +18,8 @@ function fixture(t) {
 
 test("D1 checkout reservation serializes a single account and reuses its first Stripe idempotency key", async t => {
   const { db, store } = fixture(t);
-  const claim = await store.claim({ accountId, planId: "operator", idempotencyKey: "a".repeat(32), nowSeconds: 1_800_000_000 });
-  const retry = await store.claim({ accountId, planId: "operator", idempotencyKey: "b".repeat(32), nowSeconds: 1_800_000_001 });
+  const claim = await store.claim({ accountId, planId: "starter", idempotencyKey: "a".repeat(32), nowSeconds: 1_800_000_000 });
+  const retry = await store.claim({ accountId, planId: "starter", idempotencyKey: "b".repeat(32), nowSeconds: 1_800_000_001 });
   const otherPlan = await store.claim({ accountId, planId: "pro", idempotencyKey: "c".repeat(32), nowSeconds: 1_800_000_001 });
   assert.equal(claim.state, "claimed");
   assert.equal(retry.state, "claimed");
@@ -37,7 +37,7 @@ test("D1 checkout reservation serializes a single account and reuses its first S
 
 test("an uncompleted Checkout reservation is reclaimed only after the expiry grace period", async t => {
   const { store } = fixture(t);
-  const first = await store.claim({ accountId, planId: "operator", idempotencyKey: "a".repeat(32), nowSeconds: 1_800_000_000 });
+  const first = await store.claim({ accountId, planId: "starter", idempotencyKey: "a".repeat(32), nowSeconds: 1_800_000_000 });
   assert.equal(first.reservation.sessionExpiresAt, 1_800_000_000 + 24 * 60 * 60);
   assert.equal(first.reservation.expiresAt, first.reservation.sessionExpiresAt + 120);
   const beforeExpiry = await store.claim({ accountId, planId: "pro", idempotencyKey: "b".repeat(32), nowSeconds: first.reservation.expiresAt - 1 });
@@ -50,7 +50,7 @@ test("an uncompleted Checkout reservation is reclaimed only after the expiry gra
 
 test("a stored Checkout session remains reserved past its session expiry until Stripe expiry is confirmed", async t => {
   const { store } = fixture(t);
-  const first = await store.claim({ accountId, planId: "operator", idempotencyKey: "a".repeat(32), nowSeconds: 1_800_000_000 });
+  const first = await store.claim({ accountId, planId: "starter", idempotencyKey: "a".repeat(32), nowSeconds: 1_800_000_000 });
   await store.complete({ accountId, idempotencyKey: "a".repeat(32), sessionId: "cs_test_nodehub" });
   const otherPlan = await store.claim({ accountId, planId: "pro", idempotencyKey: "b".repeat(32), nowSeconds: first.reservation.sessionExpiresAt });
   assert.deepEqual(otherPlan, { state: "conflict" });
@@ -58,6 +58,24 @@ test("a stored Checkout session remains reserved past its session expiry until S
   const afterConfirmation = await store.claim({ accountId, planId: "pro", idempotencyKey: "b".repeat(32), nowSeconds: first.reservation.sessionExpiresAt });
   assert.equal(afterConfirmation.state, "claimed");
   assert.equal(afterConfirmation.reservation.planId, "pro");
+});
+
+test("a legacy Operator reservation remains readable and reuses the same Starter reservation", async t => {
+  const { db, store } = fixture(t);
+  await db.prepare(`INSERT INTO stripe_checkout_reservations
+    (account_id, plan_id, idempotency_key, stripe_session_id, session_expires_at, expires_at, created_at)
+    VALUES (?, 'operator', ?, ?, ?, ?, ?)`)
+    .bind(accountId, "legacycheckoutkey_123456", "cs_test_legacyoperator", 1_800_100_000, 1_800_100_120, 1_800_000_000).run();
+
+  const existing = await store.get({ accountId });
+  assert.equal(existing.planId, "starter");
+  assert.equal(existing.sessionId, "cs_test_legacyoperator");
+  const retry = await store.claim({ accountId, planId: "starter", idempotencyKey: "newcheckoutkey_123456", nowSeconds: 1_800_000_001 });
+  assert.equal(retry.state, "claimed");
+  assert.equal(retry.reservation.planId, "starter");
+  assert.equal(retry.reservation.idempotencyKey, "legacycheckoutkey_123456");
+  assert.equal(retry.reservation.sessionId, "cs_test_legacyoperator");
+  await assert.rejects(store.claim({ accountId, planId: "operator", idempotencyKey: "oldcheckoutkey_123456", nowSeconds: 1_800_000_001 }), /STRIPE_CHECKOUT_RESERVATION_INVALID/);
 });
 
 test("D1 serializes reconciliation per account until the matching event releases its lease", async t => {

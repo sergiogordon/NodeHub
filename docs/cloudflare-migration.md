@@ -857,107 +857,39 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
 
 ## Continuous deployment
 
-`.github/workflows/deploy.yml` is the manual beta-source validation workflow;
-it does not deploy. A release runs through
-`.github/workflows/cloudflare-release.yml` only after the same repository's
-`Verify` workflow completes successfully for a push to `main`. The release job
-checks the event type, conclusion, source branch and repository, checks out the
-exact SHA that passed `Verify`, and checks that SHA against the current `main`
-tip before publishing. It repeats the freshness check immediately before each
-publish so a run that is already stale at that check is skipped.
+`.github/workflows/deploy.yml` remains the manual beta-source validation
+workflow; it does not deploy. `.github/workflows/cloudflare-release.yml` runs
+after a successful same-repository `Verify` push to `main`. It performs a
+read-only check that the verified commit is still the `main` tip and records
+the SHA and approved publisher in the Actions summary. It does not build,
+deploy, access Cloudflare credentials, contact staging, or apply migrations.
 
-The release workflow serializes runs without cancelling one already in flight
-and uses GitHub's `queue: max` setting, which allows up to 100 pending runs in
-the concurrency group. This avoids the default single pending slot, where a
-later `workflow_run` event could replace a queued successful release before
-its job filters run. The pending queue is still bounded at 100, so a burst
-beyond that capacity needs attention. The main-tip check and a Cloudflare
-upload are not an atomic operation, so a new commit can land while an upload is
-in progress. A successful `Verify` for that newer tip starts another release
-run; GitHub serializes these release runs, and the later successful release
-will proceed after the active run while it remains in the queue. A failed
-`Verify` does not deploy. This workflow does not configure Cloudflare native
-Workers Builds: its production branch and concurrency settings were not
-inspected by this change and must be checked separately before relying on this
-workflow as the only production publisher.
+The approved production path uses the existing Cloudflare Workers Builds
+trigger `NodeHub production (manual)` (`41eac24b-8389-43f0-b5b8-f5b4adf93210`).
+Its safe metadata was checked on 2026-10-19: it points to
+`sergiogordon/unetwork-uno-dashboard`, includes branch `main`, and has every
+path excluded so normal pushes do not publish automatically. Before a publish,
+confirm the exact reviewed merge SHA is still `main` and its required Verify
+check passed. Start the existing trigger with that full SHA, review only the
+safe build receipt for the same SHA and successful outcome, then run the
+GET-only `npm run cf:smoke` against `https://manage.unetworknodes.io`. Do not
+retrieve secret-bearing trigger settings or build payloads, use the retired
+`staging.unetworknodes.io` host, or change WAF/Access rules to reach it.
 
-```text
-staging job
-  check out Verify's exact SHA, with persisted Git credentials disabled
-  npm ci && npm run build    rebuild that source SHA; no artifact is transferred
-  confirm that SHA is still the main tip
-  wrangler deploy --env staging --message "$SOURCE_SHA"   Cloudflare credentials are set for this step only
-  node scripts/cloudflare-staging-readiness.mjs              anonymous fixed-origin GET; 180-second transient-only retry
-  npm run cf:accept                staging origin + fresh throwaway wallet
+`npm run cf:accept` is reserved for the local Workerd/Miniflare acceptance
+harness. It uses ephemeral D1, synthetic credentials and data, a loopback
+origin, stubbed provider egress that rejects unexpected destinations, and
+temporary auth state with restrictive permissions. It never targets production
+or staging and never creates real Stripe subscriptions or charges. The former
+signed public-origin acceptance path is retired. `cf:smoke` remains GET-only;
+do not run the write-capable `cf:accept` against a deployed origin.
 
-production job (needs: staging, environment: Production)
-  check out and rebuild the same Verify SHA
-  confirm that SHA is still the main tip
-  wrangler deploy --env production --message "$SOURCE_SHA"    Cloudflare credentials are set for this step only
-  npm run cf:smoke                    SMOKE_BASE_URL=https://manage.unetworknodes.io
-```
-
-The release workflow has `contents: read` permission and pins its GitHub
-actions to full commit SHAs. It does not run for pull requests, download
-artifacts from the upstream `Verify` run, or write GitHub repository state. The
-`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets are injected only
-into the corresponding Wrangler deploy steps. The production job uses the
-existing GitHub environment named `Production`. The owner-provided screenshot
-confirms that the environment exists, but its protection settings are not fully
-visible and have not been verified. The repository secret names are also
-confirmed from the owner-provided screenshot; their validity and Cloudflare
-permission scope will be exercised by the authorized deployment workflow. This
-change does not alter GitHub environment or secret settings.
-
-Each job rebuilds the exact source commit that passed `Verify`; there is no
-artifact handoff between jobs. The upstream run supplies the check result, and
-the release workflow supplies the Cloudflare environment-specific publish. The
-full SHA is attached to each Worker version as its deploy message.
-
-Before the stateful acceptance harness runs, the workflow calls
-`scripts/cloudflare-staging-readiness.mjs`. It sends only an unauthenticated GET
-to `https://staging.unetworknodes.io/api/health`, follows no redirects, and
-requires HTTP 200 JSON with `mode: "live"`. It retries known transient
-DNS/connectivity failures and HTTP 5xx responses for at most 180 seconds. It
-fails immediately on 403/421, redirects, other non-5xx statuses, malformed JSON,
-and a wrong health envelope; this is not a way around an access policy.
-
-The latest recorded staging report is in draft PR #77, which remains open and
-in draft. It reported a transient `ENOTFOUND` on the first post-deploy GET and
-then reported a WAF rule blocking the staging hostname; the PR does not resolve
-that policy. Current Cloudflare WAF settings and the current origin response
-are unverified: the executor's outbound CONNECT proxy blocked a direct GET, and
-Cloudflare settings were not inspected. A 403/421 from a future readiness
-check will fail before stateful acceptance; verify and resolve the staging
-hostname policy before expecting releases to pass this gate.
-
-Production is gated on staging answering a real signature. The default
-acceptance harness is stateful: it signs in with a newly generated throwaway
-wallet, checks account reads, attempts the expected-refusal reward opt-in, and
-round-trips the same dashboard layout for that new staging identity. The
-workflow pins `ACCEPT_BASE_URL` to the exact staging origin and keeps its cookie
-state in the disposable runner's temp directory. It does not opt into the
-optional message-triage queue branch or optional license-pass acceptance
-modules; the default invocation sends no customer messages and invokes no
-payment or claim flow. A failure at readiness or staging acceptance prevents
-the production job from starting.
-
-After production publishes, the job runs `npm run cf:smoke` against the exact
-production origin. This check uses GET requests only and verifies live health,
-the shell and its security headers, anonymous refusal of authenticated reads,
-that a server source path is not served, and the API boundary's unknown-route
-response. A smoke failure marks the release run failed after the publish; it
-does not automatically roll back the published version.
-
-The `concurrency.cancel-in-progress` setting is `false`: a newer push does not
-interrupt an upload already underway. The SHA checks stop stale runs before
-staging or production publish, including a check after the production
-environment gate and build.
-
-D1 migrations are not applied by the workflow. A schema change is a data
-decision rather than a build artifact, and it stays the reviewed manual step it
-is elsewhere in this file. A commit that adds a migration therefore needs its
-separate reviewed migration procedure completed for the applicable environment;
+The old staging deployment and WAF failure below are historical evidence only.
+The staging host remains intentionally blocked; this release path does not
+retry it or substitute another hostname. The existing GitHub `Production`
+environment and Cloudflare secret names are preserved; do not read credential
+values or bypass action-time grants. D1 migrations remain a separate reviewed
+step. A merge alone does not prove that a Cloudflare build or smoke check passed.
 the release workflow never runs a migration:
 
 ```bash

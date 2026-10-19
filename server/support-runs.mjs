@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { replyContext } from "./message-context.mjs";
 import { classifyUloMessage } from "./message-assist.mjs";
-import { SUPPORT_PILOT, pilotReservation } from "./support-pilot-budget.mjs";
+import { SUPPORT_PILOT, pilotReservation, supportPilotForTenant } from "./support-pilot-budget.mjs";
 import { supportContextWindow, selectSupportWindow, SUPPORT_CONTEXT_MAX_MESSAGES } from "./support-context-window.mjs";
 
 export const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
@@ -73,10 +73,11 @@ function publicRun(run) {
   return structuredClone({ ...publicFields, conversationRef: run.scopeId });
 }
 
-export function createSupportRuns({ store, brain, loadTarget, loadConversation, loadSupportData = null, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+export function createSupportRuns({ store, brain, loadTarget, loadConversation, loadSupportData = null, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns, maxDailyRunsForSession = null, maxTenantRuns = null, maxTenantRunsForSession = null } = {}) {
   if (!store || typeof store.saveRun !== "function" || typeof store.completeRun !== "function" || typeof store.claimRun !== "function" || typeof store.getRun !== "function" || typeof store.findRunByIdempotency !== "function"
     || !brain || typeof brain.prepare !== "function" || typeof loadTarget !== "function" || typeof loadConversation !== "function"
-    || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > SUPPORT_PILOT.maxRuns) {
+    || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > 125
+    || maxDailyRunsForSession !== null && typeof maxDailyRunsForSession !== "function") {
     throw new Error("SUPPORT_RUN_DEPENDENCY_INVALID");
   }
 
@@ -128,6 +129,15 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     const lastOperator = windowMessages.findLastIndex(message => message.isMine);
     const unanswered = windowMessages.slice(lastOperator + 1).filter(message => !message.isMine);
     const stamp = historyWindow.endAt;
+    const tenantRunLimit = typeof maxTenantRunsForSession === "function"
+      ? maxTenantRunsForSession(session)
+      : Number.isSafeInteger(maxTenantRuns) ? maxTenantRuns : supportPilotForTenant(tenantId).maxRuns;
+    const dailyRunLimit = typeof maxDailyRunsForSession === "function"
+      ? maxDailyRunsForSession(session)
+      : maxDailyRuns;
+    if (!Number.isSafeInteger(dailyRunLimit) || dailyRunLimit < 1 || dailyRunLimit > 125) {
+      throw failure("SUPPORT_RUN_DAILY_LIMIT_INVALID", 503);
+    }
     const runBase = {
       tenantId, subjectId: session.subjectId, participantId, licenseId: input.licenseId, leaseId: target.leaseId,
       conversationId: input.conversationId, scopeId: scope, runId: randomUUID(), idempotencyKey: input.idempotencyKey,
@@ -136,11 +146,11 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       availability: "unavailable", reviewReasons: [], deliveryPermission: "prohibited", customerDraft: null,
       summary: "Reply preparation is in progress.", provenance: null, reason: "RUN_IN_PROGRESS",
       approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
-      pilotBudget: pilotReservation(tenantId),
+      pilotBudget: tenantRunLimit <= supportPilotForTenant(tenantId).maxRuns ? pilotReservation(tenantId) : null,
       dataView: null,
       leaseExpiresAt: new Date(Date.parse(stamp) + SUPPORT_RUN_LEASE_MS).toISOString(),
     };
-    const claimed = await store.claimRun(runBase, { maxDailyRuns });
+    const claimed = await store.claimRun(runBase, { maxDailyRuns: dailyRunLimit, maxTenantRuns: tenantRunLimit });
     if (claimed.runId !== runBase.runId) return publicRun(await recover(claimed));
     try {
       let result = null;
@@ -161,9 +171,11 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
             tenantId, threadId: scope, conversationId: input.conversationId, licenseId: input.licenseId,
             participantIdentity: participantId, messages: windowMessages, unansweredMessageIds: unanswered.map(message => message.id),
             historyWindow, historyPartial: runBase.historyPartial,
+            aiRunIdempotencyKey: `${runBase.runId}:support_run`,
             guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {}, supportData: dataView,
           }, { session, assertSession });
         } catch (error) {
+          if (typeof error?.code === "string" && error.code.startsWith("AI_RUN_")) throw error;
           reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
         }
       }

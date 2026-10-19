@@ -35,6 +35,7 @@ export function createUloReplyDraftPreparer({
   openAiApiKey = null,
   decisionLayer = null,
   draftProviderOverride = null,
+  createAiMeter = null,
   loadLicenseMetrics = null,
   now = Date.now,
 } = {}) {
@@ -44,37 +45,37 @@ export function createUloReplyDraftPreparer({
 
   async function resolveDraftProvider(session, messages) {
     if (draftProviderOverride) {
-      return { draftProvider: draftProviderOverride, policyPack: supportReplyPolicyPackWithExtra() };
+      return { draftProvider: draftProviderOverride, policyPack: supportReplyPolicyPackWithExtra(), meter: null };
     }
     let extra = [];
+    let apiKey = null;
+    let fundingMode = null;
     if (selfServiceLuna && lunaSettings && lunaKnowledge && typeof retrieveKnowledgeFn === "function") {
       try {
         const settings = await lunaSettings.runtime(session);
         const snapshot = await lunaKnowledge.snapshot(session);
         extra = retrieveKnowledgeFn(snapshot, messages ?? []);
         if (settings?.apiKey) {
-          return {
-            draftProvider: createSupportReplyOpenAIProvider({ apiKey: settings.apiKey, fetchImpl: upstreamFetch }),
-            policyPack: supportReplyPolicyPackWithExtra(extra),
-          };
+          apiKey = settings.apiKey;
+          fundingMode = "byok";
         }
       } catch {
         /* fall through to deployment credentials or deterministic */
       }
     }
-    if (supportConsent && supportBudgetApproved && typeof openAiApiKey === "string" && openAiApiKey.length > 0) {
-      return {
-        draftProvider: createSupportReplyOpenAIProvider({ apiKey: openAiApiKey, fetchImpl: upstreamFetch }),
-        policyPack: supportReplyPolicyPackWithExtra(extra),
-      };
+    if (!apiKey && supportConsent && supportBudgetApproved && typeof openAiApiKey === "string" && openAiApiKey.length > 0) {
+      apiKey = openAiApiKey;
+      fundingMode = "platform";
     }
+    if (apiKey) return { apiKey, fundingMode, policyPack: supportReplyPolicyPackWithExtra(extra), meter: null };
     return {
       draftProvider: createSupportReplyDeterministicDraftProvider(),
       policyPack: supportReplyPolicyPackWithExtra(extra),
+      meter: null,
     };
   }
 
-  return async function prepareUloReplyDraft({ session, target, conversation, threadId, unansweredMessageIds = null }) {
+  return async function prepareUloReplyDraft({ session, target, conversation, threadId, unansweredMessageIds = null, aiRunIdempotencyKey = null }) {
     const operatorSubjectId = session?.subjectId;
     const baseInput = supportBrainThreadInput(session, target, conversation, { threadId });
     const messages = annotateOperatorMessages(baseInput.messages ?? [], operatorSubjectId);
@@ -84,7 +85,17 @@ export function createUloReplyDraftPreparer({
       baseInput,
       loadLicenseMetrics,
     });
-    const { draftProvider, policyPack } = await resolveDraftProvider(session, input.messages);
+    const resolved = await resolveDraftProvider(session, input.messages);
+    let { draftProvider, policyPack, meter } = resolved;
+    if (resolved.apiKey) {
+      meter = typeof createAiMeter === "function" ? createAiMeter({
+        session,
+        purpose: "ulo_scheduled_draft",
+        idempotencyKey: aiRunIdempotencyKey ?? `${session.tenantId}:${threadId}:${input.messages.at(-1)?.id ?? "latest"}`,
+        fundingMode: resolved.fundingMode,
+      }) : null;
+      draftProvider = createSupportReplyOpenAIProvider({ apiKey: resolved.apiKey, fetchImpl: meter?.fetchImpl ?? upstreamFetch });
+    }
     const brain = createSupportBrain({
       store,
       decisionLayer: jev,
@@ -94,11 +105,21 @@ export function createUloReplyDraftPreparer({
       groundedModelContext: draftProvider.provider === "openai-responses",
       now,
     });
-    const result = await brain.prepare({
-      ...input,
-      messages: annotateOperatorMessages(input.messages ?? baseInput.messages ?? [], operatorSubjectId),
-      unansweredMessageIds: Array.isArray(unansweredMessageIds) ? unansweredMessageIds : [],
-    });
+    let result;
+    try {
+      result = await brain.prepare({
+        ...input,
+        messages: annotateOperatorMessages(input.messages ?? baseInput.messages ?? [], operatorSubjectId),
+        unansweredMessageIds: Array.isArray(unansweredMessageIds) ? unansweredMessageIds : [],
+      });
+      if (meter) {
+        if (meter.phase === "uncertain") await meter.fail();
+        else await meter.settle(result?.errorCode ? "failed" : "succeeded");
+      }
+    } catch (error) {
+      if (meter) await meter.fail();
+      throw error;
+    }
     // Preserve the legacy style fallback for outputs that passed the support
     // brain's post-generation safety gate. Rejected output is stored with a
     // null originalDraft, so it cannot be restored as a queueable reply.

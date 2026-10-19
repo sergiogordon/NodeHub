@@ -7,6 +7,7 @@ import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { createD1AiRunLedger } from "./storage/d1-ai-run-ledger.mjs";
 import { LUNA_TERMS } from "./support-ai-settings.mjs";
 import { signGrokBotRequest } from "./ulo-reply-hmac.mjs";
 
@@ -431,6 +432,8 @@ test("self-service account key enables native flagged drafts with no auto-send, 
   assert.equal(response.body.data.deliveryPermission, "copy_only"); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.call(route, h.input)).body.data.runId, response.body.data.runId); assert.equal(h.state.calls.length, 2);
   const status = await h.call("/api/settings/luna"); assert.equal(status.body.data.usedRuns, 1); assert.doesNotMatch(JSON.stringify(status.body), /synthetic-personal|apiKey/);
+  const accountSession = await h.call("/api/session");
+  assert.deepEqual(accountSession.body.data.aiRunUsage, { period: "2026-10", used: 1, limit: 10, remaining: 9, resetsAt: "2026-11-01T00:00:00.000Z" });
   const disabled = await h.call("/api/settings/luna", { action: "disable", revision: h.state.settingsRevision }); assert.equal(disabled.status, 200);
   assert.equal((await h.call(route, h.input)).status, 503);
   const messaging = await h.call("/api/licenses/messaging?licenseId=license-one&page=1"); assert.equal(messaging.status, 200); assert.equal(messaging.body.data.replyAssist.mode, "legacy");
@@ -505,7 +508,11 @@ test("native BFF draft binds redacted current context and persists before respon
   assert.equal(packet.evidence.find(item => item.id === "evidence:dailyLicenseHistory").measurementWindow.timezone, "UTC");
   assert.ok(await h.db.prepare("SELECT run_id FROM support_runs WHERE run_id = ?").bind(run.runId).first());
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2);
-  assert.equal((await h.call(route, { ...h.input, idempotencyKey: "over-budget" })).status, 429); assert.equal(h.state.calls.length, 2);
+  const secondRun = await h.call(route, { ...h.input, idempotencyKey: "second-free-run" });
+  assert.equal(secondRun.status, 200, JSON.stringify(secondRun.body));
+  assert.equal(h.state.calls.length, 4, "the legacy 1/day environment knob cannot undercut Free's 10/month allowance");
+  assert.equal((await h.call(route, { ...h.input, idempotencyKey: "second-free-run" })).body.data.runId, secondRun.body.data.runId);
+  assert.equal(h.state.calls.length, 4);
 });
 
 test("default-off D1 dashboard works before the separately approved support-run migration", async t => {
@@ -541,8 +548,20 @@ test("native D1 persists only encrypted run review state and never plaintext int
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2, "restart/review/copy/idempotent read make no further model calls or sends");
 });
 
-test("BFF enforces the cumulative ten-run envelope before an eleventh external generation", async t => {
+test("BFF enforces the Free monthly AI ledger before provider egress", async t => {
   const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const ledger = createD1AiRunLedger({ db: h.db });
+  for (let index = 0; index < 10; index++) await ledger.reserve({ tenantId: h.tenantId, idempotencyKey: `preexisting-ai-run-${index}`, purpose: "support_run", provider: "openai-responses", fundingMode: "platform", maxRuns: 10 });
+  const denied = await h.call(route, h.input);
+  assert.equal(denied.status, 429); assert.equal(denied.body.error.code, "AI_RUN_MONTHLY_LIMIT_REACHED");
+  assert.equal(h.state.modelRequests ?? 0, 0);
+  assert.equal((await ledger.usage(h.tenantId)).runs, 10);
+});
+
+test("legacy pilot still enforces its cumulative ten-run envelope before an eleventh external generation", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  await h.db.prepare("UPDATE accounts SET plan_id='pilot' WHERE id=?").bind(h.tenantId).run();
+  h.restart();
   for (let index = 0; index < 10; index++) {
     const response = await h.call(route, { ...h.input, idempotencyKey: `pilot-${index}` });
     assert.equal(response.status, 200, JSON.stringify(response.body));

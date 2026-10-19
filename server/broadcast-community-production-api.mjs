@@ -6,6 +6,10 @@ import { createLunaSettings } from './support-ai-settings.mjs';
 import { createGuideService } from './luna-guides.mjs';
 import { createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1CommunityGenerationBudget } from './storage/d1-community-generation-budget.mjs';
+import { createD1AiRunLedger } from './storage/d1-ai-run-ledger.mjs';
+import { createMeteredAiRun } from './ai-run-meter.mjs';
+import { effectivePlanId, getPlanDefinition } from './entitlements.mjs';
+import { supportPilotForTenant } from './support-pilot-budget.mjs';
 import { createCommunityResponsesProvider } from './broadcast-community-responses.mjs';
 import { COMMUNITY_GENERATION_ACCEPTED,validateCommunityGeneratedDraft } from './broadcast-community-drafting.mjs';
 import { communityFailure } from './owner-community-policy.mjs';
@@ -30,6 +34,7 @@ export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl
   const knowledge=dependencies?.knowledge??createKnowledgeService({store:stores.knowledgeStore,assertOwner:()=>{},now,textOnly:true,readGuidePolicies:(s,r)=>guides.policies(s,r)});
   const snapshot=await knowledge.snapshot(owner),knowledgeGuard=await knowledge.assertSnapshot(owner,snapshot);
   let ticket;
+  let aiMeter = null;
   const current=async()=>{
    await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);
    if(ticket)await context.assertTicket(credentials,owner,ticket.ticketId);
@@ -44,13 +49,25 @@ export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl
    // already exists and is unique per job. No rollback or cross-D1 atomic claim
    // is asserted: uncertain reserve/dispatch stays counted and never retries.
    const reservation=await budget.reserve(owner,ticket.job,raw.idempotencyKey);await current();
-   const provider=dependencies?.provider??createCommunityResponsesProvider({apiKey:runtime.apiKey,fetchImpl,beforeCall:current});
+   const planRow=await db.prepare('SELECT a.plan_id,s.status AS subscription_status FROM accounts a LEFT JOIN subscriptions s ON s.account_id=a.id WHERE a.id=? AND a.status=\'active\'').bind(owner.tenantId).first();
+   const planId=planRow?effectivePlanId(planRow.plan_id,planRow.subscription_status):null;
+   const plan=getPlanDefinition(planId);
+   const maxRuns=Number.isSafeInteger(plan?.limits?.monthlyAiRuns)&&plan.limits.monthlyAiRuns>0?plan.limits.monthlyAiRuns:planId==='pilot'?supportPilotForTenant(owner.tenantId).maxRuns:null;
+   if(!maxRuns)throw communityFailure('AI_RUN_PLAN_LIMIT_UNAVAILABLE',503);
+   const aiLedger=dependencies?.aiRunLedger??createD1AiRunLedger({db,now});
+   aiMeter=createMeteredAiRun({ledger:aiLedger,tenantId:owner.tenantId,maxRuns,idempotencyKey:raw.idempotencyKey,purpose:'community_generation',provider:'openai-responses',fundingMode:'byok',fetchImpl});
+   // Reserve before calling an injected provider as well as before the real
+   // transport. BYOK has no platform-dollar charge, but still uses the plan's
+   // monthly AI run allowance.
+   await aiMeter.reserveAndDispatch();
+   const provider=dependencies?.provider??createCommunityResponsesProvider({apiKey:runtime.apiKey,fetchImpl:aiMeter.fetchImpl,beforeCall:current});
    const draft=await provider.generate(structuredClone(ticket.packet));
    if(!validateCommunityGeneratedDraft(draft,ticket.packet))throw communityFailure('COMMUNITY_GENERATION_UNSAFE',409);
    await current();const review=await provider.review(structuredClone({...ticket.packet,draft}));
    if(!exact(review,['approved','toneAccepted','bodyHash'])||review.approved!==true||review.toneAccepted!==true||review.bodyHash!==hash(draft.customerDraft))throw communityFailure('COMMUNITY_GENERATION_REVIEW_FAILED',409);
+   await aiMeter.settle('succeeded');
    await current();const result=await context.complete(credentials,owner,ticket.ticketId,{draft,review,reservationId:reservation.reservationId});await currentAfterCompletion();return result;
-  }catch(error){if(ticket)try{await context.fail(credentials,owner,ticket.ticketId);}catch{/* Conservative receipt remains claimed/uncertain. No resend or refund. */}throw error;}
+  }catch(error){if(aiMeter)try{await aiMeter.fail();}catch{/* Dispatched receipt remains counted. */}if(ticket)try{await context.fail(credentials,owner,ticket.ticketId);}catch{/* Conservative receipt remains claimed/uncertain. No resend or refund. */}throw error;}
   async function currentAfterCompletion(){await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);}
  }
  return Object.freeze({generate});
