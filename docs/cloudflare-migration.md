@@ -890,7 +890,7 @@ staging job
   node scripts/cloudflare-staging-readiness.mjs              anonymous fixed-origin GET; 180-second transient-only retry
   npm run cf:accept                staging origin + fresh throwaway wallet
 
-production job (needs: staging, environment: production)
+production job (needs: staging, environment: Production)
   check out and rebuild the same Verify SHA
   confirm that SHA is still the main tip
   wrangler deploy --env production --message "$SOURCE_SHA"    Cloudflare credentials are set for this step only
@@ -901,13 +901,13 @@ The release workflow has `contents: read` permission and pins its GitHub
 actions to full commit SHAs. It does not run for pull requests, download
 artifacts from the upstream `Verify` run, or write GitHub repository state. The
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets are injected only
-into the corresponding Wrangler deploy steps. The production job declares a
-GitHub environment named `production`, but its existence and protections have
-not been verified. Before merging or activating this workflow, review and
-configure the intended environment protections and verify the credential
-names, availability and least-privilege scope. Keep the deployment PR blocked
-from merge until both reviews are complete; this change does not alter GitHub
-environment or secret settings.
+into the corresponding Wrangler deploy steps. The production job uses the
+existing GitHub environment named `Production`. The owner-provided screenshot
+confirms that the environment exists, but its protection settings are not fully
+visible and have not been verified. The repository secret names are also
+confirmed from the owner-provided screenshot; their validity and Cloudflare
+permission scope will be exercised by the authorized deployment workflow. This
+change does not alter GitHub environment or secret settings.
 
 Each job rebuilds the exact source commit that passed `Verify`; there is no
 artifact handoff between jobs. The upstream run supplies the check result, and

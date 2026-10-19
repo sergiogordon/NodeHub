@@ -64,7 +64,8 @@ test("staging signed acceptance gates production and targets only staging", () =
   assert.match(acceptanceScript, /if \(process\.env\.ACCEPT_AUTOMATION === "1"\)/);
   assert.match(acceptanceScript, /kind: "message_triage"/);
   assert.match(workflow, /needs: staging/);
-  assert.match(workflow, /environment: production/);
+  assert.match(workflow, /^\x20{4}environment: Production$/m);
+  assert.doesNotMatch(workflow, /^\x20{4}environment: production$/m);
   assert.match(workflow.slice(smoke), /SMOKE_BASE_URL: https:\/\/manage\.unetworknodes\.io/);
   assert.match(workflow.slice(smoke), /npm run cf:smoke/);
 });
