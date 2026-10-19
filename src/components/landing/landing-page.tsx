@@ -63,7 +63,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
     <a className="landing-skip" href="#landing-main">Skip to content</a>
     <header className="landing-header landing-container">
       <a className="landing-brand" href="#" aria-label="NodeHub home"><BrandMark className="landing-mark" /><span translate="no">NodeHub</span></a>
-      <nav className="landing-nav" aria-label="Public navigation"><a href="#earnings">Product</a><a href="#messages">Messages</a><a href="#license-pass">License Pass</a><a href="#demo">Demo</a></nav>
+      <nav className="landing-nav" aria-label="Public navigation"><a href="#earnings">Product</a><a href="#messages">Messages</a><a href="#license-pass">License Pass</a><a href="#pricing">Pricing</a><a href="#pricing-faq">FAQ</a><a href="#demo">Demo</a></nav>
       <div className="landing-header-actions">
         <ThemeToggle theme={theme} onToggle={toggle} />
         <a className="landing-signin" href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a>
@@ -152,6 +152,94 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
         <Capture theme={theme} name="overview-blue" alt="NodeHub Overview with the blue accent: blue chart bars, controls, and canvas shade, using synthetic data." />
       </section>
 
+      <section id="pricing" className="landing-section landing-container" aria-labelledby="landing-pricing-title">
+        <div className="landing-section-head">
+          <h2 id="landing-pricing-title">One console, with a plan for every fleet.</h2>
+          <p>All current NodeHub features are included across plans. Recommended node ranges are guidance for choosing a fit. Included AI reply usage increases by plan; exact limits are still being confirmed, and there are no surprise overage charges.</p>
+        </div>
+        <p className="landing-pricing-availability">Starter and Pro are planned at the monthly prices shown. Paid checkout is not available yet.</p>
+
+        <div className="landing-pricing-grid">
+          <article className="landing-plan" aria-labelledby="landing-plan-free">
+            <div className="landing-plan-top">
+              <div>
+                <p className="landing-plan-label">Free</p>
+                <h3 id="landing-plan-free">For getting started</h3>
+              </div>
+              <p className="landing-plan-price"><strong>$0</strong><span> ongoing</span></p>
+            </div>
+            <p className="landing-plan-fit">Recommended for 1–2 nodes</p>
+            <ul className="landing-plan-details">
+              <li>All current NodeHub features</li>
+              <li>Limited AI replies</li>
+              <li>Ongoing plan; may change in the future with notice</li>
+            </ul>
+            <Button asChild className="landing-button landing-plan-action"><a href="#/overview">Open NodeHub</a></Button>
+          </article>
+
+          <article className="landing-plan" aria-labelledby="landing-plan-starter">
+            <div className="landing-plan-top">
+              <div>
+                <p className="landing-plan-label">Starter</p>
+                <h3 id="landing-plan-starter">More room to grow</h3>
+              </div>
+              <p className="landing-plan-price"><strong>$9</strong><span> / month</span></p>
+            </div>
+            <p className="landing-plan-fit">Recommended for 3–7 nodes</p>
+            <ul className="landing-plan-details">
+              <li>All current NodeHub features</li>
+              <li>More included AI usage</li>
+              <li>Paid access is not available yet</li>
+            </ul>
+          </article>
+
+          <article className="landing-plan landing-plan-pro" aria-labelledby="landing-plan-pro">
+            <div className="landing-plan-top">
+              <div>
+                <p className="landing-plan-label">Pro</p>
+                <h3 id="landing-plan-pro">For larger operations</h3>
+              </div>
+              <p className="landing-plan-price"><strong>$19</strong><span> / month</span></p>
+            </div>
+            <p className="landing-plan-fit">Recommended for larger UNOs, more active ULOs, or 8+ nodes</p>
+            <ul className="landing-plan-details">
+              <li>All current NodeHub features</li>
+              <li>Highest included AI usage</li>
+              <li>Paid access is not available yet</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section id="pricing-faq" className="landing-section landing-container landing-pricing-faq" aria-labelledby="landing-pricing-faq-title">
+        <div className="landing-section-head">
+          <h2 id="landing-pricing-faq-title">Pricing questions</h2>
+          <p>How plan fit, feature access, AI usage, and availability work.</p>
+        </div>
+        <div className="landing-faq-list">
+          <details>
+            <summary>Do paid plans unlock more features?</summary>
+            <p>No. All current NodeHub features are available across plans. Plans differ in recommended fleet fit and included AI usage.</p>
+          </details>
+          <details>
+            <summary>Are the node ranges hard limits?</summary>
+            <p>No. The ranges are recommendations to help you choose a plan. They do not describe an enforced node limit or automatic upgrade.</p>
+          </details>
+          <details>
+            <summary>How does included AI usage work?</summary>
+            <p>AI replies are limited on every plan, with more included as the plan level increases. Exact limits are still being confirmed. AI usage will not create surprise overage charges.</p>
+          </details>
+          <details>
+            <summary>Can I get Starter or Pro now?</summary>
+            <p>Not yet. Starter is planned at $9 per month and Pro at $19 per month, but paid checkout is not available yet.</p>
+          </details>
+          <details>
+            <summary>Is the Free plan a trial?</summary>
+            <p>No. Free is an ongoing plan, not a 30-day trial. The Free offering may change in the future with notice.</p>
+          </details>
+        </div>
+      </section>
+
       <section id="demo" className="landing-demo" aria-labelledby="landing-demo-title">
         <div className="landing-container landing-demo-inner">
           <div>
@@ -171,7 +259,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
         <a className="landing-brand" href="#"><BrandMark className="landing-mark" /><span translate="no">NodeHub</span></a>
         <p>An independent operator console for Unetwork node owners.</p>
       </div>
-      <nav aria-label="Footer navigation"><a href="#earnings">Product</a><a href="#license-pass">License Pass</a><a href="#demo">Demo</a><a href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
+      <nav aria-label="Footer navigation"><a href="#earnings">Product</a><a href="#license-pass">License Pass</a><a href="#pricing">Pricing</a><a href="#pricing-faq">FAQ</a><a href="#demo">Demo</a><a href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
       <p className="landing-relationship">NodeHub is not the Unetwork platform and does not control network rewards, task assignments, or withdrawals.</p>
     </footer>
   </div>;
