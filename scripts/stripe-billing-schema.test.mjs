@@ -5,12 +5,14 @@ import {
   AI_RUN_MIGRATION,
   STRIPE_LIVE_CHECKOUT_MIGRATION,
   assertStripeExpectedHead,
+  assertStripeMigrationDefinition,
   assertStripeMigrationInventory,
-  assertStripeSchemaState,
+  parseStripePendingMigrationList,
 } from "./stripe-billing-schema.mjs";
 import { readMigrations } from "../server/storage/migration-fixtures.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/stripe-billing-schema.yml", import.meta.url), "utf8");
+const migrationSql = readFileSync(new URL("../migrations/0047_stripe_live_checkout_reservations.sql", import.meta.url), "utf8");
 
 test("Stripe migration workflow uses executable GitHub expressions and an in-script exact-main recheck", () => {
   const expressionStart = "${{";
@@ -20,24 +22,15 @@ test("Stripe migration workflow uses executable GitHub expressions and an in-scr
   assert.match(workflow, /node scripts\/stripe-billing-schema\.mjs/);
 });
 
-const baseColumns = [
-  "account_id",
-  "plan_id",
-  "idempotency_key",
-  "stripe_session_id",
-  "session_expires_at",
-  "expires_at",
-  "created_at",
-].map(name => ({ name, type: name.endsWith("_at") ? "INTEGER" : "TEXT", notnull: 0 }));
-const baseSql = [
-  "CREATE TABLE stripe_checkout_reservations (",
-  "account_id TEXT, plan_id TEXT, idempotency_key TEXT,",
-  "stripe_session_id TEXT CHECK (stripe_session_id IS NULL OR stripe_session_id GLOB 'cs_test_*'),",
-  "session_expires_at INTEGER, expires_at INTEGER, created_at INTEGER",
-  ") STRICT",
-].join("\n");
+test("Stripe migration source only adds the nullable live-session column", () => {
+  assert.equal(assertStripeMigrationDefinition(migrationSql), true);
+  assert.throws(
+    () => assertStripeMigrationDefinition(migrationSql.replace("ADD COLUMN", "DROP COLUMN")),
+    /STRIPE_MIGRATION_DEFINITION_MISMATCH/,
+  );
+});
 
-test("Stripe migration inventory allows only the reviewed 0047 migration and requires the AI ledger", () => {
+test("Stripe migration inventory allows only reviewed 0047 and requires AI ledger 0046", () => {
   const baseline = readMigrations().filter(row => row.name !== STRIPE_LIVE_CHECKOUT_MIGRATION).map(row => ({ name: row.name }));
   assert.deepEqual(assertStripeMigrationInventory(baseline), [STRIPE_LIVE_CHECKOUT_MIGRATION]);
   assert.deepEqual(assertStripeMigrationInventory([...baseline, { name: STRIPE_LIVE_CHECKOUT_MIGRATION }]), []);
@@ -52,6 +45,29 @@ test("Stripe migration inventory allows only the reviewed 0047 migration and req
   assert.throws(
     () => assertStripeMigrationInventory([{}]),
     /STRIPE_MIGRATION_INVENTORY_INVALID/,
+  );
+});
+
+test("Stripe migration list parser handles pending, empty, and invalid results", () => {
+  const pendingOutput = [
+    "Migrations to be applied:",
+    "┌────────────────────────────────────────────────┐",
+    "│ Name                                           │",
+    "├────────────────────────────────────────────────┤",
+    "│ 0047_stripe_live_checkout_reservations.sql     │",
+    "└────────────────────────────────────────────────┘",
+  ].join("\n");
+  assert.deepEqual(parseStripePendingMigrationList(pendingOutput), [STRIPE_LIVE_CHECKOUT_MIGRATION]);
+  assert.deepEqual(parseStripePendingMigrationList("✅ No migrations to apply!"), []);
+  assert.throws(
+    () => parseStripePendingMigrationList("Wrangler output changed"),
+    /STRIPE_MIGRATION_LIST_UNRECOGNIZED/,
+  );
+  assert.throws(
+    () => parseStripePendingMigrationList(
+      pendingOutput.replace(STRIPE_LIVE_CHECKOUT_MIGRATION, "9999_unreviewed.sql"),
+    ),
+    /STRIPE_MIGRATION_LIST_UNRECOGNIZED/,
   );
 });
 
@@ -70,43 +86,4 @@ test("Stripe exact-head guard rejects source and main ref drift before apply", (
     () => assertStripeExpectedHead({ expectedHead: "invalid", actualHead: "invalid", mainHead: "invalid" }),
     /STRIPE_SCHEMA_EXPECTED_HEAD_INVALID/,
   );
-});
-
-test("Stripe schema check accepts the original test-only reservation table before 0047", () => {
-  assert.deepEqual(assertStripeSchemaState({
-    appliedNames: [AI_RUN_MIGRATION],
-    tableSql: baseSql,
-    columns: baseColumns,
-  }), { migrationApplied: false, liveColumnPresent: false });
-});
-
-test("Stripe schema check accepts the nullable live session column after 0047 and retains test constraint", () => {
-  const tableSql = baseSql.replace(
-    ") STRICT",
-    ", stripe_live_session_id TEXT CHECK (stripe_live_session_id IS NULL OR stripe_live_session_id GLOB 'cs_live_*')) STRICT",
-  );
-  const columns = [...baseColumns, { name: "stripe_live_session_id", type: "TEXT", notnull: 0 }];
-  assert.deepEqual(assertStripeSchemaState({
-    appliedNames: [AI_RUN_MIGRATION, STRIPE_LIVE_CHECKOUT_MIGRATION],
-    tableSql,
-    columns,
-  }), { migrationApplied: true, liveColumnPresent: true });
-});
-
-test("Stripe schema check rejects migration ledger/schema drift and a widened legacy test column", () => {
-  assert.throws(() => assertStripeSchemaState({
-    appliedNames: [AI_RUN_MIGRATION, STRIPE_LIVE_CHECKOUT_MIGRATION],
-    tableSql: baseSql,
-    columns: baseColumns,
-  }), /STRIPE_CHECKOUT_MIGRATION_STATE_DIVERGED/);
-  assert.throws(() => assertStripeSchemaState({
-    appliedNames: [AI_RUN_MIGRATION],
-    tableSql: baseSql + ", stripe_live_session_id TEXT",
-    columns: [...baseColumns, { name: "stripe_live_session_id", type: "TEXT", notnull: 0 }],
-  }), /STRIPE_CHECKOUT_MIGRATION_STATE_DIVERGED/);
-  assert.throws(() => assertStripeSchemaState({
-    appliedNames: [AI_RUN_MIGRATION],
-    tableSql: baseSql.replace("'cs_test_*'", "'cs_*'"),
-    columns: baseColumns,
-  }), /STRIPE_CHECKOUT_BASE_SCHEMA_MISMATCH/);
 });
