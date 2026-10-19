@@ -7,6 +7,7 @@ import { uloReplyQueuePayload } from "./ulo-reply-automation.mjs";
 import { uloReplySupportPolicyPack, uloReplySupportSkillChunkCount } from "./ulo-reply-policy.mjs";
 import { lintUloReplyDraft, polishUloReplyDraft } from "./ulo-reply-style.mjs";
 import { uloReplyMetricsOperatorGuidance } from "./ulo-reply-license-metrics.mjs";
+import { LUNA_TERMS } from "./support-ai-settings.mjs";
 
 const TENANT = "acct_" + "b".repeat(32);
 const SESSION = { tenantId: TENANT, subjectId: "op-1" };
@@ -274,4 +275,79 @@ test("deployment-key ULO drafts are restricted to the configured account and nev
     assert.equal(meterCreations, 0);
     assert.notEqual(result.provenance?.provider, "openai-responses");
   }
+});
+
+test("deployment-key ULO drafts stop when the verified model-price window expires", async () => {
+  let meterCreations = 0;
+  const prepare = createUloReplyDraftPreparer({
+    store: createInMemorySupportBrainStore(),
+    supportBrainThreadInput,
+    now: () => Date.parse(LUNA_TERMS.pricingValidUntil),
+    supportConsent: true,
+    supportBudgetApproved: true,
+    platformTenantId: TENANT,
+    openAiApiKey: "synthetic-platform-key",
+    createAiMeter: async () => { meterCreations += 1; throw new Error("Expired platform pricing must not meter or call a provider"); },
+  });
+  const result = await prepare({
+    session: SESSION,
+    target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+    conversation: { messages: [{ id: "m1", body: "My uptime is not updating. Can you help?", sentAt: new Date(Date.parse(LUNA_TERMS.pricingValidUntil) - 60_000).toISOString(), senderUserId: "ulo-1" }] },
+    threadId: "conv-fixture",
+  });
+  assert.equal(meterCreations, 0);
+  assert.notEqual(result.provenance?.provider, "openai-responses");
+});
+
+test("deployment-key ULO drafts may use only the configured tenant during verified pricing", async () => {
+  let meterCreations = 0, providerCalls = 0;
+  const preparedReply = {
+    replyNeeded: false,
+    intent: "status",
+    issueSummary: "No reply is needed.",
+    customerDraft: null,
+    escalationRecommended: false,
+    escalationReason: null,
+    missingFacts: [],
+    usedPolicyIds: [],
+    claimSupport: [],
+    toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
+  };
+  const prepare = createUloReplyDraftPreparer({
+    store: createInMemorySupportBrainStore(),
+    supportBrainThreadInput,
+    now: () => NOW + 60_000,
+    supportConsent: true,
+    supportBudgetApproved: true,
+    platformTenantId: TENANT,
+    openAiApiKey: "synthetic-platform-key",
+    createAiMeter: async options => {
+      meterCreations += 1;
+      assert.equal(options.fundingMode, "platform");
+      return {
+        get phase() { return "dispatched"; },
+        fetchImpl: async url => {
+          providerCalls += 1;
+          assert.equal(new URL(url).origin, "https://api.openai.com");
+          if (url.endsWith("/input_tokens")) return Response.json({ input_tokens: 1 });
+          return Response.json({
+            status: "completed",
+            output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(preparedReply) }] }],
+            usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: {}, output_tokens_details: {} },
+          });
+        },
+        async settle(outcome) { assert.equal(outcome, "succeeded"); },
+        async fail() {},
+      };
+    },
+  });
+  const result = await prepare({
+    session: SESSION,
+    target: { licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-fixture" },
+    conversation: FIXTURE_CONVERSATION("Thanks, that answers my question."),
+    threadId: "conv-fixture",
+  });
+  assert.equal(meterCreations, 1);
+  assert.equal(providerCalls, 2);
+  assert.equal(result.provenance?.provider, "openai-responses");
 });

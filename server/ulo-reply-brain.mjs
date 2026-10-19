@@ -9,6 +9,7 @@ import {
 } from "./support-reply-draft.mjs";
 import { retrieveKnowledge } from "./luna-knowledge.mjs";
 import { annotateOperatorMessages } from "./ulo-reply-thread.mjs";
+import { platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 
 function draftBodyFromPrepare(result) {
   if (!result?.draft) return null;
@@ -66,10 +67,10 @@ export function createUloReplyDraftPreparer({
         // deterministic provider below.
       }
     }
-    if (!apiKey && !selfServiceLuna && supportConsent && supportBudgetApproved
+    if (!apiKey && !selfServiceLuna && platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: openAiApiKey, now })
       && typeof platformTenantId === "string" && platformTenantId.length > 0
       && (session?.tenantId ?? session?.subjectId) === platformTenantId
-      && typeof openAiApiKey === "string" && openAiApiKey.length > 0) {
+    ) {
       apiKey = openAiApiKey;
       fundingMode = "platform";
     }

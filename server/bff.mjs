@@ -68,7 +68,7 @@ import { createD1AiRunLedger } from "./storage/d1-ai-run-ledger.mjs";
 import { createMeteredAiRun } from "./ai-run-meter.mjs";
 import { effectivePlanId, getPlanDefinition } from "./entitlements.mjs";
 import { supportPilotForTenant } from "./support-pilot-budget.mjs";
-import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery } from "./support-ai-settings.mjs";
+import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery, lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createD1UloReplyStore } from "./storage/d1-ulo-reply-store.mjs";
@@ -1989,6 +1989,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
   const supportRunBrain = { async prepare(input, { session, assertSession = () => {} } = {}) {
     const settings = selfServiceLuna ? await lunaSettings.runtime(session) : null;
+    const pricingCheckedAt = Date.now();
+    const pricingClock = () => pricingCheckedAt;
+    const platformPricingCurrent = lunaRatesCurrent(pricingClock);
     const knowledgeSnapshot = await lunaKnowledge.snapshot(session);
     const current = async () => {
       assertSession();
@@ -1997,7 +2000,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       await lunaKnowledge.assertSnapshot(session, knowledgeSnapshot);
       assertSession();
     };
-    const apiKey = settings?.apiKey ?? (supportConsent && supportBudgetApproved && env.OPENAI_API_KEY ? env.OPENAI_API_KEY : null);
+    const apiKey = settings?.apiKey ?? (platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: env.OPENAI_API_KEY, now: pricingClock }) ? env.OPENAI_API_KEY : null);
     const fundingMode = settings?.apiKey ? "byok" : "platform";
     const meter = apiKey ? await createAiMeter({
       session,
@@ -2012,7 +2015,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const relevantPolicies=retrieveKnowledge(knowledgeSnapshot,input.messages);
     const modelBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
       draftProvider: apiKey ? createSupportReplyOpenAIProvider({ apiKey, fetchImpl: guardedFetch })
-          : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
+          : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : !platformPricingCurrent ? "MODEL_PRICING_REVIEW_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
       policyPack: supportReplyPolicyPackWithExtra(relevantPolicies) });
     const brain = wrapBrainWithSupportReplyStyle(modelBrain, { loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics });
     try {

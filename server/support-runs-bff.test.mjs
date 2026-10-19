@@ -28,17 +28,18 @@ test("memory-only Node startup refuses native paid assistance on every restart b
 async function harness(t, gates = {}) {
   // This fixture's October 2 transcript tests binding, not wall-clock expiry.
   if (!fixtureClocks.has(t)) {
-    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-03T12:00:00Z") });
+    t.mock.timers.enable({ apis: ["Date"], now: gates.clock ?? new Date("2026-10-03T12:00:00Z") });
     fixtureClocks.add(t);
   }
   const account = privateKeyToAccount(generatePrivateKey());
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
   if (gates.omitSupportTable) db.exec("DROP TABLE support_runs");
   const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "", optedIn: true, archived: false, eligible: true };
-  const record = () => ({ conversation: { id: "conversation-one", ...(gates.omitConversationLicense ? {} : { licenseId: gates.recordLicenseId ?? "license-one" }), leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
-    { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
-    { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: state.inbound ?? "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
-    ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: "2026-10-02T11:00:00Z", readAt: null }] : []),
+  const messageTime = gates.messageTime ?? Date.parse("2026-10-02T10:00:00Z");
+  const record = () => ({ conversation: { id: "conversation-one", ...(gates.omitConversationLicense ? {} : { licenseId: gates.recordLicenseId ?? "license-one" }), leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: new Date(messageTime).toISOString() }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
+    { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: new Date(messageTime - 60 * 60_000).toISOString(), readAt: null },
+    { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: state.inbound ?? "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: new Date(messageTime).toISOString(), readAt: null },
+    ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: new Date(messageTime + 60 * 60_000).toISOString(), readAt: null }] : []),
     ...(state.sentMessage && !state.hideSentMessage ? [state.sentMessage] : []),
   ] });
   const upstreamFetch = async (url, options = {}) => {
@@ -488,6 +489,16 @@ test("native run requires separate consent, budget and server credential without
     const h = await harness(t, { env }); const response = await h.call(route, h.input);
     assert.equal(response.status, 200, JSON.stringify(response.body)); assert.equal(response.body.data.reason, code); assert.equal(response.body.data.customerDraft, null); assert.equal(h.state.calls.length, 0);
   }
+});
+
+test("platform-funded BFF support fails closed at the verified model-price expiry", async t => {
+  const h = await harness(t, { clock: new Date(LUNA_TERMS.pricingValidUntil), messageTime: Date.parse(LUNA_TERMS.pricingValidUntil) - 60_000, env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(response.body.data.reason, "MODEL_PRICING_REVIEW_REQUIRED");
+  assert.equal(h.state.modelRequests ?? 0, 0);
+  const ledger = createD1AiRunLedger({ db: h.db });
+  assert.equal((await ledger.usage(h.tenantId)).runs, 0);
 });
 
 test("native BFF draft binds redacted current context and persists before response, never sends", async t => {
