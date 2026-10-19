@@ -663,4 +663,23 @@ describe("live Checkout reservation release through the BFF", () => {
     assert.equal(checkoutPosts.length, 2, "a canceled live subscription can start a fresh Checkout session");
     assert.notEqual(checkoutPosts[0].idempotencyKey, checkoutPosts[1].idempotencyKey);
   });
+
+  it("acknowledges a live webhook with a retained sandbox reservation without querying live Stripe", async () => {
+    const staleTestSession = "cs_test_stale_webhook_session";
+    const reservationRow = await db.prepare("SELECT stripe_live_session_id FROM stripe_checkout_reservations WHERE account_id = ?").bind(accountId).first();
+    assert.equal(reservationRow?.stripe_live_session_id, "cs_live_routecheckout_2");
+    await db.prepare(`UPDATE stripe_checkout_reservations
+      SET stripe_session_id = ?, stripe_live_session_id = NULL
+      WHERE account_id = ?`).bind(staleTestSession, accountId).run();
+
+    liveSubscriptionStatus = "active";
+    const providerCallOffset = providerCalls.length;
+    const event = await postLiveSubscriptionEvent("evt_route_livecheckout_test_reservation", "customer.subscription.updated");
+    const response = await event.response.json();
+    assert.equal(event.response.status, 200, JSON.stringify(response));
+    assert.equal(response.data.state, "applied");
+    assert.equal(providerCalls.slice(providerCallOffset).some(call => call.path.includes(staleTestSession)), false);
+    assert.equal(await db.prepare("SELECT account_id FROM stripe_checkout_reservations WHERE account_id = ?").bind(accountId).first(), null,
+      "the obsolete sandbox reservation is removed after the live subscription state is durable");
+  });
 });

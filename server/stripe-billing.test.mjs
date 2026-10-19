@@ -215,6 +215,14 @@ test("Checkout reservation release makes provider and D1 cleanup failures retrya
     code: "BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", status: 503,
   });
 
+  const notFoundReleases = [];
+  const notFound = makeBilling({
+    reservationStore: makeReservationStore({ release: async input => { notFoundReleases.push(input); return true; } }),
+    stripeFetch: async () => Response.json({ error: { message: "No such checkout session" } }, { status: 404 }),
+  });
+  assert.equal(await notFound.releaseCheckoutReservationForSubscription(releaseInput), true);
+  assert.deepEqual(notFoundReleases, [{ accountId: tenant.accountId, sessionId }], "a permanently missing session clears only its exact account reservation");
+
   const failedD1Release = makeBilling({
     reservationStore: makeReservationStore({ release: async () => { throw new Error("synthetic D1 delete failure"); } }),
     stripeFetch: async () => Response.json({ id: sessionId, status: "complete", subscription: subscriptionId }),
@@ -234,6 +242,33 @@ test("Checkout reservation release makes provider and D1 cleanup failures retrya
     stripeFetch: async () => Response.json({ id: sessionId, status: "open", subscription: subscriptionId }),
   });
   assert.equal(await mismatchedSession.releaseCheckoutReservationForSubscription(releaseInput), false);
+});
+
+test("live reservation release discards stale test sessions without crossing Stripe modes", async () => {
+  const { tenantDirectory, tenant } = fixture();
+  const reservations = createMemoryStripeCheckoutReservationStore();
+  const testClaim = await reservations.claim({ accountId: tenant.accountId, planId: "starter", idempotencyKey: "legacycheckoutkey_123456", nowSeconds: Math.floor(Date.now() / 1000) });
+  await reservations.complete({ accountId: tenant.accountId, idempotencyKey: testClaim.reservation.idempotencyKey, sessionId: "cs_test_legacy_webhook" });
+  const liveCalls = [];
+  const liveBilling = createStripeBilling({ env: liveEnv, tenantDirectory, checkoutReservationStore: reservations, stripeFetch: async (input, init) => {
+    liveCalls.push({ path: new URL(input).pathname, method: init.method });
+    throw new Error("live Stripe must not be queried with a test session ID");
+  } });
+
+  assert.equal(await liveBilling.releaseCheckoutReservationForSubscription({ accountId: tenant.accountId, subscriptionId: "sub_staletestres" }), true);
+  assert.equal(await reservations.get({ accountId: tenant.accountId }), null);
+  assert.deepEqual(liveCalls, []);
+
+  const liveClaim = await reservations.claim({ accountId: tenant.accountId, planId: "starter", idempotencyKey: "newlivecheckoutkey_123456", nowSeconds: Math.floor(Date.now() / 1000) });
+  await reservations.complete({ accountId: tenant.accountId, idempotencyKey: liveClaim.reservation.idempotencyKey, sessionId: "cs_live_keep_in_test" });
+  const testCalls = [];
+  const testBilling = createStripeBilling({ env, tenantDirectory, checkoutReservationStore: reservations, stripeFetch: async input => {
+    testCalls.push(new URL(input).pathname);
+    throw new Error("test Stripe must not be queried with a live session ID");
+  } });
+  assert.equal(await testBilling.releaseCheckoutReservationForSubscription({ accountId: tenant.accountId, subscriptionId: "sub_staletestres" }), false);
+  assert.equal((await reservations.get({ accountId: tenant.accountId })).sessionId, "cs_live_keep_in_test");
+  assert.deepEqual(testCalls, []);
 });
 
 test("live readiness fails closed for unready account, wrong webhook, test Price, or test portal", async () => {

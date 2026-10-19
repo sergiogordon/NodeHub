@@ -529,10 +529,31 @@ export function createStripeBilling({ env = {}, tenantDirectory, stripeFetch = g
     try { reservation = await checkoutReservationStore.get({ accountId }); }
     catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
     if (!reservation?.sessionId || !CHECKOUT_SESSION_ID.test(reservation.sessionId)) return false;
+    if (!sessionLivemodeMatches(reservation.sessionId, config.livemode)) {
+      // Sandbox sessions are a separate Stripe namespace. A live subscription
+      // makes an old test reservation obsolete, so remove it without querying
+      // live Stripe. Never let test-mode cleanup inspect or release a live ID.
+      if (!config.livemode || !reservation.sessionId.startsWith("cs_test_")) return false;
+      try {
+        await checkoutReservationStore.release({ accountId, sessionId: reservation.sessionId });
+        return true;
+      } catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+    }
     let hostedSession;
     try {
       hostedSession = await stripeRequest("GET", `/checkout/sessions/${encodeURIComponent(reservation.sessionId)}`);
-    } catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+    } catch (error) {
+      // A 404 means this reserved session cannot ever settle. Clear that stale
+      // pointer so a completed subscription webhook is not retried forever.
+      // Network, rate-limit, and Stripe server failures remain retryable.
+      if (error?.code === "STRIPE_RESOURCE_NOT_FOUND" && error.status === 404) {
+        try {
+          await checkoutReservationStore.release({ accountId, sessionId: reservation.sessionId });
+          return true;
+        } catch { throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503); }
+      }
+      throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503);
+    }
     if (!hostedSession || typeof hostedSession !== "object" || Array.isArray(hostedSession)) {
       throw new StripeBillingError("BILLING_CHECKOUT_RESERVATION_RELEASE_UNAVAILABLE", 503);
     }
