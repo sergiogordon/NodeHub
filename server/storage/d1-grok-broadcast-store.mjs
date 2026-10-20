@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { clampGrokAudienceScanCounts } from "../messaging-mass-recipients.mjs";
+import { BULK_CHUNK_RAMP } from "../messaging-mass-send.mjs";
 import { assertD1BoundParamCount, d1MultiRowChunkSize } from "./d1-bound-params.mjs";
 
 const DRAFT_ID = /^[A-Za-z0-9_-]{43}$/;
 const AUDIENCE = /^[a-z0-9_]{1,80}$/;
 const LICENSE = /^[^\u0000-\u001F\u007F]{1,128}$/;
 const CONFIRMATION_ID = /^[A-Za-z0-9_-]{43}$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const RECIPIENT_STATES = new Set(["pending", "sending", "unconfirmed", "sent", "failed"]);
 export const GROK_BROADCAST_STORE_MAX_PENDING_BATCH = 5000;
 const GROK_AUDIENCE_MEMBER_PARAMS_PER_ROW = 5;
@@ -66,6 +68,8 @@ function draftOf(row) {
     sendConfirmed: row.send_confirmed === 1,
     autoSend: row.auto_send === 1,
     lintIssues: row.lint_issues ? JSON.parse(row.lint_issues) : [],
+    bulkBatches: Number(row.bulk_batches ?? 0),
+    nextBulkAt: row.next_bulk_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -81,6 +85,17 @@ function cacheOf(row) {
     fetchedAt: row.fetched_at,
     expiresAt: Date.parse(row.expires_at),
     verificationCompleted: row.verification_completed === 1,
+  };
+}
+
+function recipientOf(row) {
+  return {
+    licenseId: row.license_id,
+    leaseId: row.lease_id ?? null,
+    conversationId: row.conversation_id ?? null,
+    confirmationId: row.confirmation_id ?? null,
+    state: row.state,
+    errorCode: row.error_code ?? null,
   };
 }
 
@@ -113,6 +128,14 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
     return result.results;
   };
   const run = async (sql, ...params) => db.prepare(sql).bind(...params).run();
+  const recountStatement = (tenantId, draftId, at) => db.prepare(
+    `UPDATE grok_broadcast_drafts SET
+       sent_count = (SELECT COUNT(*) FROM grok_broadcast_recipients WHERE tenant_id = ? AND draft_id = ? AND state = 'sent'),
+       failed_count = (SELECT COUNT(*) FROM grok_broadcast_recipients WHERE tenant_id = ? AND draft_id = ? AND state = 'failed'),
+       pending_count = (SELECT COUNT(*) FROM grok_broadcast_recipients WHERE tenant_id = ? AND draft_id = ? AND state IN ('pending', 'sending', 'unconfirmed')),
+       updated_at = ?
+     WHERE tenant_id = ? AND draft_id = ?`,
+  ).bind(tenantId, draftId, tenantId, draftId, tenantId, draftId, at, tenantId, draftId);
 
   return Object.freeze({
     kind: "d1",
@@ -329,6 +352,103 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
         tenantId, draftId, limit,
       );
       return rows.map(row => row.license_id);
+    },
+
+    async listMutableRecipients({ tenantId, draftId }) {
+      const rows = await all(
+        `SELECT license_id, lease_id, conversation_id, confirmation_id, state, error_code
+         FROM grok_broadcast_recipients
+         WHERE tenant_id = ? AND draft_id = ? AND state IN ('pending', 'sending', 'unconfirmed')
+         ORDER BY license_id ASC`,
+        tenantId, draftId,
+      );
+      return rows.map(recipientOf);
+    },
+
+    async applyRecipientUpdates({ tenantId, draftId, updates }) {
+      if (!Array.isArray(updates) || updates.length === 0) return 0;
+      const at = stamp(now);
+      const statements = updates.map(update => {
+        if (!LICENSE.test(update.licenseId) || !RECIPIENT_STATES.has(update.state)) throw invalid();
+        return db.prepare(
+          `UPDATE grok_broadcast_recipients
+           SET state = ?, lease_id = ?, conversation_id = ?, error_code = ?, updated_at = ?
+           WHERE tenant_id = ? AND draft_id = ? AND license_id = ? AND state IN ('pending', 'sending', 'unconfirmed')`,
+        ).bind(
+          update.state,
+          update.leaseId ?? null,
+          update.conversationId ?? null,
+          update.errorCode ?? null,
+          at,
+          tenantId,
+          draftId,
+          update.licenseId,
+        );
+      });
+      statements.push(recountStatement(tenantId, draftId, at));
+      let changed = 0;
+      for (let offset = 0; offset < statements.length; offset += GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT) {
+        const result = await db.batch(statements.slice(offset, offset + GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT));
+        for (const entry of result ?? []) changed += Number(entry?.meta?.changes ?? 0);
+      }
+      return changed;
+    },
+
+    async claimMassRecipients({ tenantId, draftId, limit }) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > BULK_CHUNK_RAMP[BULK_CHUNK_RAMP.length - 1]) throw invalid();
+      const rows = await all(
+        `UPDATE grok_broadcast_recipients
+         SET state = 'sending', error_code = NULL, updated_at = ?
+         WHERE tenant_id = ? AND draft_id = ? AND state = 'pending' AND lease_id IS NOT NULL
+           AND license_id IN (
+             SELECT license_id FROM grok_broadcast_recipients
+             WHERE tenant_id = ? AND draft_id = ? AND state = 'pending' AND lease_id IS NOT NULL
+             ORDER BY license_id ASC LIMIT ?
+           )
+         RETURNING license_id, lease_id, conversation_id, state`,
+        stamp(now), tenantId, draftId, tenantId, draftId, limit,
+      );
+      return rows.map(row => ({
+        licenseId: row.license_id,
+        leaseId: row.lease_id,
+        conversationId: row.conversation_id ?? null,
+        state: row.state,
+      })).sort((left, right) => left.licenseId.localeCompare(right.licenseId));
+    },
+
+    async releaseMassClaims({ tenantId, draftId, licenseIds }) {
+      if (!Array.isArray(licenseIds) || licenseIds.length === 0) return 0;
+      const at = stamp(now);
+      const statements = licenseIds.map(licenseId => db.prepare(
+        `UPDATE grok_broadcast_recipients
+         SET state = 'pending', error_code = NULL, updated_at = ?
+         WHERE tenant_id = ? AND draft_id = ? AND license_id = ? AND state = 'sending' AND confirmation_id IS NULL`,
+      ).bind(at, tenantId, draftId, licenseId));
+      statements.push(recountStatement(tenantId, draftId, at));
+      let changed = 0;
+      for (let offset = 0; offset < statements.length; offset += GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT) {
+        const result = await db.batch(statements.slice(offset, offset + GROK_AUDIENCE_SEGMENT_BATCH_STATEMENT_LIMIT));
+        for (const entry of result ?? []) changed += Number(entry?.meta?.changes ?? 0);
+      }
+      return changed;
+    },
+
+    async reserveBulkWindow({ tenantId, draftId, nextBulkAt }) {
+      if (!ISO.test(nextBulkAt)) throw invalid();
+      await run(
+        "UPDATE grok_broadcast_drafts SET next_bulk_at = ?, updated_at = ? WHERE tenant_id = ? AND draft_id = ?",
+        nextBulkAt, stamp(now), tenantId, draftId,
+      );
+    },
+
+    async recordBulkBatch({ tenantId, draftId, nextBulkAt }) {
+      if (!ISO.test(nextBulkAt)) throw invalid();
+      await run(
+        `UPDATE grok_broadcast_drafts
+         SET bulk_batches = bulk_batches + 1, next_bulk_at = ?, updated_at = ?
+         WHERE tenant_id = ? AND draft_id = ?`,
+        nextBulkAt, stamp(now), tenantId, draftId,
+      );
     },
 
     async claimPendingRecipients({ tenantId, draftId, limit }) {
