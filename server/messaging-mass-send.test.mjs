@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ProviderError } from "./provider-http.mjs";
+import { createProviderHttp, ProviderError, PROVIDER_RESPONSE_BYTE_CEILING } from "./provider-http.mjs";
 import {
   BULK_CHUNK_RAMP,
   BULK_MIN_INTERVAL_MS,
   BULK_RATE_LIMIT_BACKOFF_MS,
   LEASE_CHANGED,
+  MASS_AUDIENCE_READ_MAX_BYTES,
+  MASS_CONVERSATIONS_TIMEOUT_MS,
+  MESSAGING_MASS_CONVERSATIONS_PATH,
   MESSAGING_MASS_SEND_PATH,
   assertMassSendResponse,
   bulkChunkSize,
@@ -16,6 +19,7 @@ import {
   massLeaseIndex,
   planMassTargets,
   postMassMessage,
+  readMassConversations,
 } from "./messaging-mass-send.mjs";
 
 test("bulk chunk size starts at 10 and grows through the ramp", () => {
@@ -82,6 +86,55 @@ test("planning keeps a failed lease and an already delivered row out of the chun
   assert.deepEqual(planned.already.map(row => row.licenseId), ["lic-2"]);
   assert.deepEqual(planned.chunk.map(row => row.licenseId), ["lic-1"]);
   assert.deepEqual(planned.remaining.map(row => row.licenseId), ["lic-3"]);
+});
+
+test("a 3500-row conversations read above 1MB is accepted only by the mass read", async () => {
+  const rows = Array.from({ length: 3500 }, (_, index) => ({
+    id: `conv-${String(index).padStart(4, "0")}`,
+    licenseId: `lic-${String(index).padStart(4, "0")}`,
+    lastMessageBody: "m".repeat(400),
+    lastMessageAt: "2026-10-20T00:10:38.986Z",
+  }));
+  const payload = JSON.stringify(rows);
+  const bytes = Buffer.byteLength(payload);
+  assert.ok(bytes > 1024 * 1024, `expected a 3500-row body above 1MB, got ${bytes}`);
+  assert.ok(bytes < PROVIDER_RESPONSE_BYTE_CEILING, `expected the fixture under the ceiling, got ${bytes}`);
+  assert.equal(MASS_AUDIENCE_READ_MAX_BYTES, PROVIDER_RESPONSE_BYTE_CEILING);
+  const seen = [];
+  const request = createProviderHttp({
+    maxBytes: 1024 * 1024,
+    fetchImpl: async (url, init) => {
+      seen.push({ url, timeout: init.signal });
+      return new Response(payload, { headers: { "content-type": "application/json" } });
+    },
+  });
+  await assert.rejects(
+    () => request(MESSAGING_MASS_CONVERSATIONS_PATH, { method: "POST", body: { p_role: "uno" }, accessToken: "token" }),
+    { code: "PROVIDER_RESPONSE_TOO_LARGE" },
+  );
+  const accepted = await readMassConversations(request, { accessToken: "token" });
+  assert.equal(accepted.length, 3500);
+  assert.equal(accepted[3499].id, "conv-3499");
+  assert.equal(seen.length, 2);
+});
+
+test("the mass conversations read asks for the ceiling and a longer timeout", async () => {
+  const calls = [];
+  await readMassConversations(async (path, options) => {
+    calls.push({ path, options });
+    return [{ id: "conv-1", lastMessageBody: "hello" }];
+  }, { accessToken: "token" });
+  assert.deepEqual(calls, [{
+    path: MESSAGING_MASS_CONVERSATIONS_PATH,
+    options: {
+      method: "POST",
+      accessToken: "token",
+      body: { p_role: "uno" },
+      timeoutMs: MASS_CONVERSATIONS_TIMEOUT_MS,
+      maxBytes: MASS_AUDIENCE_READ_MAX_BYTES,
+    },
+  }]);
+  assert.equal(MASS_CONVERSATIONS_TIMEOUT_MS, 30_000);
 });
 
 test("postMassMessage sends one explicit lease list and does not retry", async () => {

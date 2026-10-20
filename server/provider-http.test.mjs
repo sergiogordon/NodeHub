@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createProviderHttp, UNETWORK_API, UNETWORK_BRIDGE, UNETWORK_PUBLISHABLE_KEY } from "./provider-http.mjs";
+import { createProviderHttp, PROVIDER_RESPONSE_BYTE_CEILING, UNETWORK_API, UNETWORK_BRIDGE, UNETWORK_PUBLISHABLE_KEY } from "./provider-http.mjs";
 
 const json = (value, init = {}) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" }, ...init });
 
@@ -62,6 +62,27 @@ test("a refused audience and a captcha challenge are named, not reported as a tr
 test("an oversize response is refused before it is read", async () => {
   const request = createProviderHttp({ maxBytes: 8, fetchImpl: async () => json({ a: "x".repeat(64) }) });
   await assert.rejects(() => request("/auth/v1/user"), { code: "PROVIDER_RESPONSE_TOO_LARGE" });
+});
+
+test("a per-call byte cap can exceed the default and cannot exceed the ceiling", async () => {
+  const payload = JSON.stringify({ ok: true, payload: "x".repeat(64) });
+  assert.ok(Buffer.byteLength(payload) > 8);
+  const request = createProviderHttp({
+    maxBytes: 8,
+    fetchImpl: async () => new Response(payload, { headers: { "content-type": "application/json" } }),
+  });
+  await assert.rejects(() => request("/auth/v1/user"), { code: "PROVIDER_RESPONSE_TOO_LARGE" });
+  assert.deepEqual(await request("/auth/v1/user", { maxBytes: 1024 }), { ok: true, payload: "x".repeat(64) });
+  const overCeiling = createProviderHttp({
+    maxBytes: 8,
+    fetchImpl: async () => new Response("{}", {
+      headers: { "content-type": "application/json", "content-length": String(PROVIDER_RESPONSE_BYTE_CEILING + 1) },
+    }),
+  });
+  await assert.rejects(
+    () => overCeiling("/auth/v1/user", { maxBytes: PROVIDER_RESPONSE_BYTE_CEILING + 1 }),
+    { code: "PROVIDER_RESPONSE_TOO_LARGE" },
+  );
 });
 
 test("outbound calls send a product user-agent and log a timeout by operation only", async () => {

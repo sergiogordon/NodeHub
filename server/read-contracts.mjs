@@ -42,6 +42,7 @@ import {
   assertWithdrawalsSummary,
 } from "./schemas.mjs";
 import { isRequestableLicenseLeaseState } from "./license-pass-provider.mjs";
+import { PROVIDER_RESPONSE_BYTE_CEILING } from "./provider-http.mjs";
 
 const JSON_HEADERS = Object.freeze({ "content-type": "application/json" });
 
@@ -247,6 +248,7 @@ export const AUTHENTICATED_READ_CONTRACTS = Object.freeze({
     validate: assertMessagingMassMessageRecipients,
     maxRows: 10_000,
     timeoutMs: 15_000,
+    maxBytes: PROVIDER_RESPONSE_BYTE_CEILING,
   }),
   "messaging.opt-in": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertMessagingOptIn }),
   "licenses.active-leases-by-ulo": Object.freeze({ method: "POST", readOnly: true, buildRequest: activeLeasesByUloRequest, validate: assertScalarNumber }),

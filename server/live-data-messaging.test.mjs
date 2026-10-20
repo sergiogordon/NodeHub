@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createLiveData } from "./live-data.mjs";
+import { createProviderHttp, PROVIDER_RESPONSE_BYTE_CEILING } from "./provider-http.mjs";
 
 const wallet = "0x" + "a".repeat(40);
 const session = { walletAddress: wallet, subjectId: "uno-user", accessToken: "test-access" };
@@ -130,6 +131,32 @@ test("eligibility naming a different lease or no lease fails closed", async () =
   await assert.rejects(readTarget({ eligibility: [{ ...eligibilityRow, activeLeaseId: "other-lease" }] }), { code: "MESSAGING_LEASE_MISMATCH", status: 502 });
   const { activeLeaseId: _omittedActiveLeaseId, ...identityLessEligibility } = eligibilityRow;
   await assert.rejects(readTarget({ eligibility: [identityLessEligibility] }), { code: "MESSAGING_ELIGIBILITY_UNAVAILABLE", status: 502 });
+});
+
+test("a 3500-row mass-recipients read above 1MB uses the raised cap", async () => {
+  const rows = Array.from({ length: 3500 }, (_, index) => ({
+    licenseId: `lic-${String(index).padStart(4, "0")}`,
+    licenseAlias: "a".repeat(280),
+    leaseId: `lease-${index}`,
+    conversationId: `conv-${index}`,
+    uloUserId: `ulo-${index}`,
+  }));
+  const payload = JSON.stringify(rows);
+  const bytes = Buffer.byteLength(payload);
+  assert.ok(bytes > 1024 * 1024, `expected a 3500-row body above 1MB, got ${bytes}`);
+  assert.ok(bytes < PROVIDER_RESPONSE_BYTE_CEILING);
+  const http = createProviderHttp({
+    maxBytes: 1024 * 1024,
+    fetchImpl: async () => new Response(payload, { headers: { "content-type": "application/json" } }),
+  });
+  await assert.rejects(
+    () => http("/rest/v1/rpc/messaging_mass_message_recipients_get", { method: "POST", body: {}, accessToken: session.accessToken }),
+    { code: "PROVIDER_RESPONSE_TOO_LARGE" },
+  );
+  const live = createLiveData({ sessions: { requireSession: async () => session }, request: http });
+  const accepted = await live.readMassMessageRecipients(session);
+  assert.equal(accepted.length, 3500);
+  assert.equal(accepted[0].licenseId, "lic-0000");
 });
 
 test("a lease without a conversation stays absent instead of failing the binding", async () => {

@@ -47,6 +47,15 @@ export function assertProviderPath(path) {
 }
 
 const PROVIDER_USER_AGENT = "NodeHub";
+// The Worker default stays at 1MB. A named read may ask for more, up to this
+// ceiling. A broadcast audience of a few thousand conversations exceeds 1MB
+// and must not be able to lift the ceiling by asking.
+export const PROVIDER_RESPONSE_BYTE_CEILING = 8 * 1024 * 1024;
+
+function responseByteLimit(defaultMaxBytes, requested) {
+  if (!Number.isInteger(requested) || requested < 1) return defaultMaxBytes;
+  return Math.min(requested, PROVIDER_RESPONSE_BYTE_CEILING);
+}
 
 function providerOperation(path) {
   if (typeof path !== "string") return "request";
@@ -66,7 +75,7 @@ function failProvider(path, code, status, upstreamStatus) {
 }
 
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
-  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs } = {}) {
+  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
@@ -90,12 +99,13 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         redirect: "manual", signal: AbortSignal.timeout(callTimeoutMs ?? timeoutMs),
       });
       if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) failProvider(path, "PROVIDER_REDIRECT_BLOCKED", 502);
-      if (Number(response.headers.get("content-length") ?? 0) > maxBytes) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
+      const responseLimit = responseByteLimit(maxBytes, callMaxBytes);
+      if (Number(response.headers.get("content-length") ?? 0) > responseLimit) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
       const chunks = [];
       let bytes = 0;
       if (response.body) for await (const chunk of response.body) {
         bytes += chunk.byteLength;
-        if (bytes > maxBytes) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
+        if (bytes > responseLimit) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
         chunks.push(Buffer.from(chunk));
       }
       const text = Buffer.concat(chunks).toString("utf8");

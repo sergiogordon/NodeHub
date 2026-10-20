@@ -263,13 +263,18 @@ function mockMassBundle(membersByAudience = {}) {
   };
 }
 
-function createMassTransport({ getRows, body = BODY, sendError = null, verify = true, beforeSend = null, now = () => NOW } = {}) {
+function createMassTransport({ getRows, body = BODY, sendError = null, verify = true, verifyError = null, conversationError = null, beforeSend = null, now = () => NOW } = {}) {
   const calls = [];
   const delivered = new Set();
+  let phase = "pre";
   const request = async (path, options) => {
     calls.push({ path, method: options?.method, body: options?.body });
     if (String(path).includes("messaging_send_message")) throw new Error("broadcast must not use 1:1 send");
     if (String(path).includes("messaging_conversations_list")) {
+      if (conversationError) throw conversationError;
+      const verifying = phase === "verify";
+      phase = "pre";
+      if (verifyError && verifying) throw verifyError;
       const rows = await getRows();
       return rows.filter(row => row.conversationId).map(row => ({
         id: row.conversationId,
@@ -279,6 +284,7 @@ function createMassTransport({ getRows, body = BODY, sendError = null, verify = 
       }));
     }
     if (String(path).includes("messaging_mass_message_send")) {
+      phase = "verify";
       if (beforeSend) await beforeSend(options.body);
       if (sendError) throw sendError;
       if (verify) {
@@ -435,6 +441,45 @@ test("a provider 429 releases the claim, keeps the chunk size, and waits out the
   const stillWaiting = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
   assert.equal(stillWaiting.retryAfterMs, 50000);
   assert.equal(transport.massSends().length, 1);
+});
+
+test("a conversations read that fails before the mass call posts nothing", async () => {
+  const { service, store, transport } = harness({
+    transportOptions: { conversationError: new ProviderError("PROVIDER_RESPONSE_TOO_LARGE", 502) },
+  });
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  await assert.rejects(service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval }), {
+    code: "PROVIDER_RESPONSE_TOO_LARGE", status: 502,
+  });
+  assert.equal(transport.massSends().length, 0);
+  assert.equal((await store.getDraft({ tenantId: TENANT, draftId: draft.draftId })).bulkBatches, 0);
+  assert.equal(store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`).state, "pending");
+});
+
+test("a verification read failure leaves the claimed chunk unconfirmed and the next send skips those leases", async () => {
+  const { service, store, transport, advance } = harness({
+    membersByAudience: numberedMembers(12),
+    transportOptions: { verify: false, verifyError: new ProviderError("PROVIDER_RESPONSE_TOO_LARGE", 502) },
+  });
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
+  assert.equal(first.unconfirmed, 10);
+  assert.equal(first.sent, 0);
+  assert.equal(first.bulk.verified, 0);
+  assert.equal(transport.massSends().length, 1);
+  const posted = transport.massSends()[0].body.leaseIds;
+  assert.equal(posted.length, 10);
+  assert.equal((await store.getDraft({ tenantId: TENANT, draftId: draft.draftId })).bulkBatches, 1);
+  advance(10000);
+  const second = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true, ownerApproval: testOwnerApproval });
+  assert.equal(transport.massSends().length, 2);
+  const again = transport.massSends()[1].body.leaseIds;
+  assert.equal(again.length, 2);
+  for (const leaseId of posted) assert.equal(again.includes(leaseId), false);
+  assert.equal(second.unconfirmed, 12);
+  assert.equal(second.sent, 0);
+  assert.equal(store._recipients.get(`${TENANT}:${draft.draftId}:lic-01`).state, "unconfirmed");
+  assert.equal(store._recipients.get(`${TENANT}:${draft.draftId}:lic-01`).errorCode, "MASS_DELIVERY_UNCONFIRMED");
 });
 
 test("an unverified mass call is unconfirmed and is never claimed again", async () => {
