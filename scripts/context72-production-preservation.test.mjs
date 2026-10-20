@@ -88,9 +88,10 @@ const nodehubLiveBillingActivation=JSON.parse(readFileSync(new URL('../docs/cont
 const nodehubLiveCheckoutReservationRelease=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-live-checkout-reservation-release-delta.json',import.meta.url)));
 const grokBroadcastCloseWarning=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-close-warning-delta.json',import.meta.url)));
 const grokBroadcastMassSend=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-mass-send-delta.json',import.meta.url)));
+const grokBroadcastReadCap=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-read-cap-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 const assertHistoricalCandidate=(entry,path,change,message)=>{
- if(nodehubTiersBilling.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the NodeHub tiers and billing delta`);
+ if(grokBroadcastReadCap.graphs[entry]?.[path] || nodehubTiersBilling.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the following overlay`);
  else assert.equal(change.after,localSourceGraphBeforeAudit(entry,path),message);
 };
 assert.equal(unclaimedRevoke.baselineSource,'5726496e2deae0f4c972d76ecf8b1efa4aa9bbe5');
@@ -292,6 +293,14 @@ assert.equal(grokBroadcastMassSend.productionDeploymentVerified,false);
 assert.equal(grokBroadcastMassSend.productionMigrationApplied,false);
 assert.deepEqual(grokBroadcastMassSend.allowedPaths,['server/bff.mjs','server/grok-broadcast-automation.mjs','server/license-broadcast.mjs','server/messaging-mass-send.mjs','server/storage/d1-grok-broadcast-store.mjs']);
 assert.deepEqual(grokBroadcastMassSend.addedRuntimeFiles,['server/messaging-mass-send.mjs']);
+assert.equal(grokBroadcastReadCap.baselineSource,'b11944c29ac3a35d2fdfff76ed039516baf67755');
+assert.equal(grokBroadcastReadCap.baselineTree,'8e3169001d5a69d6bb88a94aa25234b0c1299b6b');
+assert.equal(grokBroadcastReadCap.productionPackageSeal,false);
+assert.equal(grokBroadcastReadCap.productionDeploymentVerified,false);
+assert.equal(grokBroadcastReadCap.productionMigrationApplied,false);
+assert.deepEqual(grokBroadcastReadCap.allowedPaths,['server/live-data.mjs','server/messaging-mass-send.mjs','server/provider-http.mjs','server/read-contracts.mjs']);
+assert.deepEqual(grokBroadcastReadCap.addedRuntimeFiles,[]);
+assert.deepEqual(grokBroadcastReadCap.addedMigrations,[]);
 assert.deepEqual(grokBroadcastMassSend.addedMigrations,[{path:'migrations/0048_grok_broadcast_mass_send.sql',sha256:grokBroadcastMassSend.addedMigrations[0].sha256}]);
 for(const migration of grokBroadcastMassSend.addedMigrations) {
  const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
@@ -621,7 +630,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokBroadcastMassSend.graphs[entry]??{})) {
    assert.ok(grokBroadcastMassSend.allowedPaths.includes(path)||grokBroadcastMassSend.addedRuntimeFiles.includes(path),'broadcast mass send stays within the reviewed broadcast runtime');
    assert.equal(expected[path]??null,change.before,'broadcast mass send starts from the pinned close-warning graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'broadcast mass send binds the exact local source bytes');
+   assert.equal(change.after,grokBroadcastReadCap.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'broadcast mass send binds the exact local source bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokBroadcastReadCap.graphs[entry]??{})) {
+   assert.ok(grokBroadcastReadCap.allowedPaths.includes(path),'broadcast read cap stays within the reviewed provider reads');
+   assert.equal(expected[path]??null,change.before,'broadcast read cap starts from the pinned mass-send graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'broadcast read cap binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

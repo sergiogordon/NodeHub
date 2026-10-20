@@ -178,11 +178,15 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const timeoutMs = Number.isFinite(requestOptions?.timeoutMs) && requestOptions.timeoutMs > 0
       ? requestOptions.timeoutMs
       : contract.timeoutMs;
+    const maxBytes = Number.isInteger(requestOptions?.maxBytes) && requestOptions.maxBytes > 0
+      ? requestOptions.maxBytes
+      : contract.maxBytes;
     let data = await request(path, {
       method: contract.method, bridge: route.origin === "bridge",
       accessToken: route.origin === "api" ? session.accessToken : undefined,
       body: built?.body === undefined ? undefined : JSON.parse(built.body),
       ...(timeoutMs ? { timeoutMs } : {}),
+      ...(Number.isInteger(maxBytes) && maxBytes > 0 ? { maxBytes } : {}),
     });
     // The live zero-license RPC returns JSON null (an empty SQL aggregate).
     // Only this captured source normalizes null to an empty membership list.

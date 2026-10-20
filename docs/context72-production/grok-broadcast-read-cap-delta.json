@@ -1,0 +1,71 @@
+{
+  "baselineSource": "b11944c29ac3a35d2fdfff76ed039516baf67755",
+  "baselineTree": "8e3169001d5a69d6bb88a94aa25234b0c1299b6b",
+  "scope": "source-only-grok-broadcast-audience-read-cap",
+  "purpose": "Let the mass-recipients refetch and the uno conversations list exceed the 1MB provider default, up to the existing 8MB ceiling. A failed verification read still leaves the claimed chunk unconfirmed and does not post those leases again.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/live-data.mjs",
+    "server/messaging-mass-send.mjs",
+    "server/provider-http.mjs",
+    "server/read-contracts.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/live-data.mjs": {
+        "before": "05e0aeb0f15c5c6452d55b6e7af17375c4221a69a7571ee7413088c71b4a6e09",
+        "after": "d781d64155b94d55e7f0a7bc358f6465426004b6ad1d48165fd752fe40db99cd"
+      },
+      "server/messaging-mass-send.mjs": {
+        "before": "b4af559edf03bc859cda8561be58acc255602863a3b6b1b50066a666cf3296e0",
+        "after": "ef6109856156b104dc21752dfa6bf45b8a2279b8f7734a3920e424be193596a3"
+      },
+      "server/provider-http.mjs": {
+        "before": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516",
+        "after": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b"
+      },
+      "server/read-contracts.mjs": {
+        "before": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c",
+        "after": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "05e0aeb0f15c5c6452d55b6e7af17375c4221a69a7571ee7413088c71b4a6e09",
+        "after": "d781d64155b94d55e7f0a7bc358f6465426004b6ad1d48165fd752fe40db99cd"
+      },
+      "server/provider-http.mjs": {
+        "before": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516",
+        "after": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b"
+      },
+      "server/read-contracts.mjs": {
+        "before": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c",
+        "after": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/provider-http.mjs": {
+        "before": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516",
+        "after": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b"
+      },
+      "server/read-contracts.mjs": {
+        "before": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c",
+        "after": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/provider-http.mjs": {
+        "before": "518473a469c5a26130c784d40c8f3dcc598862d7915b84b0fdf3b85eb1351516",
+        "after": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b"
+      },
+      "server/read-contracts.mjs": {
+        "before": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c",
+        "after": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49"
+      }
+    }
+  }
+}

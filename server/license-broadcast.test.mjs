@@ -611,6 +611,55 @@ test("dashboard confirm sends one mass chunk and never a per-recipient 1:1 messa
   assert.equal(calls.filter((call) => String(call.path).includes("messaging_mass_message_send")).length, 2);
 });
 
+test("dashboard confirm treats a verification read failure as unconfirmed and does not resend that chunk", async () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `license-${String(index).padStart(2, "0")}`);
+  const rows = ids.map((id) => ({
+    licenseId: id,
+    licenseAlias: id,
+    leaseId: `lease-${id}`,
+    conversationId: `conv-${id}`,
+    uloUserId: `ulo-${id}`,
+  }));
+  const calls = [];
+  let clock = Date.parse("2026-10-15T12:00:00.000Z");
+  let sendsSinceRead = 0;
+  const { service } = harness({
+    identities: ids.map((id) => identity(id, id)),
+    liveAccepted: true,
+    now: () => clock,
+    readMassMessageRecipients: async () => rows,
+    request: async (path, options) => {
+      calls.push({ path, body: options.body });
+      if (String(path).includes("messaging_conversations_list")) {
+        if (sendsSinceRead > 0) {
+          sendsSinceRead = 0;
+          throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE", 502);
+        }
+        return [];
+      }
+      if (String(path).includes("messaging_mass_message_send")) {
+        sendsSinceRead += 1;
+        return { sentCount: options.body.leaseIds.length };
+      }
+      throw new Error(`unexpected provider path ${path}`);
+    },
+  });
+  const preview = await service.preview({}, { audience: BOUND, body: "Planned maintenance tonight." });
+  const first = await service.confirm({}, { confirmationId: preview.confirmationId });
+  assert.equal(first.state, "partial");
+  assert.equal(first.unconfirmedCount, 10);
+  assert.equal(first.acceptedCount, 0);
+  assert.equal(first.pendingCount, 2);
+  const mass = () => calls.filter((call) => String(call.path).includes("messaging_mass_message_send"));
+  assert.equal(mass().length, 1);
+  const posted = mass()[0].body.leaseIds;
+  clock += 10_000;
+  const second = await service.confirm({}, { confirmationId: first.continuationConfirmationId });
+  assert.equal(mass().length, 2);
+  assert.equal(second.unconfirmedCount, 2);
+  for (const leaseId of posted) assert.equal(mass()[1].body.leaseIds.includes(leaseId), false);
+});
+
 test("dashboard confirm restores the same confirmation when the provider rate limits the mass call", async () => {
   const rows = [{
     licenseId: "license-a",

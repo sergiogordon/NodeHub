@@ -1,4 +1,4 @@
-import { ProviderError } from "./provider-http.mjs";
+import { ProviderError, PROVIDER_RESPONSE_BYTE_CEILING } from "./provider-http.mjs";
 import { normalizeMassMessageRecipientRow } from "./messaging-mass-recipients.mjs";
 import { assertMessagingConversations } from "./schemas.mjs";
 
@@ -20,6 +20,11 @@ export const BULK_CHUNK_RAMP = Object.freeze([10, 50, 200, 500]);
 export const BULK_MIN_INTERVAL_MS = 10_000;
 export const BULK_RATE_LIMIT_BACKOFF_MS = 60_000;
 export const MASS_DELIVERY_UNCONFIRMED = "MASS_DELIVERY_UNCONFIRMED";
+// The full uno conversation list and the mass-recipients refetch are the two
+// reads that return the whole audience. They use the transport ceiling. Every
+// other provider call keeps the Worker default.
+export const MASS_AUDIENCE_READ_MAX_BYTES = PROVIDER_RESPONSE_BYTE_CEILING;
+export const MASS_CONVERSATIONS_TIMEOUT_MS = 30_000;
 export const LEASE_CHANGED = "LEASE_CHANGED";
 
 export function bulkChunkSize(completedBatches) {
@@ -123,6 +128,8 @@ export async function readMassConversations(request, session) {
     method: "POST",
     accessToken: session.accessToken,
     body: { p_role: "uno" },
+    timeoutMs: MASS_CONVERSATIONS_TIMEOUT_MS,
+    maxBytes: MASS_AUDIENCE_READ_MAX_BYTES,
   });
   try {
     assertMessagingConversations(rows);
