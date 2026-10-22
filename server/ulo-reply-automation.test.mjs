@@ -507,6 +507,129 @@ test("decide refuses approve when a newer outbound message superseded the inboun
   assert.equal(row.state, "skipped");
 });
 
+test("listPendingPublic includes recentMessages tail even when inboundPreview is only the latest queued inbound", async () => {
+  const address = "0x" + "b".repeat(40);
+  const h = harness();
+  await h.store.insertQueue({
+    tenantId: TENANT,
+    queueId: "q".repeat(43).slice(0, 43),
+    conversationId: "conv-1",
+    licenseId: "lic-1",
+    leaseId: "lease-1",
+    page: 1,
+    inboundMessageId: "msg-ping",
+    inboundPreview: "Sir are you there",
+    draftBody: null,
+    draftSummary: "needs review",
+    rejectReason: "needs_review",
+    queueOrigin: "poll",
+    sendIdempotencyKey: "k-ping",
+  });
+  const service = createUloReplyAutomation({
+    store: h.store,
+    getPreferences: async () => h.preferences,
+    listPollTenants: async () => [],
+    liveData: {
+      readUnreadMessagingConversationPage: async () => ({ candidates: [] }),
+      readMessagingConversationDirectory: async () => [],
+      readOwnedMessagingTarget: async () => ({
+        licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-1", eligibility: { isEligible: true },
+      }),
+      readMessagingConversation: async () => ({
+        conversation: { id: "conv-1", leaseId: "lease-1", unoUserId: "subject-1", uloUserId: "ulo-1" },
+        messages: [
+          { id: "msg-addr", senderUserId: "ulo-1", body: address, sentAt: new Date(NOW - 120_000).toISOString() },
+          { id: "msg-caption", senderUserId: "ulo-1", body: "Above is my Base USDC address", sentAt: new Date(NOW - 60_000).toISOString() },
+          { id: "msg-ping", senderUserId: "ulo-1", body: "Sir are you there", sentAt: new Date(NOW).toISOString() },
+        ],
+      }),
+    },
+    prepareDraft: async () => ({ draft: "x", summary: "s", decision: { route: "ready" }, state: "ready" }),
+    requireTenantSession: async () => h.session,
+    authorizeAccount: () => {},
+    messagingForTenantSession: () => ({ preview: async () => ({}), confirm: async () => ({ state: "verified" }) }),
+    auditLog: { record: () => {} },
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40), NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT }),
+    now: () => NOW,
+  });
+  const pending = await service.listPendingPublic({ tenantId: TENANT });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].inboundPreview, "Sir are you there");
+  assert.ok(pending[0].recentMessages.some(entry => entry.body === address && entry.direction === "inbound"));
+  assert.deepEqual(
+    pending[0].recentMessages.map(entry => entry.body),
+    [address, "Above is my Base USDC address", "Sir are you there"],
+  );
+});
+
+test("listPendingPublic dedupes conversation loads across multiple pending rows", async () => {
+  let conversationLoads = 0;
+  const h = harness();
+  await h.store.insertQueue({
+    tenantId: TENANT,
+    queueId: "q".repeat(43).slice(0, 43),
+    conversationId: "conv-1",
+    licenseId: "lic-1",
+    leaseId: "lease-1",
+    page: 1,
+    inboundMessageId: "msg-in-1",
+    inboundPreview: "First",
+    draftBody: "Draft one",
+    draftSummary: "s1",
+    rejectReason: null,
+    queueOrigin: "poll",
+    sendIdempotencyKey: "k1",
+  });
+  await h.store.insertQueue({
+    tenantId: TENANT,
+    queueId: ("r" + "q".repeat(42)).slice(0, 43),
+    conversationId: "conv-1",
+    licenseId: "lic-1",
+    leaseId: "lease-1",
+    page: 1,
+    inboundMessageId: "msg-in-2",
+    inboundPreview: "Second",
+    draftBody: "Draft two",
+    draftSummary: "s2",
+    rejectReason: null,
+    queueOrigin: "poll",
+    sendIdempotencyKey: "k2",
+  });
+  const service = createUloReplyAutomation({
+    store: h.store,
+    getPreferences: async () => h.preferences,
+    listPollTenants: async () => [],
+    liveData: {
+      readUnreadMessagingConversationPage: async () => ({ candidates: [] }),
+      readMessagingConversationDirectory: async () => [],
+      readOwnedMessagingTarget: async () => ({
+        licenseId: "lic-1", leaseId: "lease-1", conversationId: "conv-1", eligibility: { isEligible: true },
+      }),
+      readMessagingConversation: async () => {
+        conversationLoads += 1;
+        return {
+          conversation: { id: "conv-1", leaseId: "lease-1", unoUserId: "subject-1", uloUserId: "ulo-1" },
+          messages: [
+            { id: "msg-in-1", senderUserId: "ulo-1", body: "First", sentAt: new Date(NOW - 60_000).toISOString() },
+            { id: "msg-in-2", senderUserId: "ulo-1", body: "Second", sentAt: new Date(NOW).toISOString() },
+          ],
+        };
+      },
+    },
+    prepareDraft: async () => ({ draft: "x", summary: "s", decision: { route: "ready" }, state: "ready" }),
+    requireTenantSession: async () => h.session,
+    authorizeAccount: () => {},
+    messagingForTenantSession: () => ({ preview: async () => ({}), confirm: async () => ({ state: "verified" }) }),
+    auditLog: { record: () => {} },
+    config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40), NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT }),
+    now: () => NOW,
+  });
+  const pending = await service.listPendingPublic({ tenantId: TENANT });
+  assert.equal(pending.length, 2);
+  assert.equal(conversationLoads, 1);
+  assert.deepEqual(pending[0].recentMessages.map(entry => entry.body), ["First", "Second"]);
+});
+
 test("follow-up inbound in an answered thread queues pending after prior inbound was seen", async () => {
   const h = harness();
   await h.store.markSeen({ tenantId: TENANT, conversationId: "conv-1", inboundMessageId: "msg-in-1" });
