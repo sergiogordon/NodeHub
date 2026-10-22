@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { annotateOperatorMessages, outboundAfterInbound, uloReplyThreadState } from "./ulo-reply-thread.mjs";
+import {
+  annotateOperatorMessages,
+  compactUloReplyRecentMessages,
+  outboundAfterInbound,
+  uloReplyThreadState,
+  ULO_REPLY_RECENT_MESSAGE_BODY_CAP,
+  ULO_REPLY_RECENT_MESSAGE_LIMIT,
+} from "./ulo-reply-thread.mjs";
 
 const OP = "operator-subject";
 const ULO = "ulo-user";
@@ -34,6 +41,29 @@ test("outboundAfterInbound detects a newer operator message after the queued inb
   ];
   const outbound = outboundAfterInbound(messages, OP, "inbound-old");
   assert.equal(outbound?.id, "manual-send");
+});
+
+test("compactUloReplyRecentMessages returns the last four messages oldest-to-newest with direction and capped body", () => {
+  const address = "0x" + "a".repeat(40);
+  const messages = [
+    { id: "m0", body: "Earlier outbound", sentAt: "2026-10-15T09:00:00.000Z", senderUserId: OP },
+    { id: "m1", body: address, sentAt: "2026-10-15T10:00:00.000Z", senderUserId: ULO },
+    { id: "m2", body: "Above is my Base USDC address", sentAt: "2026-10-15T10:01:00.000Z", senderUserId: ULO },
+    { id: "m3", body: "Sir are you there", sentAt: "2026-10-15T10:02:00.000Z", senderUserId: ULO },
+    { id: "m4", body: "One more ping", sentAt: "2026-10-15T10:03:00.000Z", senderUserId: ULO },
+  ];
+  const recent = compactUloReplyRecentMessages(messages, OP);
+  assert.equal(recent.length, ULO_REPLY_RECENT_MESSAGE_LIMIT);
+  assert.equal(recent[0].direction, "inbound");
+  assert.equal(recent[0].body, address);
+  assert.equal(recent.at(-1)?.body, "One more ping");
+  assert.deepEqual(recent.map(entry => entry.direction), ["inbound", "inbound", "inbound", "inbound"]);
+  const longBody = "x".repeat(ULO_REPLY_RECENT_MESSAGE_BODY_CAP + 50);
+  const capped = compactUloReplyRecentMessages([
+    { id: "long", body: longBody, sentAt: "2026-10-15T10:00:00.000Z", senderUserId: ULO },
+  ], OP);
+  assert.equal(capped[0].body.length, ULO_REPLY_RECENT_MESSAGE_BODY_CAP + 1);
+  assert.ok(capped[0].body.endsWith("…"));
 });
 
 test("annotateOperatorMessages marks operator sends as isMine for replyContext", () => {

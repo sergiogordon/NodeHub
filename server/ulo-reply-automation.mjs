@@ -6,7 +6,7 @@ import { extractUloReplyDraftBody } from "./ulo-reply-brain.mjs";
 import { createGrokPreviewPacing, GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE } from "./grok-broadcast-automation.mjs";
 import { assertMessagingEligible, normalizeMessageBody } from "./license-messaging.mjs";
 import { matchMessagingConversationQuery, parseComposeTarget } from "./ulo-reply-resolve.mjs";
-import { outboundAfterInbound, uloReplyThreadState } from "./ulo-reply-thread.mjs";
+import { compactUloReplyRecentMessages, outboundAfterInbound, uloReplyThreadState } from "./ulo-reply-thread.mjs";
 
 export const ULO_REPLY_PENDING_ROUTE = "/api/automation/ulo-reply/pending";
 export const ULO_REPLY_DECIDE_ROUTE = "/api/automation/ulo-reply/decide";
@@ -51,7 +51,7 @@ function sendIdempotencyKey(tenantId, queueId) {
   return createHash("sha256").update(`ulo-reply-send:v1:${tenantId}:${queueId}`).digest("hex");
 }
 
-function queueItemPublicFields(item) {
+function queueItemPublicFields(item, { recentMessages = [] } = {}) {
   return {
     queueId: item.queueId,
     conversationId: item.conversationId,
@@ -63,7 +63,12 @@ function queueItemPublicFields(item) {
     reason: item.rejectReason ?? null,
     origin: item.queueOrigin ?? null,
     createdAt: item.createdAt,
+    recentMessages,
   };
+}
+
+function pendingConversationCacheKey(licenseId, conversationId) {
+  return `${licenseId}\u0000${conversationId}`;
 }
 
 export function uloReplyQueuePayload(prepared) {
@@ -334,7 +339,36 @@ export function createUloReplyAutomation({
     assertHmacTenantAllowed(tenantId);
     await assertTenantAutomationAllowed(tenantId);
     const items = await store.listPending({ tenantId });
-    return items.map(queueItemPublicFields);
+    if (!items.length) return [];
+
+    const session = await requireAutomationSession(tenantId);
+    const recentByConversation = new Map();
+    const bindings = [];
+    const seen = new Set();
+    for (const item of items) {
+      const key = pendingConversationCacheKey(item.licenseId, item.conversationId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      bindings.push({ key, licenseId: item.licenseId, conversationId: item.conversationId });
+    }
+
+    await Promise.all(bindings.map(async ({ key, licenseId, conversationId }) => {
+      try {
+        const { conversation } = await loadBoundConversation(session, { licenseId, conversationId });
+        recentByConversation.set(
+          key,
+          compactUloReplyRecentMessages(conversation?.messages ?? [], session.subjectId),
+        );
+      } catch {
+        recentByConversation.set(key, []);
+      }
+    }));
+
+    return items.map((item) => {
+      const key = pendingConversationCacheKey(item.licenseId, item.conversationId);
+      const recentMessages = recentByConversation.get(key) ?? [];
+      return queueItemPublicFields(item, { recentMessages });
+    });
   }
 
   async function resolveConversationPublic({ tenantId, query }) {

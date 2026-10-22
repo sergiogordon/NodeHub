@@ -27,6 +27,27 @@ export function uloReplyThreadState(messages, operatorSubjectId, { contextLimit 
   return { kind: "ready", inbound, unansweredMessageIds, inboundPreview };
 }
 
+export const ULO_REPLY_RECENT_MESSAGE_LIMIT = 4;
+export const ULO_REPLY_RECENT_MESSAGE_BODY_CAP = 1000;
+
+/** Compact transcript tail for Grok pending review (oldest-to-newest). */
+export function compactUloReplyRecentMessages(messages, operatorSubjectId, {
+  limit = ULO_REPLY_RECENT_MESSAGE_LIMIT,
+  bodyCap = ULO_REPLY_RECENT_MESSAGE_BODY_CAP,
+} = {}) {
+  const ordered = annotateOperatorMessages(messages, operatorSubjectId);
+  if (!ordered.length) return [];
+  const tail = ordered.slice(-Math.max(1, limit));
+  return tail.map((message) => {
+    const body = typeof message.body === "string" ? message.body : "";
+    return {
+      direction: message.isMine ? "outbound" : "inbound",
+      body: body.length > bodyCap ? `${body.slice(0, bodyCap)}…` : body,
+      timestamp: typeof message.sentAt === "string" ? message.sentAt : null,
+    };
+  });
+}
+
 /** Returns the first operator message strictly after the referenced inbound id, if any. */
 export function outboundAfterInbound(messages, operatorSubjectId, inboundMessageId) {
   if (!inboundMessageId) return null;
