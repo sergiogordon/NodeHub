@@ -307,8 +307,11 @@ test("a wallet of more than 5,000 licenses resumes across requests and reuses a 
     assert.ok(readsAfterFirstRefusal.at(-1) > readsAfterFirstRefusal[0], "a later request resumes the durable walk");
     assert.equal(built.snapshot.state, "ready");
     assert.equal(built.snapshot.licenses.length, licenseCount);
-    const aged = "2026-10-15T12:00:00.000Z";
-    db.exec(`UPDATE license_index_state SET indexed_at = '${aged}', updated_at = '${aged}' WHERE complete = 1`);
+    // Keep the catalog inside LICENSE_CATALOG_TTL_MS but older than the 30s
+    // fresh-replacement window. A fixed calendar date drifts out of TTL and
+    // makes this test fail once CI runs more than a week later.
+    const indexedAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    db.exec(`UPDATE license_index_state SET indexed_at = '${indexedAt}', updated_at = '${indexedAt}' WHERE complete = 1`);
     const readsBeforeReuse = listReads();
     state.blockList = true;
     const reused = await live.readLicensePassInventory(session, { forceRefresh: true });
