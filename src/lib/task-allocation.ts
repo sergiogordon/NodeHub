@@ -34,6 +34,11 @@ export function taskAllocationStatus(row: { completedAt?: string | null; availab
   return "Pending";
 }
 
+/** The Tasks list uses two statuses. A future `availableAt` is pending; every other row is completed. */
+export function allocationUnlockStatus(row: { availableAt?: string | null }, now = Date.now()): "Pending unlock" | "Completed" {
+  return isPendingUnlock(row.availableAt, now) ? "Pending unlock" : "Completed";
+}
+
 export function unlockLabel(row: { availableAt?: string | null }, now = Date.now()): string | null {
   const availability = allocationAvailability(row.availableAt, now);
   return availability.state === "future" ? availability.at : null;

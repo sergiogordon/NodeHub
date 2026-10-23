@@ -91,6 +91,7 @@ const grokBroadcastCloseWarning=JSON.parse(readFileSync(new URL('../docs/context
 const grokBroadcastMassSend=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-mass-send-delta.json',import.meta.url)));
 const grokBroadcastReadCap=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-read-cap-delta.json',import.meta.url)));
 const earningsDailyAutomation=JSON.parse(readFileSync(new URL('../docs/context72-production/earnings-daily-automation-delta.json',import.meta.url)));
+const tasksAllocationRead=JSON.parse(readFileSync(new URL('../docs/context72-production/tasks-allocation-read-delta.json',import.meta.url)));
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 const assertHistoricalCandidate=(entry,path,change,message)=>{
  if(grokBroadcastReadCap.graphs[entry]?.[path] || nodehubTiersBilling.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the following overlay`);
@@ -632,26 +633,32 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokBroadcastMassSend.graphs[entry]??{})) {
    assert.ok(grokBroadcastMassSend.allowedPaths.includes(path)||grokBroadcastMassSend.addedRuntimeFiles.includes(path),'broadcast mass send stays within the reviewed broadcast runtime');
    assert.equal(expected[path]??null,change.before,'broadcast mass send starts from the pinned close-warning graph');
-   assert.equal(change.after,grokBroadcastReadCap.graphs[entry]?.[path]?.before??uloReplyPendingRecentMessages.graphs[entry]?.[path]?.before??earningsDailyAutomation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'broadcast mass send binds the exact local source bytes');
+   assert.equal(change.after,grokBroadcastReadCap.graphs[entry]?.[path]?.before??uloReplyPendingRecentMessages.graphs[entry]?.[path]?.before??earningsDailyAutomation.graphs[entry]?.[path]?.before??tasksAllocationRead.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'broadcast mass send binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(grokBroadcastReadCap.graphs[entry]??{})) {
    assert.ok(grokBroadcastReadCap.allowedPaths.includes(path),'broadcast read cap stays within the reviewed provider reads');
    assert.equal(expected[path]??null,change.before,'broadcast read cap starts from the pinned mass-send graph');
-   assert.equal(change.after,uloReplyPendingRecentMessages.graphs[entry]?.[path]?.before??earningsDailyAutomation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'broadcast read cap binds the exact local source bytes');
+   assert.equal(change.after,uloReplyPendingRecentMessages.graphs[entry]?.[path]?.before??earningsDailyAutomation.graphs[entry]?.[path]?.before??tasksAllocationRead.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'broadcast read cap binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(uloReplyPendingRecentMessages.graphs[entry]??{})) {
    assert.ok(uloReplyPendingRecentMessages.allowedPaths.includes(path),'ulo reply pending recent messages stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'ulo reply pending recent messages starts from the pinned provider-read graph');
-   assert.equal(change.after,earningsDailyAutomation.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'ulo reply pending recent messages binds the exact local source bytes');
+   assert.equal(change.after,earningsDailyAutomation.graphs[entry]?.[path]?.before??tasksAllocationRead.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'ulo reply pending recent messages binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(earningsDailyAutomation.graphs[entry]??{})) {
    assert.ok(earningsDailyAutomation.allowedPaths.includes(path)||earningsDailyAutomation.addedRuntimeFiles.includes(path),'earnings daily automation stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'earnings daily automation starts from the pinned pending-recent-messages graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'earnings daily automation binds the exact local source bytes');
+   assert.equal(change.after,tasksAllocationRead.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'earnings daily automation binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(tasksAllocationRead.graphs[entry]??{})) {
+   assert.ok(tasksAllocationRead.allowedPaths.includes(path),'tasks allocation read stays within the allocation projection');
+   assert.equal(expected[path]??null,change.before,'tasks allocation read starts from the pinned allocation graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'tasks allocation read binds the exact local source bytes');
+   expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });

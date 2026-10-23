@@ -823,11 +823,12 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
       assertObservedRouteShape("rewards.allocations", authenticatedFixture.rewards.allocations);
       return {
         source: "synthetic-fixture",
-        allocations: authenticatedFixture.rewards.allocations.map(({ id, type, description, taskKey, createdAt, amountMicros, completedAt, availableAt }) => ({
+        allocations: authenticatedFixture.rewards.allocations.map(({ id, type, description, taskKey, licenseId, createdAt, amountMicros, completedAt, availableAt }) => ({
           id,
           type,
           description,
           taskKey,
+          licenseId: licenseId ?? null,
           createdAt,
           amountMicros: micros(amountMicros),
           completedAt: completedAt ?? null,
@@ -949,7 +950,7 @@ function demoFixtureData(pathname) {
       return fixtureDashboardSummary(fixture);
     case "/api/rewards/allocations":
       assertObservedRouteShape("rewards.allocations", fixture.rewards.allocations);
-      return { source: "synthetic-fixture", allocations: fixture.rewards.allocations.map(({ id, type, description, taskKey, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, description, taskKey, createdAt, amountMicros: micros(amountMicros), completedAt: completedAt ?? null, availableAt: availableAt ?? null })) };
+      return { source: "synthetic-fixture", allocations: fixture.rewards.allocations.map(({ id, type, description, taskKey, licenseId, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, description, taskKey, licenseId: licenseId ?? null, createdAt, amountMicros: micros(amountMicros), completedAt: completedAt ?? null, availableAt: availableAt ?? null })) };
     case "/api/rewards/withdrawals":
       assertObservedRouteShape("rewards.withdrawals", fixture.rewards.withdrawals);
       return { source: "synthetic-fixture", withdrawals: fixtureWithdrawals(fixture) };

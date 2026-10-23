@@ -48,6 +48,9 @@ export type TaskFamilyBatchRow = {
   key: string | null;
   allocationCount: number;
   totalMicros: string;
+  /** Future-`availableAt` portion of `totalMicros`. Null when this batch did not report the split. */
+  pendingMicros: string | null;
+  pendingCount: number | null;
   licenseIds: string[];
 };
 
@@ -55,6 +58,8 @@ export type TaskFamilyBatchRow = {
 export type TaskFamilyBatch = {
   envelope: DailyAllocationBatch;
   families: TaskFamilyBatchRow[];
+  /** Earliest future unlock in this batch. Null means none. Undefined means the batch did not report it. */
+  nextUnlockAt?: string | null;
 };
 
 export type TaskFamilyTotal = {
@@ -62,6 +67,9 @@ export type TaskFamilyTotal = {
   allocationCount: number;
   /** Summed as an integer; never rounded or converted to a float. */
   totalMicros: bigint;
+  /** Null when any merged batch omitted the pending split. Earned is total minus pending. */
+  pendingMicros: bigint | null;
+  pendingCount: number | null;
   licenseCount: number;
 };
 
@@ -71,6 +79,8 @@ export type TaskFamilyTotals = {
   fetchedAt: string;
   allocationCount: number;
   batches: number;
+  /** Earliest future unlock across the walk. Null when every batch reported none. Undefined when a batch omitted it. */
+  nextUnlockAt?: string | null;
   families: TaskFamilyTotal[];
 };
 
@@ -117,13 +127,27 @@ export function parseTaskFamilyBatch(value: unknown): TaskFamilyBatch | null {
     }
     // Distinct-license identities can never outnumber the rows in the family.
     if (licenseIds.length > (allocationCount as number)) return null;
-    families.push({ key: entry.key, allocationCount: allocationCount as number, totalMicros, licenseIds });
+    let pendingMicros: string | null = null;
+    let pendingCount: number | null = null;
+    if (entry.pendingMicros !== undefined || entry.pendingCount !== undefined) {
+      if (typeof entry.pendingMicros !== "string" || !MICROS_PATTERN.test(entry.pendingMicros)) return null;
+      if (!Number.isSafeInteger(entry.pendingCount) || (entry.pendingCount as number) < 0 || (entry.pendingCount as number) > (allocationCount as number)) return null;
+      if ((entry.pendingCount as number) === 0 && entry.pendingMicros !== "0") return null;
+      pendingMicros = entry.pendingMicros;
+      pendingCount = entry.pendingCount as number;
+    }
+    families.push({ key: entry.key, allocationCount: allocationCount as number, totalMicros, pendingMicros, pendingCount, licenseIds });
   }
   const coveredRows = families.reduce((total, family) => total + family.allocationCount, 0);
   // Every row the batch read belongs to exactly one family, so the split has to
   // account for all of them. Fewer is a silently short total; more is a lie.
   if (coveredRows !== envelope.allocationIds.length) return null;
-  return { envelope, families };
+  let nextUnlockAt: string | null | undefined;
+  if (!("nextUnlockAt" in (value as Record<string, unknown>))) nextUnlockAt = undefined;
+  else if ((value as Record<string, unknown>).nextUnlockAt === null) nextUnlockAt = null;
+  else if (typeof (value as Record<string, unknown>).nextUnlockAt === "string" && Number.isFinite(Date.parse((value as Record<string, unknown>).nextUnlockAt as string))) nextUnlockAt = new Date((value as Record<string, unknown>).nextUnlockAt as string).toISOString();
+  else return null;
+  return { envelope, families, nextUnlockAt };
 }
 
 export type TaskFamilyScan = {
@@ -160,7 +184,9 @@ export function compareTaskFamilies(left: TaskFamilyTotal, right: TaskFamilyTota
  * family still counts once and batches cannot double count.
  */
 export function createTaskFamilyScan(): TaskFamilyScan {
-  const totals = new Map<string | null, { allocationCount: number; totalMicros: bigint; licenseIds: Set<string> }>();
+  const totals = new Map<string | null, { allocationCount: number; totalMicros: bigint; pendingMicros: bigint; pendingCount: number; pendingKnown: boolean; licenseIds: Set<string> }>();
+  let nextUnlockAt: string | null | undefined = null;
+  let nextUnlockKnown = true;
   const seenAllocations = new Set<string>();
   let opened = false;
   let stalled = false;
@@ -207,10 +233,19 @@ export function createTaskFamilyScan(): TaskFamilyScan {
       }
       rows += batch.envelope.allocationIds.length;
       if (rows > MAX_ALLOCATION_ROWS) return reject();
+      if (batch.nextUnlockAt === undefined) nextUnlockKnown = false;
+      else if (batch.nextUnlockAt !== null) {
+        if (nextUnlockAt === null || batch.nextUnlockAt < nextUnlockAt) nextUnlockAt = batch.nextUnlockAt;
+      }
       for (const row of batch.families) {
-        const bucket = totals.get(row.key) ?? { allocationCount: 0, totalMicros: 0n, licenseIds: new Set<string>() };
+        const bucket = totals.get(row.key) ?? { allocationCount: 0, totalMicros: 0n, pendingMicros: 0n, pendingCount: 0, pendingKnown: true, licenseIds: new Set<string>() };
         bucket.allocationCount += row.allocationCount;
         bucket.totalMicros += BigInt(row.totalMicros);
+        if (row.pendingMicros === null || row.pendingCount === null) bucket.pendingKnown = false;
+        else {
+          bucket.pendingMicros += BigInt(row.pendingMicros);
+          bucket.pendingCount += row.pendingCount;
+        }
         for (const id of row.licenseIds) bucket.licenseIds.add(id);
         totals.set(row.key, bucket);
       }
@@ -225,10 +260,12 @@ export function createTaskFamilyScan(): TaskFamilyScan {
         family: taskFamily(key),
         allocationCount: bucket.allocationCount,
         totalMicros: bucket.totalMicros,
+        pendingMicros: bucket.pendingKnown ? bucket.pendingMicros : null,
+        pendingCount: bucket.pendingKnown ? bucket.pendingCount : null,
         licenseCount: bucket.licenseIds.size,
       }));
       families.sort(compareTaskFamilies);
-      return { source, fetchedAt, allocationCount: rows, batches, families };
+      return { source, fetchedAt, allocationCount: rows, batches, nextUnlockAt: nextUnlockKnown ? nextUnlockAt : undefined, families };
     },
   };
 }

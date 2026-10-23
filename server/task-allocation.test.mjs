@@ -13,7 +13,7 @@ const bundle = await build({
 });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { allocationAvailability, isPendingUnlock, taskAllocationStatus, unlockDayLabel, unlockLabel } = compiled.exports;
+const { allocationAvailability, allocationUnlockStatus, isPendingUnlock, taskAllocationStatus, unlockDayLabel, unlockLabel } = compiled.exports;
 
 const NOW = Date.parse("2026-09-16T12:00:00.000Z");
 
@@ -30,6 +30,14 @@ test("past availability keeps completed and available statuses truthful", () => 
   assert.equal(taskAllocationStatus({ completedAt: null, availableAt: "2026-09-15T12:00:00.000Z" }, NOW), "Available");
   assert.equal(isPendingUnlock("2026-09-15T12:00:00.000Z", NOW), false);
   assert.equal(unlockLabel({ availableAt: "2026-09-15T12:00:00.000Z" }, NOW), null);
+});
+
+test("the tasks list maps only future availableAt to pending unlock", () => {
+  assert.equal(allocationUnlockStatus({ availableAt: "2099-01-02T00:00:00.000Z" }, NOW), "Pending unlock");
+  assert.equal(allocationUnlockStatus({ completedAt: "2026-09-15T12:00:00.000Z", availableAt: "2099-01-02T00:00:00.000Z" }, NOW), "Pending unlock");
+  assert.equal(allocationUnlockStatus({ completedAt: "2026-09-15T12:00:00.000Z", availableAt: null }, NOW), "Completed");
+  assert.equal(allocationUnlockStatus({ completedAt: null, availableAt: null }, NOW), "Completed");
+  assert.equal(allocationUnlockStatus({ availableAt: "not-a-date" }, NOW), "Completed");
 });
 
 test("missing, explicit null, and invalid availability remain distinguishable and fail closed", () => {

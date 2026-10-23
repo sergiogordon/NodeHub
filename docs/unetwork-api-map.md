@@ -70,9 +70,25 @@ lifetime earned.
 
 NodeHub's Tasks page is a projection on top of that same allocation table.
 A null or blank `taskKey` is the Extended Telemetry family. `cli_task` is
-Caller ID Testing. Any other key is listed and marked unverified. There is
-no provider aggregate for calls-per-task, task rank, or task trend. Those
-stay gated.
+Caller ID Testing. Any other key uses a readable name when one exists in
+the portal bundle; otherwise the raw key is title-cased (`synthetic-bandwidth`
+→ Synthetic Bandwidth, `snr_roaming` → S&R Roaming). Real families are not
+labelled unverified. There is no provider aggregate for calls-per-task,
+task rank, or task trend. Those stay gated.
+
+The Tasks summary reads `totalAmountMicros` and `pendingAmountMicros` from
+`rewards_get_allocations_summary`. Family rows, the allocation count, and
+the next unlock come from the full `/api/rewards/daily-allocations` walk:
+`allocationCount`, `totalMicros`, `pendingMicros` (amount whose `availableAt`
+is after the walk instant), distinct positive `licenseId`s, and the earliest
+future `availableAt` as `nextUnlockAt`. Earned is `totalMicros − pendingMicros`.
+Share is family `totalMicros` over the walk total. The allocation list stays
+the paged `rewards_get_allocations` read and includes `licenseId`. When that
+read has a next page, task, status, date, and search are labelled as
+page-scoped. A complete loaded read is filtered in full, newest `createdAt`
+first, and export is that filtered set. Row status is Pending unlock when
+`availableAt` is after now, otherwise Completed. Amounts render as USD and
+UP through `formatRewardsUsd` / `formatRewards` (1 UP = $1).
 
 ### `POST /rest/v1/rpc/rewards_get_allocations` — read
 

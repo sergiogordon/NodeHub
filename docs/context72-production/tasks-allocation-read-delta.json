@@ -1,0 +1,40 @@
+{
+  "baselineSource": "5ae7a449d50b59f6eb4a2e852ed5ea46b595d647",
+  "purpose": "Read-path allocation projection for the Tasks page: family pending split and license id.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/daily-allocations.mjs",
+    "server/live-data.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "ac1f568cb6a246d4b76c17216aad313d2b6c14fde4c996cd6ae788b03ea2dd1e",
+        "after": "246249b988763e4f7caa824be20c6666f3fdd6ec2ae17f56c7ea62ae028a8c0b"
+      },
+      "server/daily-allocations.mjs": {
+        "before": "a957a4eda5f0dae46e117c7e704858fb263272265fc8a5988096b686d10fd293",
+        "after": "fe20acbcdc5c174393a8cfb3224bc8d9a1703b2e18ad5a5034dff0cddafe7560"
+      },
+      "server/live-data.mjs": {
+        "before": "d781d64155b94d55e7f0a7bc358f6465426004b6ad1d48165fd752fe40db99cd",
+        "after": "91b207cc56a3c5d23f33d0e1818b5da34ccd0e6a8df669fa79b041a798a831f1"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/daily-allocations.mjs": {
+        "before": "a957a4eda5f0dae46e117c7e704858fb263272265fc8a5988096b686d10fd293",
+        "after": "fe20acbcdc5c174393a8cfb3224bc8d9a1703b2e18ad5a5034dff0cddafe7560"
+      },
+      "server/live-data.mjs": {
+        "before": "d781d64155b94d55e7f0a7bc358f6465426004b6ad1d48165fd752fe40db99cd",
+        "after": "91b207cc56a3c5d23f33d0e1818b5da34ccd0e6a8df669fa79b041a798a831f1"
+      }
+    }
+  }
+}

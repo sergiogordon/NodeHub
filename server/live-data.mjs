@@ -573,7 +573,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       // Task fields are provider-reported allocation metadata. Keep only the
       // bounded labels needed for a task view; IDs, wallet subjects, and raw
       // taskMetadata stay inside the server-side read projection.
-      data = { allocations: (d("rewards.allocations") ?? []).map(({ id, type, description, taskKey, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, description, taskKey, createdAt, amountMicros: micros(amountMicros), completedAt, availableAt })) };
+      data = { allocations: (d("rewards.allocations") ?? []).map(({ id, type, description, taskKey, licenseId, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, description, taskKey, licenseId: typeof licenseId === "string" ? licenseId : null, createdAt, amountMicros: micros(amountMicros), completedAt, availableAt })) };
     } else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
     const outputSources = sources;
     const outputData = { ...data, ...(pagination ? { pagination: pageMetadata(pagination, d(pagination.source)) } : {}), source: "upstream", fetchedAt: new Date().toISOString(), ...(statisticsGroupsDegraded ? { licensePerformanceGroupsError: statisticsGroupsError ?? "METADATA_UNAVAILABLE" } : {}) };

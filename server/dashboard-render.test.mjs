@@ -454,6 +454,7 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.doesNotMatch(inventory, /Add to pool/);
   assert.match(inventory, /Inventory data freshness/);
   const waitingForScan = render("LicenseInventory", inventoryProps({ licenses: [license], scan: { resource: null, data: null, requested: false, refresh() {}, cancel() {} } }));
+  assert.match(waitingForScan, /Fleet scan/);
   assert.match(waitingForScan, /Full fleet rewards/);
   assert.match(waitingForScan, /Complete 24H, 7D, and 30D per-license report/);
   assert.match(waitingForScan, /The read-only scan runs alongside the catalog/);
@@ -468,6 +469,7 @@ test("license workspace separates concise operational facts from technical IDs a
   const scan = { data: report, requested: true, refresh() {}, cancel() {}, resource: { identity: "test-account:0:fleet-performance", data: report, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] } };
   const reported = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }], scan }));
   assert.match(reported, /\$1\.00/);
+  assert.match(reported, /Fleet scan · /);
   assert.match(reported, /Full fleet · received Sep 23, 2026, 5:30 AM UTC/);
   const selected30d = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }], scan, workingState: { query: "", sortBy: "alias", selectedIds: [], rewardWindow: "30d" } }));
   assert.match(selected30d, /Rewards · 30D/);
@@ -524,6 +526,7 @@ test("the complete license inventory renders every snapshot row and takes stage 
   assert.match(ready, /12 of 12 licenses shown/);
   assert.match(ready, /Select all 12 licenses matching the current filters/);
   assert.match(ready, /The inventory scrolls inside its own frame/);
+  assert.doesNotMatch(ready, /class="license-table-scroll-note"/);
   assert.doesNotMatch(ready, /aria-label="Licenses pagination"/);
   // Live leased/flagged values, not the snapshot's, drive counts and badges.
   // Available and Unassigned carry their own explicit counts beside them.
@@ -539,8 +542,8 @@ test("the complete license inventory renders every snapshot row and takes stage 
   assert.match(ready, /Check-in [^<]*<\/span><\/div>/);
   assert.doesNotMatch(ready, /Check-in [^<]*· snapshot/);
   assert.match(ready, /Inventory data freshness/);
-  assert.match(ready, /Snapshot<\/strong> captured/);
-  assert.match(ready, /Live overlay<\/strong> Live refresh/);
+  assert.match(ready, /Snapshot captured/);
+  assert.match(ready, /Live overlay Live refresh/);
   const seeded = render("LicenseInventory", inventoryProps({
     data: {
       licenses: rows,
@@ -565,10 +568,10 @@ test("the complete license inventory renders every snapshot row and takes stage 
   // visible, so nothing on the page claims the account is whole.
   assert.match(building, /Indexing 40 of 5,005 licenses… The loaded records remain visible while it finishes\./);
   assert.doesNotMatch(building, /complete snapshot remains visible/);
-  assert.match(building, /<div class="license-table-meta"><span>12 of 12 licenses shown so far<\/span><\/div>/);
+  assert.match(building, /license-table-footer"><span>12 of 12 licenses shown so far<\/span>/);
   assert.match(building, /All returned<span class="license-chip-count">—<\/span>/);
   assert.match(building, /stat-rail-label">Total inventory<\/p><p class="stat-rail-value break-all tabular-nums">—<\/p>/);
-  assert.match(building, /Snapshot<\/strong> still loading/);
+  assert.match(building, /Snapshot still loading/);
   assert.doesNotMatch(building, /complete account catalog and check-ins are reused until rebuild/);
   assert.doesNotMatch(building, /Search all 12 licenses/);
   // A failed rebuild behind a complete snapshot keeps the snapshot; only a read
@@ -785,20 +788,20 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   // baseline Telemetry family, which is what a row with no task key means.
   const taskData = { source: "upstream", allocations: [{ id: "allocation-1", type: "node_reward", taskKey: "cli_task", description: "Caller ID Testing", createdAt: today, amountMicros: "1200000", completedAt: today + "T12:00:00.000Z", availableAt: null }, { id: "allocation-2", type: "node_reward", taskKey: null, description: null, createdAt: today, amountMicros: "400000", completedAt: today + "T12:00:00.000Z", availableAt: null }], pagination: { page: 1, pageSize: 20, returnedCount: 2, totalCount: 2, nextPage: null, unavailable: false } };
   const tasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false });
-  assert.match(tasks, /Task families/); assert.match(tasks, /Caller ID Testing/); assert.match(tasks, /Telemetry/); assert.match(tasks, /Page sample/); assert.match(tasks, /Aggregate task analytics is intentionally gated/);
-  const discoveredTasks = render("TaskAllocationView", { data: { ...taskData, allocations: [taskData.allocations[0]] }, page: 1, onPageChange() {}, partial: false, discoveredFamilies: [{ key: "__telemetry__", label: "Extended Telemetry", blurb: "Baseline always-on rewards", known: true, isTelemetry: true }, { key: "new_probe", label: "New Probe", blurb: "A task family newly seen in your reward history.", known: false, isTelemetry: false }] });
-  assert.match(discoveredTasks, /Extended Telemetry/); assert.match(discoveredTasks, /New Probe/); assert.match(discoveredTasks, /Found in reward history/);
-  const discoveredOnly = render("TaskAllocationView", { data: { ...taskData, allocations: [] }, page: 1, onPageChange() {}, partial: false, discoveredFamilies: [{ key: "__telemetry__", label: "Extended Telemetry", blurb: "Baseline always-on rewards", known: true, isTelemetry: true }] });
-  assert.match(discoveredOnly, /History sample/); assert.match(discoveredOnly, /totals remain unavailable/);
-  // A null task key groups as Telemetry instead of being dropped as unreported.
-  assert.match(tasks, /Baseline always-on rewards/);
-  const pendingTasks = render("TaskAllocationView", { data: { ...taskData, allocations: [...taskData.allocations, { id: "allocation-pending", type: "node_reward", taskKey: null, description: null, createdAt: today + "T12:00:00.000Z", amountMicros: "340000", completedAt: today + "T12:00:00.000Z", availableAt: "2099-01-02T00:00:00.000Z" }] }, page: 1, onPageChange() {}, partial: false });
-  assert.match(pendingTasks, /Pending unlocks on this page/); assert.match(pendingTasks, /Pending unlock/); assert.match(pendingTasks, /Unlocks Jan 2, 2099/); assert.match(pendingTasks, /known earned rewards/); assert.match(pendingTasks, /Extended Telemetry rewards can unlock later/); assert.match(pendingTasks, /remain unavailable until the provider-reported unlock/);
-  const accountPendingTasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false, accountPendingMicros: "24440000", accountPendingFetchedAt: "2026-09-17T02:00:00.000Z", accountPendingPartial: true });
-  assert.match(accountPendingTasks, /Account pending rewards/); assert.match(accountPendingTasks, /provider account summary reports \$24\.44/); assert.match(accountPendingTasks, /Delayed rewards such as Extended Telemetry/); assert.match(accountPendingTasks, /other account sources are partial/);
-  // An unfamiliar key is still listed, but never presented as a known family.
+  assert.match(tasks, /Caller ID Testing/); assert.match(tasks, /Extended Telemetry/);
+  assert.match(tasks, /Full allocation walk unavailable/);
+  assert.doesNotMatch(tasks, /Unverified/);
+  const walked = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false, familyScan: { identity: "walk", data: { source: "upstream", fetchedAt: today + "T12:00:00.000Z", allocationCount: 2, batches: 1, nextUnlockAt: null, families: [{ family: { key: "cli_task", label: "Caller ID Testing", blurb: "CLI calls routed to your nodes for verification.", known: true, isTelemetry: false }, allocationCount: 1, totalMicros: 1200000n, pendingMicros: 0n, pendingCount: 0, licenseCount: 1 }, { family: { key: "__telemetry__", label: "Extended Telemetry", blurb: "Baseline always-on rewards", known: true, isTelemetry: true }, allocationCount: 1, totalMicros: 400000n, pendingMicros: 0n, pendingCount: 0, licenseCount: 1 }] }, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] } });
+  assert.match(walked, /title="rewards_get_allocations rows in the full walk/);
+  assert.match(walked, /\$1\.20/); assert.match(walked, /\$0\.40/);
+  const pendingTasks = render("TaskAllocationView", { data: { ...taskData, allocations: [...taskData.allocations, { id: "allocation-pending", type: "node_reward", taskKey: null, description: null, licenseId: "license-1", createdAt: today + "T12:00:00.000Z", amountMicros: "340000", completedAt: today + "T12:00:00.000Z", availableAt: "2099-01-02T00:00:00.000Z" }] }, page: 1, onPageChange() {}, partial: false });
+  assert.match(pendingTasks, /Pending unlock/); assert.match(pendingTasks, /Jan 2, 2099/); assert.match(pendingTasks, /license-1/);
+  const accountPendingTasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false, recordedMicros: "14016580000", accountPendingMicros: "24440000", accountPendingFetchedAt: "2026-09-17T02:00:00.000Z", accountPendingPartial: true });
+  assert.match(accountPendingTasks, /Total earned/); assert.match(accountPendingTasks, /\$14,016\.58/);
+  assert.match(accountPendingTasks, /Pending unlock/); assert.match(accountPendingTasks, /\$24\.44/);
+  assert.match(accountPendingTasks, /pendingAmountMicros/);
   const unknownFamily = render("TaskAllocationView", { data: { ...taskData, allocations: [{ ...taskData.allocations[0], taskKey: "snr_roaming", description: null }] }, page: 1, onPageChange() {}, partial: false });
-  assert.match(unknownFamily, /S&amp;R Roaming/); assert.match(unknownFamily, /Unverified family/);
+  assert.match(unknownFamily, /S&amp;R Roaming/); assert.doesNotMatch(unknownFamily, /Unverified/);
   const taskSource = readFileSync(new URL("../src/components/tasks-workspace.tsx", import.meta.url), "utf8");
   assert.match(taskSource, /Retry allocation records/);
   assert.match(taskSource, /parseTasksViewState/); assert.match(taskSource, /replaceTasksViewState/); assert.match(taskSource, /onQueryChange/);
@@ -1090,7 +1093,7 @@ test("every account page renders its populated read projection", () => {
     indexedAt: today + "T12:00:00.000Z",
   }));
   assert.match(licenses, /Test inventory/); assert.doesNotMatch(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
-  assert.match(licenses, /Refresh inventory/); assert.match(licenses, /Inventory data freshness/); assert.match(licenses, /Snapshot<\/strong> captured/); assert.doesNotMatch(licenses, /Prepare distribution/);
+  assert.match(licenses, /Export/); assert.match(licenses, /Inventory data freshness/); assert.match(licenses, /Snapshot captured/); assert.doesNotMatch(licenses, /Prepare distribution/); assert.doesNotMatch(licenses, /Refresh full fleet/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
   assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };
