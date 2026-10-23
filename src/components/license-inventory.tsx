@@ -578,7 +578,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   };
   const changeRewardWindow = (value: RewardWindow) => { setRewardWindow(value); rememberWorkingState({ rewardWindow: value }); };
   const changeRewardShareView = (value: RewardShareView) => { setRewardShareView(value); rememberWorkingState({ rewardShareView: value }); };
-  const focusLicense = useCallback((license: License) => { setFocusedLicenseId(license.id); }, []);
+  const focusLicense = useCallback((license: License) => { setFocusedLicenseId(current => current === license.id ? null : license.id); }, []);
   const clearFilters = () => { updateQuery(""); changeStatusFilter("all"); };
   const exportCsv = () => {
     const rewardHeaders = rewardShareView === "uno"
@@ -687,8 +687,8 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
         : providerTotal === 0 ? "0 licenses returned for this account"
         : `${providerTotal?.toLocaleString() ?? "0"} licenses returned in the complete snapshot`;
 
-  return <div className="space-y-5">
-    <MetricStrip label="License summary" items={[
+  return <div className="license-workspace space-y-3">
+    <MetricStrip className="stat-rail-dense" label="License summary" items={[
       { label: "Total inventory", value: count(catalogReady ? providerTotal ?? inventory.length : null), details: catalogReady && snapshotAge ? [`Snapshot ${snapshotAge}`] : ["Snapshot not ready"] },
       { label: "Available to pass", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("available")), details: gatedDetail(catalogFactsReady, catalogReady, "Unleased and unassigned", liveSummaryDetail) },
       { label: "Unassigned", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("unassigned")), details: gatedDetail(catalogFactsReady, catalogReady, "No device attached", liveSummaryDetail) },
@@ -696,7 +696,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     ]} />
     <div className="license-workbench-layout">
     <Card className="license-ops-panel">
-      <CardHeader className="license-ops-header"><div><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">Search and prepare licenses from this account.</p></div><div className="license-header-actions">{/* The walk owns the account catalog end to end, so a second press would
+      <CardHeader className="license-ops-header"><div><CardTitle className="sr-only">License inventory</CardTitle></div><div className="license-header-actions">{/* The walk owns the account catalog end to end, so a second press would
         restart it and spend provider calls rather than speed anything up. The
         control stays locked for the length of the walk but has to say so: it is
         disabled here while the row list is already on screen and readable. */}
@@ -752,7 +752,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     {/* Outside the panel, which clips its own overflow: the row menu is fixed to
         the viewport and would otherwise be trimmed by the inventory frame. */}
     {menuLicense && <LicenseActionsContextMenu items={menuItems} position={rowMenu?.position ?? { x: 0, y: 0 }} label={`Actions for ${licenseDisplayName(menuLicense.alias, menuLicense.id)}`} returnFocusTo={rowMenu?.focusTarget ?? null} onSelect={action => runLicenseAction(action, menuRows)} onClose={() => setRowMenu(null)} />}
-    {focusedLicense && <LicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} identity={identity} onOpen={() => onOpen(focusedLicense)} />}
+    {focusedLicense && <LicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} identity={identity} onOpen={() => onOpen(focusedLicense)} onClose={() => setFocusedLicenseId(null)} />}
     </div>
   </div>;
 }

@@ -419,6 +419,9 @@ body:has(.app-shell) {
 .topbar .status-badge { flex-shrink: 0; white-space: nowrap; }
 .main-content { width: 100%; max-width: var(--shell-content-max); }
 .page-intro { animation: fade-up 380ms ease both; }
+.page-intro-dense { align-items: center; }
+.page-intro-dense .page-heading { font-size: 20px; }
+.main-content-dense { padding-bottom: 24px; }
 .page-heading {
   color: var(--text-strong);
   font-family: var(--font-mono);
@@ -538,6 +541,11 @@ body:has(.app-shell) {
   font-variant-numeric: tabular-nums;
 }
 .stat-rail-details { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; color: var(--text-subtle); font-size: 11px; line-height: 1.45; }
+.stat-rail-dense { box-shadow: none; }
+.stat-rail-dense .stat-rail-item { padding: 7px 14px 8px; }
+.stat-rail-dense .stat-rail-item::after { display: none; }
+.stat-rail-dense .stat-rail-value { margin-top: 2px; font-size: 16px; letter-spacing: -0.03em; }
+.stat-rail-dense .stat-rail-details { display: none; }
 
 .signal-ticker {
   display: flex;
@@ -1223,7 +1231,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 
 /* Dense operator workspaces: keep the controls close to the data they affect. */
 .license-ops-panel { overflow: hidden; }
-.license-workbench-layout { display: grid; grid-template-columns: minmax(1336px, 1fr) minmax(320px, .28fr); gap: 16px; align-items: start; }
+.license-workbench-layout { display: block; }
 /* The inspector only earns a column when the inventory can keep its full
    width beside it; below that it stacks so the table is never the panel that
    gets squeezed. */
@@ -1232,6 +1240,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-inspector { position: static; top: auto; }
 }
 .license-inspector { position: sticky; top: 80px; overflow: hidden; }
+.license-inspector.license-inspector-drawer { position: fixed; z-index: 40; top: 0; right: 0; bottom: 0; left: auto; width: min(380px, 100vw); overflow: auto; border-radius: 0; border-top: 0; border-right: 0; border-bottom: 0; border-left: 1px solid var(--border); background: var(--surface); box-shadow: -16px 0 40px rgb(0 0 0 / 32%); }
 .license-inspector-header { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .license-inspector-kicker { color: var(--accent-strong); font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
 .license-inspector-id { margin-top: 6px; overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1250,16 +1259,16 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-inspector-empty { min-height: 260px; }
 .license-inspector-empty-copy { display: flex; min-height: 150px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px; color: var(--text-subtle); font-size: 12px; line-height: 1.5; }
 .license-inspector-empty-copy svg { color: var(--accent-strong); }
-.license-ops-header { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.license-ops-header { display: flex; flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 8px; padding-bottom: 0; }
 .license-header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .license-filter-count { display: inline-flex; min-width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 10px; }
-.license-filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--border-soft); }
+.license-filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border-soft); }
 .license-search-field { position: relative; min-width: min(100%, 320px); flex: 1 1 380px; }
 .license-search-field .ui-field { width: 100%; min-height: 42px; padding-left: 36px; }
 .license-search-icon { position: absolute; top: 50%; left: 13px; transform: translateY(-53%); color: var(--text-subtle); font-size: 21px; line-height: 1; pointer-events: none; }
 .license-sort-field { display: inline-flex; flex-direction: column; gap: 5px; color: var(--text-subtle); font-size: 11px; font-weight: 600; }
 .license-sort-field .ui-select { min-height: 42px; min-width: 154px; }
-.license-chip-row { display: flex; flex-wrap: wrap; gap: 7px; padding: 14px 0 4px; }
+.license-chip-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 2px; }
 .license-filter-chip { display: inline-flex; min-height: 30px; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-inset); color: var(--text-muted); padding: 0 10px; font-size: 11px; white-space: nowrap; transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; }
 .license-filter-chip:hover { border-color: var(--border-strong); color: var(--text-strong); }
 .license-filter-chip.is-active { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); color: var(--accent-strong); }
@@ -1287,16 +1296,15 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-selection-summary > button { min-height: 28px; min-width: 0; padding: 0 7px; }
 .license-action-button { min-height: 32px !important; min-width: 0 !important; padding: 0 10px !important; font-size: 11px !important; }
 .license-action-primary { font-weight: 600; }
-.license-table-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 17px 0 10px; color: var(--text-muted); font-size: 12px; }
-/* Two freshness lines, one per source, so a cached catalog and a live overlay
-   are never read as the same read. */
-.license-freshness { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; margin-bottom: 8px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-inset); padding: 8px 10px; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+.license-table-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0 6px; color: var(--text-muted); font-size: 12px; }
+/* One freshness line, naming snapshot and live overlay separately. */
+.license-freshness { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 4px; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
 .license-freshness strong { margin-right: 5px; color: var(--text-strong); font-weight: 600; }
-.license-table-scroll-note { margin: 0 0 8px; color: var(--text-subtle); font-size: 10px; }
+.license-table-scroll-note { margin: 0 0 6px; color: var(--text-subtle); font-size: 11px; }
 /* The inventory is its own scroll region: the page stays put while the table
    takes the vertical and horizontal overflow, and `overscroll-behavior` keeps
    a wheel gesture inside the frame at its ends. */
-.license-table-wrap { max-height: min(72dvh, 760px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
+.license-table-wrap { max-height: min(calc(100dvh - 250px), 820px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
 .license-table-wrap.is-virtualized .license-row { min-height: 76px; height: 76px; }
 .license-virtual-spacer { min-width: 900px; pointer-events: none; }
 .license-table-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
@@ -2330,4 +2338,34 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-action-toolbar-item { width: 100%; justify-content: flex-start; }
   .license-action-result-controls { align-items: stretch; flex-direction: column; }
   .license-action-result-controls .ui-button { width: 100%; }
+  .stat-rail-dense { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-rail-dense .stat-rail-item { min-height: 0; }
+  .stat-rail-dense .stat-rail-item:nth-child(odd) { border-left: 0; }
+  .stat-rail-dense .stat-rail-item:nth-child(n + 3) { border-top: 1px solid var(--border-soft); }
 }
+
+.ops-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 28px; color: var(--text-muted); font-size: 12px; line-height: 1.4; }
+.ops-status-warn { color: var(--text); }
+.ops-status-warn::before { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 99px; background: var(--warning); content: ""; }
+.tasks-info { display: inline-flex; width: 28px; height: 28px; flex: 0 0 auto; align-items: center; justify-content: center; border-radius: 6px; color: var(--text-subtle); }
+.tasks-info:hover { color: var(--text-strong); background: var(--surface-hover); }
+.tasks-workspace { display: flex; flex-direction: column; gap: 10px; }
+.tasks-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.tasks-family-chips { display: flex; min-width: 0; flex: 1 1 280px; flex-wrap: wrap; gap: 6px; }
+.tasks-family-chip { display: inline-flex; min-height: 32px; max-width: 100%; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-muted); padding: 4px 8px; font-size: 12px; text-align: left; }
+.tasks-family-chip.is-selected { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); background: var(--accent-soft); color: var(--text-strong); }
+.tasks-family-chip small { color: var(--text-subtle); font-size: 10px; font-variant-numeric: tabular-nums; }
+.tasks-toolbar-actions { display: flex; flex: 1 1 280px; align-items: center; justify-content: flex-end; gap: 8px; }
+.tasks-search { position: relative; min-width: min(100%, 220px); flex: 1 1 220px; }
+.tasks-search .ui-field { width: 100%; min-height: 34px; padding-left: 30px; }
+.tasks-search > svg { position: absolute; top: 50%; left: 10px; color: var(--text-subtle); transform: translateY(-50%); pointer-events: none; }
+.tasks-family-detail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; color: var(--text-muted); font-size: 12px; }
+.tasks-family-detail strong { color: var(--text-strong); }
+.tasks-table-wrap { min-height: 280px; max-height: min(calc(100dvh - 280px), 720px); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.tasks-table-wrap .table-scroll { overflow: visible; }
+.tasks-table-wrap thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-raised); }
+.tasks-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-subtle); font-size: 12px; }
+.tasks-links { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--text-subtle); font-size: 12px; }
+.tasks-links a { color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; }
+.tasks-links a:hover { color: var(--text-strong); }
+.license-workspace .license-ops-panel .ui-panel-content { padding-top: 8px; }
