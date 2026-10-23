@@ -1,0 +1,24 @@
+{
+  "baselineSource": "e9164bbeb8fb4265807d902b1b1d2a6bf7b2be52",
+  "baselineTree": "eb3f9a3868d07ac93f37a99868d8f54aff7d11ea",
+  "scope": "source-only-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "Grok ULO reply pending list includes a compact recentMessages tail (last four conversation messages) for reviewer context.",
+  "allowedPaths": [
+    "server/ulo-reply-automation.mjs",
+    "server/ulo-reply-thread.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/ulo-reply-automation.mjs": {
+        "before": "ddf89871dbd5d61326755f4157469dc5b41c63fdde550ed59b098cd6247ee7f7",
+        "after": "f352f83b8f87dba7dd82bdd4a9f8bab0bafdb6864a2e46399a77178e9b2a8b0e"
+      },
+      "server/ulo-reply-thread.mjs": {
+        "before": "1495412b8d34ad67a44d7ae74f5186b1ff6fa40dc67944fb286397c10a8bc5b2",
+        "after": "5c6f9cbad3e7d551b63dd59282f7a737993cfe9d1aae90418396b7318e6b502d"
+      }
+    }
+  }
+}
