@@ -629,6 +629,10 @@ describe("captured authenticated read contracts", () => {
       JSON.stringify({ endDate: "2026-09-12", scope: "all" }),
     );
     assert.deepEqual(
+      getAuthenticatedReadContract("statistics.incentives-by-hour").buildRequest({ query: { startDate: "2026-09-12", endDate: "2026-09-12" } }).body,
+      JSON.stringify({ endDate: "2026-09-12", startDate: "2026-09-12", scope: "all" }),
+    );
+    assert.deepEqual(
       JSON.parse(getAuthenticatedReadContract("statistics.license-performance").buildRequest({}).body),
       { sort: "ups_all", dir: "desc", ungrouped: false, pageLimit: 25, pageOffset: 0 },
     );

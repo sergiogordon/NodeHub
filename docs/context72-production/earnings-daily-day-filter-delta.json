@@ -1,0 +1,46 @@
+{
+  "baselineSource": "a63d23cb2d3d307e98f9f242a0b6cb3e7f22b8ac",
+  "purpose": "Pin CT calendar-day earnings from scoped statistics_incentives_by_hour reads, fleet window documentation, and degraded sanity guards for GET /api/automation/earnings/daily.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/bff.test.mjs",
+    "server/read-contracts.mjs",
+    "server/earnings-daily-automation.mjs",
+    "server/earnings-daily-automation.test.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "ac1f568cb6a246d4b76c17216aad313d2b6c14fde4c996cd6ae788b03ea2dd1e",
+        "after": "3ce02a564b093980850c8ef5da9d24bd85efbf24d95a66f63158d17a28a5977a"
+      },
+      "server/earnings-daily-automation.mjs": {
+        "before": "1b0cb3d5c00321bee479d327a088a739d280f7e89f97a67c064ac1d809fe37be",
+        "after": "b04d003eb83aa15800f5b62aa22e9d9cc6abb3a535c3bf4d00afb36bc10d20bb"
+      },
+      "server/read-contracts.mjs": {
+        "before": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49",
+        "after": "79af76b9fc8143e4c080d37b3cf376dcae313949849fcc85c5ab91efd9ba39c6"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/read-contracts.mjs": {
+        "before": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49",
+        "after": "79af76b9fc8143e4c080d37b3cf376dcae313949849fcc85c5ab91efd9ba39c6"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/read-contracts.mjs": {
+        "before": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49",
+        "after": "79af76b9fc8143e4c080d37b3cf376dcae313949849fcc85c5ab91efd9ba39c6"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/read-contracts.mjs": {
+        "before": "23e9dee6afad1f8835a6a315a21f5fa4624814e2a8ef2f18892fca7bce38fd49",
+        "after": "79af76b9fc8143e4c080d37b3cf376dcae313949849fcc85c5ab91efd9ba39c6"
+      }
+    }
+  }
+}
