@@ -235,7 +235,7 @@ export function createTaskFamilyScan(): TaskFamilyScan {
       if (rows > MAX_ALLOCATION_ROWS) return reject();
       if (batch.nextUnlockAt === undefined) nextUnlockKnown = false;
       else if (batch.nextUnlockAt !== null) {
-        if (nextUnlockAt === null || batch.nextUnlockAt < nextUnlockAt) nextUnlockAt = batch.nextUnlockAt;
+        if (nextUnlockAt == null || batch.nextUnlockAt < nextUnlockAt) nextUnlockAt = batch.nextUnlockAt;
       }
       for (const row of batch.families) {
         const bucket = totals.get(row.key) ?? { allocationCount: 0, totalMicros: 0n, pendingMicros: 0n, pendingCount: 0, pendingKnown: true, licenseIds: new Set<string>() };
