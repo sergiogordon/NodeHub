@@ -100,6 +100,11 @@ import {
   GROK_BROADCAST_STATUS_ROUTE,
   grokBroadcastGlobalConfig,
 } from "./grok-broadcast-automation.mjs";
+import {
+  createEarningsDailyAutomation,
+  EARNINGS_DAILY_DEFAULT_TIME_ZONE,
+  EARNINGS_DAILY_ROUTE,
+} from "./earnings-daily-automation.mjs";
 import { assertGrokTenantId, GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
@@ -2228,6 +2233,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     })
     : null;
   const grokBroadcastConfig = grokBroadcastGlobalConfig(env);
+  const earningsDailyAutomation = createEarningsDailyAutomation({
+    liveData,
+    requireTenantSession: walletSessions.requireTenantSession,
+    authorizeAccount,
+    config: uloReplyConfig,
+  });
   const grokBroadcastAutomation = grokBroadcastStore
     ? createGrokBroadcastAutomation({
       store: grokBroadcastStore,
@@ -2701,6 +2712,47 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           defaultCode: "ULO_REPLY_FAILED",
           internalCode: "ULO_REPLY_INTERNAL",
           logEvent: "ulo_reply_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === EARNINGS_DAILY_ROUTE) {
+      const secret = uloReplyConfig.grokSecret;
+      const signPath = `${url.pathname}${url.search}`;
+      try {
+        if (req.method !== "GET") {
+          json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+          return;
+        }
+        const keys = [...url.searchParams.keys()];
+        const allowedKeys = new Set(["tenantId", "date", "tz"]);
+        if (!url.searchParams.get("tenantId") || url.searchParams.getAll("tenantId").length !== 1) {
+          throw new ProviderError("EARNINGS_DAILY_REQUEST_INVALID", 400);
+        }
+        if (keys.some(key => !allowedKeys.has(key)) || keys.some(key => url.searchParams.getAll(key).length > 1)) {
+          throw new ProviderError("EARNINGS_DAILY_REQUEST_INVALID", 400);
+        }
+        await verifyAndClaimGrokRequest({
+          secret,
+          timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+          signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+          method: "GET",
+          path: signPath,
+          rawBody: "",
+        });
+        const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
+        const date = url.searchParams.has("date") ? url.searchParams.get("date") : undefined;
+        const tz = url.searchParams.get("tz") ?? EARNINGS_DAILY_DEFAULT_TIME_ZONE;
+        const data = await earningsDailyAutomation.readDaily({ tenantId, date, tz });
+        json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "EARNINGS_DAILY_FAILED",
+          internalCode: "EARNINGS_DAILY_INTERNAL",
+          logEvent: "earnings_daily_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
