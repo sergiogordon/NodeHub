@@ -113,6 +113,11 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   "/api/automation/grok-broadcast/create": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: true }),
   "/api/automation/grok-broadcast/send": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: true }),
   "/api/automation/grok-broadcast/status": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
+  // Read-only signed earnings snapshot for automation callers. Query:
+  // tenantId (required), date=YYYY-MM-DD (optional; defaults to yesterday in tz),
+  // tz (optional; defaults to America/Chicago). Auth matches the other
+  // `grok_hmac` automation routes (`x-grok-timestamp`, `x-grok-signature`).
+  "/api/automation/earnings/daily": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
 });
 
 export const APP_READ_ROUTES = Object.freeze({

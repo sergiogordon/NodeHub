@@ -1,0 +1,48 @@
+{
+  "baselineSource": "41188008c5186af0b406a9ff868dfebff8623ee7",
+  "purpose": "Read-only signed GET /api/automation/earnings/daily for Grok automation callers.",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/route-registry.mjs",
+    "server/earnings-daily-automation.mjs",
+    "server/earnings-daily-automation.test.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/earnings-daily-automation.mjs",
+    "server/earnings-daily-automation.test.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "932e84f93a0f1d82c56bebfddd389ce886db74a9680bc13a153adab33132bf3d",
+        "after": "ac1f568cb6a246d4b76c17216aad313d2b6c14fde4c996cd6ae788b03ea2dd1e"
+      },
+      "server/route-registry.mjs": {
+        "before": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42",
+        "after": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3"
+      },
+      "server/earnings-daily-automation.mjs": {
+        "before": null,
+        "after": "1b0cb3d5c00321bee479d327a088a739d280f7e89f97a67c064ac1d809fe37be"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42",
+        "after": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42",
+        "after": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42",
+        "after": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3"
+      }
+    }
+  }
+}

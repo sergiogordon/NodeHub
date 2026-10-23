@@ -203,9 +203,10 @@
         // Source-controlled background planning and delivery remain disabled.
         "NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
         "NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
-        // Signed ULO pending, resolve, compose, and decide refuse every tenant
-        // that is not listed. Broadcast send uses the same tenant. An empty
-        // list is a closed gate, not an implicit allow.
+        // Signed ULO pending, resolve, compose, and decide, plus read-only
+        // GET /api/automation/earnings/daily, refuse every tenant that is not
+        // listed. Broadcast send uses the same tenant. An empty list is a
+        // closed gate, not an implicit allow.
         "NODEHUB_ULO_REPLY_HMAC_TENANT_IDS": "acct_0a61587b405e4210b9fce96dbf3b498b",
         "NODEHUB_GROK_BROADCAST_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
         // Requires separately verified 0019 outbox and both duplicate indexes.
