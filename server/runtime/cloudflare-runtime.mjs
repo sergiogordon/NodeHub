@@ -164,9 +164,17 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
     // carries the canonical hostname the client actually asked for.
     if (new URL(request.url).host !== host) return new Response(null, { status: 421 });
     try {
-      const response = isApplicationRequestPath(new URL(request.url).pathname)
-        ? await runNodeHandler(api, request, { remoteAddress: clientAddressOf(request), waitUntil: executionContext?.waitUntil?.bind(executionContext) })
-        : await site(request);
+      let response;
+      if (isApplicationRequestPath(new URL(request.url).pathname)) {
+        const operation = runNodeHandler(api, request, { remoteAddress: clientAddressOf(request), waitUntil: executionContext?.waitUntil?.bind(executionContext) });
+        // Hydration and durable flushes are shared by requests in this isolate.
+        // A browser abandoning one request must not cancel the I/O another is
+        // awaiting. The response still awaits the entire durable boundary; the
+        // lifetime hook only keeps it alive on disconnect. Observe failures here
+        // too, while the foreground catch retains the opaque error response.
+        executionContext?.waitUntil?.(operation.catch(() => {}));
+        response = await operation;
+      } else response = await site(request);
       const headers = new Headers(response.headers);
       headers.set("strict-transport-security", HSTS_MAX_AGE);
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
