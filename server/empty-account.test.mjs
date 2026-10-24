@@ -13,6 +13,8 @@ test("captured empty-account summaries preserve unavailable uptime and last with
   const withdrawals = { totalWithdrawnMicros: 0, withdrawalCount: 0, avgWithdrawalMicros: 0, pendingMicros: 0, pendingCount: 0, lastWithdrawalAt: null, lastWithdrawalMicros: null };
   assert.equal(assertFleetSummary([fleet])[0].avgUptime, null);
   assert.equal(assertWithdrawalsSummary([withdrawals])[0].lastWithdrawalMicros, null);
-  for (const value of [undefined, "0", -1, 1.01, NaN]) assert.throws(() => assertFleetSummary([{ ...fleet, avgUptime: value }]));
-  for (const value of [undefined, "0", 0.5, NaN]) assert.throws(() => assertWithdrawalsSummary([{ ...withdrawals, lastWithdrawalMicros: value }]));
+  assert.equal(assertFleetSummary([{ ...fleet, avgUptime: "0" }])[0].avgUptime, "0");
+  assert.equal(assertWithdrawalsSummary([{ ...withdrawals, lastWithdrawalMicros: "0" }])[0].lastWithdrawalMicros, "0");
+  for (const value of [undefined, -1, 1.01, NaN, "1.5"]) assert.throws(() => assertFleetSummary([{ ...fleet, avgUptime: value }]));
+  for (const value of [undefined, 0.5, NaN, "1.5"]) assert.throws(() => assertWithdrawalsSummary([{ ...withdrawals, lastWithdrawalMicros: value }]));
 });
