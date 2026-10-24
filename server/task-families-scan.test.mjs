@@ -62,12 +62,29 @@ test("a batch carries a strictly additive family split of the rows it read", asy
   // The null key is the baseline Telemetry family and sorts first; both families
   // sum their rows as integer micros and keep only positive-amount licenses.
   assert.deepEqual(data.families, [
-    { key: null, allocationCount: 2, totalMicros: "30000", licenseIds: ["lic-b"] },
-    { key: "cli_task", allocationCount: 2, totalMicros: "200000", licenseIds: ["lic-a"] },
+    { key: null, allocationCount: 2, totalMicros: "30000", pendingMicros: "0", pendingCount: 0, licenseIds: ["lic-b"] },
+    { key: "cli_task", allocationCount: 2, totalMicros: "200000", pendingMicros: "0", pendingCount: 0, licenseIds: ["lic-a"] },
   ]);
   // The additive field never changes the published daily contract.
   assert.ok(data.daily.every(day => BigInt(day.totalMicros) === BigInt(day.unlockedMicros) + BigInt(day.pendingMicros)));
   assert.equal(data.daily.reduce((total, day) => total + BigInt(day.totalMicros), 0n).toString(), "230000");
+});
+
+test("a future availableAt stays pending inside its family and does not leave the total", async () => {
+  const data = await readBatch([
+    allocation({ id: "earned", taskKey: "cli_task", amountMicros: 100000, licenseId: "lic-a", availableAt: "2026-09-01T00:00:00.000Z" }),
+    allocation({ id: "locked", taskKey: "cli_task", amountMicros: 40000, licenseId: "lic-a", availableAt: "2099-01-02T00:00:00.000Z" }),
+    allocation({ id: "telemetry", taskKey: null, amountMicros: 25000, licenseId: "lic-b", availableAt: null }),
+  ]);
+  const cli = data.families.find(family => family.key === "cli_task");
+  const telemetry = data.families.find(family => family.key === null);
+  assert.equal(cli.totalMicros, "140000");
+  assert.equal(cli.pendingMicros, "40000");
+  assert.equal(cli.pendingCount, 1);
+  assert.equal(BigInt(cli.totalMicros) - BigInt(cli.pendingMicros), 100000n);
+  assert.equal(telemetry.pendingMicros, "0");
+  assert.equal(telemetry.pendingCount, 0);
+  assert.equal(data.nextUnlockAt, "2099-01-02T00:00:00.000Z");
 });
 
 test("a family with no rows is never reported as a zero family", async () => {

@@ -10,6 +10,25 @@ function fail(code) {
   throw new ProviderError(code, 502);
 }
 
+function readMicros(value) {
+  if (Number.isSafeInteger(value)) return value;
+  if (typeof value === "string" && /^-?\d{1,128}$/.test(value)) {
+    const amount = BigInt(value);
+    const max = BigInt(Number.MAX_SAFE_INTEGER);
+    const min = BigInt(Number.MIN_SAFE_INTEGER);
+    if (amount <= max && amount >= min) return Number(amount);
+    return value;
+  }
+  fail("PROVIDER_SCHEMA_INVALID");
+}
+
+function readUptime(value) {
+  if (value === undefined || value === null) return null;
+  const number = typeof value === "number" ? value : typeof value === "string" && /^(?:0|1|0?\.\d+)$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isFinite(number) || number < 0 || number > 1) fail("PROVIDER_SCHEMA_INVALID");
+  return number;
+}
+
 /**
  * The provider's per-license `groups` column is not a captured schema: only the
  * column's existence is observed, so every entry is reduced to a stable
@@ -40,8 +59,14 @@ export function projectPerformanceGroups(groups) {
 
 function normalizeRow(row, ownedCount, markGroupsDegraded) {
   if (!row || typeof row !== "object" || typeof row.licenseId !== "string" || typeof row.nodeId !== "string") fail("FLEET_COVERAGE_UNAVAILABLE");
-  if (row.totalCount !== ownedCount || row.alias !== undefined && row.alias !== null && typeof row.alias !== "string" || row.uptime7d !== undefined && row.uptime7d !== null && typeof row.uptime7d !== "number" || row.uptime7d !== undefined && row.uptime7d !== null && (!Number.isFinite(row.uptime7d) || row.uptime7d < 0 || row.uptime7d > 1)) fail("PROVIDER_SCHEMA_INVALID");
-  for (const field of ["ups24hMicros", "ups7dMicros", "ups30dMicros", "upsAllMicros"]) if (!Number.isSafeInteger(row[field])) fail("PROVIDER_SCHEMA_INVALID");
+  if (row.totalCount !== ownedCount || row.alias !== undefined && row.alias !== null && typeof row.alias !== "string") fail("PROVIDER_SCHEMA_INVALID");
+  const uptime7d = readUptime(row.uptime7d);
+  const micros = {
+    ups24hMicros: readMicros(row.ups24hMicros),
+    ups7dMicros: readMicros(row.ups7dMicros),
+    ups30dMicros: readMicros(row.ups30dMicros),
+    upsAllMicros: readMicros(row.upsAllMicros),
+  };
   for (const field of ["leased", "bound", "flagged"]) if (typeof row[field] !== "boolean") fail("PROVIDER_SCHEMA_INVALID");
   let groups = null;
   if (row.groups === undefined || row.groups === null) markGroupsDegraded("METADATA_UNAVAILABLE");
@@ -56,11 +81,8 @@ function normalizeRow(row, ownedCount, markGroupsDegraded) {
     leased: row.leased,
     bound: row.bound,
     flagged: row.flagged,
-    uptime7d: row.uptime7d ?? null,
-    ups24hMicros: row.ups24hMicros,
-    ups7dMicros: row.ups7dMicros,
-    ups30dMicros: row.ups30dMicros,
-    upsAllMicros: row.upsAllMicros,
+    uptime7d,
+    ...micros,
     groups,
   };
 }

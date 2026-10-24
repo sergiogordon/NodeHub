@@ -5,7 +5,7 @@ import { NetworkAnalytics } from "./network-analytics";
 import { ChartSkeleton } from "./ui/chart";
 import { Trend } from "./earnings-trend";
 import { WorkspaceActions } from "./workspace-actions";
-import { formatRewardsUsd as formatRewards, formatTimestampUtc } from "../lib/reward-format";
+import { formatPostedDailyTotal, formatRewardsUsd as formatRewards, formatTimestampUtc } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
 import { operatorContextHref } from "../lib/operator-context";
 import type { DashboardSummary, EarningLicenseCounts, StatisticsOverview } from "../lib/bff-client";
@@ -51,7 +51,7 @@ export function NetworkIncentivesWorkspace({ summary, summaryMissing, statistics
   const statisticsUnavailable = statisticsLoading || !statistics;
   return <div className="space-y-5">
     <MetricStrip label="Network incentives summary" items={[
-      { label: "Today’s rewards", value: formatRewards(summary.rewardWindows?.todayMicros), details: ["Provider UTC-day total"] },
+      { label: "Today’s rewards", value: formatPostedDailyTotal(summary.rewardWindows?.todayMicros), details: ["Provider UTC-day total", "0 until the daily batch posts"] },
       { label: "Last 7 days", value: formatRewards(summary.rewardWindows?.last7DaysMicros), details: ["Account reward window"] },
       { label: "Hourly buckets", value: statisticsUnavailable ? "—" : count(statistics?.incentivesByHour.length), details: [statisticsLoading ? "Loading statistics" : "Returned account rows"] },
       { label: "Average uptime", value: formatUptime(fleet?.avgUptime), details: ["Current fleet snapshot"] },

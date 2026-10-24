@@ -1,14 +1,17 @@
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { RankedList } from "./ranked-list";
 import type { StatisticsOverview } from "../lib/bff-client";
-import { formatRewardsUsd as formatRewards } from "../lib/reward-format";
+import { formatRewardsUsd as formatRewards, parseMicros } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
 
 const shortId = (value: string) => value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 
 export function PerformanceHighlights({ performance, complete = false, totalLicenses }: { performance: StatisticsOverview["licensePerformance"]; complete?: boolean; totalLicenses?: number }) {
-  const returned = performance.filter(row => typeof row.licenseId === "string" && Number.isSafeInteger(row.ups7dMicros));
-  const topRewards = returned.slice().sort((a, b) => b.ups7dMicros - a.ups7dMicros || (a.alias ?? "").localeCompare(b.alias ?? "")).slice(0, 5);
+  const returned = performance.filter(row => typeof row.licenseId === "string" && parseMicros(row.ups7dMicros) !== null);
+  const topRewards = returned.slice().sort((a, b) => {
+    const delta = (parseMicros(b.ups7dMicros) ?? 0n) - (parseMicros(a.ups7dMicros) ?? 0n);
+    return delta > 0n ? 1 : delta < 0n ? -1 : (a.alias ?? "").localeCompare(b.alias ?? "");
+  }).slice(0, 5);
   const lowestUptime = returned.filter(row => typeof row.uptime7d === "number" && Number.isFinite(row.uptime7d)).slice().sort((a, b) => a.uptime7d! - b.uptime7d! || b.ups7dMicros - a.ups7dMicros).slice(0, 5);
   const name = (row: StatisticsOverview["licensePerformance"][number]) => row.alias || shortId(row.licenseId!);
   const coverage = complete ? `Complete scan · ${totalLicenses?.toLocaleString() ?? returned.length.toLocaleString()} licenses` : "Current returned performance page only";

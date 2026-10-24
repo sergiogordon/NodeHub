@@ -24,14 +24,17 @@ test("the two provider-paid families carry their reviewed labels", () => {
   assert.equal(taskFamily("  cli_task  ").key, CLI_TASK_KEY);
 });
 
-test("an unseen key is humanised but never claimed as a known family", () => {
+test("an unseen key is title-cased and is never labelled unverified", () => {
   const camel = taskFamily("bandwidthProbe");
   assert.equal(camel.key, "bandwidthProbe");
   assert.equal(camel.label, "Bandwidth Probe");
   assert.equal(camel.known, false);
   assert.equal(camel.isTelemetry, false);
   assert.equal(taskFamily("snr_roaming").label, "S&R Roaming");
+  assert.equal(taskFamily("synthetic-bandwidth").label, "Synthetic Bandwidth");
   assert.equal(taskFamily("extended-telemetry").label, "Extended Telemetry");
+  assert.doesNotMatch(camel.label, /Unverified/);
+  assert.doesNotMatch(taskFamily("snr_roaming").label, /Unverified/);
   // A key that humanises to nothing keeps its raw form rather than an empty label.
   assert.equal(taskFamily("__").label, "__");
 });

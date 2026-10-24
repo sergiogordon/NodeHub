@@ -214,18 +214,25 @@ function createAllocationRowState({ observedMs, maxAllocations = MAX_ALLOCATIONS
     if (allocationIds !== null) allocationIds.push(row.id);
 
     const amount = BigInt(row.amountMicros);
+    const unlockMs = availableAtMillis(row.availableAt);
     if (families !== null) {
       const trimmedKey = typeof row.taskKey === "string" ? row.taskKey.trim() : "";
       const familyKey = trimmedKey === "" ? null : trimmedKey;
-      const bucket = families.get(familyKey) ?? { count: 0, amount: 0n, licenses: new Set() };
+      const bucket = families.get(familyKey) ?? { count: 0, amount: 0n, pending: 0n, pendingCount: 0, licenses: new Set() };
       bucket.count += 1;
       bucket.amount += amount;
+      // The same unlock rule as the daily buckets: a future availableAt is
+      // pending, and the whole amount stays in that bucket. totalMicros remains
+      // the sum of every row, so earned = total - pending.
+      if (unlockMs !== null && unlockMs > observedMs) {
+        bucket.pending += amount;
+        bucket.pendingCount += 1;
+      }
       if (amount > 0n && typeof row.licenseId === "string" && row.licenseId.length > 0) bucket.licenses.add(row.licenseId);
       families.set(familyKey, bucket);
       if (families.size > MAX_TASK_FAMILIES) fail("DAILY_ALLOCATIONS_FAMILIES_TOO_MANY");
     }
     const completedMs = parseInstant(row.completedAt);
-    const unlockMs = availableAtMillis(row.availableAt);
     if (unlockMs !== null && unlockMs > observedMs) nextUnlockMs = nextUnlockMs === null ? unlockMs : Math.min(nextUnlockMs, unlockMs);
 
     if (completedMs === null) {
@@ -574,6 +581,8 @@ export async function readDailyAllocationBatch({
       key,
       allocationCount: bucket.count,
       totalMicros: bucket.amount.toString(),
+      pendingMicros: bucket.pending.toString(),
+      pendingCount: bucket.pendingCount,
       licenseIds: [...bucket.licenses].sort(),
     }))
     .sort((left, right) => {
@@ -585,6 +594,7 @@ export async function readDailyAllocationBatch({
     kind: DAILY_ALLOCATIONS_BATCH_KIND,
     daily,
     families,
+    nextUnlockAt: state.nextUnlockMs === null ? null : new Date(state.nextUnlockMs).toISOString(),
     allocationIds: state.allocationIds,
     coverage: {
       state: complete ? "complete" : "building",

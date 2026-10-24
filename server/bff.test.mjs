@@ -1097,7 +1097,19 @@ describe("synthetic fixture BFF reads", () => {
       }
       const serialized = JSON.stringify(body.data);
       for (const field of forbiddenFields) {
+        // The Tasks license column reads the allocation's own license id.
+        // Wallet, user, node, and lease identifiers stay off this projection.
+        if (pathname === "/api/rewards/allocations" && field === "licenseId") continue;
         assert.equal(serialized.includes(`\"${field}\"`), false, `${pathname} leaked ${field}`);
+      }
+      if (pathname === "/api/rewards/allocations") {
+        assert.ok(Array.isArray(body.data.allocations));
+        for (const row of body.data.allocations) {
+          assert.equal(typeof row.licenseId === "string" || row.licenseId === null, true);
+          assert.equal("userId" in row, false);
+          assert.equal("nodeId" in row, false);
+          assert.equal("licenseLeaseId" in row, false);
+        }
       }
     }
   });

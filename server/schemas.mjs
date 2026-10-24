@@ -31,6 +31,14 @@ function assertInteger(value, field) {
   }
 }
 
+// PostgREST returns int8 money as a decimal string. A safe integer and a
+// canonical integer string are the same micros amount; anything else is not.
+function assertMicros(value, field) {
+  if (Number.isSafeInteger(value)) return;
+  if (typeof value === "string" && /^-?\d{1,128}$/.test(value)) return;
+  throw new Error(`INVALID_SCHEMA_${field.toUpperCase()}`);
+}
+
 function assertPercentage(value, field) {
   assertNumber(value, field);
   if (value < 0 || value > 100) throw new Error(`INVALID_SCHEMA_${field.toUpperCase()}`);
@@ -96,7 +104,7 @@ export function assertKycCountries(body) {
 }
 
 export function assertRewardsBalance(body) {
-  assertInteger(body, "rewards_balance");
+  assertMicros(body, "rewards_balance");
   return body;
 }
 
@@ -108,7 +116,7 @@ export function assertRewardsAllocations(body) {
     // read additionally enforces that it matches the session subject.
     assertString(row.userId, "allocation_user_id");
     assertString(row.type, "allocation_type");
-    assertInteger(row.amountMicros, "allocation_amount_micros");
+    assertMicros(row.amountMicros, "allocation_amount_micros");
     assertString(row.createdAt, "allocation_created_at");
     for (const field of ["description", "nodeId", "licenseId", "licenseLeaseId", "taskKey"]) assertOptionalString(row, field);
     for (const field of ["completedAt", "availableAt"]) if (field in row) assertTimestamp(row[field], `allocation_${field}`);
@@ -124,7 +132,7 @@ export function assertRewardsAllocationsSummary(body) {
   for (const row of body) {
     if (!isObject(row)) throw new Error("INVALID_SCHEMA_REWARDS_ALLOCATIONS_SUMMARY_ROW");
     for (const field of ["totalAmountMicros", "last7DaysAmountMicros", "thisWeekAmountMicros", "todayAmountMicros", "pendingAmountMicros"]) {
-      assertInteger(row[field], `allocation_summary_${field}`);
+      assertMicros(row[field], `allocation_summary_${field}`);
     }
   }
   return body;
@@ -135,7 +143,7 @@ export function assertRewardsWithdrawals(body) {
   for (const row of body) {
     assertString(row.id, "withdrawal_id");
     assertString(row.userId, "withdrawal_user_id");
-    assertInteger(row.amountMicros, "withdrawal_amount_micros");
+    assertMicros(row.amountMicros, "withdrawal_amount_micros");
     assertBoolean(row.bypassedMinimum, "withdrawal_bypassed_minimum");
     assertString(row.createdAt, "withdrawal_created_at");
     for (const field of ["externalId", "completedAt", "failedAt"]) assertOptionalString(row, field);
@@ -151,7 +159,7 @@ export function assertDailyStatistics(body) {
   for (const row of body) {
     assertString(row.date, "daily_statistic_date");
     assertString(row.bucket, "daily_statistic_bucket");
-    assertInteger(row.sumMicros, "daily_statistic_sum_micros");
+    assertMicros(row.sumMicros, "daily_statistic_sum_micros");
     assertInteger(row.allocationCount, "daily_statistic_allocation_count");
   }
   return body;
@@ -229,7 +237,7 @@ export function assertStatisticsLicenseDaily(body) {
       assertNumber(row.uptime, "statistics_license_daily_uptime");
       if (row.uptime < 0 || row.uptime > 1) throw new Error("INVALID_SCHEMA_STATISTICS_LICENSE_DAILY_UPTIME");
     }
-    assertInteger(row.sumMicros, "statistics_license_daily_sum_micros");
+    assertMicros(row.sumMicros, "statistics_license_daily_sum_micros");
     assertInteger(row.allocationCount, "statistics_license_daily_allocation_count");
     if (!Array.isArray(row.buckets) || row.buckets.some((bucket) => typeof bucket !== "string")) {
       throw new Error("INVALID_SCHEMA_STATISTICS_LICENSE_DAILY_BUCKETS");
@@ -455,7 +463,7 @@ export function assertIncentivesByHour(body) {
   assertObjectArray(body, "incentives_by_hour");
   for (const row of body) {
     if (!Number.isInteger(row.hourUtc) || row.hourUtc < 0 || row.hourUtc > 23) throw new Error("INVALID_SCHEMA_INCENTIVES_HOUR");
-    assertInteger(row.sumMicros, "incentives_sum_micros");
+    assertMicros(row.sumMicros, "incentives_sum_micros");
     assertInteger(row.allocationCount, "incentives_allocation_count");
   }
   return body;
@@ -465,8 +473,9 @@ export function assertWithdrawalsSummary(body) {
   if (!Array.isArray(body) || body.length > 1) throw new Error("INVALID_SCHEMA_WITHDRAWALS_SUMMARY");
   for (const row of body) {
     if (!isObject(row)) throw new Error("INVALID_SCHEMA_WITHDRAWALS_SUMMARY_ROW");
-    for (const field of ["totalWithdrawnMicros", "withdrawalCount", "avgWithdrawalMicros", "pendingMicros", "pendingCount"]) assertInteger(row[field], `withdrawals_summary_${field}`);
-    if (row.lastWithdrawalMicros !== null) assertInteger(row.lastWithdrawalMicros, "withdrawals_summary_lastWithdrawalMicros");
+    for (const field of ["withdrawalCount", "pendingCount"]) assertInteger(row[field], `withdrawals_summary_${field}`);
+    for (const field of ["totalWithdrawnMicros", "avgWithdrawalMicros", "pendingMicros"]) assertMicros(row[field], `withdrawals_summary_${field}`);
+    if (row.lastWithdrawalMicros !== null) assertMicros(row.lastWithdrawalMicros, "withdrawals_summary_lastWithdrawalMicros");
     assertNullableString(row.lastWithdrawalAt, "withdrawals_summary_last_withdrawal_at");
   }
   return body;
@@ -476,8 +485,13 @@ export function assertFleetSummary(body) {
   if (!Array.isArray(body) || body.length > 1) throw new Error("INVALID_SCHEMA_FLEET_SUMMARY");
   for (const row of body) {
     if (!isObject(row)) throw new Error("INVALID_SCHEMA_FLEET_SUMMARY_ROW");
-    for (const field of ["availableToLease", "boundLicenses", "flaggedLicenses", "leased24h", "leasedLicenses", "leasedNotBonded", "totalLicenses", "ups7dMicros", "ups24hMicros", "ups30dMicros"]) assertInteger(row[field], `fleet_${field}`);
+    for (const field of ["availableToLease", "boundLicenses", "flaggedLicenses", "leased24h", "leasedLicenses", "leasedNotBonded", "totalLicenses"]) assertInteger(row[field], `fleet_${field}`);
+    for (const field of ["ups7dMicros", "ups24hMicros", "ups30dMicros"]) assertMicros(row[field], `fleet_${field}`);
     for (const field of ["avgUptime", "bestUptime", "worstUptime"]) {
+      if (typeof row[field] === "string") {
+        if (!/^(?:0|1|0?\.\d+)$/.test(row[field])) throw new Error("INVALID_SCHEMA_FLEET_UPTIME");
+        continue;
+      }
       assertNullableNumber(row[field], `fleet_${field}`);
       if (row[field] !== null && (row[field] < 0 || row[field] > 1)) throw new Error("INVALID_SCHEMA_FLEET_UPTIME");
     }
@@ -496,8 +510,11 @@ export function assertLicensePerformance(body) {
     // performance read. A present value that is not a list is still a fault.
     if (row.groups !== undefined && row.groups !== null && !Array.isArray(row.groups)) throw new Error("INVALID_SCHEMA_LICENSE_PERFORMANCE_GROUPS");
     for (const field of ["leased", "bound", "flagged"]) assertBoolean(row[field], `license_performance_${field}`);
-    assertNullableNumber(row.uptime7d, "license_performance_uptime7d");
-    for (const field of ["ups24hMicros", "ups7dMicros", "ups30dMicros", "upsAllMicros", "totalCount"]) assertInteger(row[field], `license_performance_${field}`);
+    if (typeof row.uptime7d === "string") {
+      if (!/^(?:0|1|0?\.\d+)$/.test(row.uptime7d)) throw new Error("INVALID_SCHEMA_LICENSE_PERFORMANCE_UPTIME7D");
+    } else assertNullableNumber(row.uptime7d, "license_performance_uptime7d");
+    assertInteger(row.totalCount, "license_performance_totalCount");
+    for (const field of ["ups24hMicros", "ups7dMicros", "ups30dMicros", "upsAllMicros"]) assertMicros(row[field], `license_performance_${field}`);
   }
   return body;
 }

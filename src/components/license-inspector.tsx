@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, Check, Clipboard } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, Clipboard, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
@@ -40,12 +40,13 @@ export type LicenseEvaluationState = {
   detail?: string | null;
 };
 
-export function LicenseInspector({ license, performance, masked = false, identity = "anonymous", onOpen }: {
+export function LicenseInspector({ license, performance, masked = false, identity = "anonymous", onOpen, onClose }: {
   license: License;
   performance?: Performance;
   masked?: boolean;
   identity?: string;
   onOpen: () => void;
+  onClose?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -80,14 +81,21 @@ export function LicenseInspector({ license, performance, masked = false, identit
     }
   };
 
-  return <Card className="license-inspector" aria-label="Focused license inspector">
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return <Card className="license-inspector license-inspector-drawer" aria-label="Focused license inspector">
     <CardHeader className="license-inspector-header">
       <div className="min-w-0">
         <p className="license-inspector-kicker">Focused license</p>
         <CardTitle className="truncate">{licenseDisplayName(license.alias, license.id)}</CardTitle>
         <p className="license-inspector-id" title={maskedId}>{maskedId}</p>
       </div>
-      <Badge variant={tone(currentStage)}>{currentStage}</Badge>
+      <div className="flex items-center gap-2"><Badge variant={tone(currentStage)}>{currentStage}</Badge>{onClose && <Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button>}</div>
     </CardHeader>
     <CardContent>
       <dl className="license-inspector-facts">
