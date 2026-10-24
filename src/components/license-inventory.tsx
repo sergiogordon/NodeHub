@@ -11,7 +11,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
 import { Input } from "./ui/input";
 import { MetricStrip } from "./metric-strip";
-import { LICENSE_SORT_PRIMARY_DIRECTION, type LicenseSortDirection, type LicenseSortKey } from "../lib/navigation";
+import { LICENSE_SORT_PRIMARY_DIRECTION, type LicenseDetailSection, type LicenseSortDirection, type LicenseSortKey } from "../lib/navigation";
 import { useOperatorContext } from "../lib/operator-context";
 import { downloadCsv } from "../lib/csv";
 import { licenseInventoryProgressLabel } from "../lib/license-directory-search";
@@ -334,7 +334,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   onLicenseAction?: (request: LicenseActionRequest) => void;
   /** Rebuilds the cached catalog. The Dashboard refresh never touches it. */
   onRefreshInventory: () => void;
-  onOpen: (license: License, opener?: HTMLButtonElement) => void;
+  onOpen: (license: License, opener?: HTMLButtonElement, section?: LicenseDetailSection) => void;
   /** Keeps the detail pager aligned with the filtered/sorted inventory. */
   onVisibleRowsChange?: (rows: License[]) => void;
   /** Search, sort, and selection state retained by App while routes change. */
@@ -749,7 +749,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     {/* Outside the panel, which clips its own overflow: the row menu is fixed to
         the viewport and would otherwise be trimmed by the inventory frame. */}
     {menuLicense && <LicenseActionsContextMenu items={menuItems} position={rowMenu?.position ?? { x: 0, y: 0 }} label={`Actions for ${licenseDisplayName(menuLicense.alias, menuLicense.id)}`} returnFocusTo={rowMenu?.focusTarget ?? null} onSelect={action => runLicenseAction(action, menuRows)} onClose={() => setRowMenu(null)} />}
-    {focusedLicense && <LicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} identity={identity} onOpen={() => onOpen(focusedLicense)} onClose={() => setFocusedLicenseId(null)} />}
+    {focusedLicense && <LicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} identity={identity} onOpen={() => { onOpen(focusedLicense); setFocusedLicenseId(null); }} onViewRewards={() => { onOpen(focusedLicense, undefined, "history"); setFocusedLicenseId(null); }} onClose={() => setFocusedLicenseId(null)} />}
     </div>
   </div>;
 }

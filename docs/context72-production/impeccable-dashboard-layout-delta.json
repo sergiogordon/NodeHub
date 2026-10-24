@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "baselineSource": "9c0b08225211330602baca9ce7e6a48d36f77999",
+  "scope": "source-only-ui-preview-fleet-summary-size",
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": ["src/lib/dashboard-schema.mjs"],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "src/lib/dashboard-schema.mjs": {
+        "before": "e9d1dd960f07e867b11e88eb9eaad20b358e83721464fe6e9010f37b09a73b5e",
+        "after": "d155c1d931a436c8bf2530abebb1e117ef34fc46d5728b3cd7600bb74b54ae88"
+      }
+    }
+  }
+}

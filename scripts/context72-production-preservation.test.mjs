@@ -5,6 +5,13 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {localGraph} from './context72-production-preservation.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
+const impeccableLayout=JSON.parse(readFileSync(new URL('../docs/context72-production/impeccable-dashboard-layout-delta.json',import.meta.url)));
+assert.deepEqual(impeccableLayout.allowedPaths,['src/lib/dashboard-schema.mjs']);
+assert.equal(impeccableLayout.baselineSource,'9c0b08225211330602baca9ce7e6a48d36f77999');
+assert.equal(impeccableLayout.productionDeploymentVerified,false);
+assert.equal(impeccableLayout.productionMigrationApplied,false);
+assert.deepEqual(impeccableLayout.addedRuntimeFiles,[]);
+assert.deepEqual(impeccableLayout.addedMigrations,[]);
 const manifest=JSON.parse(readFileSync(new URL('../docs/context72-production/legacy-source-graphs.json',import.meta.url)));
 const delta=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-reviewed-delta.json',import.meta.url)));
 const manualDelta=JSON.parse(readFileSync(new URL('../docs/context72-production/messages-owner-manual-reviewed-delta.json',import.meta.url)));
@@ -691,6 +698,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(authIsolation.allowedPaths.includes(path),'authentication isolation stays within the request and storage boundaries');
    assert.equal(expected[path]??null,change.before,'authentication isolation starts from the verified main graph');
    assert.equal(change.after,localGraph(root,entry)[path]??null,'authentication isolation binds the candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(impeccableLayout.graphs[entry]??{})) {
+   assert.ok(impeccableLayout.allowedPaths.includes(path),'UI preview changes only the shared widget sizing registry');
+   assert.equal(expected[path]??null,change.before,'UI preview binds the existing registry bytes');
+   assert.equal(localGraph(root,entry)[path]??null,change.after,'UI preview pins the exact candidate registry bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
