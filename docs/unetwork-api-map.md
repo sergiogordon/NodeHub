@@ -76,19 +76,19 @@ the portal bundle; otherwise the raw key is title-cased (`synthetic-bandwidth`
 labelled unverified. There is no provider aggregate for calls-per-task,
 task rank, or task trend. Those stay gated.
 
-The Tasks summary reads `totalAmountMicros` and `pendingAmountMicros` from
-`rewards_get_allocations_summary`. Family rows, the allocation count, and
-the next unlock come from the full `/api/rewards/daily-allocations` walk:
-`allocationCount`, `totalMicros`, `pendingMicros` (amount whose `availableAt`
-is after the walk instant), distinct positive `licenseId`s, and the earliest
-future `availableAt` as `nextUnlockAt`. Earned is `totalMicros − pendingMicros`.
-Share is family `totalMicros` over the walk total. The allocation list stays
-the paged `rewards_get_allocations` read and includes `licenseId`. When that
-read has a next page, task, status, date, and search are labelled as
-page-scoped. A complete loaded read is filtered in full, newest `createdAt`
-first, and export is that filtered set. Row status is Pending unlock when
-`availableAt` is after now, otherwise Completed. Amounts render as USD and
-UP through `formatRewardsUsd` / `formatRewards` (1 UP = $1).
+The Tasks page does not mix `rewards_get_allocations_summary` into a selected
+window. `/api/rewards/task-report` walks `rewards_get_allocations` once per
+session, caches the rows, and serves 1D (the current America/Chicago day,
+hourly), 7D and 30D (Central Time days), and All-Time (Central Time weeks)
+from that cache. The strip, the stacked chart, and the By task table are the
+same window: earned is window total minus pending, pending is `amountMicros`
+whose `availableAt` is after the report instant, and the next unlock is the
+earliest future `availableAt`. Tiny families other than Extended Telemetry
+and Caller ID Testing fold into Other on the chart only. `/api/rewards/task-allocations`
+pages that same cache, so task, status, and search cover the window rather
+than one provider page. Export reads the filtered cache. Row status is
+Pending unlock when `availableAt` is after now, otherwise Completed. Amounts
+render as USD and UP through `formatRewardsUsd` / `formatRewards` (1 UP = $1).
 
 ### `POST /rest/v1/rpc/rewards_get_allocations` — read
 

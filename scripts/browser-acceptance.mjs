@@ -34,7 +34,7 @@ const ROUTE_API_PATHS = Object.freeze({
   "#/trends": ["/api/dashboard/summary", "/api/statistics", "/api/rewards/daily-allocations"],
   "#/insights": ["/api/dashboard/summary"],
   "#/insights?view=network": ["/api/statistics"],
-  "#/tasks": ["/api/dashboard/summary", "/api/rewards/daily-allocations"],
+  "#/tasks": ["/api/rewards/task-report", "/api/rewards/task-allocations"],
   "#/license-pass": ["/api/licenses/inventory", "/api/account/status"],
   "#/messages": ["/api/licenses/inventory", "/api/licenses/messaging/inbox"],
   "#/bridge": ["/api/bridge"],

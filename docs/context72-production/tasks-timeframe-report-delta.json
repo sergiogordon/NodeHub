@@ -1,0 +1,68 @@
+{
+  "baselineSource": "2d5864e86b41f6d34ec34809220164322608fcfd",
+  "purpose": "Tasks timeframe report: one cached Central Time aggregate for the strip, stacked chart, By task table, and paged list.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/demo-fixture.mjs",
+    "server/live-data.mjs",
+    "server/route-registry.mjs",
+    "server/task-report.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/task-report.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "073c57d1d574e6184ad3305219928eeb9d850c92e0d93963acfb1c08acba811d",
+        "after": "640d97b5a266092a19d92e3064575a2c4426eae76e24a214f438b8ab324a1b98"
+      },
+      "server/demo-fixture.mjs": {
+        "before": "edcbb2e37379400abd2e7d02206e0a52c2f0c42dd1e476d750f2e4b071d7f456",
+        "after": "32942ac4ad02a86864fa0496ce7a09bebc699bc423286295df2cd8324c8ea0b6"
+      },
+      "server/live-data.mjs": {
+        "before": "91b207cc56a3c5d23f33d0e1818b5da34ccd0e6a8df669fa79b041a798a831f1",
+        "after": "1ee4d17a0a474ea2563a8704f961cd8f4648f4cf0d279facab57c1b0654c58e5"
+      },
+      "server/route-registry.mjs": {
+        "before": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3",
+        "after": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98"
+      },
+      "server/task-report.mjs": {
+        "before": null,
+        "after": "df1cf065bb8735bfeadb024b90bd65052bb7b92c7ca6a88da61bf91365220c6f"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "91b207cc56a3c5d23f33d0e1818b5da34ccd0e6a8df669fa79b041a798a831f1",
+        "after": "1ee4d17a0a474ea2563a8704f961cd8f4648f4cf0d279facab57c1b0654c58e5"
+      },
+      "server/route-registry.mjs": {
+        "before": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3",
+        "after": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98"
+      },
+      "server/task-report.mjs": {
+        "before": null,
+        "after": "df1cf065bb8735bfeadb024b90bd65052bb7b92c7ca6a88da61bf91365220c6f"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3",
+        "after": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "21f42bc93c48535918cd4ab8fef27c01c7287b9b483266a42cd2e52b4083bef3",
+        "after": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98"
+      }
+    }
+  }
+}

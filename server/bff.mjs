@@ -48,6 +48,7 @@ import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
+import { TASK_ALLOCATIONS_ROUTE, TASK_REPORT_ROUTE, parseTaskListQuery, parseTaskReportQuery, readyPage, readyWindow, storeReadyReport } from "./task-report.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
 import { licensePassOwnerActivateBlockedDuringIssuingFreeze } from "./license-pass-issuing-freeze.mjs";
 import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
@@ -4058,6 +4059,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         } catch (error) {
           json(res, error.status ?? 500, errorBody(error.status ? error.code : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
         }
+        return;
+      }
+      if (url.pathname === TASK_REPORT_ROUTE || url.pathname === TASK_ALLOCATIONS_ROUTE) {
+        const fixtureRows = (demoSessionForRequest ? demoFixture : authenticatedFixture).rewards.allocations;
+        const cacheKey = demoSessionForRequest ? "demo-task-report" : "fixture-task-report";
+        const windowId = url.pathname === TASK_REPORT_ROUTE ? parseTaskReportQuery(url.searchParams) : null;
+        const listQuery = url.pathname === TASK_ALLOCATIONS_ROUTE ? parseTaskListQuery(url.searchParams) : null;
+        let data = url.pathname === TASK_REPORT_ROUTE ? readyWindow(cacheKey, windowId) : readyPage(cacheKey, listQuery);
+        if (data.state !== "ready") {
+          storeReadyReport(cacheKey, fixtureRows);
+          data = url.pathname === TASK_REPORT_ROUTE ? readyWindow(cacheKey, windowId) : readyPage(cacheKey, listQuery);
+        }
+        json(res, 200, assertAppEnvelope(url.pathname, { version: 1, route: url.pathname, state: "ok", data, sources: fixtureSourceStatus(url.pathname) }), requestId, allowedOrigin);
         return;
       }
       if (url.pathname === DAILY_ALLOCATIONS_ROUTE) {

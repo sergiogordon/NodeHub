@@ -146,6 +146,8 @@ export const APP_READ_ROUTES = Object.freeze({
   // allocation rows rather than the performance table, so it is a separate scan
   // from the rolling fleet route and cannot be served by it.
   "/api/rewards/daily-allocations": Object.freeze({ sources: Object.freeze(["rewards.allocations"]) }),
+  "/api/rewards/task-report": Object.freeze({ sources: Object.freeze(["rewards.allocations"]) }),
+  "/api/rewards/task-allocations": Object.freeze({ sources: Object.freeze(["rewards.allocations"]) }),
   "/api/rewards/withdrawals": Object.freeze({ sources: Object.freeze(["rewards.withdrawals"]) }),
   "/api/licenses": Object.freeze({
     sources: Object.freeze([
