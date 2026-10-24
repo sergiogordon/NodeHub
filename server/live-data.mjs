@@ -416,14 +416,16 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "rewards.pending-allocations", state: "ok" }] });
     }
     if (pathname === TASK_REPORT_ROUTE || pathname === TASK_ALLOCATIONS_ROUTE) {
+      const windowId = pathname === TASK_REPORT_ROUTE ? parseTaskReportQuery(params) : null;
+      const listQuery = pathname === TASK_ALLOCATIONS_ROUTE ? parseTaskListQuery(params) : null;
       const key = earningSnapshotSessionKey(session);
       const readPage = (offset, pageSize) => readSource("rewards.allocations", session, { source: "rewards.allocations", offset, pageSize });
       await advanceLiveTaskReport({ key, readPage, schedule: typeof background === "function" ? background : null });
       const currentSession = await sessions.requireSession(context);
       if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       const data = pathname === TASK_REPORT_ROUTE
-        ? readyWindow(key, parseTaskReportQuery(params), Date.now(), "upstream")
-        : readyPage(key, parseTaskListQuery(params), Date.now(), "upstream");
+        ? readyWindow(key, windowId, Date.now(), "upstream")
+        : readyPage(key, listQuery, Date.now(), "upstream");
       const ready = data.state === "ready";
       return assertAppEnvelope(pathname, {
         version: 1,

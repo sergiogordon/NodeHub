@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "baselineSource": "43bfa3e33c284a267000072dee6927207d64fb00",
+  "scope": "source-only-task-startup-performance",
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/live-data.mjs",
+    "server/task-report.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/live-data.mjs": {
+        "before": "1ee4d17a0a474ea2563a8704f961cd8f4648f4cf0d279facab57c1b0654c58e5",
+        "after": "c4f27bf85248789fd1a3d9bccddbe5b7c0b7db4f55a7cda1945b674cfaa60b4f"
+      },
+      "server/task-report.mjs": {
+        "before": "df1cf065bb8735bfeadb024b90bd65052bb7b92c7ca6a88da61bf91365220c6f",
+        "after": "a24d3b8f59152a70233e75a3e3691c2738bf1549fa6735fddecc99d3cd0e37fe"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "1ee4d17a0a474ea2563a8704f961cd8f4648f4cf0d279facab57c1b0654c58e5",
+        "after": "c4f27bf85248789fd1a3d9bccddbe5b7c0b7db4f55a7cda1945b674cfaa60b4f"
+      },
+      "server/task-report.mjs": {
+        "before": "df1cf065bb8735bfeadb024b90bd65052bb7b92c7ca6a88da61bf91365220c6f",
+        "after": "a24d3b8f59152a70233e75a3e3691c2738bf1549fa6735fddecc99d3cd0e37fe"
+      }
+    }
+  }
+}

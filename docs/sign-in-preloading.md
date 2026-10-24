@@ -1,0 +1,15 @@
+# Signed-in workspace loading
+
+Signing in starts the shared account summary, statistics, bridge, account settings, license catalog, fleet analysis, inbox, daily chart data, and Tasks reads. A two-request queue warms the initial reward-history, License Pass, billing, and (when permitted) Community Manager reads. Secondary workspace code downloads after the entry render and renders directly once available. Startup issues reads only; it does not run messaging, generation, billing, or issuance commands.
+
+Tasks has session-scoped resources shared by startup and navigation. The initial all-time read warms all four window reports and their first allocation pages. Cached records and totals remain visible during revalidation. The provider scan now reads at most four offset pages concurrently per continuation, with strict continuation and 200,000-row limits. Provisional allocation rows can render before the complete report; the page labels them as incomplete and disables export/paging until completion. Full totals are never calculated from a provisional subset. A failed walk is discarded so retry can recover.
+
+The general entry-read cache lives only in memory, expires after 30 seconds, coalesces identical requests, and keeps independent consumer cancellation. Account changes and sign-out invalidate reads and reject late responses. Commands invalidate the cache before and after execution. Shared account resources refresh every minute while the page is visible. Task cache hits are reused for 30 seconds and then revalidated with the previous result visible. No database migration is required.
+
+## Evidence
+
+On local Chrome with the synthetic fixture, warmed Tasks records rendered in 20–48 ms at 375, 768, 1280, and 1440 px, with eight task requests total (four reports and four first pages) and none added by revisiting Tasks. Thirteen other workspace shells opened in 5–71 ms without the lazy-workspace fallback; these are shell timings, not a claim about every nested dataset. The cold-entry browser scenario deliberately withheld complete reports and returned provisional rows after a simulated 50 ms API delay: rows rendered in 872 ms, export remained disabled, and no full totals appeared until the ready response.
+
+These are local regression measurements, not production measurements. A first-ever complete history still depends on upstream latency and account size. The server's existing report cache is isolate-local: recycling an isolate can require rebuilding it. Production cold/warm timings must be checked after release with an authorized account; preloading cannot make an uncached remote provider respond instantly.
+
+Run `npm run verify` for the repository gates. For the browser check, start a loopback fixture BFF at port 8799 and Vite at 5181 with `VITE_BFF_URL=http://127.0.0.1:8799`, then run `node scripts/workspace-preload-browser-check.mjs`. The script refuses non-loopback origins. Its default screenshots and JSON evidence are in `/tmp/nodehub-preload-browser`.

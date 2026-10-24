@@ -23,6 +23,8 @@ export type Resource<T> = {
 
 export type ResourceReadOptions<T> = {
   previous?: Resource<T> | null;
+  /** Reuse a recent complete result without a redundant navigation fetch. */
+  freshMs?: number;
   /** Explicit resource namespace. Required for cache/deduplication. */
   cacheKey?: string;
   /** Account/session scope used when clearing cached reads. */
@@ -105,6 +107,10 @@ export function startResourceRead<T>(
   const previous = options.previous?.identity === identity && options.previous.data !== null
     ? options.previous
     : cached?.data !== null ? cached : null;
+  if (cached && !cached.partial && !cached.error && !cached.refreshError && cached.receivedAt && options.freshMs && Date.now() - Date.parse(cached.receivedAt) < options.freshMs) {
+    publish({ ...cached, loading: false, refreshing: false });
+    return () => { active = false; };
+  }
   publish(previous
     ? { ...previous, loading: true, refreshing: true, error: null, refreshError: null }
     : { ...empty, loading: true });
@@ -132,6 +138,8 @@ export function startResourceRead<T>(
     read = { scopeKey, controller, promise, subscribers: 0, settled: false };
   }
   read.subscribers += 1;
+  let released = false;
+  const release = () => { if (!released) { released = true; read.subscribers = Math.max(0, read.subscribers - 1); } };
   const controller = read.controller;
   void read.promise.then(envelope => {
     if (!active || scopeGeneration(scopeKey) !== generation) return;
@@ -199,11 +207,11 @@ export function startResourceRead<T>(
       error: message });
     if (unauthorized) onUnauthorized?.();
   }).finally(() => {
-    read.subscribers = Math.max(0, read.subscribers - 1);
+    release();
   });
   return () => {
     active = false;
-    read.subscribers = Math.max(0, read.subscribers - 1);
+    release();
     if (read.subscribers === 0 && !read.settled) {
       if (options.cacheKey && resourceInflight.get(options.cacheKey) === read) resourceInflight.delete(options.cacheKey);
       controller.abort();

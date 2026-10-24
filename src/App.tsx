@@ -1,8 +1,9 @@
+import { setSessionReadScope, clearSessionReads, warmWorkspaceReads } from "./lib/session-read-cache";
+import { warmTasks } from "./lib/task-resources";
 import { useDashboardLayouts } from "./lib/dashboard-layouts";
-import { widgetDefinition } from "./lib/dashboard-schema.mjs";
 import { rewardBalanceItems } from "./lib/dashboard-metrics";
-import { clearMessageInboxCache } from './lib/message-inbox';
-import { createElement, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { clearMessageInboxCache, warmMessageInbox } from './lib/message-inbox';
+import { createElement, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -31,13 +32,12 @@ import { useTheme } from "./lib/theme";
 import { useLicenseIdsMasked } from "./lib/license-display";
 import { licenseNavigation } from "./lib/license-navigation";
 import type { LicensePassHandoff } from "./lib/license-pass";
-import { DAILY_ALLOCATIONS_SURFACES, DailyAllocationsProvider } from "./components/daily-allocations-provider";
+import { DailyAllocationsProvider } from "./components/daily-allocations-provider";
 import { useFleetPerformanceScan, type FleetScanResource } from "./lib/fleet-scan-resource";
 import { NodesWorkspace } from "./components/nodes-workspace";
 
-// Keep secondary workspaces out of the initial dashboard chunk. The overview
-// remains fast to render, while each less-frequent workspace is fetched only
-// when the operator opens that route.
+// Keep secondary workspaces out of the initial dashboard chunk; warm their
+// modules after sign-in so navigation reuses the same lazy import promise.
 type SyncComponentRegistry = Record<string, ComponentType<any>>;
 
 // The distribution handoff is account-scoped App state. It carries the session
@@ -50,11 +50,17 @@ function syncComponent(name: string) {
   return registry?.[name];
 }
 
+const workspaceLoaders: (() => Promise<any>)[] = [];
+
 function adaptiveLazy(name: string, loader: () => Promise<any>): ComponentType<any> {
-  const Loaded = lazy(loader) as ComponentType<any>;
+  let pending: Promise<any> | null = null;
+  let Ready: ComponentType<any> | null = null;
+  const load = () => pending ??= loader().then(module => { Ready = module.default; return module; }).catch(error => { pending = null; throw error; });
+  workspaceLoaders.push(load);
+  const Loaded = lazy(load) as ComponentType<any>;
   return function AdaptiveComponent(props: any) {
     const Override = syncComponent(name);
-    return createElement(Override ?? Loaded, props);
+    return createElement(Override ?? Ready ?? Loaded, props);
   };
 }
 
@@ -164,7 +170,14 @@ function useResource<T>(enabled: boolean, loader: (signal?: AbortSignal) => Prom
   const resultRef = useRef(result);
   resultRef.current = result;
   useEffect(() => {
-    if (enabled) return startResourceRead(identity, loader, setResult, onUnauthorized, { previous: resultRef.current, cacheKey: options.cacheKey, scopeKey: options.scopeKey });
+    if (enabled) {
+      let stop = () => {};
+      const read = () => { stop(); stop = startResourceRead(identity, loader, setResult, onUnauthorized, { previous: resultRef.current, cacheKey: options.cacheKey, scopeKey: options.scopeKey }); };
+      read();
+      // Keep warm entry data current without blanking it or repeating scans.
+      const timer = setInterval(() => { if (document.visibilityState === "visible" && !resultRef.current.loading) read(); }, 60_000);
+      return () => { clearInterval(timer); stop(); };
+    }
     setResult({ identity, data: null, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] });
   }, [enabled, loader, identity, revision, onUnauthorized, options.cacheKey, options.scopeKey]);
   return enabled && result.identity === identity ? result : empty;
@@ -240,7 +253,7 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisa
     const visitKey = `${owner}:${historyContext?.revision ?? 0}`;
     if (rewardScanCatalogKey.current !== visitKey) {
       rewardScanCatalogKey.current = visitKey;
-      scan.refresh();
+      if (!scan.data || Date.now() - Date.parse(scan.data.fetchedAt) > 120_000) scan.refresh();
       return;
     }
     const catalog = snapshot?.data;
@@ -456,11 +469,10 @@ export function App() {
   const connection = connectionPresentation({ authenticated, demo: session.demo === true, walletReady: wallet.status === "connected", walletAvailable: wallet.status !== "unsupported", walletError: wallet.status === "error" || walletActionError, checking: checking || wallet.status === "checking", busy: signing, errorCode: authErrorCode });
   const identity = session.walletAddress ?? "signed-out";
   const licensesActive = authenticated && active === "Licenses";
-  const licensePassActive = authenticated && active === "License Pass";
   // Licenses and License Pass read the same complete account catalog, so the
   // snapshot hook stays enabled across both routes instead of being rebuilt.
-  const inventoryActive = licensesActive || licensePassActive;
-  const pendingRewardsActive = authenticated && active === "Licenses";
+  const inventoryActive = authenticated;
+  const pendingRewardsActive = authenticated;
   const pendingRewardsReady = useDeferredRouteRead(pendingRewardsActive);
   const theme = useTheme(identity);
   // The distribution handoff is account-scoped app state. Keying it on the
@@ -496,6 +508,10 @@ export function App() {
   useEffect(() => {
     setHandoffState(current => current.identity === identity && current.sessionKey === sessionKey ? current : { identity, sessionKey, licenseIds: [] });
   }, [identity, sessionKey]);
+  useLayoutEffect(() => {
+    setSessionReadScope(authenticated ? sessionKey : null);
+    return () => setSessionReadScope(null);
+  }, [authenticated, sessionKey]);
   const previousSessionKey = useRef(sessionKey);
   useEffect(() => {
     if (previousSessionKey.current !== sessionKey) {
@@ -509,12 +525,22 @@ export function App() {
     if (identity !== "signed-out") invalidateLicenseInventory(identity);
     clearMessageInboxCache();
     clearResourceCache(sessionKey);
+    clearSessionReads();
     setSession(signedOutSession);
     setAuthErrorCode(null);
     setAuthError("Your account session has ended. Sign in to Unetwork again to reload your data.");
   }, [identity, sessionKey]);
-  const layouts = useDashboardLayouts(sessionKey, Boolean(session.demo), authenticated && active === "Overview", expireSession);
-  const overviewNeedsStatistics = layouts.state.loaded && layouts.dashboard.widgets.some(widget => widgetDefinition(widget.type)?.dependencies.includes("statistics"));
+  useEffect(() => {
+    if (!authenticated) return;
+    const controller = new AbortController();
+    const stopTasks = warmTasks(identity, sessionKey, expireSession);
+    const stopInbox = warmMessageInbox(sessionKey, expireSession);
+    void warmWorkspaceReads(controller.signal, expireSession, session.communityAvailable === true);
+    // Module downloads start after the entry render and are shared with lazy().
+    const timer = setTimeout(() => { for (const load of workspaceLoaders) void load().catch(() => {}); }, 0);
+    return () => { clearTimeout(timer); controller.abort(); stopTasks(); stopInbox(); };
+  }, [authenticated, identity, sessionKey, expireSession, session.communityAvailable, revision]);
+  const layouts = useDashboardLayouts(sessionKey, Boolean(session.demo), authenticated, expireSession);
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
   const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
   const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(1, undefined, signal), []);
@@ -530,7 +556,7 @@ export function App() {
       return next;
     });
   }, []);
-  const summary = useResource(authenticated && ["Overview", "Rewards", "Trends", "Insights", "Tasks"].includes(active) && !(active === "Insights" && ["network", "reward-review"].includes(insightsState.view)), loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
+  const summary = useResource(authenticated, loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
   const pendingLicenseRewards = useResource(pendingRewardsReady, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });
   // One account-scoped scan is shared by Licenses, Nodes, Insights, and Trends.
   // Licenses requests it after the complete catalog is ready; other routes can
@@ -544,11 +570,10 @@ export function App() {
     else if (!authenticated) setInventoryOwner(null);
   }, [authenticated, identity, inventoryActive]);
   const inventory = useLicenseInventorySnapshot({ identity, enabled: inventoryActive || (authenticated && inventoryOwner === identity), onUnauthorized: expireSession });
-  // The Overview reads fleet statistics only for the dashboards that actually
-  // carry a statistics-dependent widget; the widget library loads the rest.
-  const nodes = useResource(authenticated && (active === "Trends" || (active === "Insights" && ["overview", "network"].includes(insightsState.view)) || (active === "Overview" && overviewNeedsStatistics)), nodeLoader, identity + ":nodes:1", revision, expireSession, { cacheKey: `nodes:${identity}:1`, scopeKey: sessionKey });
-  const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession, { cacheKey: `bridge:${identity}`, scopeKey: sessionKey });
-  const account = useResource(authenticated && ["Security", "Settings", "License Pass"].includes(active), loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });
+  // Shared workspace entry data stays mounted and warm across navigation.
+  const nodes = useResource(authenticated, nodeLoader, identity + ":nodes:1", revision, expireSession, { cacheKey: `nodes:${identity}:1`, scopeKey: sessionKey });
+  const bridge = useResource(authenticated, loadBridge, identity, revision, expireSession, { cacheKey: `bridge:${identity}`, scopeKey: sessionKey });
+  const account = useResource(authenticated, loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });
   // The bridge reference is only needed to decorate the signed-out wallet
   // card. Avoid starting it during an already-authenticated dashboard load.
   const publicConfig = useResource(!authenticated && !checking, loadPublicConfig, "public", revision, undefined, { cacheKey: "public:config", scopeKey: "public" });
@@ -558,6 +583,7 @@ export function App() {
       if (identity !== "signed-out") invalidateLicenseInventory(identity);
       clearMessageInboxCache();
       clearResourceCache(sessionKey);
+      clearSessionReads();
       setSession(signedOutSession); void signOut().catch(() => {});
     }
   }, [identity, sessionKey, wallet.address, wallet.chainId, session.walletAddress, session.chainId, session.authenticated, session.demo]);
@@ -602,6 +628,7 @@ export function App() {
         if (identity !== "signed-out") invalidateLicenseInventory(identity);
         clearMessageInboxCache();
         clearResourceCache(sessionKey);
+        clearSessionReads();
         setSession(signedOutSession);
         setRevision(v => v + 1);
         return;
@@ -610,6 +637,7 @@ export function App() {
       if (identity !== "signed-out") invalidateLicenseInventory(identity);
       clearMessageInboxCache();
       clearResourceCache(sessionKey);
+      clearSessionReads();
       setSession(signedOutSession);
       if (!r.upstreamRevoked) setAuthError("You are signed out of NodeHub. Unetwork’s session revocation could not be confirmed.");
     }
@@ -617,6 +645,8 @@ export function App() {
     finally { setSigning(false); }
   };
   const refresh = useCallback(async () => {
+    clearSessionReads();
+    clearResourceCache();
     await refreshWallet();
     try {
       const next = await getAccountSession();
@@ -632,10 +662,10 @@ export function App() {
     }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
-  const loading = summary.loading || pendingLicenseRewards.loading || fleet.resource?.loading === true || nodes.loading || bridge.loading || account.loading || taskLoading;
+  const loading = active === "Tasks" ? taskLoading : active === "Bridge" ? bridge.loading : ["Security", "Settings", "License Pass"].includes(active) ? account.loading : active === "Licenses" ? inventory.resource?.loading === true : summary.loading;
   return <DashboardShell communityAvailable={authenticated && session.communityAvailable === true} active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} theme={theme.theme} onToggleTheme={theme.toggle} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} rememberDevice={rememberDevice} onRememberDeviceChange={setRememberDevice} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={DAILY_ALLOCATIONS_SURFACES.has(active) && !(active === "Insights" && ["network", "reward-review"].includes(insightsState.view))}><Suspense fallback={<WorkspaceLoading />}>
+    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} rememberDevice={rememberDevice} onRememberDeviceChange={setRememberDevice} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={authenticated}><Suspense fallback={<WorkspaceLoading />}>
       {active === "Account" ? <LazyAccountPlanSummary session={session} /> : active === "Billing" ? <LazyBillingWorkspace key={sessionKey} session={session} onUnauthorized={expireSession} /> : ["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary} onRetry={refresh} loadingFallback={active === "Overview" ? <OverviewLoading /> : undefined}>{(data, missing) => active === "Overview" ? <LazyOverview key={sessionKey} layouts={layouts} identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} fleet={fleet} data={data} missing={missing} demo={session.demo === true} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} statisticsError={nodes.error} statisticsRefreshError={nodes.refreshError} dataUpdatedAt={summary.updatedAt} statisticsUpdatedAt={nodes.updatedAt} onRetry={refresh} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
@@ -645,7 +675,7 @@ export function App() {
       </> : active === "Insights" && insightsState.view === "network" ? <LazyNetworkIncentivesDetail statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} />
       : active === "Insights" && insightsState.view === "reward-review" ? <LazyRewardReviewWorkspace key={identity} identity={identity} demo={session.demo === true} />
       : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyInsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} scan={fleet} identity={identity} revision={revision} onUnauthorized={expireSession} view="overview" />}</Surface>
-      : active === "Tasks" ? <LazyTasksWorkspace identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} />
+      : active === "Tasks" ? <LazyTasksWorkspace key={sessionKey} identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} />
       : active === "License Pass" ? <LazyDispenserWorkspace snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(inventoryActive, inventory.resource)} handoff={handoff} onRemoveLicenseId={removeHandoffLicense} terms={account.data?.wallet ?? null} missing={inventory.resource?.missing ?? []} historyContext={{ identity, revision, onUnauthorized: expireSession }} onSelectionChange={updateHandoffSelection} />
       : active === "Community Manager" ? <LazyCommunityManager key={`${sessionKey}:${revision}`} available={session.communityAvailable === true} onUnauthorized={expireSession} />
       : active === "Messages" ? <LazyMessagesWorkspace communityAvailable={session.communityAvailable === true} missing={[]} scopeKey={sessionKey} historyContext={{ identity, revision, onUnauthorized: expireSession }} />

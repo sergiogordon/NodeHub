@@ -1,3 +1,4 @@
+import { sessionReadFetch } from "./session-read-cache.ts";
 import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
 import { readOwnerHistory, type OwnerRewardsPage } from "./license-owner-history.ts";
@@ -716,7 +717,7 @@ async function messageScanRequest(path: string, method: "GET" | "POST", body: ob
   const timer = setTimeout(cancel, 120000);
   try {
     controller.signal.throwIfAborted();
-    const response = await fetcher(path, { method, credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const response = await sessionReadFetch(path, { method, credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }, fetcher);
     let result: any;
     try { result = await response.json(); } catch { throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", response.status || 502); }
     if (!response.ok || result?.version !== 1 || result?.ok !== true || !result?.data) throw new BffClientError(result?.error?.code ?? "MESSAGE_SCAN_REQUEST_FAILED", response.status || 502);
@@ -753,14 +754,14 @@ async function automationRequest<T>(path: string, method: "GET" | "POST", body?:
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, AUTOMATION_TIMEOUT_MS);
   try {
     controller.signal.throwIfAborted();
-    const response = await fetcher(path, {
+    const response = await sessionReadFetch(path, {
       method,
       credentials: "same-origin",
       cache: "no-store",
       signal: controller.signal,
       headers: { ...(body ? { "content-type": "application/json" } : {}), accept: "application/json", ...extraHeaders },
       ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+    }, fetcher);
     let result: any;
     try { result = await response.json(); } catch { throw new BffClientError("AUTOMATION_RESULT_INVALID", response.status || 502); }
     const route = path.split("?", 1)[0];
@@ -1419,13 +1420,13 @@ export async function readEnvelope<T>(path: string, fetcher: typeof fetch = fetc
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   try {
     controller.signal.throwIfAborted();
-    const response = await fetcher(path, {
+    const response = await sessionReadFetch(path, {
       method: "GET",
       credentials: "same-origin",
       cache: "no-store",
       signal: controller.signal,
       headers: { accept: "application/json" },
-    });
+    }, fetcher);
 
     let body: unknown;
     try {
@@ -1476,14 +1477,14 @@ async function messagingCommand<T>(path: string, body: object, validate: (result
   const timer = setTimeout(() => { timedOut = true; cancel(); }, timeoutMs);
   try {
     controller.signal.throwIfAborted();
-    const response = await fetcher(path, {
+    const response = await sessionReadFetch(path, {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
       signal: controller.signal,
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(body),
-    });
+    }, fetcher);
     let result: any;
     try { result = await response.json(); } catch { throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", response.status || 502); }
     if (!response.ok || result?.version !== 1 || result?.ok !== true) throw new LicenseMessagingError(result?.error?.code ?? "MESSAGING_REQUEST_FAILED", response.status || 502);

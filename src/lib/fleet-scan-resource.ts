@@ -4,7 +4,7 @@ import { readFleetScanCache, writeFleetScanCache } from "./license-local-cache";
 import { startResourceRead, type Resource } from "./resource-state";
 
 /**
- * The fleet scan is deliberately account-scoped and on demand. Keeping this
+ * The fleet scan warms once for each signed-in account and revision. Keeping this
  * resource above the route lets Insights and Trends share the last successful
  * ownership-checked result without starting another scan when the operator
  * navigates between the two workspaces.
@@ -43,20 +43,19 @@ export function useFleetPerformanceScan(identity: string | null | undefined, rev
 
   useEffect(() => {
     // Account changes must never expose the prior account's scan. The request
-    // counter is reset separately so the new account remains idle until the
-    // operator explicitly asks for analysis.
-    setRequest(0);
-    setRequestedScope(null);
+    // counter starts the new account independently after its scope is installed.
+    setRequest(scoped ? 1 : 0);
+    setRequestedScope(scoped ? scopeKey : null);
     setResource(null);
     previousRef.current = null;
     lastCompleteRef.current = null;
     lastCompleteKeyRef.current = null;
-  }, [identity, revision]);
+  }, [identity, revision, scopeKey, scoped]);
 
   useEffect(() => {
     // The reset effect and the read effect run in the same commit. Guarding the
     // scope here prevents a previous request counter from starting a scan for
-    // a newly selected account before the reset state has rendered.
+    // a newly selected account before its own startup state has rendered.
     if (!scoped || request === 0 || requestedScope !== scopeKey) return;
     const cancelRead = startResourceRead(
       scopeKey,

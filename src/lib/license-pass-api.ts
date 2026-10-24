@@ -1,3 +1,4 @@
+import { sessionReadFetch } from "./session-read-cache.ts";
 import type { LicensePassProviderTerms } from "./license-pass";
 
 export type LicensePassLeaseTerms = {
@@ -111,13 +112,13 @@ function assertResponse(path: string, response: Response, body: any) {
 }
 
 async function command<T>(path: string, body: object, fetcher: typeof fetch = fetch): Promise<T> {
-  const response = await fetcher(path, {
+  const response = await sessionReadFetch(path, {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify(body),
-  });
+  }, fetcher);
   let payload: any = null;
   try { payload = await response.json(); } catch { throw new LicensePassApiError("LICENSE_PASS_RESPONSE_INVALID", response.status || 502); }
   if (!response.ok) throw new LicensePassApiError(payload?.error?.code ?? "LICENSE_PASS_REQUEST_FAILED", response.status);
@@ -126,7 +127,7 @@ async function command<T>(path: string, body: object, fetcher: typeof fetch = fe
 
 export async function getLicensePassConfig(fetcher: typeof fetch = fetch): Promise<LicensePassConfigData> {
   const path = "/api/license-pass/config";
-  const response = await fetcher(path, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } });
+  const response = await sessionReadFetch(path, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } }, fetcher);
   let payload: any = null;
   try { payload = await response.json(); } catch { throw new LicensePassApiError("LICENSE_PASS_RESPONSE_INVALID", response.status || 502); }
   if (!response.ok) throw new LicensePassApiError(payload?.error?.code ?? "LICENSE_PASS_REQUEST_FAILED", response.status);
@@ -140,7 +141,7 @@ export function updateLicensePass(body: object, fetcher: typeof fetch = fetch) {
 export async function getLicensePasses(widgetId?: string, fetcher: typeof fetch = fetch): Promise<LicensePassConfigData> {
   const path = "/api/license-pass/passes";
   const url = widgetId ? `${path}?widgetId=${encodeURIComponent(widgetId)}` : path;
-  const response = await fetcher(url, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } });
+  const response = await sessionReadFetch(url, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } }, fetcher);
   const payload = await response.json();
   if (!response.ok) throw new LicensePassApiError(payload?.error?.code ?? "LICENSE_PASS_REQUEST_FAILED", response.status);
   return assertResponse(path, response, payload).data as LicensePassConfigData;
@@ -154,7 +155,7 @@ export async function getLicensePassActivity(widgetIdOrFetcher?: string | typeof
   const path = "/api/license-pass/activity";
   const widgetId = typeof widgetIdOrFetcher === "string" ? widgetIdOrFetcher : undefined;
   if (typeof widgetIdOrFetcher === "function") fetcher = widgetIdOrFetcher;
-  const response = await fetcher(widgetId ? `${path}?widgetId=${encodeURIComponent(widgetId)}` : path, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } });
+  const response = await sessionReadFetch(widgetId ? `${path}?widgetId=${encodeURIComponent(widgetId)}` : path, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } }, fetcher);
   const payload = await response.json();
   if (!response.ok) throw new LicensePassApiError(payload?.error?.code ?? "LICENSE_PASS_REQUEST_FAILED", response.status);
   return assertResponse(path, response, payload).data as LicensePassActivityData;

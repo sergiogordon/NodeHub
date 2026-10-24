@@ -112,3 +112,11 @@ export function useMessageInbox(identity?: string, revision = 0) {
   }, [resource, identity, revision]);
   return { ...state, refresh: () => resource.load(false, true), loadOlder: () => resource.load(true) };
 }
+
+/** Keep one session subscriber while the inbox warms, independent of navigation. */
+export function warmMessageInbox(identity: string, onUnauthorized: () => void) {
+  const resource = resourceFor(identity);
+  const stop = resource.subscribe(() => { if (resource.snapshot().unauthorized) onUnauthorized(); });
+  void resource.load();
+  return stop;
+}
