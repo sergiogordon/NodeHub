@@ -4,7 +4,7 @@
   --aw-space-3: 12px;
   --aw-space-4: 16px;
   --aw-radius: 8px;
-  --aw-text-small: 11px;
+  --aw-text-small: var(--console-caption);
   --aw-text-body: 12px;
   overflow: hidden;
 }

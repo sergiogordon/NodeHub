@@ -45,7 +45,7 @@ export const WIDGET_REGISTRY = Object.freeze([
   definition("license-history", "License rewards & uptime", "Daily rewards and uptime for an owned license", "Charts", { scopes: ["license"], displays: ["bar", "line", "area"], ranges: ["1D", "7D", "30D", "90D", "365D"], sizes: chartSizes, dependencies: ["history"], destination: "#/nodes" }),
   definition("reward-history", "Earnings trend", "Account reward history in UTC", "Charts", { displays: ["bar", "line", "area"], ranges: ["1D", "7D", "30D", "90D", "All"], sizes: chartSizes, destination: "#/trends" }),
   definition("ranking", "Fleet rankings", "Compare licenses using a complete fleet analysis", "Charts", { scopes: ["account", "group", "node"], displays: ["table"], sizes: chartSizes, dependencies: ["scan"], filters: true, destination: "#/nodes" }),
-  definition("fleet-summary", "Fleet summary", "License counts and recent account rewards", "Fleet", { displays: ["panel"], sizes: ["full"], destination: "#/licenses" }),
+  definition("fleet-summary", "Fleet summary", "License counts and recent account rewards", "Fleet", { displays: ["panel"], sizes: ["full", "wide"], destination: "#/licenses" }),
   definition("attention", "Needs attention", "Exceptions in the account reads NodeHub has returned", "Fleet", { displays: ["panel"], sizes: ["wide", "full"], dependencies: ["summary", "statistics"], destination: "#/nodes" }),
   definition("network-health", "Network health", "Signals from returned account and performance reads", "Fleet", { displays: ["panel"], sizes: ["standard", "wide", "full"], dependencies: ["summary", "statistics"], destination: "#/nodes" }),
 ]);
@@ -70,6 +70,7 @@ export function templateWidgets(template = "main", prefix = "main") {
   return types.map((type, i) => {
     const widget = newWidget(type, prefix + "-" + i);
     if (type === "attention") widget.size = "full";
+    if (template === "main" && type === "fleet-summary") widget.size = "wide";
     if (template === "main" && ["available", "pending", "recorded", "total-rewards"].includes(type)) widget.size = "compact";
     return widget;
   });

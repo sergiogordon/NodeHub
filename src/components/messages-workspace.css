@@ -178,29 +178,29 @@
 .message-search-result { display: flex; align-items: center; justify-content: space-between; gap: .75rem; width: 100%; border: 1px solid transparent; border-radius: .5rem; background: var(--surface-inset); padding: .55rem .65rem; color: inherit; text-align: left; }
 .message-search-result:hover, .message-search-result.is-selected { border-color: color-mix(in srgb, var(--accent) 56%, var(--border)); background: var(--surface-hover); }
 .message-search-result > span { display: grid; min-width: 0; gap: .15rem; }
-.message-search-result strong { overflow: hidden; color: var(--text-strong); font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
+.message-search-result strong { overflow: hidden; color: var(--text-strong); font-size: var(--console-label); text-overflow: ellipsis; white-space: nowrap; }
 .message-search-result small { overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: .625rem; text-overflow: ellipsis; white-space: nowrap; }
-.message-coverage-note { display: flex; align-items: center; gap: .4rem; color: var(--text-subtle); font-size: .6875rem; line-height: 1.45; }
+.message-coverage-note { display: flex; align-items: center; gap: .4rem; color: var(--text-subtle); font-size: var(--message-note-size); line-height: 1.45; }
 .message-inline-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; border: 1px solid color-mix(in srgb, var(--warning) 52%, var(--border)); border-radius: .55rem; background: color-mix(in srgb, var(--warning-soft) 35%, var(--surface)); padding: .55rem .7rem; color: var(--text-muted); font-size: .75rem; line-height: 1.45; }
 .message-inbox-split { display: grid; grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr); gap: 0; min-width: 0; border-top: 1px solid var(--border); }
 .message-inbox-list, .message-conversation-panel { min-width: 0; border: 0; border-radius: 0; background: var(--surface); }
 .message-inbox-list { display: grid; align-content: start; overflow: hidden; }
 .message-inbox-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--border-soft); padding: .45rem; }
-.message-inbox-filters button { display: flex; align-items: center; justify-content: space-between; gap: .4rem; border-radius: .45rem; padding: .55rem .6rem; color: var(--text-muted); font-size: .6875rem; text-align: left; }
+.message-inbox-filters button { display: flex; align-items: center; justify-content: space-between; gap: .4rem; border-radius: .45rem; padding: .55rem .6rem; color: var(--text-muted); font-size: var(--message-note-size); text-align: left; }
 .message-inbox-filters button:hover, .message-inbox-filters button.is-active { background: var(--surface-hover); color: var(--text-strong); }
-.message-inbox-filters button.is-active { box-shadow: inset 2px 0 0 var(--accent); }
-.message-inbox-filters button span { color: var(--text-subtle); font-family: var(--font-mono); font-size: .625rem; }
+.message-inbox-filters button.is-active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.message-inbox-filters button span { color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--message-note-size); }
 .message-conversation-list { display: grid; min-width: 0; }
 .message-conversation-row { display: flex; align-items: flex-start; justify-content: space-between; gap: .6rem; width: 100%; border-bottom: 1px solid var(--border-soft); padding: .75rem .8rem; color: inherit; text-align: left; }
 .message-conversation-row:last-child { border-bottom: 0; }
 .message-conversation-row:hover, .message-conversation-row.is-selected { background: var(--surface-hover); }
-.message-conversation-row.is-selected { box-shadow: inset 3px 0 0 var(--accent); }
+.message-conversation-row.is-selected { background: var(--accent-soft); }
 .message-conversation-row > svg { flex: 0 0 auto; margin-top: .2rem; color: var(--text-subtle); }
 .message-conversation-row-main { display: grid; min-width: 0; flex: 1; gap: .3rem; }
 .message-conversation-row-title { display: flex; align-items: center; gap: .45rem; min-width: 0; }
-.message-conversation-row-title strong { overflow: hidden; color: var(--text-strong); font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
-.message-conversation-row-summary { overflow: hidden; color: var(--text-muted); font-size: .6875rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
-.message-conversation-row-meta { display: flex; flex-wrap: wrap; gap: .4rem .75rem; color: var(--text-subtle); font-family: var(--font-mono); font-size: .625rem; }
+.message-conversation-row-title strong { overflow: hidden; color: var(--text-strong); font-size: var(--console-label); text-overflow: ellipsis; white-space: nowrap; }
+.message-conversation-row-summary { overflow: hidden; color: var(--text-muted); font-size: var(--message-note-size); line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.message-conversation-row-meta { display: flex; flex-wrap: wrap; gap: .4rem .75rem; color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--message-note-size); }
 .message-list-state, .message-list-empty { margin: .75rem; color: var(--text-muted); font-size: .75rem; line-height: 1.5; }
 .message-list-empty { display: grid; justify-items: start; gap: .45rem; border-top: 1px solid var(--border-soft); padding-top: 1rem; }
 .message-list-empty svg { color: var(--text-subtle); }
@@ -216,7 +216,7 @@
 .message-conversation-placeholder p { max-width: 25rem; font-size: .75rem; line-height: 1.5; }
 .message-conversation-header { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; margin-bottom: .8rem; border-bottom: 1px solid var(--border-soft); padding-bottom: .8rem; }
 .message-conversation-header h3 { margin-top: .3rem; color: var(--text-strong); font-size: 1rem; font-weight: 650; }
-.message-conversation-header p { margin-top: .2rem; color: var(--text-subtle); font-family: var(--font-mono); font-size: .625rem; }
+.message-conversation-header p { margin-top: .2rem; color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--message-note-size); }
 .message-back-button { padding-left: 0; }
 .message-decision-details { margin-top: .75rem; border-top: 1px solid var(--border-soft); padding-top: .65rem; color: var(--text-muted); font-size: .6875rem; }
 .message-decision-details > summary { cursor: pointer; color: var(--text-subtle); font-weight: 650; }

@@ -256,7 +256,7 @@ export function TasksWorkspace({ identity, scopeKey = identity, revision, onUnau
   };
   return <div className="flex flex-col gap-3">
     <div>
-      <h1 className="text-2xl font-semibold tracking-normal">Tasks</h1>
+      <h2 className="ui-panel-title">Task allocations</h2>
       <p className="mt-1 text-sm text-muted-foreground">Reward allocations by task, on one Central Time window.</p>
     </div>
     {(reportError || listError) && <div role="alert" className="ops-status"><AlertTriangle size={16} aria-hidden="true" />Task totals could not be loaded. <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry allocation records</Button></div>}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Clipboard, Check, LoaderCircle, MessageSquare, SlidersHorizontal, Waypoints } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Clipboard, Check, LoaderCircle, MessageSquare, SlidersHorizontal, Waypoints } from "lucide-react";
 import type { LicensePendingRewards, LicensesOverview, LicensePerformanceGroup, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, licenseDisplayName, maskIdentifier } from "../lib/license-display";
@@ -196,7 +196,7 @@ export function LicenseDetail({
       <div className="license-detail-command-actions">
         <Button variant="outline" size="sm" disabled={!historyContext} onClick={reviewLease}><SlidersHorizontal size={14} aria-hidden="true" />Review lease</Button>
         <Button variant="outline" size="sm" disabled={!historyContext || license.isLeased !== true} title={license.isLeased === true ? "Open the lease-scoped ULO conversation" : "Messaging is available only for an active lease"} onClick={() => updateSection("messages", true)}><MessageSquare size={14} aria-hidden="true" />Message ULO</Button>
-        <a className="section-link" href={operatorContextHref("#/rewards", { licenseId: createLicenseRouteRef(routeIdentity, license.id) })}>Rewards <ArrowUpRight size={14} aria-hidden="true" /></a>
+        <Button className="section-link" variant="ghost" size="sm" onClick={() => updateSection("history", true)}>Rewards <ArrowRight size={14} aria-hidden="true" /></Button>
         <a className="section-link" href={operatorContextHref("#/trends", { licenseId: createLicenseRouteRef(routeIdentity, license.id) })}>Trends <ArrowUpRight size={14} aria-hidden="true" /></a>
       </div>
     </div>

@@ -1,4 +1,11 @@
 node_modules/
+/node_modules
+# Impeccable's pinned launcher fetches the machine-specific engine when needed.
+.agents/skills/impeccable/scripts/bin/
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+.impeccable/hook.pending.json
+.impeccable/hook.ndjson
 dist/
 .DS_Store
 .env

@@ -1,5 +1,5 @@
 import { ArrowRight, ArrowUpRight, Check, Clipboard, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
 import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
@@ -8,7 +8,7 @@ import { formatRelativeTime, licenseDisplayName, maskIdentifier } from "../lib/l
 import { formatUptime } from "../lib/uptime-format";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
+import { CardContent, CardHeader, CardTitle } from "./ui/card";
 
 type License = NonNullable<LicensesOverview["licenses"]>[number];
 type Performance = StatisticsOverview["licensePerformance"][number];
@@ -40,16 +40,19 @@ export type LicenseEvaluationState = {
   detail?: string | null;
 };
 
-export function LicenseInspector({ license, performance, masked = false, identity = "anonymous", onOpen, onClose }: {
+export function LicenseInspector({ license, performance, masked = false, identity = "anonymous", onOpen, onViewRewards, onClose }: {
   license: License;
   performance?: Performance;
   masked?: boolean;
   identity?: string;
   onOpen: () => void;
+  onViewRewards: () => void;
   onClose?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const panel = useRef<HTMLElement>(null);
+  const titleId = useId();
   const currentStage = stage(license, performance);
   const maskedId = maskIdentifier(license.id, masked || license.id.length > 20, 8, 6);
   const uptime = performance?.uptime7d ?? license.uptime;
@@ -81,18 +84,27 @@ export function LicenseInspector({ license, performance, masked = false, identit
     }
   };
 
+  useLayoutEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const element = panel.current;
+    element?.focus({ preventScroll: true });
+    return () => {
+      if (element?.contains(document.activeElement) && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [license.id]);
+
   useEffect(() => {
     if (!onClose) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  return <Card className="license-inspector license-inspector-drawer" aria-label="Focused license inspector">
+  return <aside ref={panel} tabIndex={-1} className="ui-panel license-inspector license-inspector-drawer" aria-label="Focused license inspector" aria-describedby={titleId}>
     <CardHeader className="license-inspector-header">
       <div className="min-w-0">
         <p className="license-inspector-kicker">Focused license</p>
-        <CardTitle className="truncate">{licenseDisplayName(license.alias, license.id)}</CardTitle>
+        <CardTitle id={titleId} className="truncate">{licenseDisplayName(license.alias, license.id)}</CardTitle>
         <p className="license-inspector-id" title={maskedId}>{maskedId}</p>
       </div>
       <div className="flex items-center gap-2"><Badge variant={tone(currentStage)}>{currentStage}</Badge>{onClose && <Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button>}</div>
@@ -113,11 +125,11 @@ export function LicenseInspector({ license, performance, masked = false, identit
         <Button size="sm" onClick={onOpen} aria-label="Open full workspace"><ArrowRight size={14} aria-hidden="true" />Open full workspace</Button>
       </div>
       <div className="license-inspector-links">
-        <a className="section-link" href={operatorContextHref("#/rewards", { licenseId: createLicenseRouteRef(identity, license.id) })}>View rewards <ArrowUpRight size={14} aria-hidden="true" /></a>
+        <Button className="section-link" variant="ghost" size="sm" onClick={onViewRewards}>View rewards <ArrowRight size={14} aria-hidden="true" /></Button>
         <a className="section-link" href={operatorContextHref("#/trends", { licenseId: createLicenseRouteRef(identity, license.id) })}>View trends <ArrowUpRight size={14} aria-hidden="true" /></a>
         <Button className="license-copy-button" variant="ghost" size="sm" onClick={() => void copyId()} disabled={typeof navigator === "undefined" || !navigator.clipboard?.writeText} aria-label={copied ? "License ID copied" : "Copy license ID"}><Clipboard size={14} aria-hidden="true" />{copied ? "Copied" : "Copy ID"}{copied && <Check size={14} aria-hidden="true" />}</Button>
       </div>
       <p className="license-inspector-note">{freshnessNote}</p>
     </CardContent>
-  </Card>;
+  </aside>;
 }

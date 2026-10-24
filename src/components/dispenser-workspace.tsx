@@ -58,7 +58,7 @@ export type DispenserWorkspaceProps = {
 };
 
 const shortId = (value: string) => value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
-const errorText = (error: unknown) => {
+const errorText = (error: unknown, operation: "load" | "save" = "save") => {
   if (error instanceof LicensePassApiError) {
     if (error.code === "LICENSE_PASS_WRITES_FROZEN") return "License issuance is temporarily paused. You can still configure a paused pass and copy integration details.";
     if (error.code === "LICENSE_PASS_EDIT_CONFLICT") return "This pass changed in another tab. Refresh it before saving again.";
@@ -72,7 +72,9 @@ const errorText = (error: unknown) => {
     if (error.code === "LICENSE_PASS_INVENTORY_READ_UNAVAILABLE" || error.code === "LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE") return `NodeHub could not read this wallet's license inventory. Try again in a moment. (${error.code})`;
     if (error.code === "LICENSE_PASS_WALLET_DEFAULTS_UNAVAILABLE") return `Wallet lease defaults are unavailable, so the dispenser was not created. (${error.code})`;
     if (error.code === "LICENSE_PASS_GROUP_MEMBERSHIP_UNAVAILABLE" || error.code === "LICENSE_PASS_GROUP_OVERRIDE_NOT_OWNED") return `That license group is not available on this wallet, so the dispenser was not saved. (${error.code})`;
-    return `NodeHub could not save this dispenser change. ${error.code}`;
+    return operation === "load"
+      ? `NodeHub could not load License Pass controls. Refresh the pass to retry. (${error.code})`
+      : `NodeHub could not save this dispenser change. ${error.code}`;
   }
   return "NodeHub could not load the dispenser controls right now.";
 };
@@ -203,7 +205,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       setRefreshRequired(false);
       return true;
     } catch (cause) {
-      if (generation === epoch.current) setError(errorText(cause));
+      if (generation === epoch.current) setError(errorText(cause, "load"));
       return false;
     } finally {
       if (generation === epoch.current) setLoading(false);
@@ -223,7 +225,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       setActivityLoaded(true);
     } catch (cause) {
       if (generation === activityEpoch.current && widgetId === activityWidgetId.current) {
-        setActivityError(errorText(cause));
+        setActivityError(errorText(cause, "load"));
         setActivity(null);
         setActivityLoaded(false);
       }

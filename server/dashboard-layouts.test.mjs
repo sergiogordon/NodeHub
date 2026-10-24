@@ -32,6 +32,16 @@ test("every starter template and supported widget has a valid bounded configurat
     config.dashboards[0].widgets = [widget]; assert.doesNotThrow(() => validateLayouts(config));
   }
 });
+test("fleet summary supports the compact starter layout without rewriting saved full-width layouts", () => {
+  const config = defaultLayouts();
+  const summary = config.dashboards[0].widgets.find(widget => widget.type === "fleet-summary");
+  assert.equal(summary.size, "wide");
+  assert.doesNotThrow(() => parseLayoutCommand({ expectedRevision: 0, mutationId: "wide-summary", config }));
+  summary.size = "full";
+  const restored = validateLayouts(config);
+  assert.equal(restored.dashboards[0].widgets.find(widget => widget.type === "fleet-summary").size, "full");
+  assert.equal(newWidget("fleet-summary", "manual-summary").size, "full");
+});
 test("validation rejects arbitrary fields, incompatible settings, duplicate IDs and oversized collections", () => {
   const modifications = [
     c => { c.credentials = "never stored"; },

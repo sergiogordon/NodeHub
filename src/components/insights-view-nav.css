@@ -1,7 +1,7 @@
 .insights-view-nav {
   --iv-space: 12px;
-  --iv-height: 40px;
-  --iv-label-size: 11px;
+  --iv-height: 44px;
+  --iv-label-size: var(--console-label);
   display: flex;
   gap: var(--iv-space);
   overflow-x: auto;

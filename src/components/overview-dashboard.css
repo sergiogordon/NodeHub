@@ -7,7 +7,7 @@
   --dashboard-space-6: 24px;
   --dashboard-space-8: 32px;
   --dashboard-control: 44px;
-  --dashboard-type-small: 11px;
+  --dashboard-type-small: 12px;
   --dashboard-type-body: 13px;
   --dashboard-type-title: 24px;
   --dashboard-metric-height: 148px;
@@ -113,6 +113,9 @@
   .dashboard-widget-tools { gap: 0; }
 }
 @media (min-width: 640px) and (max-width: 1023px) {
+  .dashboard-widget:has(> [data-metric="earning-per-license"]) {
+    grid-column: 1 / -1;
+  }
   .dashboard-grid:has(> .dashboard-widget:nth-child(4) > .stat-rail) > .dashboard-widget:nth-child(3) {
     grid-column: 1 / -1;
     justify-self: center;
