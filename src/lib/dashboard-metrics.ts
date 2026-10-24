@@ -1,6 +1,6 @@
 import type { DashboardSummary, FleetPerformanceScan, LicenseInventorySnapshot, StatisticsOverview } from "./bff-client";
 import type { DashboardWidget } from "./dashboard-schema.mjs";
-import { formatRewardsUsd, formatTimestampUtc, parseMicros } from "./reward-format";
+import { formatPostedDailyTotal, formatRewardsUsd, formatTimestampUtc, parseMicros } from "./reward-format";
 import { formatUptime } from "./uptime-format";
 
 export type MetricValue = { value: string; detail: string; source: string; observedAt?: string; unavailable?: boolean; href?: string };
@@ -16,6 +16,14 @@ export function rewardBalanceItems(data: DashboardSummary, missing: string[]) {
     value: formatRewardsUsd(missing.includes(def.source) ? null : data[def.field]),
     details: missing.includes(def.source) ? ["Temporarily unavailable", ...def.details.slice(1)] : [...def.details],
   }));
+}
+function uptimeFraction(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1) return value;
+  if (typeof value === "string" && /^(?:0|1|0?\.\d+)$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) return parsed;
+  }
+  return null;
 }
 export function observationLabel(value?: string | null) {
   return value && Number.isFinite(Date.parse(value)) ? formatTimestampUtc(value) + " UTC" : "Observation time unavailable";
@@ -70,7 +78,8 @@ export function metricValue(widget: DashboardWidget, data: DashboardSummary, mis
   const windowField = widget.type === "today" ? "todayMicros" : widget.type === "week" ? "thisWeekMicros" : "last7DaysMicros";
   if (["today", "week", "seven-days"].includes(widget.type)) {
     const value = missing.includes("rewards.daily-statistics") ? null : data.rewardWindows?.[windowField];
-    return { ...base, value: formatRewardsUsd(value), detail: widget.type === "today" ? "Current UTC day" : widget.type === "week" ? "Current UTC week" : "Last 7 UTC days", unavailable: value == null };
+    const postedToday = widget.type === "today";
+    return { ...base, value: postedToday ? formatPostedDailyTotal(value) : formatRewardsUsd(value), detail: postedToday ? "Current UTC day · 0 until the daily batch posts" : widget.type === "week" ? "Current UTC week" : "Last 7 UTC days", unavailable: value == null };
   }
   if (["licenses", "active", "bound", "leased"].includes(widget.type)) {
     const field = widget.type === "licenses" ? "totalLicensesCount" : widget.type === "active" ? "activeLicensesCount" : widget.type === "bound" ? "boundLicensesCount" : "leasedLicensesCount";
@@ -85,11 +94,11 @@ export function metricValue(widget: DashboardWidget, data: DashboardSummary, mis
   if (widget.type === "fleet-count") return { ...fleetBase, value: rows.length.toLocaleString(), detail };
   if (widget.type === "average-per-license") {
     const field = rewardField(widget.range);
-    const valid = rows.every(row => Number.isSafeInteger(row[field]));
+    const valid = rows.every(row => parseMicros(row[field]) !== null);
     if (!valid) return { ...fleetBase, value: "—", detail: widget.range + " · reward observations are incomplete", unavailable: true };
-    const earningRows = rows.filter(row => row[field] > 0);
+    const earningRows = rows.filter(row => (parseMicros(row[field]) ?? 0n) > 0n);
     if (!earningRows.length) return { ...fleetBase, value: "—", detail: widget.range + " · no earning licenses", unavailable: true };
-    const totalMicros = earningRows.reduce((sum, row) => sum + BigInt(row[field]), 0n);
+    const totalMicros = earningRows.reduce((sum, row) => sum + (parseMicros(row[field]) ?? 0n), 0n);
     const count = BigInt(earningRows.length);
     const averageCents = (totalMicros + count * 5000n) / (count * 10000n);
     return { ...fleetBase, value: formatRewardsUsd(averageCents * 10000n), detail: widget.range + " · " + earningRows.length.toLocaleString() + " earning licenses" };
@@ -99,12 +108,13 @@ export function metricValue(widget: DashboardWidget, data: DashboardSummary, mis
     return { ...fleetBase, value: valid ? rows.filter(row => row.flagged).length.toLocaleString() : "—", detail: valid ? detail : "Flag status unavailable for some licenses", unavailable: !valid };
   }
   if (widget.type.startsWith("uptime-")) {
-    const values = rows.map(row => row.uptime7d).filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1);
+    const values = rows.map(row => uptimeFraction(row.uptime7d)).filter((value): value is number => value !== null);
     const value = values.length ? widget.type === "uptime-average" ? values.reduce((a, v) => a + v, 0) / values.length : values.reduce((a, v) => widget.type === "uptime-lowest" ? Math.min(a, v) : Math.max(a, v)) : null;
     return { ...fleetBase, value: formatUptime(value), detail: values.length + " of " + rows.length + " licenses with uptime observations", unavailable: value === null };
   }
   const field = rewardField(widget.range);
-  const valid = rows.every(row => Number.isSafeInteger(row[field]));
-  const total = valid ? rows.reduce((sum, row) => sum + BigInt(row[field]), 0n) : null;
-  return { ...fleetBase, value: !valid ? "—" : widget.type === "earning" ? rows.filter(row => row[field] > 0).length.toLocaleString() : formatRewardsUsd(total), detail: valid ? widget.range + " · " + detail : "Reward observations are incomplete", unavailable: !valid };
+  const amounts = rows.map(row => parseMicros(row[field]));
+  const valid = amounts.every(amount => amount !== null);
+  const total = valid ? amounts.reduce((sum, amount) => sum + (amount ?? 0n), 0n) : null;
+  return { ...fleetBase, value: !valid ? "—" : widget.type === "earning" ? amounts.filter(amount => (amount ?? 0n) > 0n).length.toLocaleString() : formatRewardsUsd(total), detail: valid ? widget.range + " · " + detail : "Reward observations are incomplete", unavailable: !valid };
 }

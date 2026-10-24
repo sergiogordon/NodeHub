@@ -2747,8 +2747,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
         const date = url.searchParams.has("date") ? url.searchParams.get("date") : undefined;
         const tz = url.searchParams.get("tz") ?? EARNINGS_DAILY_DEFAULT_TIME_ZONE;
-        const data = await earningsDailyAutomation.readDaily({ tenantId, date, tz });
-        json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+        const result = await earningsDailyAutomation.readDaily({ tenantId, date, tz });
+        json(res, 200, {
+          version: 1,
+          route: url.pathname,
+          state: result.state,
+          ...(result.reason ? { reason: result.reason } : {}),
+          data: result.data,
+        }, requestId, allowedOrigin);
       } catch (error) {
         const resolved = automationRouteErrorResponse(error, {
           defaultCode: "EARNINGS_DAILY_FAILED",

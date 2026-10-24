@@ -1,9 +1,17 @@
 // Unetwork's statistics_license_performance UI renders uptime7d * 100.
 // Reject unknown/out-of-range values rather than mislabeling them as zero.
-export function formatRatioPercent(value: number | null | undefined): string {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
-    ? (value * 100).toFixed(2) + "%"
-    : "—";
+function ratio(value: number | string | null | undefined): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^(?:0|1|0?\.\d+)$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function formatRatioPercent(value: number | string | null | undefined): string {
+  const parsed = ratio(value);
+  return parsed !== null && parsed >= 0 && parsed <= 1 ? (parsed * 100).toFixed(2) + "%" : "—";
 }
 
 export function formatUptime(value: number | null | undefined): string {

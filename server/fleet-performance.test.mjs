@@ -46,6 +46,21 @@ test("whole-fleet performance scan returns every owned row with safe fields", as
   assert.doesNotMatch(JSON.stringify(result), /totalCount/);
 });
 
+test("integer-string micros and a 0-1 uptime string stay on the row", async () => {
+  const fleet = [{
+    licenseId: "license-0", nodeId: "node-0", alias: null, leased: true, bound: true, flagged: false,
+    uptime7d: "0.989", ups24hMicros: "0", ups7dMicros: "1500000", ups30dMicros: "0", upsAllMicros: "9007199254740993", totalCount: 1,
+  }];
+  const result = await scanFleetPerformance({
+    readMembership: async () => [{ id: "license-0" }],
+    readPage: async () => fleet,
+  });
+  assert.equal(result.rows[0].uptime7d, 0.989);
+  assert.equal(result.rows[0].ups24hMicros, 0);
+  assert.equal(result.rows[0].ups7dMicros, 1500000);
+  assert.equal(result.rows[0].upsAllMicros, "9007199254740993");
+});
+
 test("whole-fleet performance scan walks a large fleet at what the provider serves", async () => {
   const fleetSize = 5005;
   const fleet = Array.from({ length: fleetSize }, (_, index) => ({

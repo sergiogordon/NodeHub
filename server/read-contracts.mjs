@@ -219,7 +219,16 @@ export const AUTHENTICATED_READ_CONTRACTS = Object.freeze({
   "rewards.allocations-summary": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertRewardsAllocationsSummary }),
   "rewards.withdrawals": Object.freeze({ method: "POST", readOnly: true, buildRequest: pagedRequest, validate: assertRewardsWithdrawals }),
   "rewards.daily-statistics": Object.freeze({ method: "POST", readOnly: true, buildRequest: () => jsonRequest({ scope: "all" }), validate: assertDailyStatistics }),
-  "statistics.incentives-by-hour": Object.freeze({ method: "POST", readOnly: true, buildRequest: ({ query } = {}) => jsonRequest({ endDate: requireEndDate(query), scope: "all" }), validate: assertIncentivesByHour }),
+  "statistics.incentives-by-hour": Object.freeze({
+    method: "POST",
+    readOnly: true,
+    buildRequest: ({ query } = {}) => jsonRequest({
+      endDate: requireEndDate(query),
+      ...(typeof query?.startDate === "string" && query.startDate.length > 0 ? { startDate: query.startDate } : {}),
+      scope: "all",
+    }),
+    validate: assertIncentivesByHour,
+  }),
   "statistics.withdrawals-summary": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertWithdrawalsSummary }),
   "statistics.fleet-summary": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertFleetSummary }),
   "statistics.license-performance": Object.freeze({ method: "POST", readOnly: true, buildRequest: performanceRequest, validate: assertLicensePerformance }),

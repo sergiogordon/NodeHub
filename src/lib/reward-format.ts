@@ -38,6 +38,15 @@ export function formatRewardsUsd(value?: string | number | bigint | null): strin
   return amount === "—" ? amount : amount.startsWith("−") ? "−$" + amount.slice(1) : "$" + amount;
 }
 
+// The provider's current UTC-day total stays 0 until that day's batch posts.
+// A card must not present that unpublished zero as earnings.
+export function formatPostedDailyTotal(value?: string | number | bigint | null): string {
+  const micros = parseMicros(value);
+  if (micros === null) return "—";
+  if (micros === 0n) return "Not posted yet";
+  return formatRewardsUsd(micros);
+}
+
 // Compact chart labels stay exact by scaling rounded cents with BigInt rather
 // than converting the source amount to JavaScript Number. The suffix is a
 // display unit only; the underlying value remains the original micro amount.

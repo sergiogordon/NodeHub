@@ -84,6 +84,13 @@ test("a zero balance is a value and a missing source is unavailable", () => {
   }
   const window = metricValue(widget("today"), summary({ rewardWindows: undefined }), []);
   assert.equal(window.value, "—"); assert.equal(window.unavailable, true);
+  const unposted = metricValue(widget("today"), summary(), []);
+  assert.equal(unposted.value, "Not posted yet");
+  assert.equal(unposted.unavailable, false);
+  assert.equal(metricValue(widget("today"), summary({ rewardWindows: { todayMicros: "2500000", thisWeekMicros: "1", last7DaysMicros: "1" } }), []).value, "$2.50");
+  const stringMicros = metricValue(widget("fleet-rewards"), summary(), [], scan([row("l1", { ups7dMicros: "1500000" }), row("l2", { ups7dMicros: "0", uptime7d: "0.40" })]));
+  assert.equal(stringMicros.value, formatRewardsUsd(1500000n));
+  assert.equal(metricValue(widget("uptime-lowest"), summary(), [], scan([row("l1", { uptime7d: "0.40" })])).value, formatUptime("0.40"));
   const fleet = metricValue(widget("fleet-rewards"), summary({ licenseSummary: null }), []);
   assert.equal(fleet.value, "—"); assert.equal(fleet.detail, "Refresh fleet to load a complete analysis.");
 });

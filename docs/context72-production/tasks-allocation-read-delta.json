@@ -7,15 +7,25 @@
   "allowedPaths": [
     "server/bff.mjs",
     "server/daily-allocations.mjs",
-    "server/live-data.mjs"
+    "server/fleet-performance.mjs",
+    "server/live-data.mjs",
+    "server/schemas.mjs"
   ],
   "addedRuntimeFiles": [],
   "addedMigrations": [],
   "graphs": {
     "server/cloudflare-worker.mjs": {
       "server/bff.mjs": {
-        "before": "ac1f568cb6a246d4b76c17216aad313d2b6c14fde4c996cd6ae788b03ea2dd1e",
-        "after": "246249b988763e4f7caa824be20c6666f3fdd6ec2ae17f56c7ea62ae028a8c0b"
+        "before": "3ce02a564b093980850c8ef5da9d24bd85efbf24d95a66f63158d17a28a5977a",
+        "after": "073c57d1d574e6184ad3305219928eeb9d850c92e0d93963acfb1c08acba811d"
+      },
+      "server/fleet-performance.mjs": {
+        "before": "981553d6d88299ea97c8622035d0558416be26a71f74c128eaf28cecefb77cdc",
+        "after": "fc1f291e334cb042f092f6ddeddd926be237edbbc3f6fcb8427edf6add2a2cfe"
+      },
+      "server/schemas.mjs": {
+        "before": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa",
+        "after": "b1cd3ed014df6580b143eb8de3d0f5a511f92bfee4e869b93890462eb1248479"
       },
       "server/daily-allocations.mjs": {
         "before": "a957a4eda5f0dae46e117c7e704858fb263272265fc8a5988096b686d10fd293",
@@ -27,6 +37,14 @@
       }
     },
     "server/owner-manual-api.mjs": {
+      "server/fleet-performance.mjs": {
+        "before": "981553d6d88299ea97c8622035d0558416be26a71f74c128eaf28cecefb77cdc",
+        "after": "fc1f291e334cb042f092f6ddeddd926be237edbbc3f6fcb8427edf6add2a2cfe"
+      },
+      "server/schemas.mjs": {
+        "before": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa",
+        "after": "b1cd3ed014df6580b143eb8de3d0f5a511f92bfee4e869b93890462eb1248479"
+      },
       "server/daily-allocations.mjs": {
         "before": "a957a4eda5f0dae46e117c7e704858fb263272265fc8a5988096b686d10fd293",
         "after": "fe20acbcdc5c174393a8cfb3224bc8d9a1703b2e18ad5a5034dff0cddafe7560"
@@ -34,6 +52,18 @@
       "server/live-data.mjs": {
         "before": "d781d64155b94d55e7f0a7bc358f6465426004b6ad1d48165fd752fe40db99cd",
         "after": "91b207cc56a3c5d23f33d0e1818b5da34ccd0e6a8df669fa79b041a798a831f1"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/schemas.mjs": {
+        "before": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa",
+        "after": "b1cd3ed014df6580b143eb8de3d0f5a511f92bfee4e869b93890462eb1248479"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/schemas.mjs": {
+        "before": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa",
+        "after": "b1cd3ed014df6580b143eb8de3d0f5a511f92bfee4e869b93890462eb1248479"
       }
     }
   }

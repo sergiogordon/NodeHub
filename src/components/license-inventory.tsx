@@ -110,7 +110,13 @@ function useInventoryVirtualWindow(viewport: RefObject<HTMLDivElement | null>, c
 }
 
 const normalize = (value: string | null | undefined) => value?.toLocaleLowerCase() ?? "";
-const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
+function fleetCount(value: number | null | undefined) {
+  if (value == null) return { text: "—", title: undefined as string | undefined };
+  const exact = value.toLocaleString();
+  const text = Math.abs(value) < 1000 ? exact : new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+  return { text, title: text === exact ? undefined : `${exact} licenses` };
+}
+const count = (value: number | null | undefined) => fleetCount(value).text;
 // A gated summary metric says why it has no number. An operator cannot tell a
 // count that is still indexing from one the provider never returned if both
 // render as a dash, so the pending state names itself.
@@ -141,7 +147,7 @@ function isReporting(license: License) {
 
 function statusLabel(license: License, performance: Performance | undefined) {
   if (license.flagged === true) return "Flagged";
-  if (performance && performance.ups24hMicros > 0) return "Earning";
+  if (performance && (parseMicros(performance.ups24hMicros) ?? 0n) > 0n) return "Earning";
   if (license.isOnline === true) return "Reporting";
   if (license.isLeased === true) return "Leased";
   if (license.inTransit === true) return "In transit";
@@ -689,12 +695,13 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     ? `Full fleet · received ${formatTimestampUtc(scan.data.fetchedAt)} UTC. Complete ownership-checked scan.`
     : "Full fleet rewards. Complete 24H, 7D, and 30D per-license report. The read-only scan runs alongside the catalog.";
   const freshnessTitle = `Inventory data freshness. Snapshot ${snapshotFreshness}. Live overlay ${liveSummaryDetail}. ${liveFreshnessDetail}. UNO values use provider-reported windows. ULO and Total are estimates from each license's current split; missing split or source data stays unavailable. The inventory scrolls inside its own frame.`;
+  const inventoryCount = fleetCount(catalogReady ? providerTotal ?? inventory.length : null);
   return <div className="license-workspace">
     <MetricStrip className="stat-rail-dense" label="License summary" items={[
-      { label: "Total inventory", value: count(catalogReady ? providerTotal ?? inventory.length : null) },
-      { label: "Available to pass", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("available")) },
-      { label: "Unassigned", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("unassigned")) },
-      { label: "Leased", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("leased")) },
+      { label: "Total inventory", value: inventoryCount.text, title: inventoryCount.title },
+      { label: "Available to pass", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("available")), title: fleetCount(catalogFactsReady ? chipCountByKey.get("available") ?? null : null).title },
+      { label: "Unassigned", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("unassigned")), title: fleetCount(catalogFactsReady ? chipCountByKey.get("unassigned") ?? null : null).title },
+      { label: "Leased", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("leased")), title: fleetCount(catalogFactsReady ? chipCountByKey.get("leased") ?? null : null).title },
     ]} />
     <div className="license-workbench-layout">
     <Card className="license-ops-panel">

@@ -23,13 +23,25 @@ export const EARNINGS_DAILY_DEFAULT_TIME_ZONE = "America/Chicago";
  */
 export const EARNINGS_DAILY_BASIS = "uno_share";
 
+/** Hourly buckets from `statistics_incentives_by_hour` (see `daySource`). */
+export const EARNINGS_DAILY_DAY_SOURCE = "statistics.incentives-by-hour";
+
+/**
+ * Provider `statistics_fleet_summary.ups24hMicros` matches dashboard
+ * `todayAmountMicros`: incentives credited on the provider's **current UTC
+ * calendar day**, not America/Chicago local midnight and not a trailing 24h
+ * wall-clock window. NodeHub labels that boundary in the product UI.
+ */
+export const FLEET_UPS24H_SEMANTICS = "provider_utc_calendar_day";
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MICROS = /^-?\d{1,128}$/;
+const TRAILING_24H_MS = 86_400_000;
 
 function microsString(value) {
   if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
   if (typeof value === "bigint") return String(value);
-  if (typeof value === "string" && MICROS.test(value)) return value;
+  if (typeof value === "string" && MICROS.test(value)) return String(value);
   throw new ProviderError("EARNINGS_DAILY_UPSTREAM_INVALID", 502);
 }
 
@@ -118,40 +130,71 @@ export function defaultReportDate(now, timeZone) {
   return localDateLabel(localParts(start - 1, timeZone));
 }
 
-export function utcDatesSpanningLocalDay(label, timeZone) {
-  const { start, end } = localDayBoundsUtc(label, timeZone);
+export function utcDatesSpanningInstantRange(startMs, endMs) {
   const dates = new Set();
-  for (let instant = start; instant < end; instant += 3_600_000) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    throw new ProviderError("EARNINGS_DAILY_DATE_INVALID", 400);
+  }
+  for (let instant = startMs; instant < endMs; instant += 3_600_000) {
     dates.add(new Date(instant).toISOString().slice(0, 10));
   }
-  dates.add(new Date(end - 1).toISOString().slice(0, 10));
-  return Object.freeze({ start, end, dates: [...dates].sort() });
+  dates.add(new Date(endMs - 1).toISOString().slice(0, 10));
+  return Object.freeze({ start: startMs, end: endMs, dates: [...dates].sort() });
 }
 
-export function sumHourlyIncentivesForLocalDay(rowsByEndDate, label, timeZone) {
-  const { start, end, dates } = utcDatesSpanningLocalDay(label, timeZone);
-  let dayMicros = 0n;
-  let dayAllocationCount = 0;
+export function utcDatesSpanningLocalDay(label, timeZone) {
+  const { start, end } = localDayBoundsUtc(label, timeZone);
+  return utcDatesSpanningInstantRange(start, end);
+}
+
+function hourBucketInstantUtc(endDate, hourUtc) {
+  return Date.UTC(
+    Number(endDate.slice(0, 4)),
+    Number(endDate.slice(5, 7)) - 1,
+    Number(endDate.slice(8, 10)),
+    hourUtc,
+    0,
+    0,
+    0,
+  );
+}
+
+export function sumHourlyIncentivesForInstantWindow(rowsByEndDate, startMs, endMs) {
+  const { start, end, dates } = utcDatesSpanningInstantRange(startMs, endMs);
+  let sumMicros = 0n;
+  let allocationCount = 0;
   for (const endDate of dates) {
     for (const row of rowsByEndDate.get(endDate) ?? []) {
       if (!Number.isInteger(row.hourUtc) || row.hourUtc < 0 || row.hourUtc > 23) {
         throw new ProviderError("EARNINGS_DAILY_UPSTREAM_INVALID", 502);
       }
-      const instant = Date.UTC(
-        Number(endDate.slice(0, 4)),
-        Number(endDate.slice(5, 7)) - 1,
-        Number(endDate.slice(8, 10)),
-        row.hourUtc,
-        0,
-        0,
-        0,
-      );
+      const instant = hourBucketInstantUtc(endDate, row.hourUtc);
       if (instant < start || instant >= end) continue;
-      dayMicros += BigInt(row.sumMicros);
-      dayAllocationCount += row.allocationCount;
+      sumMicros += BigInt(row.sumMicros);
+      allocationCount += row.allocationCount;
     }
   }
-  return Object.freeze({ dayMicros, dayAllocationCount, windowStart: start, windowEnd: end });
+  return Object.freeze({ sumMicros, allocationCount, windowStart: start, windowEnd: end });
+}
+
+export function sumHourlyIncentivesForLocalDay(rowsByEndDate, label, timeZone) {
+  const { start, end } = localDayBoundsUtc(label, timeZone);
+  const totals = sumHourlyIncentivesForInstantWindow(rowsByEndDate, start, end);
+  return Object.freeze({
+    dayMicros: totals.sumMicros,
+    dayAllocationCount: totals.allocationCount,
+    windowStart: totals.windowStart,
+    windowEnd: totals.windowEnd,
+  });
+}
+
+export function evaluateEarningsDaySanity({ dayMicros, last7DaysMicros, totalMicros }) {
+  const day = typeof dayMicros === "bigint" ? dayMicros : BigInt(dayMicros);
+  const last7 = typeof last7DaysMicros === "bigint" ? last7DaysMicros : BigInt(last7DaysMicros);
+  const total = typeof totalMicros === "bigint" ? totalMicros : BigInt(totalMicros);
+  if (day > last7) return Object.freeze({ ok: false, reason: "day_exceeds_last_7_days" });
+  if (total > 0n && day * 100n >= total * 99n) return Object.freeze({ ok: false, reason: "day_near_lifetime_total" });
+  return Object.freeze({ ok: true });
 }
 
 export function createEarningsDailyAutomation({
@@ -181,6 +224,24 @@ export function createEarningsDailyAutomation({
     }
   }
 
+  async function readHourlyForUtcDates(session, utcDates) {
+    const rowsByEndDate = new Map();
+    const hourlyReads = await Promise.all([...utcDates].map(async utcDate => {
+      const rows = await readSource(session, "statistics.incentives-by-hour", { startDate: utcDate, endDate: utcDate });
+      return [utcDate, rows];
+    }));
+    for (const [utcDate, rows] of hourlyReads) rowsByEndDate.set(utcDate, rows);
+    return rowsByEndDate;
+  }
+
+  function utcDatesForReads(...ranges) {
+    const dates = new Set();
+    for (const range of ranges) {
+      for (const date of range.dates) dates.add(date);
+    }
+    return [...dates].sort();
+  }
+
   async function readDaily({ tenantId, date, tz }) {
     assertHmacTenantAllowed(tenantId);
     const timeZone = assertTimeZone(tz);
@@ -188,13 +249,11 @@ export function createEarningsDailyAutomation({
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
 
-    const { dates } = utcDatesSpanningLocalDay(reportDate, timeZone);
-    const rowsByEndDate = new Map();
-    const hourlyReads = await Promise.all(dates.map(async endDate => {
-      const rows = await readSource(session, "statistics.incentives-by-hour", { endDate });
-      return [endDate, rows];
-    }));
-    for (const [endDate, rows] of hourlyReads) rowsByEndDate.set(endDate, rows);
+    const readAtMs = now();
+    const dayRange = utcDatesSpanningLocalDay(reportDate, timeZone);
+    const trailingRange = utcDatesSpanningInstantRange(readAtMs - TRAILING_24H_MS, readAtMs);
+    const utcDates = utcDatesForReads(dayRange, trailingRange);
+    const rowsByEndDate = await readHourlyForUtcDates(session, utcDates);
 
     const [balance, summaryRows, fleetRows] = await Promise.all([
       readSource(session, "rewards.balance"),
@@ -207,20 +266,34 @@ export function createEarningsDailyAutomation({
     const fleet = fleetRows?.[0];
     if (!fleet) throw new ProviderError("EARNINGS_DAILY_UPSTREAM_INVALID", 502);
 
-    const { dayMicros, dayAllocationCount } = sumHourlyIncentivesForLocalDay(rowsByEndDate, reportDate, timeZone);
+    const { dayMicros, dayAllocationCount, windowStart, windowEnd } = sumHourlyIncentivesForLocalDay(rowsByEndDate, reportDate, timeZone);
+    const trailing = sumHourlyIncentivesForInstantWindow(rowsByEndDate, trailingRange.start, trailingRange.end);
 
-    return Object.freeze({
+    const last7DaysMicros = microsString(summary.last7DaysAmountMicros);
+    const totalMicros = microsString(summary.totalAmountMicros);
+    const sanity = evaluateEarningsDaySanity({ dayMicros, last7DaysMicros, totalMicros });
+
+    const payload = Object.freeze({
       tenantId,
       date: reportDate,
       tz: timeZone,
       dayMicros: String(dayMicros),
       dayAllocationCount,
+      dayWindowStartUtc: new Date(windowStart).toISOString(),
+      dayWindowEndUtc: new Date(windowEnd).toISOString(),
+      daySource: EARNINGS_DAILY_DAY_SOURCE,
+      dayHourlyRequestShape: "startDate=endDate per UTC calendar day; hourUtc bucket start in UTC",
       balanceMicros: microsString(balance),
       pendingMicros: microsString(summary.pendingAmountMicros),
-      totalMicros: microsString(summary.totalAmountMicros),
-      last7DaysMicros: microsString(summary.last7DaysAmountMicros),
+      totalMicros,
+      last7DaysMicros,
       fleet: Object.freeze({
         ups24hMicros: microsString(fleet.ups24hMicros),
+        ups24hSemantics: FLEET_UPS24H_SEMANTICS,
+        ups24hNote: "Provider fleet summary field for the current UTC calendar day only; daily batch posts can land on the next UTC date and stay 0 until that UTC day receives allocations.",
+        trailing24hMicros: String(trailing.sumMicros),
+        trailing24hWindowStartUtc: new Date(trailing.windowStart).toISOString(),
+        trailing24hWindowEndUtc: new Date(trailing.windowEnd).toISOString(),
         ups7dMicros: microsString(fleet.ups7dMicros),
         ups30dMicros: microsString(fleet.ups30dMicros),
         licenseCount: fleet.totalLicenses,
@@ -228,8 +301,13 @@ export function createEarningsDailyAutomation({
       }),
       unit: "UP_micros",
       basis: EARNINGS_DAILY_BASIS,
-      readAt: new Date(now()).toISOString(),
+      readAt: new Date(readAtMs).toISOString(),
     });
+
+    if (!sanity.ok) {
+      return Object.freeze({ state: "degraded", reason: sanity.reason, data: payload });
+    }
+    return Object.freeze({ state: "ok", data: payload });
   }
 
   return Object.freeze({ readDaily });
