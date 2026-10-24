@@ -30,6 +30,39 @@ const builtAssets = fakeAssets({
   "/assets/landing/overview-light-v1.webp": { body: new Uint8Array([82, 73, 70, 70]) },
 });
 
+test("an abandoned API request keeps shared durable work alive and still waits for commit", async () => {
+  let release;
+  const commit = new Promise(resolve => { release = resolve; });
+  const lifetimes = [];
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(), assets: builtAssets,
+    requestHandler: async (_req, res) => { await commit; res.end('{"ok":true}'); },
+  });
+  const controller = new AbortController();
+  let answered = false;
+  const operation = runtime.fetch(new Request(`${ORIGIN}/api/session`, { signal: controller.signal }), { waitUntil: work => lifetimes.push(work) });
+  void operation.then(() => { answered = true; });
+  assert.equal(lifetimes.length, 1, "the full operation is registered before awaiting shared I/O");
+  controller.abort();
+  await Promise.resolve();
+  assert.equal(answered, false, "a response cannot announce success before durable work completes");
+  release();
+  assert.deepEqual(await (await operation).json(), { ok: true });
+  await Promise.all(lifetimes);
+});
+
+test("retained API work observes failures while the response still fails closed", async () => {
+  const lifetimes = [];
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(), assets: builtAssets, log: () => {},
+    requestHandler: async () => { throw new Error("write failed"); },
+  });
+  const response = await runtime.fetch(new Request(`${ORIGIN}/api/session`), { waitUntil: work => lifetimes.push(work) });
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: { code: "INTERNAL_SERVER_ERROR" } });
+  await Promise.all(lifetimes);
+});
+
 test("the Node bridge adapts a Web request to the handler contract", async () => {
   const seen = [];
   const handler = async (req, res) => {
@@ -116,8 +149,9 @@ test("the Worker execution context reaches the Node handler's waitUntil hook", a
   const response = await runtime.fetch(new Request(`${ORIGIN}/api/health`), { waitUntil: task => tasks.push(task) });
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "ok");
-  assert.equal(tasks.length, 1);
+  assert.equal(tasks.length, 2);
   assert.equal(await tasks[0], "background-complete");
+  await tasks[1];
 });
 
 test("terminal automation failures retry into the configured dead-letter queue", async () => {

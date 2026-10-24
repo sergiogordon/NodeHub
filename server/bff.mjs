@@ -1402,7 +1402,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       // A warm isolate may have hydrated before another isolate applied a
       // Stripe event. Flush this isolate's queued writes, then refresh the
       // billing-owned columns before choosing a displayed or enforced limit.
-      await flushBillingStorage();
+      await flushAuthStorage();
       return await tenantDirectory.refreshBillingState(tenant.accountId);
     } catch {
       throw new ProviderError("AI_RUN_ENTITLEMENT_REFRESH_FAILED", 503);
@@ -1508,6 +1508,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
   const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, uloReplyStore, grokBroadcastStore, dashboardLayoutStore].filter(Boolean));
+  // Authentication must not wait for unrelated report/scan working sets or
+  // their pending writes. Keep the same tenant-before-session commit order and
+  // final session guards, using the very same adapters as the full boundary.
+  const authStorage = createStorageRegistry([tenantDirectory, sessionStore, auditStore]);
   // Billing is test-only until an explicit source review accepts live launch.
   // The webhook secret verifies the exact raw request; the test-mode Stripe API
   // key then reconciles the subscription before any entitlement is changed.
@@ -2187,6 +2191,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     flushTail = current.catch(() => {});
     return current;
   };
+  // Each adapter already serializes its own flush. Do not join the full-store
+  // tail here: a slow dashboard write must not hold a sign-in cookie hostage.
+  const flushAuthStorage = () => authStorage.flush();
   flushBillingStorage = flushStorage;
 
   const rewardAutomation = createRewardReviewService({
@@ -2388,7 +2395,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // browser's dashboard session. In public demo mode, resolving a second
     // session cookie here could refresh provider credentials and persist them
     // before the read-only replay handler runs.
-    if (!syntheticDemoLicensePass && !publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
+    if (!url.pathname.startsWith("/api/auth/") && !syntheticDemoLicensePass && !publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
       try { await walletSessions.requireSession(sessionContext); liveSessionPresent = true; publicDemoSession = false; }
       catch (error) {
         if (error.status !== 401) { json(res, error.status ?? 503, errorBody(error.code ?? "AUTHENTICATION_UNAVAILABLE"), requestId, allowedOrigin); return; }
@@ -2468,7 +2475,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
                 // Automation preferences and work reference the tenant row.
                 // Commit the just-provisioned account and session before the
                 // automation adapter performs its direct D1 writes.
-                await flushStorage();
+                await flushAuthStorage();
                 const activeSession = await walletSessions.requireTenantSession(result.accountId);
                 await rewardAutomation.onSignIn({ tenantId: activeSession.tenantId, subjectId: activeSession.subjectId });
               } catch (error) {
@@ -4219,8 +4226,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const durableBffRequestHandler = async function durableBffRequestHandler(req, res) {
     let failure = null;
     let publish = null;
+    const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    const authenticationRequest = pathname === "/api/session" || pathname.startsWith("/api/auth/");
     try {
-      await storage.hydrate();
+      await (authenticationRequest ? authStorage : storage).hydrate();
     } catch (error) {
       failure = error;
     }
@@ -4234,7 +4243,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     try {
       // Always attempted, even when hydration or the handler failed, so a delta
       // queued earlier in this isolate is never stranded.
-      await flushStorage();
+      await (authenticationRequest ? flushAuthStorage() : flushStorage());
     } catch (error) {
       failure ??= error;
     }

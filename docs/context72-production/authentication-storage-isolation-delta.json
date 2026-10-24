@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "baselineSource": "9c0b08225211330602baca9ce7e6a48d36f77999",
+  "scope": "source-only-authentication-storage-isolation",
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/runtime/cloudflare-runtime.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "640d97b5a266092a19d92e3064575a2c4426eae76e24a214f438b8ab324a1b98",
+        "after": "3c07441677ed91e23750aa5c288071ec921752553e93b9ddcd4ea274a425f7fd"
+      },
+      "server/runtime/cloudflare-runtime.mjs": {
+        "before": "8b920fba1328a83c230496d400284fec2b163f5b54d38cff4e151937e9750c20",
+        "after": "1cb7612ea9cc901c5a12c8a266db453e8907ea19c689788e9a3b4f1a2160fdd2"
+      }
+    }
+  }
+}

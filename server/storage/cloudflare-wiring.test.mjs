@@ -26,6 +26,7 @@ function fakeDb({ failReads = false } = {}) {
             throw new Error("D1_READ_ERROR");
           }
           statements.push(normalized);
+          if (normalized.startsWith("INSERT INTO auth_login_attempts")) return { results: [{ attempt_count: 1 }] };
           return { results: [] };
         },
         run: async () => ({ success: true }),
@@ -195,4 +196,45 @@ test("a write that does not land answers 500 on the Worker path instead of confi
   // with a clean 500 rather than reporting a challenge that D1 does not have.
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { error: { code: "INTERNAL_SERVER_ERROR" } });
+});
+
+test("session checks and challenges complete while unrelated dashboard hydration is blocked", async t => {
+  const db = fakeDb();
+  const prepare = db.prepare.bind(db);
+  let release, started;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const loading = new Promise(resolve => { started = resolve; });
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    if (sql.includes("FROM earning_history")) {
+      const all = statement.all;
+      statement.all = async () => { started(); await blocked; return all(); };
+    }
+    return statement;
+  };
+  const handler = createBffRequestHandler({
+    env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: "http://localhost:8787", DB: db, NODEHUB_STORAGE_KEY: STORAGE_KEY },
+    upstreamFetch: async () => { throw new Error("challenge must not call the provider"); },
+  });
+  const dashboard = handle(handler);
+  t.after(async () => { release(); await dashboard; });
+  await loading;
+  const bounded = async operation => {
+    let timer;
+    try { return await Promise.race([operation, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("authentication waited for dashboard storage")), 1000); })]); }
+    finally { clearTimeout(timer); }
+  };
+  const session = await bounded(handle(handler, request({ url: "/api/session" })));
+  assert.equal(session.status, 200);
+  assert.equal(JSON.parse(session.chunks.join("")).data.authenticated, false);
+  const body = JSON.stringify({ address: `0x${"ab".repeat(20)}`, chainId: 1 });
+  const challenge = await bounded(handle(handler, request({
+    method: "POST", url: "/api/auth/challenge",
+    headers: { host: "localhost:8787", origin: "http://localhost:8787", "content-type": "application/json" },
+    async *[Symbol.asyncIterator]() { yield Buffer.from(body); },
+  })));
+  assert.equal(challenge.status, 200);
+  assert.equal(JSON.parse(challenge.chunks.join("")).ok, true);
+  assert.match(challenge.headers.get("set-cookie"), /^nodehub_challenge=/);
+  assert.ok(db.statements.some(sql => sql.startsWith("INSERT INTO auth_challenges")), "challenge is committed before its cookie is published");
 });
