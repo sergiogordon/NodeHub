@@ -1507,11 +1507,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, uloReplyStore, grokBroadcastStore, dashboardLayoutStore].filter(Boolean));
   // Authentication must not wait for unrelated report/scan working sets or
   // their pending writes. Keep the same tenant-before-session commit order and
   // final session guards, using the very same adapters as the full boundary.
   const authStorage = createStorageRegistry([tenantDirectory, sessionStore, auditStore]);
+  const workspaceStorage = createStorageRegistry([earningHistoryStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, uloReplyStore, grokBroadcastStore, dashboardLayoutStore].filter(Boolean));
+  const storage = {
+    async hydrate() { await authStorage.hydrate(); await workspaceStorage.hydrate(); },
+    async flush() { await flushAuthStorage(); await workspaceStorage.flush(); },
+  };
   // Billing is test-only until an explicit source review accepts live launch.
   // The webhook secret verifies the exact raw request; the test-mode Stripe API
   // key then reconciles the subscription before any entitlement is changed.
@@ -2191,9 +2195,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     flushTail = current.catch(() => {});
     return current;
   };
-  // Each adapter already serializes its own flush. Do not join the full-store
-  // tail here: a slow dashboard write must not hold a sign-in cookie hostage.
-  const flushAuthStorage = () => authStorage.flush();
+  // All auth commits, including those initiated by workspace/background work,
+  // share one ordered queue. It never waits for the workspace flush tail, so a
+  // slow dashboard write cannot hold a sign-in cookie hostage.
+  let authFlushTail = Promise.resolve();
+  const flushAuthStorage = () => {
+    const current = authFlushTail.then(() => authStorage.flush());
+    authFlushTail = current.catch(() => {});
+    return current;
+  };
   flushBillingStorage = flushStorage;
 
   const rewardAutomation = createRewardReviewService({

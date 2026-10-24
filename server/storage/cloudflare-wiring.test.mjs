@@ -238,3 +238,39 @@ test("session checks and challenges complete while unrelated dashboard hydration
   assert.match(challenge.headers.get("set-cookie"), /^nodehub_challenge=/);
   assert.ok(db.statements.some(sql => sql.startsWith("INSERT INTO auth_challenges")), "challenge is committed before its cookie is published");
 });
+
+test("concurrent sign-in challenges retain one ordered durable commit queue", async t => {
+  const db = fakeDb();
+  let release, started;
+  const held = new Promise(resolve => { release = resolve; });
+  const writing = new Promise(resolve => { started = resolve; });
+  const batch = db.batch.bind(db);
+  let active = 0, maximum = 0;
+  db.batch = async items => {
+    if (!items.some(item => item.sql.startsWith("INSERT INTO auth_challenges"))) return batch(items);
+    active += 1; maximum = Math.max(maximum, active);
+    started();
+    await held;
+    try { return await batch(items); } finally { active -= 1; }
+  };
+  const handler = createBffRequestHandler({ env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: "http://localhost:8787", DB: db, NODEHUB_STORAGE_KEY: STORAGE_KEY } });
+  const challenge = () => handle(handler, request({
+    method: "POST", url: "/api/auth/challenge",
+    headers: { host: "localhost:8787", origin: "http://localhost:8787", "content-type": "application/json" },
+    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ address: `0x${"ab".repeat(20)}`, chainId: 1 })); },
+  }));
+  const first = challenge();
+  t.after(() => release());
+  await writing;
+  const second = challenge();
+  // Allow the second request to prepare its delta while the first write is
+  // deliberately suspended. Neither response may publish before that commit.
+  let answered = false;
+  void second.then(() => { answered = true; });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(answered, false);
+  release();
+  const responses = await Promise.all([first, second]);
+  assert.equal(maximum, 1, "shared session deltas must not be flushed concurrently");
+  assert.deepEqual(responses.map(response => response.status), [200, 200]);
+});
