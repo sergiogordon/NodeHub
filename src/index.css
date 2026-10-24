@@ -2367,8 +2367,18 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .tasks-workspace { display: flex; flex-direction: column; gap: 12px; }
 .tasks-workspace .stat-rail-dense .stat-rail-item { display: flex; min-height: 36px; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 14px; }
 .tasks-workspace .stat-rail-dense .stat-rail-label { line-height: 1.2; }
-.tasks-workspace .stat-rail-dense .stat-rail-value { margin-top: 0; font-size: 14px; line-height: 1.2; }
+.tasks-workspace .stat-rail-dense .stat-rail-value { margin-top: 0; font-size: 14px; line-height: 1.2; white-space: nowrap; }
 .tasks-by-task { overflow-x: auto; }
+.tasks-range-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.tasks-range-note { margin: 0; color: var(--text-subtle); font-size: 12px; }
+.tasks-chart { display: flex; flex-direction: column; gap: 6px; min-height: 180px; }
+.tasks-chart-note { margin: 0; color: var(--text-subtle); font-size: 11px; }
+.tasks-skeleton { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.tasks-skeleton span { display: block; height: 36px; border-radius: 6px; background: var(--surface-inset); }
+.tasks-share-cell { display: inline-flex; align-items: center; gap: 8px; }
+.tasks-share-track { display: inline-block; width: 72px; height: 3px; border-radius: 99px; background: var(--border); overflow: hidden; }
+.tasks-share-track i { display: block; height: 3px; border-radius: inherit; background: var(--accent); }
+.tasks-row-skeleton td { height: 34px; background: linear-gradient(90deg, transparent, var(--surface-inset), transparent); }
 .tasks-family-table, .tasks-allocation-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .tasks-family-table caption { caption-side: top; padding: 0 2px 8px; color: var(--text-subtle); font-size: 10px; font-weight: 600; letter-spacing: .08em; line-height: 1.3; text-align: left; text-transform: uppercase; }
 .tasks-family-table th, .tasks-family-table td { height: 34px; padding: 6px 10px; line-height: 1.3; border-bottom: 1px solid var(--border-soft); text-align: left; vertical-align: middle; white-space: nowrap; }

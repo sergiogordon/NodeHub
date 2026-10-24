@@ -1,16 +1,18 @@
 import { parseOperatorContext, type OperatorContext } from "./operator-context.ts";
 
 export const TASKS_ROUTE = "#/tasks";
-export const TASKS_VIEW_STATE_KEYS = ["q", "page"] as const;
+export const TASKS_VIEW_STATE_KEYS = ["q", "page", "range"] as const;
+export const TASK_RANGES = ["1d", "7d", "30d", "all"] as const;
+export type TaskRange = (typeof TASK_RANGES)[number];
 export const MAX_TASKS_QUERY_LENGTH = 120;
 const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/g;
 const HAS_CONTROL_CHARACTER = /[\u0000-\u001F\u007F]/;
 const MAX_TASKS_PAGE = 5001;
 
-export type TasksViewState = { query: string; page: number };
+export type TasksViewState = { query: string; page: number; range: TaskRange };
 export type TasksViewStatePatch = Partial<TasksViewState>;
 
-export const DEFAULT_TASKS_VIEW_STATE: TasksViewState = Object.freeze({ query: "", page: 1 });
+export const DEFAULT_TASKS_VIEW_STATE: TasksViewState = Object.freeze({ query: "", page: 1, range: "all" });
 
 function hashValue(hash?: string) {
   if (typeof hash === "string") return hash;
@@ -44,8 +46,10 @@ export function parseTasksViewState(hash?: string): TasksViewState {
   const params = new URLSearchParams(query);
   const rawQuery = singleValue(params, "q");
   const rawPage = singleValue(params, "page");
+  const rawRange = singleValue(params, "range");
   const queryValue = rawQuery !== null && !HAS_CONTROL_CHARACTER.test(rawQuery) ? normalizeTasksQuery(rawQuery) : DEFAULT_TASKS_VIEW_STATE.query;
-  return { query: queryValue, page: validPage(rawPage) ? Number(rawPage) : DEFAULT_TASKS_VIEW_STATE.page };
+  const range = rawRange !== null && (TASK_RANGES as readonly string[]).includes(rawRange) ? rawRange as TaskRange : DEFAULT_TASKS_VIEW_STATE.range;
+  return { query: queryValue, page: validPage(rawPage) ? Number(rawPage) : DEFAULT_TASKS_VIEW_STATE.page, range };
 }
 
 function writeOrDrop(params: URLSearchParams, key: string, value: string, fallback: string) {
@@ -54,14 +58,16 @@ function writeOrDrop(params: URLSearchParams, key: string, value: string, fallba
 }
 
 export function buildTasksHash(state: TasksViewStatePatch, _context?: OperatorContext): string {
-  // Tasks owns no operator context (window, license, or status). Keep the
-  // route's own query bounded and independent so returning from another
-  // workspace restores the local filter without leaking context.
+  // The timeframe is this page's own range. It is not the operator license
+  // window, so returning from another workspace restores the local filter
+  // without leaking that context.
   const params = new URLSearchParams();
   const query = normalizeTasksQuery(state.query ?? DEFAULT_TASKS_VIEW_STATE.query);
   const page = Number.isSafeInteger(state.page) && (state.page as number) >= 1 && (state.page as number) <= MAX_TASKS_PAGE ? String(state.page) : String(DEFAULT_TASKS_VIEW_STATE.page);
+  const range = state.range && (TASK_RANGES as readonly string[]).includes(state.range) ? state.range : DEFAULT_TASKS_VIEW_STATE.range;
   writeOrDrop(params, "q", query, DEFAULT_TASKS_VIEW_STATE.query);
   writeOrDrop(params, "page", page, String(DEFAULT_TASKS_VIEW_STATE.page));
+  writeOrDrop(params, "range", range, DEFAULT_TASKS_VIEW_STATE.range);
   const next = params.toString();
   return TASKS_ROUTE + (next ? `?${next}` : "");
 }
@@ -75,7 +81,9 @@ export function isValidTasksViewStateQuery(hash: string): boolean {
   const rawQuery = params.get("q");
   if (rawQuery !== null && (HAS_CONTROL_CHARACTER.test(rawQuery) || rawQuery.trim().length > MAX_TASKS_QUERY_LENGTH)) return false;
   const rawPage = params.get("page");
-  return rawPage === null || validPage(rawPage);
+  if (rawPage !== null && !validPage(rawPage)) return false;
+  const rawRange = params.get("range");
+  return rawRange === null || (TASK_RANGES as readonly string[]).includes(rawRange);
 }
 
 export function replaceTasksViewState(state: TasksViewStatePatch) {

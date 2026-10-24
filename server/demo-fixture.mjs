@@ -301,7 +301,45 @@ export function createDemoFixture(now = Date.now()) {
     requests: [{ requestId: "demo-bridge-request-01", createdAt: isoAt(nowDay - 2 * DAY_MS, 10), status: "requested", assetKind: "node", licenseCount: 1, srcChainId: 1, dstChainId: 999, srcTxHash: "REDACTED", amountOwedWei: "50000000" }],
   };
   makeDemoMessaging(fixture, licenses, nowDay);
+  const scale = demoAllocationScale();
+  if (scale) fixture.rewards.allocations = scaledTaskAllocations(scale, nowDay);
   return fixture;
+}
+
+function demoAllocationScale() {
+  const raw = process.env.BFF_DEMO_ALLOCATION_COUNT;
+  if (typeof raw !== "string" || !/^[1-9]\d{0,5}$/.test(raw)) return 0;
+  const count = Number(raw);
+  return count >= 100 && count <= 200000 ? count : 0;
+}
+
+/** A dense allocation history for the Tasks speed check. The rest of the demo stays on the small fixture. */
+function scaledTaskAllocations(count, nowDay) {
+  const cli = Math.round(count * 0.163);
+  const telemetry = count - cli;
+  const other = Math.max(1, Math.round(count * 0.004));
+  const rows = [];
+  for (let index = 0; index < count; index += 1) {
+    const day = nowDay - (index % 120) * 86_400_000;
+    const pending = index < 24;
+    const taskKey = index < telemetry ? null : index < telemetry + other ? "snr_roaming" : "cli_task";
+    rows.push({
+      id: `demo-allocation-${String(index + 1).padStart(6, "0")}`,
+      userId: "fixture-uno-user-1",
+      type: "node_reward",
+      description: pending ? "Synthetic reward awaiting availability" : "Synthetic node reward",
+      nodeId: "fixture-node-1",
+      licenseId: `demo-license-${String((index % 781) + 1).padStart(4, "0")}`,
+      licenseLeaseId: null,
+      taskKey,
+      taskMetadata: null,
+      completedAt: pending ? null : new Date(day + 12 * 3_600_000).toISOString(),
+      createdAt: new Date(day + 11 * 3_600_000).toISOString(),
+      amountMicros: 500_000 + (index % 17) * 1_000,
+      availableAt: pending ? new Date(nowDay + 2 * 86_400_000).toISOString() : null,
+    });
+  }
+  return rows;
 }
 
 export const demoAuthenticatedReadsFixture = createDemoFixture();

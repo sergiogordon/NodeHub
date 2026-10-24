@@ -1099,7 +1099,7 @@ describe("synthetic fixture BFF reads", () => {
       for (const field of forbiddenFields) {
         // The Tasks license column reads the allocation's own license id.
         // Wallet, user, node, and lease identifiers stay off this projection.
-        if (pathname === "/api/rewards/allocations" && field === "licenseId") continue;
+        if ((pathname === "/api/rewards/allocations" || pathname === "/api/rewards/task-allocations") && field === "licenseId") continue;
         assert.equal(serialized.includes(`\"${field}\"`), false, `${pathname} leaked ${field}`);
       }
       if (pathname === "/api/rewards/allocations") {

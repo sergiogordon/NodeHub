@@ -11,6 +11,7 @@ import { FLEET_PERFORMANCE_ROUTE, projectPerformanceGroups, scanFleetPerformance
 import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, parseDailyAllocationsQuery, readDailyAllocationBatch } from "./daily-allocations.mjs";
+import { TASK_ALLOCATIONS_ROUTE, TASK_REPORT_ROUTE, advanceLiveTaskReport, parseTaskListQuery, parseTaskReportQuery, readyPage, readyWindow } from "./task-report.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, parseLicenseInventoryBatchQuery, readLicenseInventoryBatch } from "./license-inventory-batch.mjs";
 import { createLicenseDirectory, LICENSE_CATALOG_TTL_MS, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
@@ -413,6 +414,25 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       const currentSession = await sessions.requireSession(context);
       if (currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase() || currentSession.subjectId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "rewards.pending-allocations", state: "ok" }] });
+    }
+    if (pathname === TASK_REPORT_ROUTE || pathname === TASK_ALLOCATIONS_ROUTE) {
+      const key = earningSnapshotSessionKey(session);
+      const readPage = (offset, pageSize) => readSource("rewards.allocations", session, { source: "rewards.allocations", offset, pageSize });
+      await advanceLiveTaskReport({ key, readPage, schedule: typeof background === "function" ? background : null });
+      const currentSession = await sessions.requireSession(context);
+      if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      const data = pathname === TASK_REPORT_ROUTE
+        ? readyWindow(key, parseTaskReportQuery(params), Date.now(), "upstream")
+        : readyPage(key, parseTaskListQuery(params), Date.now(), "upstream");
+      const ready = data.state === "ready";
+      return assertAppEnvelope(pathname, {
+        version: 1,
+        route: pathname,
+        state: ready ? "ok" : "partial",
+        ...(ready ? {} : { reason: "task_report_building" }),
+        data,
+        sources: [{ id: "rewards.allocations", state: ready ? "ok" : "unavailable", ...(ready ? {} : { code: "TASK_REPORT_BUILDING" }) }],
+      });
     }
     if (pathname === DAILY_ALLOCATIONS_ROUTE) {
       // The scan is answered one bounded batch at a time, because a lifetime

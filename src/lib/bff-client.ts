@@ -1835,3 +1835,62 @@ export function getRewardsWithdrawals(page = 1, fetcher?: typeof fetch, signal?:
 export function getRewardsAllocations(page = 1, fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<RewardsHistory>(`/api/rewards/allocations?page=${page}`, fetcher, signal);
 }
+
+export type TaskWindowId = "1d" | "7d" | "30d" | "all";
+
+export type TaskReportSeriesStack = { key: string; label: string; micros: string };
+export type TaskReportBucket = { key: string; label: string; stacks: TaskReportSeriesStack[] };
+export type TaskReportFamily = {
+  key: string;
+  label: string;
+  allocationCount: number;
+  totalMicros: string;
+  pendingMicros: string;
+  earnedMicros: string;
+  licenseCount: number;
+};
+export type TaskReport = {
+  state: "ready" | "building";
+  cache?: "hit" | "miss" | "stale";
+  source: "upstream" | "synthetic-fixture";
+  fetchedAt?: string;
+  timeZone: "America/Chicago";
+  window?: TaskWindowId;
+  bucket?: "hour" | "day" | "week";
+  oneD?: string;
+  chartNote?: string;
+  readRows?: number;
+  summary?: {
+    earnedMicros: string;
+    pendingMicros: string;
+    totalMicros: string;
+    allocationCount: number;
+    nextUnlockAt: string | null;
+  };
+  families?: TaskReportFamily[];
+  series?: TaskReportBucket[];
+};
+export type TaskAllocationPage = {
+  state: "ready" | "building";
+  source: "upstream" | "synthetic-fixture";
+  allocations: RewardAllocation[];
+  page: number;
+  pageCount: number;
+  totalCount: number;
+  nextPage: number | null;
+  truncated?: boolean;
+};
+
+export function getTaskReport(windowId: TaskWindowId, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return readEnvelope<TaskReport>(`/api/rewards/task-report?window=${windowId}`, fetcher, signal, 60000);
+}
+
+export function getTaskAllocations(input: { window: TaskWindowId; page?: number; task?: string; status?: string; query?: string; exportAll?: boolean }, fetcher?: typeof fetch, signal?: AbortSignal) {
+  const params = new URLSearchParams({ window: input.window });
+  if (input.page && input.page > 1) params.set("page", String(input.page));
+  if (input.task && input.task !== "all") params.set("task", input.task);
+  if (input.status && input.status !== "all") params.set("status", input.status);
+  if (input.query) params.set("q", input.query);
+  if (input.exportAll) params.set("export", "1");
+  return readEnvelope<TaskAllocationPage>(`/api/rewards/task-allocations?${params.toString()}`, fetcher, signal, 60000);
+}
