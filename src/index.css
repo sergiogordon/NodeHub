@@ -2419,3 +2419,6 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .tasks-links a { color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; }
 .tasks-links a:hover { color: var(--text-strong); }
 .license-workspace .license-ops-panel .ui-panel-content { padding-top: 8px; }
+
+/* Ready task data should paint immediately on navigation. */
+.tasks-workspace .stat-rail { animation: none; }

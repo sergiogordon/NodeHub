@@ -1,3 +1,4 @@
+import { sessionReadFetch } from "./session-read-cache.ts";
 import { LicenseMessagingError } from './bff-client.ts';
 
 export type CommunityBroadcast = { category:'welcome'|'check_in'|'useful_followup'; template:string };
@@ -57,8 +58,8 @@ function status(value: CommunityStatus): CommunityStatus {
 }
 async function request(path: string, command?: CommunityCommand | CommunityActivationCommand, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
   const requestSignal = AbortSignal.any([AbortSignal.timeout(45000), ...(signal ? [signal] : [])]); requestSignal.throwIfAborted();
-  const response = await fetcher(path, { method: command ? 'POST' : 'GET', credentials:'same-origin', cache:'no-store', signal:requestSignal,
-    headers: { accept:'application/json', ...(command ? { 'content-type':'application/json' } : {}) }, ...(command ? { body:JSON.stringify(command) } : {}) });
+  const response = await sessionReadFetch(path, { method: command ? 'POST' : 'GET', credentials:'same-origin', cache:'no-store', signal:requestSignal,
+    headers: { accept:'application/json', ...(command ? { 'content-type':'application/json' } : {}) }, ...(command ? { body:JSON.stringify(command) } : {}) }, fetcher);
   const result = await response.json();
   if (!response.ok) throw new LicenseMessagingError(result?.error?.code ?? 'COMMUNITY_STORAGE_UNAVAILABLE', response.status);
   if (result?.version !== 1 || result.ok !== true) throw invalid();

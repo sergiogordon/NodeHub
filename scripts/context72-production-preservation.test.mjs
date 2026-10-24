@@ -94,6 +94,9 @@ const earningsDailyAutomation=JSON.parse(readFileSync(new URL('../docs/context72
 const earningsDailyDayFilter=JSON.parse(readFileSync(new URL('../docs/context72-production/earnings-daily-day-filter-delta.json',import.meta.url)));
 const tasksAllocationRead=JSON.parse(readFileSync(new URL('../docs/context72-production/tasks-allocation-read-delta.json',import.meta.url)));
 const taskTimeframe=JSON.parse(readFileSync(new URL('../docs/context72-production/tasks-timeframe-report-delta.json',import.meta.url)));
+const taskStartup=JSON.parse(readFileSync(new URL('../docs/context72-production/tasks-startup-performance-delta.json',import.meta.url)));
+assert.deepEqual(taskStartup.allowedPaths,['server/live-data.mjs','server/task-report.mjs']);
+assert.deepEqual(taskStartup.addedRuntimeFiles,[]);
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??taskTimeframe.graphs[entry]?.[path]?.before??localGraph(root,entry)[path];
 const assertHistoricalCandidate=(entry,path,change,message)=>{
  if(grokBroadcastReadCap.graphs[entry]?.[path] || nodehubTiersBilling.graphs[entry]?.[path] || earningsDailyDayFilter.graphs[entry]?.[path] || tasksAllocationRead.graphs[entry]?.[path] || taskTimeframe.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the following overlay`);
@@ -671,8 +674,14 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(taskTimeframe.graphs[entry]??{})) {
    assert.ok(taskTimeframe.allowedPaths.includes(path)||taskTimeframe.addedRuntimeFiles.includes(path),'task timeframe report stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'task timeframe report starts from the pinned allocation graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'task timeframe report binds the exact local source bytes');
+   assert.equal(change.after,taskStartup.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'task timeframe report binds the source bytes before startup performance');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(taskStartup.graphs[entry]??{})) {
+   assert.ok(taskStartup.allowedPaths.includes(path),'startup performance stays within the read runtime');
+   assert.equal(expected[path]??null,change.before,'startup performance binds the exact main baseline');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'startup performance binds the candidate bytes');
+   expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });

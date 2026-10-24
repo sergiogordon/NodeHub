@@ -46,6 +46,7 @@ test("a live walk continues in bounded reads and then serves every window from c
   await advanceLiveTaskReport({ key, readPage, now: NOW, pageSize: 500, maxReads: 1 });
   const done = await advanceLiveTaskReport({ key, readPage, now: NOW, pageSize: 500, maxReads: 1 });
   assert.equal(done.pumped, true);
+  await advanceLiveTaskReport({ key, readPage, now: NOW, pageSize: 500, maxReads: 1 });
   const report = readyWindow(key, "all", NOW, "upstream");
   assert.equal(report.state, "ready");
   assert.equal(report.summary.allocationCount, 1200);
@@ -97,4 +98,49 @@ test("86k allocations aggregate once and the second window is a cache read", () 
 test("task list query refuses unknown parameters", () => {
   assert.throws(() => parseTaskListQuery(new URLSearchParams("window=7d&sort=amount")), /READ_QUERY_NOT_ALLOWED/);
   assert.equal(parseTaskListQuery(new URLSearchParams("window=30d&page=2&task=cli_task")).window, "30d");
+});
+
+
+test("cold Tasks returns records after one concurrent wave, before complete totals", async () => {
+  clearTaskReportCache();
+  let active = 0, peak = 0, reads = 0;
+  const rows = Array.from({length: 2200}, (_, i) => row(`parallel-${i}`, null, new Date(NOW - i * 1000).toISOString(), 100));
+  const readPage = async (offset, size) => {
+    reads++; active++; peak = Math.max(peak, active);
+    await new Promise(resolve => setTimeout(resolve, 30)); active--;
+    return rows.slice(offset, offset + size);
+  };
+  const start = performance.now();
+  await advanceLiveTaskReport({ key: 'parallel', readPage, now: NOW });
+  assert.equal(reads, 4); assert.equal(peak, 4);
+  assert.ok(performance.now() - start < 250);
+  const partial = readyPage('parallel', {window:'all'}, NOW);
+  assert.equal(partial.state, 'building'); assert.equal(partial.allocations.length, 20);
+  assert.equal(partial.totalCount, 2000);
+  assert.equal(readyWindow('parallel', 'all', NOW).summary, undefined);
+  await advanceLiveTaskReport({ key: 'parallel', readPage, now: NOW });
+  await advanceLiveTaskReport({ key: 'parallel', readPage, now: NOW });
+  assert.equal(readyWindow('parallel', 'all', NOW).summary.allocationCount, 2200);
+  assert.equal(readyWindow('other-account', 'all', NOW).state, 'building');
+});
+
+test("failed and repeating provider pages cannot leave a poisoned or unbounded walk", async () => {
+  clearTaskReportCache();
+  const repeated = [row('same', null, new Date(NOW).toISOString(), 1)];
+  await assert.rejects(advanceLiveTaskReport({key:'bad', readPage: async () => repeated, now: NOW, pageSize: 1}), /TASK_REPORT_PAGINATION_INVALID/);
+  await advanceLiveTaskReport({key:'bad', readPage: async () => [], now: NOW});
+  assert.equal(readyWindow('bad', 'all', NOW).summary.allocationCount, 0);
+});
+
+test("a failed stale refresh retains the snapshot and can restart cleanly", async () => {
+  clearTaskReportCache();
+  storeReadyReport('refresh', [row('old', null, new Date(NOW).toISOString(), 1)], NOW);
+  let calls = 0;
+  await assert.rejects(advanceLiveTaskReport({key:'refresh', now:NOW+121_000, pageSize:1, readPage:async()=>{
+    if (++calls===2) throw new Error('provider unavailable');
+    return [row('new', null, new Date(NOW).toISOString(), 2)];
+  }}), /provider unavailable/);
+  assert.equal(readyWindow('refresh','all',NOW+121_000).summary.totalMicros,'1');
+  await advanceLiveTaskReport({key:'refresh', now:NOW+122_000, readPage:async()=>[]});
+  assert.equal(readyWindow('refresh','all',NOW+122_000).summary.allocationCount,0);
 });

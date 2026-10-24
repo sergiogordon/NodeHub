@@ -5,11 +5,13 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { MetricStrip } from "./metric-strip";
 import { TasksEarningsChart } from "./tasks-earnings-chart";
-import { getTaskAllocations, getTaskReport, type ReadEnvelope, type RewardAllocation, type TaskAllocationPage, type TaskReport, type TaskWindowId } from "../lib/bff-client";
+import { getTaskAllocations, type RewardAllocation, type TaskAllocationPage, type TaskReport, type TaskWindowId } from "../lib/bff-client";
 import { formatDate, formatRewards, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
 import { parseTasksViewState, replaceTasksViewState, type TaskRange } from "../lib/tasks-view-state";
 import { taskFamily } from "../lib/task-families";
+import { startTaskPage, startTaskReport, taskPageKey, taskReportKey } from "../lib/task-resources";
+import { readResourceCache, type Resource } from "../lib/resource-state";
 import { downloadCsv } from "../lib/csv";
 
 type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
@@ -64,23 +66,6 @@ function rowPending(row: RewardAllocation, now: number) {
   return Number.isFinite(unlock) && unlock > now;
 }
 
-function delay(ms: number, signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); }, { once: true });
-  });
-}
-
-async function pollReady<T extends { state: string }>(read: (signal: AbortSignal) => Promise<ReadEnvelope<T>>, signal: AbortSignal) {
-  for (let attempt = 0; attempt < 48; attempt += 1) {
-    const envelope = await read(signal);
-    if (envelope.state === "error" || envelope.state === "unavailable") throw new Error(envelope.reason ?? "task_report_unavailable");
-    if (envelope.data?.state === "ready") return envelope.data;
-    await delay(280, signal);
-  }
-  throw new Error("task_report_timeout");
-}
-
 export function TaskAllocationView({
   range,
   report,
@@ -90,6 +75,7 @@ export function TaskAllocationView({
   pageCount,
   total,
   listLoading,
+  building = false,
   taskKey,
   status,
   query,
@@ -109,6 +95,7 @@ export function TaskAllocationView({
   pageCount: number;
   total: number;
   listLoading: boolean;
+  building?: boolean;
   taskKey: string;
   status: string;
   query: string;
@@ -132,15 +119,16 @@ export function TaskAllocationView({
       <p className="tasks-range-note">{RANGES.find(item => item.id === range)?.detail}. Totals, the chart, and the list use this window.</p>
     </div>
 
-    {reportLoading || !ready ? <div className="tasks-skeleton" role="status" aria-label="Loading task totals"><span /><span /><span /><span /></div> : <MetricStrip className="stat-rail-dense" label="Task summary" items={[
+    {!ready ? <div className="tasks-skeleton" role="status" aria-label="Loading task totals"><span /><span /><span /><span /></div> : <MetricStrip className="stat-rail-dense" label="Task summary" items={[
       { label: "Total earned", value: amountLabel(summary.earnedMicros), details: [`Central Time ${range === "1d" ? "day" : range === "all" ? "all-time" : range} · fetched ${formatTimestampUtc(report.fetchedAt)} UTC`] },
       { label: "Pending unlock", value: amountLabel(summary.pendingMicros), details: ["amountMicros with availableAt after the report instant"] },
       { label: "Next unlock", value: summary.nextUnlockAt ? (unlockDayLabel(summary.nextUnlockAt) ?? "—") : "—", details: [summary.nextUnlockAt ? "Earliest future availableAt in this window" : "No future availableAt in this window"] },
       { label: "Allocations", value: compactCount(summary.allocationCount), details: [`${summary.allocationCount.toLocaleString()} allocations in this window`] },
     ]} />}
 
-    <TasksEarningsChart series={ready ? report.series ?? [] : null} note={ready ? report.chartNote : undefined} loading={reportLoading || !ready} />
+    <TasksEarningsChart series={ready ? report.series ?? [] : null} note={ready ? report.chartNote : undefined} loading={!ready} />
 
+    {reportLoading && ready && <p role="status" className="panel-note">Refreshing task totals…</p>}
     <div className="tasks-by-task">
       <table className="tasks-family-table">
         <caption>By task</caption>
@@ -155,7 +143,7 @@ export function TaskAllocationView({
           </tr>
         </thead>
         <tbody>
-          {(reportLoading || !ready) && <tr><td colSpan={6}><span role="status" className="tasks-inline-wait"><RefreshCw size={12} className="animate-spin" aria-hidden="true" />Loading task totals…</span></td></tr>}
+          {(!ready) && <tr><td colSpan={6}><span role="status" className="tasks-inline-wait"><RefreshCw size={12} className="animate-spin" aria-hidden="true" />Loading task totals…</span></td></tr>}
           {ready && families.length === 0 && <tr><td colSpan={6}>This window has no task allocations.</td></tr>}
           {ready && families.map(family => {
             const width = shareWidth(family.totalMicros, summary.totalMicros);
@@ -181,7 +169,7 @@ export function TaskAllocationView({
       <label>Task<select aria-label="Filter by task" className="ui-select" value={taskKey} onChange={event => onTask(event.target.value)}><option value="all">All</option>{families.map(family => <option key={family.key} value={family.key}>{family.label}</option>)}</select></label>
       <label>Status<select aria-label="Filter by status" className="ui-select" value={status} onChange={event => onStatus(event.target.value)}><option value="all">All</option><option value="completed">Completed</option><option value="pending">Pending</option></select></label>
       <label className="tasks-search"><span className="sr-only">Search allocations</span><Input aria-label="Filter task allocation records" name="allocation-search" autoComplete="off" type="search" placeholder="Search task or license" value={query} onChange={event => onQuery(event.target.value)} /></label>
-      <Button variant="outline" size="sm" disabled={!total} onClick={onExport}><Download size={14} aria-hidden="true" />Export</Button>
+      <Button variant="outline" size="sm" disabled={!total || building || listLoading} onClick={onExport}><Download size={14} aria-hidden="true" />Export</Button>
     </div>
 
     <div className="tasks-table-wrap">
@@ -197,9 +185,9 @@ export function TaskAllocationView({
           </tr>
         </thead>
         <tbody>
-          {listLoading && Array.from({ length: 6 }, (_, index) => <tr key={index} className="tasks-row-skeleton" aria-hidden="true"><td colSpan={6} /></tr>)}
+          {listLoading && rows.length === 0 && Array.from({ length: 6 }, (_, index) => <tr key={index} className="tasks-row-skeleton" aria-hidden="true"><td colSpan={6} /></tr>)}
           {!listLoading && rows.length === 0 && <tr><td colSpan={6}>{ready ? "No allocations match this window." : "Loading allocations…"}</td></tr>}
-          {!listLoading && rows.map(row => {
+          {rows.map(row => {
             const family = taskFamily(row.taskKey);
             const pending = rowPending(row, now);
             const unlock = unlockDayLabel(row.availableAt);
@@ -216,7 +204,7 @@ export function TaskAllocationView({
       </table>
     </div>
     <nav aria-label="Task allocations pagination" className="tasks-pager">
-      <span aria-live="polite">{listLoading ? "Loading this page…" : `Page ${page} of ${pageCount} · ${total.toLocaleString()} in this window`}</span>
+      <span aria-live="polite">{building ? `${total.toLocaleString()} matching records loaded so far · full history loading…` : listLoading ? "Refreshing this page…" : `Page ${page} of ${pageCount} · ${total.toLocaleString()} in this window`}</span>
       <div className="flex gap-2">
         <Button variant="outline" size="sm" disabled={page <= 1 || listLoading} onClick={() => onPage(page - 1)}>Previous</Button>
         <Button variant="outline" size="sm" disabled={page >= pageCount || listLoading} onClick={() => onPage(page + 1)}>Next</Button>
@@ -225,17 +213,24 @@ export function TaskAllocationView({
   </div>;
 }
 
-export function TasksWorkspace({ identity, revision, onUnauthorized, onLoadingChange }: HistoryContext & { scopeKey?: string; onLoadingChange?: (loading: boolean) => void }) {
+export function TasksWorkspace({ identity, scopeKey = identity, revision, onUnauthorized, onLoadingChange }: HistoryContext & { scopeKey?: string; onLoadingChange?: (loading: boolean) => void }) {
   const [viewState, setViewState] = useState(() => parseTasksViewState());
   const [retry, setRetry] = useState(0);
   const [taskKey, setTaskKey] = useState("all");
   const [status, setStatus] = useState("all");
-  const [report, setReport] = useState<TaskReport | null>(null);
-  const [reportLoading, setReportLoading] = useState(true);
-  const [reportError, setReportError] = useState<string | null>(null);
-  const [pageData, setPageData] = useState<TaskAllocationPage | null>(null);
-  const [listLoading, setListLoading] = useState(true);
-  const [listError, setListError] = useState<string | null>(null);
+  const [reportResult, setReportResult] = useState<Resource<TaskReport> | null>(null);
+  const [pageResult, setPageResult] = useState<Resource<TaskAllocationPage> | null>(null);
+  const reportKey = taskReportKey(scopeKey, viewState.range);
+  const selection = { window: viewState.range, page: viewState.page, task: taskKey, status, query: viewState.query };
+  const pageKey = taskPageKey(scopeKey, selection);
+  const currentReport = reportResult?.identity === reportKey ? reportResult : readResourceCache<TaskReport>(reportKey, scopeKey, reportKey);
+  const currentPage = pageResult?.identity === pageKey ? pageResult : readResourceCache<TaskAllocationPage>(pageKey, scopeKey, pageKey);
+  const report = currentReport?.data ?? null;
+  const pageData = currentPage?.data ?? null;
+  const reportLoading = currentReport?.loading ?? true;
+  const listLoading = currentPage?.loading ?? true;
+  const reportError = currentReport?.error ?? currentReport?.refreshError;
+  const listError = currentPage?.error ?? currentPage?.refreshError;
   const { masked } = useLicenseIdsMasked(identity);
   useEffect(() => { setViewState(parseTasksViewState()); setRetry(0); setTaskKey("all"); setStatus("all"); }, [identity, revision]);
   useEffect(() => {
@@ -248,26 +243,8 @@ export function TasksWorkspace({ identity, revision, onUnauthorized, onLoadingCh
     setViewState(next);
     replaceTasksViewState(next);
   };
-  useEffect(() => {
-    const controller = new AbortController();
-    setReportLoading(true);
-    setReportError(null);
-    pollReady(signal => getTaskReport(viewState.range as TaskWindowId, fetch, signal), controller.signal)
-      .then(data => { if (!controller.signal.aborted) setReport(data); })
-      .catch(error => { if (!controller.signal.aborted && error?.name !== "AbortError") { setReport(null); setReportError(error instanceof Error ? error.message : "task_report_unavailable"); if (String(error).includes("401")) onUnauthorized(); } })
-      .finally(() => { if (!controller.signal.aborted) setReportLoading(false); });
-    return () => controller.abort();
-  }, [identity, onUnauthorized, retry, revision, viewState.range]);
-  useEffect(() => {
-    const controller = new AbortController();
-    setListLoading(true);
-    setListError(null);
-    pollReady(signal => getTaskAllocations({ window: viewState.range as TaskWindowId, page: viewState.page, task: taskKey, status, query: viewState.query }, fetch, signal), controller.signal)
-      .then(data => { if (!controller.signal.aborted) setPageData(data); })
-      .catch(error => { if (!controller.signal.aborted && error?.name !== "AbortError") { setPageData(null); setListError(error instanceof Error ? error.message : "task_allocations_unavailable"); } })
-      .finally(() => { if (!controller.signal.aborted) setListLoading(false); });
-    return () => controller.abort();
-  }, [identity, retry, revision, status, taskKey, viewState.page, viewState.query, viewState.range]);
+  useEffect(() => startTaskReport(identity, scopeKey, viewState.range, setReportResult, onUnauthorized, retry > 0), [identity, scopeKey, onUnauthorized, retry, revision, viewState.range]);
+  useEffect(() => startTaskPage(identity, scopeKey, { window: viewState.range, page: viewState.page, task: taskKey, status, query: viewState.query }, setPageResult, onUnauthorized, retry > 0), [identity, scopeKey, onUnauthorized, retry, revision, status, taskKey, viewState.page, viewState.query, viewState.range]);
   useEffect(() => { onLoadingChange?.(reportLoading || listLoading); }, [listLoading, onLoadingChange, reportLoading]);
   const exportRows = async () => {
     const envelope = await getTaskAllocations({ window: viewState.range as TaskWindowId, task: taskKey, status, query: viewState.query, exportAll: true });
@@ -292,6 +269,7 @@ export function TasksWorkspace({ identity, revision, onUnauthorized, onLoadingCh
       pageCount={pageData?.pageCount ?? 1}
       total={pageData?.totalCount ?? 0}
       listLoading={listLoading}
+      building={pageData?.state === "building"}
       taskKey={taskKey}
       status={status}
       query={viewState.query}

@@ -21,11 +21,11 @@ export const TASK_ALLOCATIONS_ROUTE = "/api/rewards/task-allocations";
 export const TASK_TIME_ZONE = "America/Chicago";
 export const TASK_WINDOWS = Object.freeze(["1d", "7d", "30d", "all"]);
 export const TASK_PAGE_SIZE = 20;
-export const TASK_REPORT_PAGE_READS = 16;
+export const TASK_REPORT_PAGE_READS = 4;
 const TINY_SHARE_HUNDREDTHS = 200n;
 const MAX_NAMED_STACKS = 4;
 const MAX_WEEKS = 104;
-const FRESH_MS = 45_000;
+const FRESH_MS = 120_000;
 const STALE_MS = 5 * 60_000;
 const MAX_CACHE = 8;
 const MAX_EXPORT = 20_000;
@@ -347,7 +347,6 @@ export function pageTaskIndex(indexed, { window: windowId = "all", task = "all",
 }
 
 const cache = new Map();
-const refreshes = new Map();
 
 function remember(key, value) {
   if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value);
@@ -356,7 +355,6 @@ function remember(key, value) {
 
 export function clearTaskReportCache() {
   cache.clear();
-  refreshes.clear();
 }
 
 export function cacheTaskReport(key, rows, now = Date.now()) {
@@ -402,36 +400,43 @@ function finishEntry(entry, now) {
 async function pump(entry, readPage, now, pageSize, maxReads) {
   let reads = 0;
   while (reads < maxReads && !entry.ready) {
-    const page = await readPage(entry.offset, pageSize);
-    reads += 1;
-    if (!Array.isArray(page) || page.length > pageSize) fail("TASK_REPORT_PAGE_INVALID");
-    if (page.length === 0) {
+    if (entry.tail) {
+      const probe = await readPage(entry.offset, pageSize);
+      if (!Array.isArray(probe) || probe.length) fail("TASK_REPORT_PAGINATION_INVALID");
       finishEntry(entry, now);
       break;
     }
-    const accepted = [];
-    for (const row of page) {
-      const compact = compactAllocation(row);
-      const mark = fingerprint(compact);
-      const previous = entry.seen.get(compact.id);
-      if (previous !== undefined && previous !== mark) fail("TASK_REPORT_CONFLICT");
-      if (previous === undefined) {
-        entry.seen.set(compact.id, mark);
-        accepted.push(stampCentralTime(compact));
+    const count = Math.min(4, maxReads - reads);
+    // Offset pages are independent. Bound both concurrent requests and total
+    // reads so one continuation returns promptly and stays within Worker limits.
+    const pages = await Promise.all(Array.from({ length: count }, (_, index) => readPage(entry.offset + index * pageSize, pageSize)));
+    reads += count;
+    for (const page of pages) {
+      if (!Array.isArray(page) || page.length > pageSize) fail("TASK_REPORT_PAGE_INVALID");
+      if (entry.ready || entry.tail) {
+        if (page.length) fail("TASK_REPORT_PAGINATION_INVALID");
+        continue;
       }
-    }
-    entry.rows.push(...accepted);
-    entry.offset += page.length;
-    if (page.length < pageSize) {
-      const probe = await readPage(entry.offset, pageSize);
-      reads += 1;
-      if (!Array.isArray(probe) || probe.length > 0) fail("TASK_REPORT_PAGINATION_INVALID");
-      finishEntry(entry, now);
+      if (!page.length) { finishEntry(entry, now); continue; }
+      const accepted = [];
+      for (const row of page) {
+        const compact = compactAllocation(row);
+        const mark = fingerprint(compact);
+        const previous = entry.seen.get(compact.id);
+        if (previous !== undefined && previous !== mark) fail("TASK_REPORT_CONFLICT");
+        if (previous === undefined) { entry.seen.set(compact.id, mark); accepted.push(stampCentralTime(compact)); }
+      }
+      if (!accepted.length) fail("TASK_REPORT_PAGINATION_INVALID");
+      if (entry.rows.length + accepted.length > 200_000) fail("TASK_REPORT_COVERAGE_LIMIT");
+      entry.rows.push(...accepted);
+      entry.offset += page.length;
+      if (page.length < pageSize) entry.tail = true;
     }
   }
 }
 
 export async function advanceLiveTaskReport({ key, readPage, now = Date.now(), pageSize = 500, maxReads = TASK_REPORT_PAGE_READS, schedule = null }) {
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500 || !Number.isSafeInteger(maxReads) || maxReads < 1 || maxReads > 16) fail("TASK_REPORT_LIMIT_INVALID", 400);
   const cached = readCachedTaskReport(key, now);
   if (cached?.cache === "hit") return { pumped: false };
   let entry = cache.get(key);
@@ -442,7 +447,7 @@ export async function advanceLiveTaskReport({ key, readPage, now = Date.now(), p
   if (entry.ready && cached?.cache === "stale") {
     if (!entry.refresh) entry.refresh = { rows: [], offset: 0, seen: new Map(), ready: false, lock: null };
     const refresh = entry.refresh;
-    if (!refresh.ready && !refresh.lock) refresh.lock = pump(refresh, readPage, now, pageSize, maxReads).finally(() => { refresh.lock = null; });
+    if (!refresh.ready && !refresh.lock) refresh.lock = pump(refresh, readPage, now, pageSize, maxReads).catch(error => { if (entry.refresh === refresh) entry.refresh = null; throw error; }).finally(() => { refresh.lock = null; });
     const work = (refresh.lock ?? Promise.resolve()).then(() => {
       if (refresh.ready) {
         refresh.freshUntil = now + FRESH_MS;
@@ -456,7 +461,8 @@ export async function advanceLiveTaskReport({ key, readPage, now = Date.now(), p
   }
   if (!entry.ready) {
     if (!entry.lock) entry.lock = pump(entry, readPage, now, pageSize, maxReads).finally(() => { entry.lock = null; });
-    await entry.lock;
+    try { await entry.lock; }
+    catch (error) { if (cache.get(key) === entry) cache.delete(key); throw error; }
   }
   return { pumped: true };
 }
@@ -476,8 +482,14 @@ export function readyWindow(key, windowId, now = Date.now(), source = "synthetic
 
 export function readyPage(key, query, now = Date.now(), source = "synthetic-fixture") {
   const cached = readCachedTaskReport(key, now);
-  if (!cached?.entry?.ready) return { state: "building", source, allocations: [], page: 1, pageCount: 1, totalCount: 0, nextPage: null, truncated: false };
-  return { state: "ready", source, ...pageTaskIndex(cached.entry.rows, { ...query, now }) };
+  if (!cached?.entry?.ready) {
+    const rows = cache.get(key)?.rows ?? [];
+    // A provisional page is explicitly incomplete. It never supplies totals
+    // to the report, enables export, or claims account-wide coverage.
+    const sorted = [...rows].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
+    return { state: "building", source, ...pageTaskIndex(sorted, { ...query, now }), readRows: rows.length };
+  }
+  return { state: "ready", source, ...pageTaskIndex(cached.entry.rows, { ...query, now: Date.parse(cached.entry.report.builtAt) }) };
 }
 
 export function parseTaskWindow(value) {

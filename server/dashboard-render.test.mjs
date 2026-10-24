@@ -297,15 +297,13 @@ test("account allocation days stack pending on the unlocked bar and line the tru
   assert.doesNotMatch(html, /Unavailable|not stacked/);
 });
 
-test("the allocation read belongs to the chart surfaces and to one account only", () => {
+test("the allocation read warms at sign-in and belongs to one account only", () => {
   assert.deepEqual([...views.DAILY_ALLOCATIONS_SURFACES].sort(), ["Insights", "Nodes", "Overview", "Trends"]);
-  // Settings, Security, Messages, Licenses, Tasks, Dispenser, and Bridge render
-  // without starting an allocation scan.
+  // These surfaces do not consume chart data directly; startup now warms it for navigation.
   for (const surface of ["Settings", "Security", "Messages", "Licenses", "Tasks", "License Pass", "Bridge"]) assert.equal(views.DAILY_ALLOCATIONS_SURFACES.has(surface), false);
-  // App wires the gate from that same set, so the two cannot drift apart.
-  assert.match(readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8"), /DAILY_ALLOCATIONS_SURFACES\.has\(active\)/);
-  // The provider starts a scan only for a signed-in account on an enabled
-  // surface with nothing settled, so opening Settings first requests nothing.
+  // The signed-in application owns warming independently of the active route.
+  assert.match(readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8"), /enabled=\{authenticated\}/);
+  // The provider still guards signed-out accounts and reuses settled data.
   assert.match(readFileSync(new URL("../src/components/daily-allocations-provider.tsx", import.meta.url), "utf8"), /if \(!scoped \|\| !enabled \|\| settled\) return;/);
 });
 
@@ -613,7 +611,7 @@ test("Licenses hands an account-scoped selection to License Pass without a secon
   assert.ok(source.includes("const [handoffState, setHandoffState] = useState<DistributionHandoff>(() => ({ identity, sessionKey, licenseIds: [] }))"));
   assert.ok(source.includes("onSelectionChange={updateHandoffSelection}"));
   assert.ok(source.includes("const handoff = handoffState.identity === identity && handoffState.sessionKey === sessionKey ? handoffState : { identity, sessionKey, licenseIds: [] }"));
-  assert.ok(source.includes("const inventoryActive = licensesActive || licensePassActive"));
+  assert.ok(source.includes("const inventoryActive = authenticated"));
   assert.ok(source.includes("enabled: inventoryActive"));
   // The 20-row paginated catalog is no longer read for License Pass.
   assert.ok(!source.includes("const licenses = useResource("), "Messages uses the paginated inbox, not a license catalog read");
