@@ -10,6 +10,7 @@ CREATE TABLE license_pass_ready_operations (
   entry_id TEXT NOT NULL,
   license_id TEXT NOT NULL,
   config_revision INTEGER NOT NULL CHECK (config_revision > 0),
+  selected_group_id TEXT,
   terms_json TEXT NOT NULL CHECK (json_valid(terms_json)),
   state TEXT NOT NULL CHECK (state IN ('reserved', 'creating', 'uncertain', 'ready', 'failed_safe', 'rejected')),
   reason_code TEXT,

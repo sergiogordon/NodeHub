@@ -10,7 +10,7 @@ export const SITE = "https://partner.example";
 export const START = Date.parse("2026-10-01T00:00:00.000Z");
 const OWNER_WALLET = `0x${"a".repeat(40)}`;
 const READY_POOL_ENV = { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: "0", NODEHUB_GROK_LICENSE_PASS_READY_POOL: "1" };
-export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), rowsPatch = () => {}, envPatch = {}, settingsFail = false, readbackFail = false, providerDelayMs = 0, dbOverride = null, createBudget = Infinity, tenantId = ACCOUNT, ownerSubjectId = `owner-${tenantId}`, ownerWallet = OWNER_WALLET, faults = {}, sendReadyQueue = null } = {}) {
+export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), rowsPatch = () => {}, envPatch = {}, settingsFail = false, readbackFail = false, providerDelayMs = 0, dbOverride = null, createBudget = Infinity, tenantId = ACCOUNT, ownerSubjectId = `owner-${tenantId}`, ownerWallet = OWNER_WALLET, faults = {}, groupData = [], sendReadyQueue = null } = {}) {
   const rawDb = dbOverride ?? createSqliteD1();
   const metrics = { dbCalls: 0, sqlStatements: 0, batches: 0, settings: 0, createAttempts: 0, readbacks: 0, targetReads: 0, sessions: 0 };
   const handle = stmt => ({ ...stmt, __source: stmt,
@@ -43,7 +43,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     readOwnedLicenses: async (_session, ids) => ids.map(id => rows.get(id)).filter(Boolean),
     readWalletPassOptions: async session => ({
       owner: { subjectId: session.subjectId, walletAddress: ownerWallet },
-      groups: [],
+      groups: groupData,
       walletSettings: {
         licenseLeaseDefaultSharePercentage: 45,
         licenseLeaseDefaultDurationMonths: 12,
@@ -63,7 +63,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
           indexedAt: new Date(clock).toISOString(),
         },
       },
-      groups: [],
+      groups: groupData,
       walletSettings: {
         licenseLeaseDefaultSharePercentage: 45,
         licenseLeaseDefaultDurationMonths: 12,
@@ -74,7 +74,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     validateWalletSelection: async (session, { licenseId, ownerWalletAddress }) => (metrics.targetReads++, {
       target: rows.get(licenseId) ? structuredClone(rows.get(licenseId)) : null,
       owner: { subjectId: session.subjectId, walletAddress: ownerWalletAddress },
-      groups: [],
+      groups: groupData,
       walletSettings: {
         licenseLeaseDefaultSharePercentage: 45,
         licenseLeaseDefaultDurationMonths: 12,

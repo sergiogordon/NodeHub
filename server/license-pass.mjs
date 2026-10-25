@@ -2715,7 +2715,7 @@ export function createLicensePass({
       try {
         if (await store.settleReadyOperationFromStock({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) { recovered += 1; continue; }
         if (operation.configRevision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
-        await validateWalletTarget(session, config.tenantId, { licenseId: operation.licenseId, selectedGroupId: null, ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot: operation.terms }, config);
+        await validateWalletTarget(session, config.tenantId, { licenseId: operation.licenseId, selectedGroupId: operation.selectedGroupId, ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot: operation.terms }, config);
         const code = await readLeaseCode(session, operation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
         const start = Date.parse(code?.startAt), end = Date.parse(code?.endAt);
         if (!code || (code.licenseId !== undefined && code.licenseId !== operation.licenseId) || typeof code.leaseCode !== 'string'

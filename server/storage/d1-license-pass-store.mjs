@@ -1592,8 +1592,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     // one database write. Failed provider attempts consume the same token as
     // successful ones. Pre-upgrade recent stock is counted conservatively.
     const result = await db.prepare(`INSERT INTO license_pass_ready_operations
-      (operation_id,tenant_id,widget_id,entry_id,license_id,config_revision,terms_json,state,reason_code,created_at,expires_at,updated_at)
-      SELECT ?,p.tenant_id,p.widget_id,p.entry_id,p.license_id,d.revision,?,'reserved',NULL,?,?,?
+      (operation_id,tenant_id,widget_id,entry_id,license_id,config_revision,selected_group_id,terms_json,state,reason_code,created_at,expires_at,updated_at)
+      SELECT ?,p.tenant_id,p.widget_id,p.entry_id,p.license_id,d.revision,p.selected_group_id,?,'reserved',NULL,?,?,?
       FROM license_pass_pool p JOIN license_pass_definitions d ON d.tenant_id=p.tenant_id AND d.widget_id=p.widget_id
       WHERE p.tenant_id=? AND p.widget_id=? AND p.entry_id=? AND p.license_id=? AND p.state='available' AND p.reservation_id IS NULL AND p.lease_state='not_leased'
         AND d.state='open' AND d.scalable_mode=1 AND d.explicit_opt_in=1 AND d.revision=? AND d.ready_lease_limit>0
@@ -1606,7 +1606,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
           +(SELECT COUNT(*) FROM license_pass_ready_leases r WHERE r.created_at>=? AND NOT EXISTS (SELECT 1 FROM license_pass_ready_operations op WHERE op.tenant_id=r.tenant_id AND op.license_id=r.license_id AND op.created_at>=?)) < 4
         AND (SELECT COUNT(*) FROM license_pass_ready_leases r JOIN license_pass_pool rp ON rp.tenant_id=r.tenant_id AND rp.entry_id=r.entry_id WHERE r.tenant_id=p.tenant_id AND r.widget_id=p.widget_id AND r.state='ready' AND rp.state='available')
           +(SELECT COUNT(*) FROM license_pass_ready_operations op WHERE op.tenant_id=p.tenant_id AND op.widget_id=p.widget_id AND op.state IN ('reserved','creating','uncertain')) < d.ready_lease_limit
-      RETURNING operation_id`).bind(id, JSON.stringify(snapshot), at, expires, at, tenant, widget, entry, license, revision, at, since, since, since).all();
+      RETURNING operation_id,selected_group_id`).bind(id, JSON.stringify(snapshot), at, expires, at, tenant, widget, entry, license, revision, at, since, since, since).all();
     return rowsOf(result).length ? { operationId: id, tenantId: tenant, widgetId: widget, entryId: entry, licenseId: license, configRevision: revision, terms: snapshot, state: "reserved", createdAt: at, expiresAt: expires } : null;
   }
 
@@ -1642,7 +1642,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     await db.prepare("UPDATE license_pass_ready_operations SET state='failed_safe',reason_code='RESERVATION_EXPIRED',updated_at=? WHERE tenant_id=? AND widget_id=? AND state='reserved' AND expires_at<=?").bind(at, tenant, widget, at).run();
     const retryBefore = new Date(Date.parse(at) - 60_000).toISOString();
     const result = await db.prepare("SELECT * FROM license_pass_ready_operations WHERE tenant_id=? AND widget_id=? AND ((state='uncertain' AND updated_at<=?) OR (state='creating' AND expires_at<=?)) ORDER BY updated_at,operation_id LIMIT ?").bind(tenant, widget, retryBefore, at, assertLimit(limit)).all();
-    return rowsOf(result).map(row => ({ operationId: assertPattern(row.operation_id, ENTRY_ID), tenantId: tenant, widgetId: widget, entryId: assertPattern(row.entry_id, ENTRY_ID), licenseId: assertPattern(row.license_id, LICENSE_ID), configRevision: integer(row.config_revision, 1, Number.MAX_SAFE_INTEGER), terms: validatedPassTerms(JSON.parse(row.terms_json)), state: row.state, updatedAt: stamp(row.updated_at) }));
+    return rowsOf(result).map(row => ({ operationId: assertPattern(row.operation_id, ENTRY_ID), tenantId: tenant, widgetId: widget, entryId: assertPattern(row.entry_id, ENTRY_ID), licenseId: assertPattern(row.license_id, LICENSE_ID), configRevision: integer(row.config_revision, 1, Number.MAX_SAFE_INTEGER), selectedGroupId: row.selected_group_id == null ? null : assertPattern(row.selected_group_id, GROUP_ID), terms: validatedPassTerms(JSON.parse(row.terms_json)), state: row.state, updatedAt: stamp(row.updated_at) }));
   }
 
   async function claimReadyLeaseRecovery({ tenantId, operationId, expectedUpdatedAt, updatedAt, expiresAt } = {}) {

@@ -308,3 +308,23 @@ test('D1 fifty empty-pool requests receive explicit backpressure and one refill 
   assert.equal(h.metrics.sessions, 0);
   assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n, 0);
 });
+
+fixture('D1 recovery restores the original selected group after a lost create readback', { licenseCount: 1,
+  groupData: [{ id: 'synthetic-group', name: 'Synthetic group', licenseIds: ['synthetic-0'] }] }, async (h, pass) => {
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  await h.feature.ownerPassUpdate({ tenantId: h.tenantId }, { action: 'wallet-configure', widgetId: config.widgetId, expectedRevision: config.revision,
+    explicitOptIn: true, inventoryLimit: 1, readyLeaseLimit: 1, groupOverrides: [{ groupId: 'synthetic-group', leaseTerms: { sharePercentage: 45 } }], name: config.name });
+  const latest = await h.store.readConfigByWidget(config.widgetId);
+  await h.feature.ownerPassUpdate({ tenantId: h.tenantId }, { action: 'refresh-pool', widgetId: config.widgetId, expectedRevision: latest.revision });
+  h.faults.readback = true;
+  h.resetMetrics();
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  assert.equal(h.metrics.createAttempts, 1);
+  const op = await h.db.prepare('SELECT state,selected_group_id FROM license_pass_ready_operations').first();
+  assert.deepEqual({ ...op }, { state: 'uncertain', selected_group_id: 'synthetic-group' });
+  h.faults.readback = false;
+  h.advance(61000);
+  await h.newFeature().replenishReadyLeases({ maxCreates: 1 });
+  assert.equal(h.metrics.createAttempts, 1);
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_ready_operations').first()).state, 'ready');
+});
