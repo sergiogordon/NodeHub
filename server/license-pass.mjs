@@ -2503,10 +2503,14 @@ export function createLicensePass({
     if (requiresCCVAdmission(config)) {
       // Bound read-only proof traffic too; missing schema/attestor fails closed.
       try {
-        const budget = store.durable !== true || await store.consumeReadyProofBudget?.({ tenantId: config.tenantId, widgetId: config.widgetId, nowAt: now() });
+        const budget = store.durable !== true || await store.consumeReadyProofBudget?.({ tenantId: config.tenantId, widgetId: config.widgetId, clientKey: safeClientKey(clientKey), nowAt: now() });
+        if (budget === false) throw invalid('LICENSE_PASS_RATE_LIMITED', 429);
         verifiedDemand = budget === true && await verifyReadyAdmission?.({ tenantId: config.tenantId, widgetId: config.widgetId,
           requestKey, email: normalizeLicensePassRequestEmail(body?.email), tokenHash: config.tokenHash }) === true;
-      } catch { /* no proof, no stock admission */ }
+      } catch (error) {
+        if (error?.code === 'LICENSE_PASS_RATE_LIMITED') throw error;
+        /* no proof, no stock admission */
+      }
       if (!verifiedDemand) throw invalid('LICENSE_PASS_ADMISSION_REQUIRED', 403);
     }
     await checkRequestRate({ tenantId: config.tenantId, widgetId: config.widgetId, walletAddress: owner.walletAddress, clientKey, readyStock: true, verifiedDemand });

@@ -42,7 +42,7 @@ async function startFixture(workerOptions, workerNames) {
     }
   }
 }
-for (const scenario of [{mode:'0',kind:'admitted'},{mode:'1',kind:'admitted'},{mode:'0',kind:'admitted-fleet'},{mode:'0',kind:'invented'},{mode:'0',kind:'attestor-outage'},{mode:'0',kind:'foreign-widget'}]) {
+for (const scenario of [{mode:'0',kind:'admitted'},{mode:'1',kind:'admitted'},{mode:'0',kind:'admitted-fleet'},{mode:'0',kind:'invented'},{mode:'0',kind:'attestor-outage'},{mode:'0',kind:'foreign-widget'},{mode:'0',kind:'proof-abuse-isolation'}]) {
   const {mode,kind}=scenario;
   let outboundAttempts = 0, admissionChecks = 0, currentTokenHash = null;
   const accepted = new Map();
@@ -89,6 +89,24 @@ for (const scenario of [{mode:'0',kind:'admitted'},{mode:'1',kind:'admitted'},{m
     currentTokenHash=createHash('sha256').update(pass.token).digest('hex');
     const requestKey = i=>`00000000-0000-4000-8000-${String(i+1).padStart(12,'0')}`;
     if (kind !== 'invented') for(let i=0;i<50;i++) accepted.set(requestKey(i),`synthetic-${i}@example.com`);
+    let deniedAttackRequests = 0, attackAdmissionChecks = 0;
+    if (kind === 'proof-abuse-isolation') {
+      // Bound local concurrency and account for real clock window boundaries;
+      // this is not a provider or live load test.
+      const attackStartedAt=Date.now();
+      for (let offset=0;offset<500;offset+=25) await Promise.all(Array.from({length:25},async(_,index)=>{
+        const i=offset+index;
+        const response=await fetch(new URL('/api/public/license-pass/request',directURLs[0]),{method:'POST',headers:{'content-type':'application/json',origin:SITE,'cf-connecting-ip':'192.0.2.99'},
+          body:JSON.stringify({widgetId:pass.widget.widgetId,token:pass.token,requestKey:requestKey(i+1000),email:`attack-${i}@example.com`})});
+        const value=await response.json();
+        assert.ok(response.status===403 && value.error?.code==='LICENSE_PASS_ADMISSION_REQUIRED' || response.status===429 && value.error?.code==='LICENSE_PASS_RATE_LIMITED');
+        deniedAttackRequests++;
+      }));
+      attackAdmissionChecks=admissionChecks;
+      const minuteWindows=Math.floor(Date.now()/60000)-Math.floor(attackStartedAt/60000)+1;
+      assert.ok(attackAdmissionChecks<=120*minuteWindows,'one client cannot dispatch more than its minute proof quota');
+      assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE state='ready'").first()).n,50);
+    }
     const timings = [], statuses = {}, errors = {};
     const started = performance.now();
     const responses = await Promise.all(Array.from({ length: 50 }, async (_, i) => {
@@ -103,13 +121,13 @@ for (const scenario of [{mode:'0',kind:'admitted'},{mode:'1',kind:'admitted'},{m
       return { status: response.status, body };
     }));
     timings.sort((a,b)=>a-b);
-    const row = { mode, kind, workerIsolates:fleetSize, startupRetries, statuses, errors, uniqueCodes: new Set(responses.filter(r=>r.status===200).map(r=>r.body.data.leaseCode)).size,
+    const row = { mode, kind, workerIsolates:fleetSize, startupRetries, deniedAttackRequests, attackAdmissionChecks, statuses, errors, uniqueCodes: new Set(responses.filter(r=>r.status===200).map(r=>r.body.data.leaseCode)).size,
       elapsedMs: Math.round(performance.now()-started), p50Ms: Math.round(timings[24]), p95Ms: Math.round(timings[47]), maxMs: Math.round(timings[49]), providerEgressAttempts:outboundAttempts, admissionChecks };
     report.scenarios.push(row);
-    const success = kind === 'admitted' || kind === 'admitted-fleet';
+    const success = kind === 'admitted' || kind === 'admitted-fleet' || kind === 'proof-abuse-isolation';
     assert.deepEqual(statuses, success ? {200:50} : {403:50}, JSON.stringify(row));
     assert.equal(row.uniqueCodes, success ? 50 : 0);
-    assert.equal(admissionChecks,50);
+    assert.equal(admissionChecks,50+attackAdmissionChecks);
     assert.equal(outboundAttempts,0);
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM license_pass_allocations WHERE state='issued'").first()).n, success ? 50 : 0);
     if (!success) assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE state='ready'").first()).n,50);

@@ -12,7 +12,7 @@ const OWNER_WALLET = `0x${"a".repeat(40)}`;
 const READY_POOL_ENV = { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: "0", NODEHUB_GROK_LICENSE_PASS_READY_POOL: "1" };
 export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), rowsPatch = () => {}, envPatch = {}, settingsFail = false, readbackFail = false, providerDelayMs = 0, dbOverride = null, createBudget = Infinity, tenantId = ACCOUNT, ownerSubjectId = `owner-${tenantId}`, ownerWallet = OWNER_WALLET, faults = {}, groupData = [], sendReadyQueue = null } = {}) {
   const rawDb = dbOverride ?? createSqliteD1();
-  const metrics = { dbCalls: 0, sqlStatements: 0, batches: 0, settings: 0, createAttempts: 0, readbacks: 0, targetReads: 0, sessions: 0 };
+  const metrics = { dbCalls: 0, sqlStatements: 0, batches: 0, settings: 0, createAttempts: 0, readbacks: 0, targetReads: 0, sessions: 0, admissionChecks: 0 };
   const handle = stmt => ({ ...stmt, __source: stmt,
     bind: (...args) => handle(stmt.bind(...args)),
     all: async () => { metrics.dbCalls++; metrics.sqlStatements++; return stmt.all(); },
@@ -39,6 +39,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     store,
     sendReadyQueue,
     verifyReadyAdmission: async demand => {
+      metrics.admissionChecks++;
       if (faults.admission) throw new Error('SYNTHETIC_ADMISSION_UNAVAILABLE');
       const accepted = admissions.get(demand.requestKey);
       return !!accepted && accepted.email === demand.email && accepted.tokenHash === demand.tokenHash

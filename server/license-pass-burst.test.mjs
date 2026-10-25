@@ -464,6 +464,21 @@ fixture('D1 an admitted key cannot be paired with caller-chosen different emails
   assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n,0);
 });
 
+fixture('D1 one client cannot spend shared admission capacity with 500 invalid proofs', { licenseCount: 50 }, async (h, pass) => {
+  await stock(h,pass,50);
+  h.resetMetrics();
+  const attackOptions={...options,clientKey:'synthetic-proof-attacker'};
+  const bad = await Promise.allSettled(Array.from({length:500},(_,i)=>h.newIsolate().request({widgetId:pass.widget.widgetId,token:pass.token,requestKey:`invented-proof-burst-${i}`,email:`forged-${i}@example.com`},attackOptions)));
+  assert.ok(bad.every(row=>row.status==='rejected' && ['LICENSE_PASS_ADMISSION_REQUIRED','LICENSE_PASS_RATE_LIMITED'].includes(row.reason.code)));
+  assert.equal(bad.filter(row=>row.reason?.code==='LICENSE_PASS_RATE_LIMITED').length,436);
+  assert.equal(h.metrics.admissionChecks,64,'only the per-client pre-attestation allowance reaches the verifier');
+  const good = await Promise.all(Array.from({length:50},(_,i)=>h.newIsolate().request(body(pass,`after-attack-${i}`),options)));
+  assert.equal(new Set(good.map(row=>row.data.leaseCode)).size,50);
+  assert.equal(h.metrics.admissionChecks,114);
+  assert.equal(h.metrics.createAttempts,0);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_allocations WHERE state='issued'").first()).n,50);
+});
+
 fixture('D1 proof unavailability cannot grant the shared-egress allowance', { licenseCount: 50, faults:{admission:true} },async(h,pass)=>{
   await stock(h,pass,50);
   const results=await Promise.allSettled(Array.from({length:50},(_,i)=>h.newFeature().request(body(pass,i),options)));

@@ -1402,21 +1402,28 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     });
   }
 
-  async function consumeReadyProofBudget({ tenantId, widgetId, nowAt } = {}) {
-    if (!rawKey || !Number.isSafeInteger(nowAt) || nowAt < 1) throw invalid();
+  async function consumeReadyProofBudget({ tenantId, widgetId, clientKey, nowAt } = {}) {
+    if (!rawKey || !Number.isSafeInteger(nowAt) || nowAt < 1 || typeof clientKey !== 'string' || clientKey.length > 256) throw invalid();
     const tenant = assertPattern(tenantId, TENANT_ID), widget = assertPattern(widgetId, WIDGET_ID);
     admissionKey ??= deriveHmacKey(rawKey, 'license-pass-ready-admission-v1');
-    const bytes = new Uint8Array(await crypto.subtle.sign('HMAC', await admissionKey, new TextEncoder().encode(`${tenant}:${widget}:proof-checks`)));
+    const bytes = new Uint8Array(await crypto.subtle.sign('HMAC', await admissionKey, new TextEncoder().encode(`${tenant}:${widget}:proof-client:${clientKey}`)));
     const hash = [...bytes].map(byte => byte.toString(16).padStart(2,'0')).join('');
-    const start = Math.floor(nowAt / 60000) * 60000;
+    // Unverified traffic can consume only its own network quota. Charge the
+    // shared widget admission ceiling separately, after successful proof.
+    const windows = [[10_000,64],[60_000,120]];
     const result = await db.batch([
       db.prepare('DELETE FROM license_pass_ready_admission WHERE expires_at<=?').bind(nowAt),
-      db.prepare(`INSERT INTO license_pass_ready_admission (tenant_id,widget_id,subject_hash,window_ms,window_started_at,attempt_count,expires_at)
-        VALUES (?,?,?,60000,?,1,?) ON CONFLICT (tenant_id,widget_id,subject_hash,window_ms,window_started_at)
-        DO UPDATE SET attempt_count=MIN(license_pass_ready_admission.attempt_count+1,501) RETURNING attempt_count`).bind(tenant,widget,hash,start,start+60000),
+      ...windows.map(([duration,maximum])=>{
+        const start = Math.floor(nowAt / duration) * duration;
+        return db.prepare(`INSERT INTO license_pass_ready_admission (tenant_id,widget_id,subject_hash,window_ms,window_started_at,attempt_count,expires_at)
+          VALUES (?,?,?,?,?,1,?) ON CONFLICT (tenant_id,widget_id,subject_hash,window_ms,window_started_at)
+          DO UPDATE SET attempt_count=MIN(license_pass_ready_admission.attempt_count+1,?) RETURNING attempt_count`).bind(tenant,widget,hash,duration,start,start+duration,maximum+1);
+      }),
     ]);
-    const count = rowsOf(result[1])[0]?.attempt_count;
-    return Number.isSafeInteger(count) && count > 0 && count <= 500;
+    return windows.every(([,maximum],index)=>{
+      const count = rowsOf(result[index+1])[0]?.attempt_count;
+      return Number.isSafeInteger(count) && count > 0 && count <= maximum;
+    });
   }
 
   /**

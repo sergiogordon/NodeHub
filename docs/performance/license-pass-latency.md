@@ -172,8 +172,10 @@ Ready admission is durable across isolates. Anonymous clients retain two
 requests/10 seconds and six/minute. The CCV pass requires a read-only decision
 from its pinned admission endpoint for the exact saved request key/email and
 current widget-token hash. Only admitted demand receives the shared-egress
-64/10-second,120/minute quota; the per-widget ceiling remains500/minute and
-proof checks have their own500/minute bound. Subjects are purpose-derived HMACs.
+64/10-second,120/minute quota; the per-widget ceiling remains500/minute after
+successful proof. Pre-attestation checks use a separate64/10-second,120/minute
+per-client quota, so invalid proof traffic cannot spend another client's shared
+admission capacity. Subjects are purpose-derived HMACs.
 Invented keys, changed emails, wrong-widget proof and attestor outages cannot
 consume CCV stock. A verified demand cannot mint through another dispenser.
 No new credential, signing key or connector permission is introduced.
