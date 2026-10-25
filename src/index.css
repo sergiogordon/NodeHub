@@ -1716,6 +1716,16 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-pass-bind-form .ui-field { width: 100%; min-height: 44px; }
 .license-pass-bind-form > [data-slot="button"] { width: 100%; min-height: 44px; }
 .license-pass-operator-handoff { display: grid; gap: 12px; border-top: 1px solid var(--border-soft); padding-top: 16px; }
+.license-pass-share { min-width: 0; }
+.license-pass-share-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border); }
+.license-pass-share-tabs > button { min-height: 44px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; padding: 8px 0; color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.license-pass-share-tabs > button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text-strong); }
+.license-pass-share-tabs > button:hover { color: var(--text-strong); }
+.license-pass-share-tabs > button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.license-pass-share-panel { display: grid; gap: 12px; padding-top: 16px; }
+.license-pass-share-panel[hidden] { display: none; }
+.license-pass-share-panel > .panel-note { margin: 0; }
+.license-pass-share-token-note { margin: 12px 0 0; }
 .license-pass-agent-hint { max-width: 68ch; margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.45; }
 .license-pass-agent-copy { width: 100%; min-height: 44px; justify-content: center; }
 .license-pass-manual-setup { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
@@ -2062,6 +2072,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-pass-settings-summary > .panel-note,
   .license-pass-advanced-summary > .panel-note { flex-basis: 100%; margin-left: 0; }
   .license-pass-copy-row { flex-wrap: wrap; }
+  .license-pass-operator .license-pass-copy-value { flex-basis: 100%; }
   .license-pass-bind-token { grid-template-columns: minmax(0, 1fr); }
   .license-pass-pool-actions { align-items: stretch; }
   .license-pass-pool-actions > [data-slot="button"] { flex: 1 1 160px; }
