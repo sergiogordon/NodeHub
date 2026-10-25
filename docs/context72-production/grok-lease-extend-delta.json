@@ -1,0 +1,99 @@
+{
+  "baselineSource": "3d55acb03570006c18098680c4f54ecc27aad004",
+  "purpose": "Signed Grok lease extension. One license, extend only, zero-cost guard, idempotent audit.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/bff.mjs",
+    "server/grok-lease-extend.mjs",
+    "server/grok-lease-extend-store.mjs",
+    "server/route-registry.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/grok-lease-extend.mjs",
+    "server/grok-lease-extend-store.mjs"
+  ],
+  "addedMigrations": [
+    "migrations/0050_grok_lease_extend.sql"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
+        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+      },
+      "server/bff.mjs": {
+        "before": "9f65f6db66ebc4b508e1cc0a79f0fe69cf24cbb51179e0ea336b79df8a94c5f1",
+        "after": "efc08fd6934cfd31d0b02cd29163b33696e4a39e14e5e5fe57753402a7eff273"
+      },
+      "server/grok-lease-extend-store.mjs": {
+        "before": null,
+        "after": "0e3d4f4f7b5b184ba5fb99dd250f186d9f681b9c84779ee33c9e7f6220bb42cb"
+      },
+      "server/grok-lease-extend.mjs": {
+        "before": null,
+        "after": "d312ee70914d961b7d3185ffec39ca6dfecce03aa28c6d5c7464cf1842d16dba"
+      },
+      "server/route-registry.mjs": {
+        "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
+        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
+        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/audit-log.mjs": {
+        "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
+        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+      },
+      "server/route-registry.mjs": {
+        "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
+        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
+        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+      }
+    },
+    "server/owner-context72-community-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
+        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+      },
+      "server/route-registry.mjs": {
+        "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
+        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
+        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+      },
+      "server/bff.mjs": {
+        "before": "9f65f6db66ebc4b508e1cc0a79f0fe69cf24cbb51179e0ea336b79df8a94c5f1",
+        "after": "efc08fd6934cfd31d0b02cd29163b33696e4a39e14e5e5fe57753402a7eff273"
+      },
+      "server/grok-lease-extend-store.mjs": {
+        "before": null,
+        "after": "0e3d4f4f7b5b184ba5fb99dd250f186d9f681b9c84779ee33c9e7f6220bb42cb"
+      },
+      "server/grok-lease-extend.mjs": {
+        "before": null,
+        "after": "d312ee70914d961b7d3185ffec39ca6dfecce03aa28c6d5c7464cf1842d16dba"
+      },
+      "server/route-registry.mjs": {
+        "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
+        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+      }
+    }
+  }
+}

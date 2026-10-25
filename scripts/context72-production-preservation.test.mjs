@@ -9,12 +9,20 @@ const unboundStock=JSON.parse(readFileSync(new URL('../docs/context72-production
 assert.equal(unboundStock.baselineSource,'8232ecc941c4db6024ed295afbc1e873f03c875c');
 assert.deepEqual(unboundStock.allowedPaths,['server/license-pass.mjs']);
 assert.deepEqual(unboundStock.addedRuntimeFiles,[]);
-const graphBeforeUnboundStock=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change]of Object.entries(unboundStock.graphs[entry]??{}))graph[path]=change.before;return graph;};
 const existingStock=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-existing-stock-delta.json',import.meta.url)));
+const grokLeaseExtend=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-lease-extend-delta.json',import.meta.url)));
 assert.equal(existingStock.baselineSource,'b86b91abe468cd22480bc98e6ddaf7f910a948a7');
 assert.deepEqual(existingStock.allowedPaths,["server/license-pass.mjs","server/license-pass-issuing-freeze.mjs","server/storage/d1-license-pass-store.mjs"]);
 assert.deepEqual(existingStock.addedRuntimeFiles,[]);
-const graphBeforeExistingStock=(root,entry)=>{const graph=graphBeforeUnboundStock(root,entry);for(const [path,change] of Object.entries(existingStock.graphs[entry]??{}))graph[path]=change.before;return graph;};
+const revertGraph=(graph,changes)=>{
+ for(const [path,change] of Object.entries(changes??{})){
+  if(change.before===null)delete graph[path];else graph[path]=change.before;
+ }
+ return graph;
+};
+const graphBeforeGrokLease=(root,entry)=>revertGraph(localGraph(root,entry),grokLeaseExtend.graphs[entry]);
+const graphBeforeUnboundStock=(root,entry)=>revertGraph(graphBeforeGrokLease(root,entry),unboundStock.graphs[entry]);
+const graphBeforeExistingStock=(root,entry)=>revertGraph(graphBeforeUnboundStock(root,entry),existingStock.graphs[entry]);
 const impeccableLayout=JSON.parse(readFileSync(new URL('../docs/context72-production/impeccable-dashboard-layout-delta.json',import.meta.url)));
 assert.deepEqual(impeccableLayout.allowedPaths,['src/lib/dashboard-schema.mjs']);
 assert.equal(impeccableLayout.baselineSource,'9c0b08225211330602baca9ce7e6a48d36f77999');
@@ -234,7 +242,7 @@ const context72CommunityGraph=nodehubTiersBilling.graphs[context72CommunityEntry
 assert.ok(context72CommunityGraph,'the opt-in context72 community Worker has its own reviewed source graph');
 for(const [path,change] of Object.entries(context72CommunityGraph)) {
  assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'context72 community billing changes stay in the reviewed runtime');
- assert.equal(change.after,localGraph(root,context72CommunityEntry)[path]??null,'context72 community source bytes match the pinned candidate');
+ assert.equal(change.after,grokLeaseExtend.graphs[context72CommunityEntry]?.[path]?.before??localGraph(root,context72CommunityEntry)[path]??null,'context72 community source bytes match the pinned candidate');
 }
 assert.equal(context72CommunityGraph['server/owner-context72-broadcast-community-production-api.mjs']?.before,'e4fc5f335e55582bf6dfe425a8bede316b879f714bf16a43aa824a8ab419fd53','context72 community API starts from the verified NodeHub baseline');
 const ownerManualProductionEntry='server/owner-manual-production-worker.mjs';
@@ -244,7 +252,7 @@ assert.deepEqual(Object.keys(ownerManualProductionGraph).sort(),['server/owner-c
 for(const [path,change] of Object.entries(ownerManualProductionGraph)) {
  assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'owner-manual final-edge guards stay within the reviewed runtime');
  assert.match(change.before,/^[0-9a-f]{64}$/);
- assert.equal(change.after,localGraph(root,ownerManualProductionEntry)[path],'owner-manual final-edge guard sources match the exact candidate bytes');
+ assert.equal(change.after,grokLeaseExtend.graphs[ownerManualProductionEntry]?.[path]?.before??localGraph(root,ownerManualProductionEntry)[path],'owner-manual final-edge guard sources match the exact candidate bytes');
 }
 assert.equal(ownerManualProductionGraph['server/owner-manual-api.mjs'].before,'eaa86986125cc11c93b009f4093b60d4250042cb508c0289986c98891d37e2ce');
 assert.equal(ownerManualProductionGraph['server/owner-context72-owner-manual-api.mjs'].before,'bb3a9dd02304c8de72baa633615f6f7743cacb5c8140ad9856a75c2c2ff01fc0');
@@ -790,8 +798,14 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change]of Object.entries(unboundStock.graphs[entry]??{})){
    assert.ok(unboundStock.allowedPaths.includes(path));
    assert.equal(expected[path]??null,change.before);
-   assert.equal(localGraph(root,entry)[path]??null,change.after);
+   assert.equal(graphBeforeGrokLease(root,entry)[path]??null,change.after);
    expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokLeaseExtend.graphs[entry]??{})) {
+   assert.ok(grokLeaseExtend.allowedPaths.includes(path)||grokLeaseExtend.addedRuntimeFiles.includes(path),'grok lease extend stays within its signed automation runtime');
+   assert.equal(expected[path]??null,change.before,'grok lease extend starts from the pinned main graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'grok lease extend binds the exact local source bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });

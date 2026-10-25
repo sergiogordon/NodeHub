@@ -97,6 +97,9 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   grok_broadcast_send_completed: Object.freeze(["state", "quantity"]),
   grok_broadcast_mass_audience_verified: Object.freeze(["state", "quantity"]),
   grok_broadcast_mass_audience_mismatch: Object.freeze(["state", "quantity"]),
+  // Signed Grok lease extension. Duration and outcome only: the license id
+  // and the old and new expiry live in grok_lease_extend_requests, not here.
+  grok_lease_extended: Object.freeze(["state", "durationMonths"]),
 });
 
 export const AUDIT_EVENT_TYPES = Object.freeze(Object.keys(AUDIT_METADATA_FIELDS));
@@ -188,6 +191,7 @@ const FIELD_KINDS = Object.freeze({
   route: "code",
   purpose: "code",
   quantity: "count",
+  durationMonths: "count",
   capability: "code",
   conversationId: "identifier",
   action: "code",
