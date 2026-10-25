@@ -87,6 +87,7 @@ export function prepareWalletInventorySelection({ owner, snapshot, groups, walle
       selectedGroupId,
       termsSnapshot,
       hasLeaseWindow,
+      observedLeaseEndAt: typeof row.leaseTo === "string" && row.leaseTo.length > 0 ? row.leaseTo : null,
     });
   }
   const prepared = Object.freeze({

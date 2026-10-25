@@ -76,6 +76,13 @@ import {
   licensePassWalletSettingsForIssuance,
 } from "./license-pass-policy.mjs";
 import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT, prepareWalletInventorySelection, selectPreparedWalletInventory } from "./license-pass-inventory.mjs";
+import {
+  LICENSE_PASS_READY_CREATE_COOLDOWN_MS,
+  LICENSE_PASS_READY_FILL_MAX_ATTEMPTS_PER_RUN,
+  compareReadyLeaseCandidates,
+  isReadyCreateProviderCooldownError,
+  logReadyCreateProviderFailure,
+} from "./license-pass-ready-create.mjs";
 import { LICENSE_PASS_GROUP_OVERRIDE_REVALIDATION, revalidateLicensePassGroupOverride } from "./license-pass-group-overrides.mjs";
 import { CAP1_PILOT_ORIGIN, cap1PilotProfile, assertCap1PilotOwner, assertCap1PilotPolicy, assertCap1PilotLicense } from "./license-pass-cap1-pilot.mjs";
 import { ProviderError } from "./provider-http.mjs";
@@ -511,6 +518,7 @@ export function createInMemoryLicensePassStore() {
   const jobs = new Map();
   const walletSnapshots = new Map();
   const walletFacts = new Map();
+  const readyCreateCooldowns = new Map();
 
   const poolKey = (tenantId, entryId) => `${tenantId}\u0000${entryId}`;
   const claimKey = (tenantId, widgetId, claimHash) => `${tenantId}\u0000${widgetId}\u0000${claimHash}`;
@@ -654,6 +662,7 @@ export function createInMemoryLicensePassStore() {
         walletFacts.set(walletFactKey(tenantId, widgetId, entry.licenseId), {
           tenantId, widgetId, licenseId: entry.licenseId, ownerSubjectId, ownerWalletAddress: ownerWallet,
           selectedGroupId: entry.selectedGroupId ?? null, termsSnapshot: clone(entry.termsSnapshot), inventoryRevision, snapshotId,
+          observedLeaseEndAt: entry.observedLeaseEndAt ?? null,
         });
       }
       for (const entry of pool.values()) {
@@ -747,10 +756,14 @@ export function createInMemoryLicensePassStore() {
         const admitted = [...reservations.values()].filter(row => row.tenantId === reservation.tenantId && row.widgetId === reservation.widgetId).length;
         if (!config || config.tenantId !== reservation.tenantId || config.state !== "open" || config.revision !== reservation.configRevision || config.tokenHash !== reservation.tokenHash || (config.passExpiresAt && config.passExpiresAt <= reservation.createdAt) || admitted >= config.hardLimit) return { reserved: false, entry: null, existing: null };
       }
-      const candidate = poolEntries(reservation.tenantId).find((entry) => {
-        if (entry.state !== "available" || entry.leaseState !== "not_leased") return false;
-        if (publishedIds && !publishedIds.has(entry.licenseId)) return false;
-        if (reservation.scalableMode === true) {
+      const claimNowMs = Date.parse(reservation.createdAt);
+      let candidate;
+      if (reservation.scalableMode === true) {
+        const ranked = poolEntries(reservation.tenantId).filter((entry) => {
+          if (entry.state !== "available" || entry.leaseState !== "not_leased") return false;
+          if (publishedIds && !publishedIds.has(entry.licenseId)) return false;
+          const cooldownUntil = readyCreateCooldowns.get(`${reservation.tenantId}:${entry.licenseId}`);
+          if (typeof cooldownUntil === "string" && Date.parse(cooldownUntil) > claimNowMs) return false;
           const facts = walletFacts.get(walletFactKey(reservation.tenantId, reservation.widgetId, entry.licenseId));
           return entry.widgetId === reservation.widgetId && entry.ownerSubjectId === reservation.ownerSubjectId
             && normalizedWalletAddress(entry.ownerWalletAddress) === normalizedWalletAddress(reservation.ownerWalletAddress)
@@ -758,9 +771,23 @@ export function createInMemoryLicensePassStore() {
             && facts?.ownerSubjectId === reservation.ownerSubjectId
             && normalizedWalletAddress(facts?.ownerWalletAddress) === normalizedWalletAddress(reservation.ownerWalletAddress)
             && facts?.inventoryRevision === reservation.inventoryRevision;
-        }
-        return reservation.policyVersion !== 2 || entry.widgetId === reservation.widgetId;
-      });
+        }).map((entry) => {
+          const facts = walletFacts.get(walletFactKey(reservation.tenantId, reservation.widgetId, entry.licenseId));
+          return {
+            entry,
+            observedLeaseEndAt: facts?.observedLeaseEndAt ?? null,
+            addedAt: entry.addedAt,
+            entryId: entry.entryId,
+          };
+        }).sort((left, right) => compareReadyLeaseCandidates(left, right, claimNowMs));
+        candidate = ranked[0]?.entry ?? null;
+      } else {
+        candidate = poolEntries(reservation.tenantId).find((entry) => {
+          if (entry.state !== "available" || entry.leaseState !== "not_leased") return false;
+          if (publishedIds && !publishedIds.has(entry.licenseId)) return false;
+          return reservation.policyVersion !== 2 || entry.widgetId === reservation.widgetId;
+        }) ?? null;
+      }
       if (!candidate) return { reserved: false, entry: null, existing: null };
       const facts = reservation.scalableMode === true ? walletFacts.get(walletFactKey(reservation.tenantId, reservation.widgetId, candidate.licenseId)) : null;
       const claimConfig = reservation.scalableMode === true ? definitions.get(reservation.widgetId) : null;
@@ -1066,6 +1093,11 @@ export function createInMemoryLicensePassStore() {
       allocations.set(allocation.reservationId, clone(allocation));
       return true;
     },
+    async putReadyCreateCooldown({ tenantId, licenseId, cooldownUntil } = {}) {
+      if (typeof tenantId !== "string" || typeof licenseId !== "string" || typeof cooldownUntil !== "string") return false;
+      readyCreateCooldowns.set(`${tenantId}:${licenseId}`, cooldownUntil);
+      return true;
+    },
   });
 }
 
@@ -1366,6 +1398,9 @@ export function createLicensePass({
         ...entry,
         entryId: createId("lpe", { preferFirst: entry.hasLeaseWindow !== true }),
         leaseState: "not_leased",
+        observedLeaseEndAt: typeof entry.observedLeaseEndAt === "string" && entry.observedLeaseEndAt.length > 0
+          ? entry.observedLeaseEndAt
+          : null,
       })),
     });
     if (synced !== true) throw invalid("LICENSE_PASS_INVENTORY_REVISION_CONFLICT", 409);
@@ -2563,6 +2598,9 @@ export function createLicensePass({
     const rateLimit = () => Object.assign(new Error("PROVIDER_HTTP_429"), { status: 429, code: "PROVIDER_HTTP_429" });
     let outcome;
     try {
+      // The provider portal persists default lease settings before create; mirror
+      // that ordering here. Local ready rows are written only after readback
+      // confirms a new code in putReadyLease below.
       outcome = await issueLeaseCode({
         session,
         ownerWalletAddress: session.walletAddress,
@@ -2580,6 +2618,7 @@ export function createLicensePass({
         enabled: true,
         settingsCommand: commands.settingsCommand,
         command: commands.command,
+        propagateCreateClientErrors: true,
         now,
       });
     } catch (error) {
@@ -2614,6 +2653,24 @@ export function createLicensePass({
     return matches[0];
   }
 
+  async function recordReadyCreateCandidateFailure(config, candidate, error) {
+    logReadyCreateProviderFailure({
+      tenantId: config.tenantId,
+      widgetId: config.widgetId,
+      licenseId: candidate.licenseId,
+      error,
+    });
+    if (!isReadyCreateProviderCooldownError(error) || typeof store.putReadyCreateCooldown !== "function") return;
+    const at = stamp();
+    await store.putReadyCreateCooldown({
+      tenantId: config.tenantId,
+      licenseId: candidate.licenseId,
+      cooldownUntil: new Date(now() + LICENSE_PASS_READY_CREATE_COOLDOWN_MS).toISOString(),
+      reasonCode: typeof error?.code === "string" && /^[A-Z0-9_]{1,80}$/.test(error.code) ? error.code : "READY_CREATE_FAILED",
+      updatedAt: at,
+    });
+  }
+
   async function fillReadyLeasePool({ maxCreates = 2, tenantId: scopeTenantId = null, widgetId: scopeWidgetId = null } = {}) {
     if (existingCodesOnly()) {
       if (!readyPoolEnabled() || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: true };
@@ -2639,6 +2696,8 @@ export function createLicensePass({
     if (budget < 1 || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: budget < 1 };
     const open = await store.listOpenScalableWidgetDefinitions();
     let created = 0;
+    let attempted = 0;
+    let candidateFailures = 0;
     for (const { tenantId, widgetId } of open) {
       if (scopeTenantId && tenantId !== scopeTenantId) continue;
       if (scopeWidgetId && widgetId !== scopeWidgetId) continue;
@@ -2652,21 +2711,33 @@ export function createLicensePass({
           const stale = await store.listReadyLeasesForReview({ tenantId, widgetId, verifiedBefore: new Date(now() - 15 * 60_000).toISOString(), limit: 2 });
           for (const ready of stale) await reviewReadyLease(session, config, ready);
         }
-        const readyCount = await store.countReadyLeases({ tenantId, widgetId });
-        const room = Math.min(limit - readyCount, budget - created, 2);
-        if (room < 1) continue;
-        const candidates = await store.listReadyLeaseCandidates({ tenantId, widgetId, limit: room });
-        for (const candidate of candidates) {
-          if (created >= budget) break;
+        let readyCount = await store.countReadyLeases({ tenantId, widgetId });
+        const successCap = Math.min(limit - readyCount, budget - created, 2);
+        let widgetCreated = 0;
+        let widgetAttempts = 0;
+        while (widgetCreated < successCap && widgetAttempts < LICENSE_PASS_READY_FILL_MAX_ATTEMPTS_PER_RUN) {
+          const candidates = await store.listReadyLeaseCandidates({ tenantId, widgetId, limit: 1, nowAt: stamp() });
+          if (candidates.length === 0) break;
+          widgetAttempts += 1;
+          attempted += 1;
+          const candidate = candidates[0];
           try {
-            if (await issueReadyCandidate(session, config, candidate)) created += 1;
+            if (await issueReadyCandidate(session, config, candidate)) {
+              created += 1;
+              widgetCreated += 1;
+              readyCount += 1;
+            }
           } catch (error) {
-            if (error?.status === 429 || error?.code === "PROVIDER_HTTP_429") return { created, skipped: false, limited: true };
+            if (error?.status === 429 || error?.code === "PROVIDER_HTTP_429") {
+              return { created, skipped: false, limited: true, attempted, candidateFailures };
+            }
+            candidateFailures += 1;
+            await recordReadyCreateCandidateFailure(config, candidate, error);
           }
         }
       } catch { /* one pass must not stop the others */ }
     }
-    return { created, skipped: false };
+    return { created, skipped: false, attempted, candidateFailures };
   }
 
   const feature = {
@@ -3536,7 +3607,7 @@ export function createLicensePass({
         const result = await fillReadyLeasePool({ maxCreates, tenantId, widgetId: widget.widgetId });
         created += result.created ?? 0;
         limited = limited || result.limited === true;
-        if (result.skipped || result.limited || (result.created ?? 0) === 0) {
+        if (result.skipped || result.limited) {
           skipped = result.skipped === true;
           break;
         }
@@ -3545,6 +3616,7 @@ export function createLicensePass({
         if (!Number.isSafeInteger(limit) || limit < 1) break;
         const readyCount = await store.countReadyLeases({ tenantId, widgetId: widget.widgetId });
         if (readyCount >= limit) break;
+        if ((result.created ?? 0) === 0 && (result.candidateFailures ?? 0) === 0) break;
       }
       const config = await currentConfig(tenantId, widget.widgetId);
       const readyLeaseLimit = config?.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT;

@@ -7,6 +7,7 @@ import {
   LICENSE_PASS_LEASE_READ_COMMAND,
   LICENSE_PASS_SETTINGS_COMMAND,
 } from "./license-pass-provider.mjs";
+import { ProviderError } from "./provider-http.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/license-code-provider.redacted.json", import.meta.url), "utf8"));
 const NOW = () => Date.parse("2026-09-17T22:00:00.000Z");
@@ -109,6 +110,22 @@ test("the verified sequence saves settings, creates once, then reads the selecte
     },
   ]);
   assert.doesNotMatch(JSON.stringify(calls), /TEST-LEASE-CODE-001/);
+});
+
+test("propagateCreateClientErrors surfaces provider HTTP 400 without a readback retry", async () => {
+  const calls = [];
+  await assert.rejects(issueLeaseCode(options({
+    propagateCreateClientErrors: true,
+    request: async (path) => {
+      calls.push(path);
+      if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) throw new ProviderError("PROVIDER_HTTP_400", 502);
+    },
+    readback: async () => {
+      calls.push("readback");
+      return fixture.readback.responseBody;
+    },
+  })), { code: "PROVIDER_HTTP_400" });
+  assert.deepEqual(calls, [LICENSE_PASS_SETTINGS_COMMAND.path, LICENSE_PASS_CREATE_LEASE_COMMAND.path]);
 });
 
 test("a lost create response is resolved by one readback and never retried", async () => {

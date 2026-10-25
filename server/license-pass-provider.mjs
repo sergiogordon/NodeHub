@@ -530,6 +530,7 @@ export async function issueLeaseCode({
   settingsCommand = LICENSE_PASS_SETTINGS_COMMAND,
   command = LICENSE_PASS_CREATE_LEASE_COMMAND,
   readbackCommand = LICENSE_PASS_LEASE_READ_COMMAND,
+  propagateCreateClientErrors = false,
   now = Date.now,
 } = {}) {
   assertLicensePassWriteEnabled({ enabled, commands: [settingsCommand, command] });
@@ -558,7 +559,13 @@ export async function issueLeaseCode({
   let createFailed = false;
   try {
     await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody, ...issuanceTimeout });
-  } catch {
+  } catch (error) {
+    if (propagateCreateClientErrors && error instanceof ProviderError
+      && error.code !== "PROVIDER_HTTP_429"
+      && (error.code === "PROVIDER_HTTP_400"
+        || (Number.isInteger(error.status) && error.status >= 400 && error.status < 500))) {
+      throw error;
+    }
     createFailed = true;
   }
 
