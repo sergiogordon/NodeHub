@@ -2731,7 +2731,9 @@ export function createLicensePass({
       if (!await store.claimReadyLeaseRecovery({ tenantId: config.tenantId, operationId: operation.operationId, expectedUpdatedAt: operation.updatedAt, updatedAt: at, expiresAt: new Date(now() + 5 * 60_000).toISOString() })) continue;
       try {
         if (await store.settleReadyOperationFromStock({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) { recovered += 1; continue; }
-        if (operation.configRevision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
+        // The revision also changes for creation-limit-only edits. This path
+        // only reads an already-dispatched operation; validate its original
+        // terms/group against current ownership and policy instead.
         await validateWalletTarget(session, config.tenantId, { licenseId: operation.licenseId, selectedGroupId: operation.selectedGroupId, ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot: operation.terms }, config);
         const code = await readLeaseCode(session, operation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
         const start = Date.parse(code?.startAt), end = Date.parse(code?.endAt);
@@ -2739,6 +2741,8 @@ export function createLicensePass({
           || !Number.isFinite(start) || !Number.isFinite(end) || start > now() || end <= now()
           || code.sharePercentage !== operation.terms.sharePercentage || code.minUptimePercentage !== operation.terms.minUptimePercentage
           || Math.abs(end - start - operation.terms.durationMonths * 365.25 / 12 * 86400000) > 3.5 * 86400000) throw invalid('LEASE_CODE_GENERATION_UNCONFIRMED', 502);
+        const latest = await currentConfig(config.tenantId, config.widgetId);
+        if (latest?.revision !== config.revision || latest.state !== 'open') throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
         const stored = await store.putReadyLease({ tenantId: config.tenantId, widgetId: config.widgetId, entryId: operation.entryId, licenseId: operation.licenseId,
           leaseCode: code.leaseCode, leaseStartAt: new Date(start).toISOString(), leaseEndAt: new Date(end).toISOString(),
           sharePercentage: code.sharePercentage, minUptimePercentage: code.minUptimePercentage,

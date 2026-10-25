@@ -222,6 +222,28 @@ for (const failure of ['readback', 'storage']) fixture(`D1 successful create wit
   assert.equal(await h.store.countReadyLeases({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), 1);
 });
 
+for (const edit of ['limit', 'terms', 'ownership']) fixture(`D1 uncertain ready recovery after a ${edit} edit validates original ownership and terms`, { licenseCount: 1, faults: { readback: true } }, async (h, pass) => {
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  assert.equal(h.metrics.createAttempts, 1);
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  if (edit === 'terms') {
+    await h.store.writeDefinition({ ...config, sharePercentage: 46, updatedAt: new Date(h.now()).toISOString() }, config.revision);
+  } else {
+    await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: config.name, readyLeaseLimit: 0, expectedRevision: config.revision });
+    if (edit === 'ownership') h.rows.get('synthetic-0').ownerWalletAddress = `0x${'b'.repeat(40)}`;
+  }
+  h.faults.readback = false;
+  h.advance(61000);
+  h.resetMetrics();
+  await h.newFeature().replenishReadyLeases({ maxCreates: 0 });
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal(h.metrics.settings, 0);
+  const operation = await h.db.prepare('SELECT state FROM license_pass_ready_operations').first();
+  assert.equal(operation.state, edit === 'limit' ? 'ready' : 'uncertain');
+  assert.equal(await h.store.countReadyLeases({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), edit === 'limit' ? 1 : 0);
+  assert.equal(h.metrics.readbacks, edit === 'limit' ? 1 : 0);
+});
+
 fixture('D1 an expired unassigned stock record can be replaced without overwriting issued history', { licenseCount: 1 }, async (h, pass) => {
   await stock(h, pass, 1);
   const [entry] = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId });
