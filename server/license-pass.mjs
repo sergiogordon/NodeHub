@@ -2489,7 +2489,7 @@ export function createLicensePass({
         rejected.push({ licenseId, reason: /^LICENSE_PASS_[A-Z_]+$/.test(error?.code ?? "") ? error.code : "LICENSE_PASS_TARGET_READ_UNAVAILABLE" });
       }
     }
-    record({ eventType: "license_pass_pool_updated", accountId: config.tenantId, metadata: { route: "stock-existing", quantity: imported, verified: verifiedCount } });
+    record({ eventType: "license_pass_pool_updated", accountId: config.tenantId, metadata: { route: "stock-existing", quantity: imported } });
     return { imported, verified: verifiedCount, rejected };
   }
 
