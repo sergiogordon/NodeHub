@@ -1668,6 +1668,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     },
     readLeaseCode: liveData.readLicensePassLease,
     readPublishedInventory: tenantId => earlyMatchInventory.readPublishedPassCandidates(tenantId),
+    // D1 claims join the published snapshot instead of loading every unleased
+    // id into the Worker. The memory profile has no shared table to join, so
+    // it keeps the id list.
+    readPublishedInventoryGeneration: earlyMatchInventory.kind === "d1"
+      ? tenantId => earlyMatchInventory.readPublishedPassGeneration(tenantId)
+      : null,
     writeGate: ({ env: gateEnv, scalable = false } = {}) => (scalable
       ? walletInventoryLicensePassWriteGate({ env: gateEnv ?? env })
       : licensePassWriteGate({ approved: cap1PilotIssuingEnabled(gateEnv ?? env), env: gateEnv ?? env })),

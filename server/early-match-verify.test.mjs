@@ -546,6 +546,7 @@ test("published pass candidates are the unleased rows of the latest generation",
   const durable = createD1EarlyMatchInventoryStore({ db });
   for (const store of [memory, durable]) {
     assert.equal(await store.readPublishedPassCandidates(tenantId), null);
+    assert.equal(await store.readPublishedPassGeneration(tenantId), null);
     await store.beginBuild(tenantId, 1_700_000_000_000);
     await store.finishBuild(tenantId, 1, {
       observedAt: 1_700_000_000_000,
@@ -558,6 +559,7 @@ test("published pass candidates are the unleased rows of the latest generation",
     });
     const candidates = await store.readPublishedPassCandidates(tenantId);
     assert.equal(candidates.generation, 1);
+    assert.equal(await store.readPublishedPassGeneration(tenantId), 1);
     assert.deepEqual(candidates.licenseIds, [freeId]);
   }
   db.close();

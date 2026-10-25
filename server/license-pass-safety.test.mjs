@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createLicensePass, createInMemoryLicensePassStore, hashLicensePassToken } from "./license-pass.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
+import { createD1EarlyMatchInventoryStore } from "./storage/d1-early-match-inventory-store.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrations, readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from "./license-pass-provider.mjs";
@@ -114,6 +115,7 @@ function harness(kind, options = {}) {
         generation: 1,
         licenseIds: [...rows.values()].filter(row => row.isLeased !== true && row.isBound !== true).map(row => row.id),
       })),
+    readPublishedInventoryGeneration: options.readPublishedInventoryGeneration ?? null,
   });
   const feature = makeFeature(store);
   const secondStore = db ? makeStore() : store;
@@ -514,6 +516,66 @@ for (const kind of ["memory", "d1"]) test(`${kind}: no published generation is a
     const globalEntry = (await h.store.listPool(ACCOUNT, { limit: 10 })).find(row => row.licenseId === "global-only-license");
     assert.equal(globalEntry.state, "available");
     assert.equal(creates(h).length, 0);
+  } finally { h.close(); }
+});
+
+test("d1: a published claim joins the snapshot and does not page license ids", async () => {
+  const tenantId = `acct_${"c".repeat(32)}`;
+  const ctx = { tenantId };
+  const session = { tenantId, subjectId: "owner-join", walletAddress: OWNER_WALLET, accessToken: "synthetic-provider-session" };
+  let generation = null;
+  let listed = false;
+  const h = harness("d1", {
+    licenseCount: 3,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    sessionOverride: () => session,
+    sessionLookup: () => session,
+    ownerResolver: id => ({ tenantId: id, subjectId: session.subjectId, walletAddress: OWNER_WALLET }),
+    readPublishedInventory: async () => { listed = true; throw new Error("published id list must stay off the claim"); },
+    readPublishedInventoryGeneration: async () => generation,
+  });
+  const revise = async (widgetId, action) => {
+    const widget = (await h.feature.ownerList(ctx, widgetId)).data.widget;
+    return (await h.feature.ownerPassUpdate(ctx, { widgetId, expectedRevision: widget.revision, action })).data;
+  };
+  try {
+    const created = (await h.feature.ownerPassUpdate(ctx, {
+      action: "wallet-create",
+      name: "Joined snapshot",
+      explicitOptIn: true,
+      inventoryLimit: 3,
+      policy: { hardLimit: 0, allowedOrigins: [SITE], passExpiresAt: null },
+    })).data;
+    const published = await revise(created.widget.widgetId, "publish");
+    const opened = await revise(published.widget.widgetId, "open");
+    await assert.rejects(
+      () => request(h, { widgetId: opened.widget.widgetId, token: published.token }, "join-missing-generation"),
+      error => error.code === "LICENSE_PASS_BUSY" && error.status === 503,
+    );
+    assert.equal(listed, false);
+    assert.equal((await h.store.listReservations(tenantId, { widgetId: opened.widget.widgetId })).length, 0);
+    const inventory = createD1EarlyMatchInventoryStore({ db: h.db });
+    const started = await inventory.beginBuild(tenantId, 1_700_000_000_000);
+    await inventory.finishBuild(tenantId, started.generation, {
+      observedAt: 1_700_000_000_000,
+      licenses: [
+        { id: "synthetic-0", isLeased: true },
+        { id: "synthetic-1", isLeased: false },
+      ],
+      audience: [],
+    });
+    generation = started.generation;
+    const issued = await request(h, { widgetId: opened.widget.widgetId, token: published.token }, "join-published");
+    assert.equal(listed, false, "the claim joins the published rows instead of loading their ids");
+    assert.equal(creates(h)[0].body.licenseId, "synthetic-1");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-synthetic-1$/);
+    await assert.rejects(
+      () => request(h, { widgetId: opened.widget.widgetId, token: published.token }, "join-nothing-left"),
+      error => error.code === "LICENSE_PASS_POOL_EMPTY" && error.status === 409,
+    );
+    const pool = await h.store.listPool(tenantId, { widgetId: opened.widget.widgetId, limit: 10 });
+    assert.equal(pool.find(row => row.licenseId === "synthetic-0").state, "available", "a published leased row is not reserved");
+    assert.equal(pool.find(row => row.licenseId === "synthetic-2").state, "available", "a pool row missing from the published snapshot is not reserved");
   } finally { h.close(); }
 });
 
@@ -1261,6 +1323,18 @@ test("a selected row that omits an eligibility boolean still merges fresh member
   const grouped = await live.validateLicensePassSelection(session, { licenseId: "synthetic-incomplete", groupId: "group-1", ownerWalletAddress: session.walletAddress, includeGroups: true });
   assert.equal(grouped.groups[0].id, "group-1");
   assert.equal(calls.includes("license_groups_get_all"), true);
+  calls.length = 0;
+  const observed = [];
+  const skippedWallet = await live.validateLicensePassSelection(session, {
+    licenseId: "synthetic-incomplete",
+    ownerWalletAddress: session.walletAddress,
+    includeWalletSettings: false,
+    onRead: (phase, ms) => observed.push({ phase, ms }),
+  });
+  assert.equal(skippedWallet.walletSettings, null);
+  assert.equal(calls.includes("wallet_settings_get"), false);
+  assert.equal(observed.some(row => row.phase === "target" && Number.isInteger(row.ms)), true);
+  assert.equal(observed.some(row => row.phase === "wallet"), false);
   await assert.rejects(
     () => live.validateLicensePassSelection(session, { licenseId: "synthetic-incomplete", groupId: "missing-group", ownerWalletAddress: session.walletAddress, includeGroups: true }),
     { code: "LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED" },
@@ -1279,8 +1353,8 @@ test("public issuance logs phase durations without license identifiers", async (
     assert.equal(logged.length, 1);
     assert.equal(logged[0].scalable, true);
     const names = logged[0].phases.map(phase => phase.phase);
-    for (const phase of ["prevalidate", "settings", "create", "readback"]) assert.ok(names.includes(phase), phase);
-    assert.equal(names.filter(name => name === "revalidate").length, 2);
+    for (const phase of ["recover", "admit", "inventory", "expire", "reserve", "session", "prevalidate", "settings", "create", "readback"]) assert.ok(names.includes(phase), phase);
+    assert.equal(names.filter(name => name === "revalidate").length, 0, "a pass with no group override keeps one eligibility read");
     const text = JSON.stringify(logged[0]);
     assert.equal(text.includes("synthetic"), false);
     assert.equal(text.includes("@"), false);

@@ -67,10 +67,30 @@ Those catalog reads are what the official portal does not do when it generates
 one lease: it saves settings, creates the lease, and reads that lease back.
 
 Public issuance now validates with `licenses_get_licenses` for the one selected
-license, in parallel with the small wallet-settings read. Group membership is
-read only when the pass has a group override or a selected group. The code
-readback runs that same selected-license ownership check in parallel with
-`get_lease_id_by_license`. A selected row that omits an eligibility boolean
-still merges a fresh membership record and does not guess the flag. Fresh
-checks still run before each provider write. `license_pass_issue_phases` records
-only phase names and durations.
+license. That route is `POST /functions/v1/licenses_get_licenses` with
+`{ role: "uno", licenseId, skip: 0, take: 1 }`. It is the portal's one-license
+read and the only allowlisted call that reports `isBound`, `isLeased`,
+`flagged`, and `inTransit` for that license. `licenses_get_by_ids` is not
+allowlisted. `licenses.settings` is a small REST read and does not carry those
+flags, so it cannot replace the eligibility check. Wallet settings are skipped
+on this path because the pass definition is the terms source. Group membership
+is read only when the pass has a group override or a selected group.
+
+A pass with no group override reads eligibility once, before any provider
+write. The provider session is still refreshed and the reservation is still
+re-read immediately before settings and before CREATE. A group override, or a
+selected group, still rechecks membership immediately before each of those
+writes: membership can change after settings, and CREATE must not be sent when
+the final snapshot is ambiguous. The code readback stays
+`get_lease_id_by_license` plus the same selected-license ownership check. A
+selected row that omits an eligibility boolean still merges a fresh membership
+record and does not guess the flag.
+
+The public D1 claim no longer pages every unleased published id into the
+Worker and binds that list through `json_each`. It reads the published
+generation, then reserves one pool row with a join to
+`early_match_license_rows` for that generation. A missing generation is still
+`LICENSE_PASS_BUSY` and does not fall through to the 30-second snapshot
+window. The in-memory profile has no shared table to join, so it keeps the id
+list. `license_pass_issue_phases` records only phase names and durations,
+including recover, admit, inventory, expire, reserve, and the provider reads.

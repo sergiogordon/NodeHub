@@ -109,6 +109,11 @@ export function createMemoryEarlyMatchInventoryStore() {
       }
       return { generation: state.publishedGeneration, licenseIds };
     },
+    async readPublishedPassGeneration(tenantId) {
+      assertTenant(tenantId);
+      const generation = states.get(tenantId)?.publishedGeneration ?? null;
+      return Number.isSafeInteger(generation) && generation >= 1 ? generation : null;
+    },
     async beginBuild(tenantId, at) {
       assertTenant(tenantId);
       if (!Number.isSafeInteger(at) || at <= 0) throw invalid();
@@ -268,6 +273,12 @@ export function createD1EarlyMatchInventoryStore({ db } = {}) {
         if (id) licenseIds.push(id);
       }
       return { generation: meta.published_generation, licenseIds };
+    },
+    async readPublishedPassGeneration(tenantId) {
+      assertTenant(tenantId);
+      const meta = await first("SELECT published_generation FROM early_match_snapshots WHERE tenant_id = ?", tenantId);
+      const generation = meta?.published_generation ?? null;
+      return Number.isSafeInteger(generation) && generation >= 1 ? generation : null;
     },
     async beginBuild(tenantId, at) {
       assertTenant(tenantId);

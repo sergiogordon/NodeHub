@@ -112,13 +112,26 @@ assert.equal(issuancePointReads.scope,'source-only-license-pass-issuance-point-r
 assert.equal(issuancePointReads.productionDeploymentVerified,false);
 assert.deepEqual(issuancePointReads.allowedPaths,['server/license-pass.mjs','server/live-data.mjs']);
 assert.deepEqual(issuancePointReads.addedRuntimeFiles,[]);
+const claimJoin=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-claim-join-delta.json',import.meta.url)));
+assert.equal(claimJoin.baselineSource,'fa6174462608af114903ca62eca77bce7cfd4111');
+assert.equal(claimJoin.scope,'source-only-license-pass-claim-join');
+assert.equal(claimJoin.productionDeploymentVerified,false);
+assert.deepEqual(claimJoin.allowedPaths,['server/bff.mjs','server/license-pass.mjs','server/live-data.mjs','server/storage/d1-early-match-inventory-store.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(claimJoin.addedRuntimeFiles,[]);
 const graphBeforePass=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(passLatency.graphs[entry]??{}))graph[path]=change.before;return graph;};
 assert.deepEqual(authIsolation.allowedPaths,['server/bff.mjs','server/runtime/cloudflare-runtime.mjs']);
 assert.deepEqual(authIsolation.addedRuntimeFiles,[]);
 const graphBeforeAuth=(root,entry)=>{const graph=graphBeforePass(root,entry);for(const [path,change] of Object.entries(authIsolation.graphs[entry]??{}))graph[path]=change.before;return graph;};
 assert.deepEqual(taskStartup.allowedPaths,['server/live-data.mjs','server/task-report.mjs']);
 assert.deepEqual(taskStartup.addedRuntimeFiles,[]);
-const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??taskTimeframe.graphs[entry]?.[path]?.before??graphBeforeAuth(root,entry)[path];
+const localSourceGraphBeforeAudit=(entry,path)=>{
+ const pinned=owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??taskTimeframe.graphs[entry]?.[path]?.before;
+ if(pinned) return pinned;
+ // Files this claim-join delta changes, and that pass-latency/auth do not
+ // rewind, still have to match the bytes those older deltas pinned.
+ if(!passLatency.graphs[entry]?.[path] && !authIsolation.graphs[entry]?.[path] && claimJoin.graphs[entry]?.[path]?.before) return claimJoin.graphs[entry][path].before;
+ return graphBeforeAuth(root,entry)[path];
+};
 const assertHistoricalCandidate=(entry,path,change,message)=>{
  if(grokBroadcastReadCap.graphs[entry]?.[path] || nodehubTiersBilling.graphs[entry]?.[path] || earningsDailyDayFilter.graphs[entry]?.[path] || tasksAllocationRead.graphs[entry]?.[path] || taskTimeframe.graphs[entry]?.[path]) assert.match(change.after,/^[0-9a-f]{64}$/,`${message} pins its exact intermediate source bytes before the following overlay`);
  else assert.equal(change.after,localSourceGraphBeforeAudit(entry,path),message);
@@ -719,13 +732,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(passLatency.graphs[entry]??{})) {
    assert.ok(passLatency.allowedPaths.includes(path),'pass latency changes only the request boundary and target reads');
    assert.equal(expected[path]??null,change.before,'pass latency starts from the exact main graph');
-   assert.equal(change.after,issuancePointReads.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'pass latency pins the candidate runtime bytes');
+   assert.equal(change.after,issuancePointReads.graphs[entry]?.[path]?.before??claimJoin.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'pass latency pins the candidate runtime bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(issuancePointReads.graphs[entry]??{})) {
    assert.ok(issuancePointReads.allowedPaths.includes(path),'issuance point reads stay on the selected license and its pass runtime');
    assert.equal(expected[path]??null,change.before,'issuance point reads start from the pinned latency graph');
-   assert.equal(localGraph(root,entry)[path]??null,change.after,'issuance point reads pin the candidate runtime bytes');
+   assert.equal(change.after,claimJoin.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'issuance point reads pin the candidate runtime bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(claimJoin.graphs[entry]??{})) {
+   assert.ok(claimJoin.allowedPaths.includes(path),'claim join stays on the pass runtime and its published inventory');
+   assert.equal(expected[path]??null,change.before,'claim join starts from the pinned point-read graph');
+   assert.equal(localGraph(root,entry)[path]??null,change.after,'claim join pins the candidate runtime bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

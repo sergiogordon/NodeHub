@@ -250,8 +250,11 @@ AND entry_id = (SELECT entry_id FROM license_pass_pool WHERE tenant_id = ? AND w
 // lifetime count of reservations. The ready marker is checked in the same
 // UPDATE that reserves one row, so a concurrent/partial refresh cannot leak a
 // half-built pool to visitors. Callers that omit a published generation keep
-// the 30-second snapshot window. Public issuance passes the latest published
-// inventory ids instead, so a slow catalog refresh cannot block a claim.
+// the 30-second snapshot window. Tests and the in-memory profile pass the
+// latest published inventory ids. Public D1 issuance does not: paging every
+// unleased id out of D1 and binding it back through json_each was several
+// seconds on a 5,005-license account. The table claim proves the same
+// predicate with a join to the published early-match rows in this database.
 const WALLET_DEFINITION_CLAIM = `UPDATE license_pass_pool
  SET state='reserved',reservation_id=?,reserved_until=?,updated_at=?
  WHERE tenant_id=? AND widget_id=? AND state='available' AND lease_state='not_leased'
@@ -288,6 +291,33 @@ const WALLET_PUBLISHED_CLAIM = `UPDATE license_pass_pool
        AND s.owner_subject_id=d.owner_subject_id AND s.owner_wallet_address=d.owner_wallet_address
        AND s.state='ready' AND s.config_revision=d.inventory_revision
        AND p.license_id IN (SELECT value FROM json_each(?))
+       AND d.state='open' AND d.scalable_mode=1 AND d.explicit_opt_in=1 AND d.hard_limit=0
+       AND d.owner_subject_id=? AND d.owner_wallet_address=? AND d.revision=? AND d.inventory_revision=? AND d.token_hash=?
+       AND (d.pass_expires_at IS NULL OR d.pass_expires_at>?)
+     ORDER BY p.added_at,p.entry_id LIMIT 1
+   )`;
+const WALLET_PUBLISHED_TABLE_CLAIM = `UPDATE license_pass_pool
+ SET state='reserved',reservation_id=?,reserved_until=?,updated_at=?
+ WHERE tenant_id=? AND widget_id=? AND state='available' AND lease_state='not_leased'
+   AND owner_subject_id=? AND owner_wallet_address=?
+   AND entry_id=(
+     SELECT p.entry_id FROM license_pass_pool p
+     JOIN license_pass_wallet_pool_facts f ON f.tenant_id=p.tenant_id AND f.widget_id=p.widget_id AND f.license_id=p.license_id
+     JOIN license_pass_inventory_snapshots s ON s.tenant_id=f.tenant_id AND s.widget_id=f.widget_id AND s.snapshot_id=f.snapshot_id
+     JOIN license_pass_definitions d ON d.tenant_id=p.tenant_id AND d.widget_id=p.widget_id
+     WHERE p.tenant_id=? AND p.widget_id=? AND p.state='available' AND p.lease_state='not_leased'
+       AND p.owner_subject_id=? AND p.owner_wallet_address=?
+       AND f.owner_subject_id=p.owner_subject_id AND f.owner_wallet_address=p.owner_wallet_address
+       AND f.config_revision=d.inventory_revision AND f.snapshot_id=s.snapshot_id
+       AND s.owner_subject_id=d.owner_subject_id AND s.owner_wallet_address=d.owner_wallet_address
+       AND s.state='ready' AND s.config_revision=d.inventory_revision
+       AND EXISTS (
+         SELECT 1 FROM early_match_license_rows e
+         INNER JOIN early_match_snapshots snap
+           ON snap.tenant_id=e.tenant_id AND snap.published_generation=e.generation
+         WHERE e.tenant_id=p.tenant_id AND e.license_id=p.license_id
+           AND e.is_leased=0 AND (e.lease_user_id IS NULL OR e.lease_user_id='')
+       )
        AND d.state='open' AND d.scalable_mode=1 AND d.explicit_opt_in=1 AND d.hard_limit=0
        AND d.owner_subject_id=? AND d.owner_wallet_address=? AND d.revision=? AND d.inventory_revision=? AND d.token_hash=?
        AND (d.pass_expires_at IS NULL OR d.pass_expires_at>?)
@@ -1701,6 +1731,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
 
   function publishedClaimIds(value) {
     if (value === undefined) return null;
+    if (value === true) return true;
     if (!Array.isArray(value)) throw invalid();
     const ids = [];
     const seen = new Set();
@@ -1724,7 +1755,15 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const publishedIds = scalable ? publishedClaimIds(publishedLicenseIds) : null;
     try {
       if (scalable) {
-        const claim = publishedIds
+        const claim = publishedIds === true
+          ? db.prepare(WALLET_PUBLISHED_TABLE_CLAIM).bind(
+            reservationId, expiresAt, updatedAt,
+            tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
+            tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
+            owner.ownerSubjectId, owner.ownerWalletAddress, reservation.configRevision,
+            reservation.inventoryRevision, reservation.tokenHash, createdAt,
+          )
+          : publishedIds
           ? db.prepare(WALLET_PUBLISHED_CLAIM).bind(
             reservationId, expiresAt, updatedAt,
             tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
