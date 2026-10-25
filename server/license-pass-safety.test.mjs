@@ -2106,6 +2106,7 @@ test("d1: existing stock preserves codes and terms with no provider session or c
   try {
     const opened = await walletPass(h, { inventoryLimit: 3 });
     for (const id of ["synthetic-0", "synthetic-1"]) seedExisting(h, id);
+    h.leases.get("synthetic-0").minUptimePercentage = 60;
     const original = structuredClone([...h.leases.entries()]);
     const stocked = await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0", "synthetic-1"], exclusiveStock: true });
     assert.deepEqual(stocked.stockResult, { imported: 2, verified: 0, rejected: [] });
@@ -2118,6 +2119,7 @@ test("d1: existing stock preserves codes and terms with no provider session or c
     const first = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-fast");
     assert.ok(["SYNTHETIC-EXISTING-synthetic-0", "SYNTHETIC-EXISTING-synthetic-1"].includes(first.data.leaseCode));
     assert.equal(first.data.leaseEndsAt, h.leases.get("synthetic-0").endAt);
+    assert.equal(first.data.minimumUptimePercentage, [...h.leases.values()].find(lease => lease.leaseCode === first.data.leaseCode).minUptimePercentage);
     const replay = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-fast");
     assert.deepEqual(replay.data, first.data);
     const [left, right] = await Promise.allSettled([
@@ -2126,6 +2128,7 @@ test("d1: existing stock preserves codes and terms with no provider session or c
     ]);
     assert.equal([left, right].filter(result => result.status === "fulfilled").length, 1);
     assert.notEqual([left, right].find(result => result.status === "fulfilled").value.data.leaseCode, first.data.leaseCode);
+    assert.ok([first.data, [left, right].find(result => result.status === "fulfilled").value.data].some(data => data.minimumUptimePercentage === 60), "the original per-license uptime is returned unchanged");
     await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-empty"), error => error.code === "LICENSE_PASS_POOL_EMPTY");
     assert.deepEqual([...h.leases.entries()], original);
     assert.equal(h.writes.length, 0);

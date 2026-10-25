@@ -13,7 +13,7 @@
     "server/cloudflare-worker.mjs": {
       "server/license-pass.mjs": {
         "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
-        "after": "60467e3f39d6114fe378b293eb8dd7c6b2ce8512b9b8e1369cf811210a245c9e"
+        "after": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb"
       },
       "server/license-pass-issuing-freeze.mjs": {
         "before": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438",
@@ -21,13 +21,13 @@
       },
       "server/storage/d1-license-pass-store.mjs": {
         "before": "80c207f1be58ceb42ede6bb4db6899ad4726b438f9f3b00127564d5e25a1a805",
-        "after": "b25c8ae47a38a7251f6ef5882d0c2a49c1d6d49f24f1ee9fe27534683cabe270"
+        "after": "3fb915c87824b14432248918e50ab5a191ba75422c41203b6c5688721c878ee3"
       }
     },
     "server/owner-manual-api.mjs": {
       "server/license-pass.mjs": {
         "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
-        "after": "60467e3f39d6114fe378b293eb8dd7c6b2ce8512b9b8e1369cf811210a245c9e"
+        "after": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb"
       },
       "server/license-pass-issuing-freeze.mjs": {
         "before": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438",
@@ -37,7 +37,7 @@
     "server/broadcast-community-production-api.mjs": {
       "server/license-pass.mjs": {
         "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
-        "after": "60467e3f39d6114fe378b293eb8dd7c6b2ce8512b9b8e1369cf811210a245c9e"
+        "after": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb"
       },
       "server/license-pass-issuing-freeze.mjs": {
         "before": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438",
@@ -47,7 +47,7 @@
     "server/owner-beta-ocr-worker.mjs": {
       "server/license-pass.mjs": {
         "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
-        "after": "60467e3f39d6114fe378b293eb8dd7c6b2ce8512b9b8e1369cf811210a245c9e"
+        "after": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb"
       },
       "server/license-pass-issuing-freeze.mjs": {
         "before": "26e5e3b3bb4be4c14714d64a84b3727510b9ed0c2ddd7902fce955b8cf3c6438",

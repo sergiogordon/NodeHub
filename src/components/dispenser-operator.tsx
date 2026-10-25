@@ -121,7 +121,9 @@ export function DispenserOperator({
   }
   const syntheticDemoToken = token?.startsWith("demo-fake-not-a-real-secret-") === true;
   const live = widget?.state === "open";
-  const terms = dispenserTermsLine(config.walletOptions?.defaults ?? config.terms);
+  const terms = config.existingCodesOnly
+    ? `${config.terms.sharePercentage}/${100 - config.terms.sharePercentage} · Existing codes keep their original terms`
+    : dispenserTermsLine(config.walletOptions?.defaults ?? config.terms);
   const available = config.pool.available;
   const issued = config.pool.assigned;
   const reserved = config.pool.reserved;

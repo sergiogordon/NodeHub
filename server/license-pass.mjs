@@ -2469,7 +2469,7 @@ export function createLicensePass({
         if (!code || code.licenseId !== licenseId || typeof code.leaseCode !== "string" || !code.leaseCode
           || !Number.isFinite(start) || !Number.isFinite(end) || end <= now() || start > now()
           || Math.abs((end - start) - expectedTerm) > 3.5 * 86400000
-          || code.sharePercentage !== config.sharePercentage || code.minUptimePercentage !== config.minUptimePercentage) throw invalid("LICENSE_PASS_EXISTING_TERMS_MISMATCH", 409);
+          || code.sharePercentage !== config.sharePercentage || !Number.isSafeInteger(code.minUptimePercentage) || code.minUptimePercentage < 0 || code.minUptimePercentage > 100) throw invalid("LICENSE_PASS_EXISTING_TERMS_MISMATCH", 409);
         if ((await store.listLockedLicenseIds(config.tenantId, { licenseIds: [licenseId] })).length) throw invalid("LICENSE_PASS_ALREADY_LEASED", 409);
         // Do not extend a verification timestamp over a changed configuration.
         const current = await currentConfig(config.tenantId, config.widgetId);
@@ -2524,7 +2524,7 @@ export function createLicensePass({
       && code.sharePercentage === ready.sharePercentage
       && code.minUptimePercentage === ready.minUptimePercentage
       && code.startAt === ready.leaseStartAt && code.endAt === ready.leaseEndAt
-      && (!existingCodesOnly() || code.sharePercentage === config.sharePercentage && code.minUptimePercentage === config.minUptimePercentage)
+      && (!existingCodesOnly() || code.sharePercentage === config.sharePercentage)
       && Date.parse(code.endAt) > now();
     if (!owned || flagged || assignedElsewhere || !matches) {
       const absent = !present && owned && !flagged && !assignedElsewhere;

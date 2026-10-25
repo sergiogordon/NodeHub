@@ -2437,7 +2437,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
 
   async function countReadyLeases({ tenantId, widgetId, verifiedAfter = '1970-01-01T00:00:00.000Z', requireMatchingTerms = false } = {}) {
     if (!(await readyLeaseSchemaAvailable())) return 0;
-    const row = await db.prepare(`SELECT COUNT(*) AS count FROM license_pass_ready_leases r JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id JOIN license_pass_definitions d ON d.tenant_id = r.tenant_id AND d.widget_id = r.widget_id WHERE r.tenant_id = ? AND r.widget_id = ? AND r.state = 'ready' AND r.verified_at >= ? AND p.state = 'available' AND p.reservation_id IS NULL AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.min_uptime_percentage = d.min_uptime_percentage AND r.duration_months = d.duration_months))`).bind(assertPattern(tenantId, TENANT_ID), assertPattern(widgetId, WIDGET_ID), stamp(verifiedAfter), requireMatchingTerms ? 1 : 0).first();
+    const row = await db.prepare(`SELECT COUNT(*) AS count FROM license_pass_ready_leases r JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id JOIN license_pass_definitions d ON d.tenant_id = r.tenant_id AND d.widget_id = r.widget_id WHERE r.tenant_id = ? AND r.widget_id = ? AND r.state = 'ready' AND r.verified_at >= ? AND p.state = 'available' AND p.reservation_id IS NULL AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.duration_months = d.duration_months))`).bind(assertPattern(tenantId, TENANT_ID), assertPattern(widgetId, WIDGET_ID), stamp(verifiedAfter), requireMatchingTerms ? 1 : 0).first();
     return row.count;
   }
 
@@ -2565,7 +2565,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
         AND d.owner_subject_id = ? AND d.owner_wallet_address = ?
         AND p.owner_subject_id = d.owner_subject_id AND p.owner_wallet_address = d.owner_wallet_address
         AND d.token_hash = ? AND d.revision = ?
-        AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.min_uptime_percentage = d.min_uptime_percentage AND r.duration_months = d.duration_months))
+        AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.duration_months = d.duration_months))
       ORDER BY r.created_at, r.entry_id LIMIT 1`).bind(tenantId, widgetId, stamp(verifiedAfter), owner.ownerSubjectId, owner.ownerWalletAddress, reservation.tokenHash, reservation.configRevision, requireMatchingTerms ? 1 : 0).first();
     if (!picked) return { assigned: false, entry: null, existing: null };
     const entryId = assertPattern(picked.entry_id, ENTRY_ID);

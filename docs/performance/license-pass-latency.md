@@ -121,9 +121,10 @@ lease creation, including pending reservations from an earlier release.
 The owner imports up to 25 existing pool license IDs through More → Stock
 existing codes. The owner must first remove them from other active dispensers.
 Import checks fresh ownership, recipient/device occupancy, flags, transfers,
-the existing code, matching share/uptime and the original lease window. It
+the existing code, matching reward split and the original lease window. It
 preserves the provider code and timestamps. Unknown or incompatible terms are
-rejected rather than rewritten. The importer has no provider write call.
+rejected rather than rewritten. Each code retains its original uptime
+requirement, which is returned to the visitor. The importer has no provider write call.
 
 Claims require stock verified within 20 minutes. The existing 15-minute cron
 reviews up to 20 stale stock rows per pass without creating replacements,
