@@ -22,11 +22,11 @@
     "server/cloudflare-worker.mjs": {
       "server/audit-log.mjs": {
         "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
-        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+        "after": "58fc472b0eb75b69176f092ba295f198b48a2b1e00d6cd149b59d7db84be988e"
       },
       "server/bff.mjs": {
         "before": "9f65f6db66ebc4b508e1cc0a79f0fe69cf24cbb51179e0ea336b79df8a94c5f1",
-        "after": "efc08fd6934cfd31d0b02cd29163b33696e4a39e14e5e5fe57753402a7eff273"
+        "after": "359e2a95169d1190afdca03bcd60d425ccfeda678149cd1e8fea40b86543a9b3"
       },
       "server/grok-lease-extend-store.mjs": {
         "before": null,
@@ -38,49 +38,49 @@
       },
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
-        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+        "after": "e8e5f9bb44d224892e458c1e4d654dda544f6493506562637dcef784a6a75120"
       }
     },
     "server/owner-manual-api.mjs": {
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
-        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+        "after": "e8e5f9bb44d224892e458c1e4d654dda544f6493506562637dcef784a6a75120"
       }
     },
     "server/broadcast-community-production-api.mjs": {
       "server/audit-log.mjs": {
         "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
-        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+        "after": "58fc472b0eb75b69176f092ba295f198b48a2b1e00d6cd149b59d7db84be988e"
       },
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
-        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+        "after": "e8e5f9bb44d224892e458c1e4d654dda544f6493506562637dcef784a6a75120"
       }
     },
     "server/owner-beta-ocr-worker.mjs": {
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
-        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+        "after": "e8e5f9bb44d224892e458c1e4d654dda544f6493506562637dcef784a6a75120"
       }
     },
     "server/owner-context72-community-worker.mjs": {
       "server/audit-log.mjs": {
         "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
-        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+        "after": "58fc472b0eb75b69176f092ba295f198b48a2b1e00d6cd149b59d7db84be988e"
       },
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
-        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+        "after": "e8e5f9bb44d224892e458c1e4d654dda544f6493506562637dcef784a6a75120"
       }
     },
     "server/owner-manual-production-worker.mjs": {
       "server/audit-log.mjs": {
         "before": "f6e5224f14d2c726d13ecafba6cae16ab4d2e03c878ba9aa3612d8876151dd85",
-        "after": "1d5fa6547178d93311c03aebdfcd0dbbd0fc130e3c3809f22dc58ef1a3002d3f"
+        "after": "58fc472b0eb75b69176f092ba295f198b48a2b1e00d6cd149b59d7db84be988e"
       },
       "server/bff.mjs": {
         "before": "9f65f6db66ebc4b508e1cc0a79f0fe69cf24cbb51179e0ea336b79df8a94c5f1",
-        "after": "efc08fd6934cfd31d0b02cd29163b33696e4a39e14e5e5fe57753402a7eff273"
+        "after": "359e2a95169d1190afdca03bcd60d425ccfeda678149cd1e8fea40b86543a9b3"
       },
       "server/grok-lease-extend-store.mjs": {
         "before": null,
@@ -92,7 +92,7 @@
       },
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
-        "after": "9ef7b7968101664aafeaf1c04a023fc9a37e5ca1c32c933a4d4c07559b92a4b3"
+        "after": "e8e5f9bb44d224892e458c1e4d654dda544f6493506562637dcef784a6a75120"
       }
     }
   }

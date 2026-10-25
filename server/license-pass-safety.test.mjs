@@ -2248,7 +2248,7 @@ test("d1: a published pass claims a pre-issued code, replays it, and falls back 
   const h = harness("d1", { licenseCount: 3, env: READY_POOL_ENV });
   try {
     const opened = await walletPass(h, { inventoryLimit: 3 });
-    assert.equal(opened.widget.readyLeaseLimit, 1000);
+    assert.equal(opened.widget.readyLeaseLimit, 0);
     const configured = await change(h, opened.widget, "wallet-configure", {
       explicitOptIn: true,
       inventoryLimit: 3,

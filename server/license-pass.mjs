@@ -84,7 +84,9 @@ import { ProviderError } from "./provider-http.mjs";
 export const LICENSE_PASS_RESERVATION_TTL_MS = 15 * 60 * 1000;
 
 /** Per-pass ceiling for codes created before a visitor arrives. 0 disables the pool. */
-export const LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT = 1000;
+export const LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT = 0;
+/** Signed automation may raise the ready pool only within this ceiling. */
+export const LICENSE_PASS_AUTOMATION_READY_LEASE_LIMIT_MAX = 50;
 /** Background creates stay inside this window so a refill cannot stampede the provider. */
 export const LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE = 4;
 
@@ -2604,7 +2606,15 @@ export function createLicensePass({
     return stored;
   }
 
-  async function fillReadyLeasePool({ maxCreates = 2 } = {}) {
+  async function resolveScalableWidgetByName(tenantId, widgetName) {
+    if (typeof store.listDefinitions !== "function") throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+    const matches = (await store.listDefinitions(tenantId)).filter(row => row?.scalableMode === true && row?.name === widgetName);
+    if (matches.length === 0) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+    if (matches.length > 1) throw invalid("LICENSE_PASS_WIDGET_AMBIGUOUS", 409);
+    return matches[0];
+  }
+
+  async function fillReadyLeasePool({ maxCreates = 2, tenantId: scopeTenantId = null, widgetId: scopeWidgetId = null } = {}) {
     if (existingCodesOnly()) {
       if (!readyPoolEnabled() || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: true };
       let reviewed = 0;
@@ -2630,6 +2640,8 @@ export function createLicensePass({
     const open = await store.listOpenScalableWidgetDefinitions();
     let created = 0;
     for (const { tenantId, widgetId } of open) {
+      if (scopeTenantId && tenantId !== scopeTenantId) continue;
+      if (scopeWidgetId && widgetId !== scopeWidgetId) continue;
       if (created >= budget) break;
       try {
         const config = await currentConfig(tenantId, widgetId);
@@ -3513,6 +3525,53 @@ export function createLicensePass({
       return fillReadyLeasePool(options);
     },
 
+    async replenishReadyLeasePoolAutomation({ tenantId, widgetName, maxRounds = 16, maxCreates = LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE } = {}) {
+      if (!scalableModeEnabled()) throw invalid("LICENSE_PASS_SCALABLE_DISABLED", 503);
+      const widget = await resolveScalableWidgetByName(tenantId, widgetName);
+      let created = 0;
+      let rounds = 0;
+      let limited = false;
+      let skipped = false;
+      for (; rounds < maxRounds; rounds += 1) {
+        const result = await fillReadyLeasePool({ maxCreates, tenantId, widgetId: widget.widgetId });
+        created += result.created ?? 0;
+        limited = limited || result.limited === true;
+        if (result.skipped || result.limited || (result.created ?? 0) === 0) {
+          skipped = result.skipped === true;
+          break;
+        }
+        const config = await currentConfig(tenantId, widget.widgetId);
+        const limit = config?.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT;
+        if (!Number.isSafeInteger(limit) || limit < 1) break;
+        const readyCount = await store.countReadyLeases({ tenantId, widgetId: widget.widgetId });
+        if (readyCount >= limit) break;
+      }
+      const config = await currentConfig(tenantId, widget.widgetId);
+      const readyLeaseLimit = config?.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT;
+      const readyCount = await store.countReadyLeases({ tenantId, widgetId: widget.widgetId });
+      return { widgetId: widget.widgetId, widgetName: widget.name, created, rounds, limited, skipped, readyCount, readyLeaseLimit };
+    },
+
+    async setReadyLeaseLimitAutomation({ tenantId, widgetName, readyLeaseLimit, expectedRevision }) {
+      if (!scalableModeEnabled()) throw invalid("LICENSE_PASS_SCALABLE_DISABLED", 503);
+      if (!Number.isInteger(readyLeaseLimit) || readyLeaseLimit < 0 || readyLeaseLimit > LICENSE_PASS_AUTOMATION_READY_LEASE_LIMIT_MAX) {
+        throw invalid("LICENSE_PASS_READY_LEASE_LIMIT_INVALID", 400);
+      }
+      const widget = await resolveScalableWidgetByName(tenantId, widgetName);
+      const config = await currentConfig(tenantId, widget.widgetId);
+      if (!config || config.policyVersion !== 2) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+      if (config.revision !== expectedRevision) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
+      const at = stamp();
+      const next = {
+        ...config,
+        readyLeaseLimit,
+        updatedAt: at,
+      };
+      if (!await store.writeDefinition(next, expectedRevision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
+      const saved = await currentConfig(tenantId, widget.widgetId);
+      return { widgetId: saved.widgetId, widgetName: saved.name, readyLeaseLimit: saved.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT, revision: saved.revision };
+    },
+
     async scheduledWalletInventoryRefresh() {
       await reconcileIncidentAllocation();
       try { await auditIncidentPool(); } catch { /* the pool recount must not block the inventory refresh */ }
@@ -3530,7 +3589,7 @@ export function createLicensePass({
       }
       let readyPool = { created: 0, skipped: true };
       if (readyPoolEnabled()) {
-        try { readyPool = await fillReadyLeasePool({ maxCreates: 2 }); } catch { readyPool = { created: 0, skipped: false }; }
+        try { readyPool = await fillReadyLeasePool({ maxCreates: LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE }); } catch { readyPool = { created: 0, skipped: false }; }
       }
       return { refreshed, skipped: false, readyPool };
     },

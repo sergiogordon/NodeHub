@@ -1,0 +1,22 @@
+{
+  "baselineSource": "2c6f17114dce75168cc9758a92e4e8f86ec6ddc5",
+  "purpose": "Signed Grok automation for CCV ready lease limits and replenishment.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/grok-license-pass-ready-pool.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/grok-license-pass-ready-pool.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/grok-license-pass-ready-pool.mjs": {
+        "before": null,
+        "after": "7d9bc9236a9e03c24f88936fceb2812d792cd7d289f88f3872e5a811ffa6997a"
+      }
+    }
+  }
+}

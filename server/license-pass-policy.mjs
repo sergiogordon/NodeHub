@@ -75,7 +75,7 @@ export function normalizeWalletInventoryPolicy(input = {}, previous = {}) {
   const inventoryLimit = input.inventoryLimit === undefined ? previous.inventoryLimit ?? 1000 : input.inventoryLimit;
   if (typeof scalableMode !== "boolean" || typeof explicitOptIn !== "boolean") fail("LICENSE_PASS_POLICY_INVALID");
   if (!Number.isSafeInteger(inventoryLimit) || inventoryLimit < 1 || inventoryLimit > 1000) fail("LICENSE_PASS_INVENTORY_LIMIT_INVALID");
-  const readyLeaseLimit = input.readyLeaseLimit === undefined ? previous.readyLeaseLimit ?? 1000 : input.readyLeaseLimit;
+  const readyLeaseLimit = input.readyLeaseLimit === undefined ? previous.readyLeaseLimit ?? 0 : input.readyLeaseLimit;
   if (!Number.isSafeInteger(readyLeaseLimit) || readyLeaseLimit < 0 || readyLeaseLimit > 1000) fail("LICENSE_PASS_READY_LEASE_LIMIT_INVALID");
   if (explicitOptIn && !scalableMode) fail("LICENSE_PASS_OPT_IN_REQUIRES_WALLET_MODE", 409);
   const subjectSource = input.ownerSubjectId === undefined ? previous.ownerSubjectId ?? null : input.ownerSubjectId;
@@ -96,7 +96,7 @@ export function assertWalletInventoryPolicy(config, { origin, now }) {
   if (config?.policyVersion !== 2 || config.scalableMode !== true || config.explicitOptIn !== true
     || config.hardLimit !== 0 || !config.ownerSubjectId || !normalizedWalletAddress(config.ownerWalletAddress)
     || !Number.isSafeInteger(config.inventoryLimit) || config.inventoryLimit < 1 || config.inventoryLimit > 1000
-    || !Number.isSafeInteger(config.readyLeaseLimit ?? 1000) || (config.readyLeaseLimit ?? 1000) < 0 || (config.readyLeaseLimit ?? 1000) > 1000
+    || !Number.isSafeInteger(config.readyLeaseLimit ?? 0) || (config.readyLeaseLimit ?? 0) < 0 || (config.readyLeaseLimit ?? 0) > 1000
     || !Array.isArray(config.allowedOrigins)) fail("LICENSE_PASS_POLICY_REQUIRED", 403);
   if (config.state !== "open") fail("LICENSE_PASS_WIDGET_CLOSED", 403);
   if (config.passExpiresAt && Date.parse(config.passExpiresAt) <= now) fail("LICENSE_PASS_EXPIRED", 403);

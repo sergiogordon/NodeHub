@@ -11,6 +11,7 @@ assert.deepEqual(unboundStock.allowedPaths,['server/license-pass.mjs']);
 assert.deepEqual(unboundStock.addedRuntimeFiles,[]);
 const existingStock=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-existing-stock-delta.json',import.meta.url)));
 const grokLeaseExtend=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-lease-extend-delta.json',import.meta.url)));
+const readyPoolAutomation=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-ready-pool-automation-delta.json',import.meta.url)));
 assert.equal(existingStock.baselineSource,'b86b91abe468cd22480bc98e6ddaf7f910a948a7');
 assert.deepEqual(existingStock.allowedPaths,["server/license-pass.mjs","server/license-pass-issuing-freeze.mjs","server/storage/d1-license-pass-store.mjs"]);
 assert.deepEqual(existingStock.addedRuntimeFiles,[]);
@@ -805,6 +806,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(grokLeaseExtend.allowedPaths.includes(path)||grokLeaseExtend.addedRuntimeFiles.includes(path),'grok lease extend stays within its signed automation runtime');
    assert.equal(expected[path]??null,change.before,'grok lease extend starts from the pinned main graph');
    assert.equal(change.after,localGraph(root,entry)[path]??null,'grok lease extend binds the exact local source bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(readyPoolAutomation.graphs[entry]??{})) {
+   assert.ok(readyPoolAutomation.allowedPaths.includes(path)||readyPoolAutomation.addedRuntimeFiles.includes(path),'ready pool automation stays within its signed runtime');
+   assert.equal(expected[path]??null,change.before,'ready pool automation starts from the pinned grok lease extend graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'ready pool automation binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
