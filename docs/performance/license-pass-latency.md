@@ -168,9 +168,15 @@ verification returns `LICENSE_PASS_BUSY` (503). Both signal coalesced refill.
 They never fall through to provider creation. Passes explicitly configured with
 limit zero retain the existing live behavior. The existing-code-only flag,
 origin/token/tenant/owner checks, pause/freeze gates and replay contract remain.
-Ready admission is durable across isolates: per client 64/10 seconds and
-120/minute, plus 500/minute per widget; subjects are purpose-derived HMACs.
-These bounds allow a shared CCV server address to submit a fifty-request burst.
+Ready admission is durable across isolates. Anonymous clients retain two
+requests/10 seconds and six/minute. The CCV pass requires a read-only decision
+from its pinned admission endpoint for the exact saved request key/email and
+current widget-token hash. Only admitted demand receives the shared-egress
+64/10-second,120/minute quota; the per-widget ceiling remains500/minute and
+proof checks have their own500/minute bound. Subjects are purpose-derived HMACs.
+Invented keys, changed emails, wrong-widget proof and attestor outages cannot
+consume CCV stock. A verified demand cannot mint through another dispenser.
+No new credential, signing key or connector permission is introduced.
 
 Refill reserves durable operations before dispatch, including failed attempts
 in a global four-attempt/minute ceiling. Ready plus unresolved operations must

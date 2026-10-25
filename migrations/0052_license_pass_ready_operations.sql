@@ -63,3 +63,6 @@ ALTER TABLE license_pass_ready_leases ADD COLUMN review_attempted_at TEXT
   CHECK (review_attempted_at IS NULL OR review_attempted_at LIKE '____-__-__T__:__:__.___Z');
 CREATE INDEX license_pass_ready_review_schedule
   ON license_pass_ready_leases (tenant_id, widget_id, state, review_attempted_at, verified_at);
+
+-- A verified external demand cannot mint again by switching dispensers.
+CREATE INDEX license_pass_reservations_demand_lookup ON license_pass_reservations (claim_hash);

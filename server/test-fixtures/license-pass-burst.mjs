@@ -6,7 +6,7 @@ import { createSqliteD1 } from "../storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "../storage/migration-fixtures.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from "../license-pass-provider.mjs";
 const ACCOUNT = "acct_synthetic_pilot";
-export const SITE = "https://partner.example";
+export const SITE = "https://unetwork.crowncapitalventures.us";
 export const START = Date.parse("2026-10-01T00:00:00.000Z");
 const OWNER_WALLET = `0x${"a".repeat(40)}`;
 const READY_POOL_ENV = { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: "0", NODEHUB_GROK_LICENSE_PASS_READY_POOL: "1" };
@@ -32,11 +32,18 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
   }]));
   rowsPatch(rows);
   const creates = [];
+  const admissions = new Map();
   const leases = new Map();
   let clock = START;
   const dependencies = {
     store,
     sendReadyQueue,
+    verifyReadyAdmission: async demand => {
+      if (faults.admission) throw new Error('SYNTHETIC_ADMISSION_UNAVAILABLE');
+      const accepted = admissions.get(demand.requestKey);
+      return !!accepted && accepted.email === demand.email && accepted.tokenHash === demand.tokenHash
+        && accepted.tenantId === demand.tenantId && accepted.widgetId === demand.widgetId;
+    },
     env: { ...READY_POOL_ENV, ...envPatch },
     now: () => clock,
     sessions: { requireSession: async () => ({ tenantId: tenantId, subjectId: ownerSubjectId, walletAddress: ownerWallet, accessToken: "tok" }) },
@@ -121,8 +128,9 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
   const feature = createLicensePass(dependencies);
   return {
     feature,
-    tenantId, ownerWallet, leases, faults, now: () => clock,
+    tenantId, ownerWallet, leases, faults, admissions, now: () => clock,
     newFeature: () => createLicensePass(dependencies),
+    newIsolate: () => createLicensePass({ ...dependencies, store:createD1LicensePassStore({db,storageKey:'5b'.repeat(32)}) }),
     metrics,
     resetMetrics: () => { for (const key in metrics) metrics[key] = 0; },
     store,

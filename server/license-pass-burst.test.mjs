@@ -5,7 +5,8 @@ import { d1ReadyHarness, openWalletPass, SITE } from './test-fixtures/license-pa
 async function configure(h, limit = 50) {
   const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: h.rows.size });
   await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: limit, expectedRevision: pass.widget.revision });
-  return pass;
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  return { ...pass, admit: (requestKey,email) => h.admissions.set(requestKey,{ email, tenantId:h.tenantId, widgetId:pass.widget.widgetId, tokenHash:config.tokenHash }) };
 }
 
 async function stock(h, pass, count) {
@@ -18,7 +19,9 @@ async function stock(h, pass, count) {
 }
 
 function body(pass, index) {
-  return { widgetId: pass.widget.widgetId, token: pass.token, requestKey: `burst-request-fixture-${index}`, email: `synthetic-${index}@example.com` };
+  const requestKey = `burst-request-fixture-${index}`, email = `synthetic-${index}@example.com`;
+  pass.admit(requestKey,email);
+  return { widgetId: pass.widget.widgetId, token: pass.token, requestKey, email };
 }
 const options = { origin: SITE, clientKey: 'synthetic-ccv-shared-egress' };
 
@@ -191,7 +194,7 @@ test('D1 two tenants each fulfill a 50-request shared-egress burst without shari
   t.after(a.close);
   const [pa, pb] = await Promise.all([configure(a), configure(b)]);
   await Promise.all([stock(a, pa, 50), stock(b, pb, 50)]);
-  const result = await Promise.all([a, b].flatMap((h, index) => Array.from({ length: 50 }, (_, i) => h.newFeature().request(body(index ? pb : pa, i), options))));
+  const result = await Promise.all([a, b].flatMap((h, index) => Array.from({ length: 50 }, (_, i) => h.newFeature().request(body(index ? pb : pa, `${index}-${i}`), options))));
   assert.equal(new Set(result.map(row => row.data.leaseCode)).size, 100);
   assert.equal(a.metrics.createAttempts + b.metrics.createAttempts, 0);
   const groups = (await a.db.prepare("SELECT tenant_id,COUNT(*) AS n FROM license_pass_reservations WHERE state='assigned' GROUP BY tenant_id").all()).results;
@@ -370,4 +373,68 @@ fixture('D1 failed verification advances scheduling without granting freshness o
   assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE verified_at=?').bind(new Date(h.now()).toISOString()).first()).n, 2);
   assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE review_attempted_at IS NOT NULL').first()).n, 6);
   assert.equal(h.metrics.createAttempts, 0);
+});
+
+fixture('D1 invented CCV keys and emails cannot drain prepared stock from one address', { licenseCount: 50 }, async (h, pass) => {
+  await stock(h, pass, 50);
+  const results = await Promise.allSettled(Array.from({ length: 50 }, (_, i) => h.newFeature().request({ widgetId:pass.widget.widgetId,token:pass.token,requestKey:`invented-demand-key-${i}`,email:`invented-${i}@example.com` },options)));
+  assert.ok(results.every(row=>row.status==='rejected' && row.reason.code==='LICENSE_PASS_ADMISSION_REQUIRED'));
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n,0);
+  assert.equal(await h.store.countReadyLeases({tenantId:h.tenantId,widgetId:pass.widget.widgetId,nowAt:new Date(h.now()).toISOString()}),50);
+  assert.equal(h.metrics.createAttempts,0);
+});
+
+fixture('D1 an admitted key cannot be paired with caller-chosen different emails', { licenseCount: 50 }, async (h, pass) => {
+  await stock(h, pass, 50);
+  const original = body(pass,'one-admitted-visitor');
+  const results = await Promise.allSettled(Array.from({length:50},(_,i)=>h.newFeature().request({...original,email:`forged-${i}@example.com`},options)));
+  assert.ok(results.every(row=>row.status==='rejected' && row.reason.code==='LICENSE_PASS_ADMISSION_REQUIRED'));
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n,0);
+});
+
+fixture('D1 proof unavailability cannot grant the shared-egress allowance', { licenseCount: 50, faults:{admission:true} },async(h,pass)=>{
+  await stock(h,pass,50);
+  const results=await Promise.allSettled(Array.from({length:50},(_,i)=>h.newFeature().request(body(pass,i),options)));
+  assert.ok(results.every(row=>row.status==='rejected' && row.reason.code==='LICENSE_PASS_ADMISSION_REQUIRED'));
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n,0);
+});
+
+fixture('D1 anonymous limits remain two per ten seconds across Worker isolates', {licenseCount:1},async(h,pass)=>{
+  const results=await Promise.all(Array.from({length:50},()=>h.store.consumeReadyAdmission({tenantId:h.tenantId,widgetId:pass.widget.widgetId,clientKey:'synthetic-anonymous-ip',nowAt:h.now()})));
+  assert.equal(results.filter(Boolean).length,2);
+  h.advance(61000);
+  assert.equal(await h.store.consumeReadyAdmission({tenantId:h.tenantId,widgetId:pass.widget.widgetId,clientKey:'synthetic-anonymous-ip',nowAt:h.now()}),true);
+});
+
+test('D1 an admitted demand cannot obtain another code by switching tenants',async t=>{
+ t.mock.method(console,'log',()=>{});
+ const a=d1ReadyHarness({licenseCount:1,tenantId:'acct_synthetic_proof_a'});
+ const b=d1ReadyHarness({licenseCount:1,tenantId:'acct_synthetic_proof_b',ownerWallet:`0x${'b'.repeat(40)}`,dbOverride:{...a.db,exec(){},close(){}}});
+ t.after(a.close);
+ const [pa,pb]=await Promise.all([configure(a,1),configure(b,1)]);
+ await Promise.all([stock(a,pa,1),stock(b,pb,1)]);
+ const result=await Promise.allSettled([a.feature.request(body(pa,'same-proof'),options),b.feature.request(body(pb,'same-proof'),options)]);
+ assert.equal(result.filter(row=>row.status==='fulfilled').length,1);
+ assert.equal((await a.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n,1);
+});
+
+test('D1 denied admission cannot signal provider refill on an empty pool',async t=>{
+ t.mock.method(console,'log',()=>{});
+ const messages=[];
+ const h=d1ReadyHarness({licenseCount:1,sendReadyQueue:async message=>messages.push(message)});
+ t.after(h.close);
+ const pass=await configure(h,1);
+ await assert.rejects(()=>h.feature.request({widgetId:pass.widget.widgetId,token:pass.token,requestKey:'invented-request-key',email:'invented@example.com'},options),{code:'LICENSE_PASS_ADMISSION_REQUIRED'});
+ assert.equal(messages.length,0);
+ assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_jobs').first()).n,0);
+ assert.equal(h.metrics.createAttempts,0);
+});
+
+fixture('D1 fifty independent store instances fulfill fifty independently admitted requests', {licenseCount:50},async(h,pass)=>{
+ await stock(h,pass,50);
+ h.resetMetrics();
+ const results=await Promise.all(Array.from({length:50},(_,i)=>h.newIsolate().request(body(pass,i),options)));
+ assert.equal(new Set(results.map(row=>row.data.leaseCode)).size,50);
+ assert.equal(h.metrics.createAttempts,0);
+ assert.equal(h.metrics.sessions,0);
 });

@@ -1376,7 +1376,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
   }
 
   let admissionKey;
-  async function consumeReadyAdmission({ tenantId, widgetId, clientKey, nowAt } = {}) {
+  async function consumeReadyAdmission({ tenantId, widgetId, clientKey, nowAt, verifiedDemand = false } = {}) {
     if (!rawKey) throw invalid();
     const tenant = assertPattern(tenantId, TENANT_ID), widget = assertPattern(widgetId, WIDGET_ID);
     if (!Number.isSafeInteger(nowAt) || nowAt < 1 || typeof clientKey !== 'string' || clientKey.length > 256) throw invalid();
@@ -1385,8 +1385,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       const bytes = new Uint8Array(await crypto.subtle.sign('HMAC', await admissionKey, new TextEncoder().encode(value)));
       return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
     };
-    const [client, aggregate] = await Promise.all([hash(`${tenant}:${widget}:client:${clientKey}`), hash(`${tenant}:${widget}:all`)]);
-    const windows = [[client, 10_000, 64], [client, 60_000, 120], [aggregate, 60_000, 500]];
+    const [client, aggregate] = await Promise.all([hash(`${tenant}:${widget}:${verifiedDemand ? 'relay' : 'visitor'}:${clientKey}`), hash(`${tenant}:${widget}:all`)]);
+    const windows = [[client, 10_000, verifiedDemand ? 64 : 2], [client, 60_000, verifiedDemand ? 120 : 6], [aggregate, 60_000, 500]];
     const result = await db.batch([
       db.prepare('DELETE FROM license_pass_ready_admission WHERE expires_at <= ?').bind(nowAt),
       ...windows.map(([subject, duration, maximum]) => {
@@ -1400,6 +1400,23 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       const count = rowsOf(result[index + 1])[0]?.attempt_count;
       return Number.isSafeInteger(count) && count > 0 && count <= maximum;
     });
+  }
+
+  async function consumeReadyProofBudget({ tenantId, widgetId, nowAt } = {}) {
+    if (!rawKey || !Number.isSafeInteger(nowAt) || nowAt < 1) throw invalid();
+    const tenant = assertPattern(tenantId, TENANT_ID), widget = assertPattern(widgetId, WIDGET_ID);
+    admissionKey ??= deriveHmacKey(rawKey, 'license-pass-ready-admission-v1');
+    const bytes = new Uint8Array(await crypto.subtle.sign('HMAC', await admissionKey, new TextEncoder().encode(`${tenant}:${widget}:proof-checks`)));
+    const hash = [...bytes].map(byte => byte.toString(16).padStart(2,'0')).join('');
+    const start = Math.floor(nowAt / 60000) * 60000;
+    const result = await db.batch([
+      db.prepare('DELETE FROM license_pass_ready_admission WHERE expires_at<=?').bind(nowAt),
+      db.prepare(`INSERT INTO license_pass_ready_admission (tenant_id,widget_id,subject_hash,window_ms,window_started_at,attempt_count,expires_at)
+        VALUES (?,?,?,60000,?,1,?) ON CONFLICT (tenant_id,widget_id,subject_hash,window_ms,window_started_at)
+        DO UPDATE SET attempt_count=MIN(license_pass_ready_admission.attempt_count+1,501) RETURNING attempt_count`).bind(tenant,widget,hash,start,start+60000),
+    ]);
+    const count = rowsOf(result[1])[0]?.attempt_count;
+    return Number.isSafeInteger(count) && count > 0 && count <= 500;
   }
 
   /**
@@ -2904,7 +2921,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     };
   }
 
-  async function claimReadyLease({ reservation, job, verifiedAfter = '1970-01-01T00:00:00.000Z', requireMatchingTerms = false } = {}) {
+  async function claimReadyLease({ reservation, job, verifiedAfter = '1970-01-01T00:00:00.000Z', requireMatchingTerms = false, verifiedDemand = false } = {}) {
     if (!(await readyLeaseSchemaAvailable())) return { assigned: false, entry: null, existing: null };
     const { tenantId, reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, jobId } = claimValues(reservation, job);
     if (reservation.scalableMode !== true) return { assigned: false, entry: null, existing: null };
@@ -2930,8 +2947,9 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
                 AND d.token_hash = ? AND d.revision = ? AND d.inventory_revision = ?
                 AND (d.pass_expires_at IS NULL OR d.pass_expires_at > ?)
                 AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.duration_months = d.duration_months))
+                AND (? = 0 OR NOT EXISTS (SELECT 1 FROM license_pass_reservations previous WHERE previous.claim_hash=? AND (previous.tenant_id<>? OR previous.widget_id<>?)))
               ORDER BY r.created_at, r.entry_id LIMIT 1)
-          RETURNING entry_id`).bind(reservationId, expiresAt, updatedAt, tenantId, widgetId, tenantId, widgetId, stamp(verifiedAfter), createdAt, owner.ownerSubjectId, owner.ownerWalletAddress, reservation.tokenHash, reservation.configRevision, reservation.inventoryRevision, createdAt, requireMatchingTerms ? 1 : 0),
+          RETURNING entry_id`).bind(reservationId, expiresAt, updatedAt, tenantId, widgetId, tenantId, widgetId, stamp(verifiedAfter), createdAt, owner.ownerSubjectId, owner.ownerWalletAddress, reservation.tokenHash, reservation.configRevision, reservation.inventoryRevision, createdAt, requireMatchingTerms ? 1 : 0, verifiedDemand ? 1 : 0, claimHash, tenantId, widgetId),
         db.prepare(`INSERT INTO license_pass_reservations (${RESERVATION_INSERT_COLUMNS})
           SELECT p.tenant_id, ?, p.widget_id, p.entry_id, p.license_id, p.alias, ?, 'reserved', NULL, ?, ?, ?, p.owner_subject_id, p.owner_wallet_address, p.selected_group_id, 1, d.revision, d.inventory_revision
           FROM license_pass_pool p JOIN license_pass_definitions d ON d.tenant_id = p.tenant_id AND d.widget_id = p.widget_id
@@ -2988,6 +3006,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     claimReservation,
     claimReadyLease,
     consumeReadyAdmission,
+    consumeReadyProofBudget,
     resumeReadyLeaseClaim,
     putReadyLease,
     reserveReadyLeaseOperation,
