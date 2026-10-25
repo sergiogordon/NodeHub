@@ -18,7 +18,7 @@
       },
       "server/license-pass.mjs": {
         "before": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57",
-        "after": "6110518cfab02494812a8de90b3d6adbc40022e7f6a6ffadee09af76f6998d38"
+        "after": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91"
       },
       "server/license-pass-policy.mjs": {
         "before": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7",
@@ -32,7 +32,7 @@
     "server/owner-manual-api.mjs": {
       "server/license-pass.mjs": {
         "before": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57",
-        "after": "6110518cfab02494812a8de90b3d6adbc40022e7f6a6ffadee09af76f6998d38"
+        "after": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91"
       },
       "server/license-pass-policy.mjs": {
         "before": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7",
@@ -42,7 +42,7 @@
     "server/broadcast-community-production-api.mjs": {
       "server/license-pass.mjs": {
         "before": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57",
-        "after": "6110518cfab02494812a8de90b3d6adbc40022e7f6a6ffadee09af76f6998d38"
+        "after": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91"
       },
       "server/license-pass-policy.mjs": {
         "before": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7",
@@ -52,7 +52,7 @@
     "server/owner-beta-ocr-worker.mjs": {
       "server/license-pass.mjs": {
         "before": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57",
-        "after": "6110518cfab02494812a8de90b3d6adbc40022e7f6a6ffadee09af76f6998d38"
+        "after": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91"
       },
       "server/license-pass-policy.mjs": {
         "before": "d651a1ee36a18c389aeadacb97b49a32b5ecb8ba2f06a1849c1780d03d68fcd7",

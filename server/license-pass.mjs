@@ -2386,7 +2386,7 @@ export function createLicensePass({
   async function reviewReadyLease(session, config, ready) {
     const at = stamp();
     if (typeof validateWalletSelection !== "function" || typeof readLeaseCode !== "function") return true;
-    let target = null;
+    let target;
     try {
       const verified = await validateWalletSelection(session, {
         licenseId: ready.licenseId,
