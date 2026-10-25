@@ -21,7 +21,12 @@ const revertGraph=(graph,changes)=>{
  }
  return graph;
 };
-const graphBeforeReadyPoolAutomation=(root,entry)=>revertGraph(localGraph(root,entry),readyPoolAutomation.graphs[entry]);
+const burstCapacity=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-burst-capacity-delta.json',import.meta.url)));
+assert.equal(burstCapacity.baselineSource,'fef307f769f9d504e242199721d37883c148921a');
+assert.equal(burstCapacity.productionDeploymentVerified,false);
+assert.equal(burstCapacity.productionMigrationApplied,false);
+const graphBeforeBurst=(root,entry)=>revertGraph(localGraph(root,entry),burstCapacity.graphs[entry]);
+const graphBeforeReadyPoolAutomation=(root,entry)=>revertGraph(graphBeforeBurst(root,entry),readyPoolAutomation.graphs[entry]);
 const graphBeforeGrokLease=(root,entry)=>revertGraph(graphBeforeReadyPoolAutomation(root,entry),grokLeaseExtend.graphs[entry]);
 const graphBeforeUnboundStock=(root,entry)=>revertGraph(graphBeforeGrokLease(root,entry),unboundStock.graphs[entry]);
 const graphBeforeExistingStock=(root,entry)=>revertGraph(graphBeforeUnboundStock(root,entry),existingStock.graphs[entry]);
@@ -244,7 +249,7 @@ const context72CommunityGraph=nodehubTiersBilling.graphs[context72CommunityEntry
 assert.ok(context72CommunityGraph,'the opt-in context72 community Worker has its own reviewed source graph');
 for(const [path,change] of Object.entries(context72CommunityGraph)) {
  assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'context72 community billing changes stay in the reviewed runtime');
- assert.equal(change.after,grokLeaseExtend.graphs[context72CommunityEntry]?.[path]?.before??localGraph(root,context72CommunityEntry)[path]??null,'context72 community source bytes match the pinned candidate');
+ assert.equal(change.after,grokLeaseExtend.graphs[context72CommunityEntry]?.[path]?.before??graphBeforeBurst(root,context72CommunityEntry)[path]??null,'context72 community source bytes match the pinned candidate');
 }
 assert.equal(context72CommunityGraph['server/owner-context72-broadcast-community-production-api.mjs']?.before,'e4fc5f335e55582bf6dfe425a8bede316b879f714bf16a43aa824a8ab419fd53','context72 community API starts from the verified NodeHub baseline');
 const ownerManualProductionEntry='server/owner-manual-production-worker.mjs';
@@ -254,7 +259,7 @@ assert.deepEqual(Object.keys(ownerManualProductionGraph).sort(),['server/owner-c
 for(const [path,change] of Object.entries(ownerManualProductionGraph)) {
  assert.ok(nodehubTiersBilling.allowedPaths.includes(path),'owner-manual final-edge guards stay within the reviewed runtime');
  assert.match(change.before,/^[0-9a-f]{64}$/);
- assert.equal(change.after,grokLeaseExtend.graphs[ownerManualProductionEntry]?.[path]?.before??localGraph(root,ownerManualProductionEntry)[path],'owner-manual final-edge guard sources match the exact candidate bytes');
+ assert.equal(change.after,grokLeaseExtend.graphs[ownerManualProductionEntry]?.[path]?.before??graphBeforeBurst(root,ownerManualProductionEntry)[path],'owner-manual final-edge guard sources match the exact candidate bytes');
 }
 assert.equal(ownerManualProductionGraph['server/owner-manual-api.mjs'].before,'eaa86986125cc11c93b009f4093b60d4250042cb508c0289986c98891d37e2ce');
 assert.equal(ownerManualProductionGraph['server/owner-context72-owner-manual-api.mjs'].before,'bb3a9dd02304c8de72baa633615f6f7743cacb5c8140ad9856a75c2c2ff01fc0');
@@ -806,13 +811,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokLeaseExtend.graphs[entry]??{})) {
    assert.ok(grokLeaseExtend.allowedPaths.includes(path)||grokLeaseExtend.addedRuntimeFiles.includes(path),'grok lease extend stays within its signed automation runtime');
    assert.equal(expected[path]??null,change.before,'grok lease extend starts from the pinned main graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'grok lease extend binds the exact local source bytes');
+   assert.equal(change.after,graphBeforeBurst(root,entry)[path]??null,'grok lease extend binds the exact local source bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(readyPoolAutomation.graphs[entry]??{})) {
    assert.ok(readyPoolAutomation.allowedPaths.includes(path)||readyPoolAutomation.addedRuntimeFiles.includes(path),'ready pool automation stays within its signed runtime');
    assert.equal(expected[path]??null,change.before,'ready pool automation starts from the pinned grok lease extend graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'ready pool automation binds the exact local source bytes');
+   assert.equal(change.after,graphBeforeBurst(root,entry)[path]??null,'ready pool automation binds the exact local source bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(burstCapacity.graphs[entry]??{})) {
+   assert.ok(burstCapacity.allowedPaths.includes(path),'burst capacity stays within the declared pass runtime');
+   assert.equal(expected[path]??null,change.before,'burst capacity starts from reviewed main bytes');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'burst capacity binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

@@ -29,6 +29,18 @@ function eligible(id) {
 }
 
 describe("wallet-scoped scalable License Pass inventory", () => {
+  it("normalizes provider lease observations and excludes unusable observations per license", () => {
+    const rows = [
+      { ...eligible('seconds'), leaseTo: '2027-06-01T00:00:00Z' },
+      { ...eligible('offset'), leaseTo: '2027-06-01T02:00:00+02:00' },
+      { ...eligible('invalid'), leaseTo: 'not-a-provider-instant' },
+      eligible('no-observation'),
+    ];
+    const result = selectWalletInventory({ owner: OWNER, snapshot: snapshot(rows), groups: [], walletSettings: DEFAULTS, durableLockedLicenseIds: [], now: Date.parse('2026-10-14T12:00:01.000Z') });
+    assert.deepEqual(result.entries.map(row => [row.licenseId, row.observedLeaseEndAt]), [
+      ['no-observation', null], ['offset', '2027-06-01T00:00:00.000Z'], ['seconds', '2027-06-01T00:00:00.000Z'],
+    ]);
+  });
   it("caps the selected current inventory at exactly 1,000, even when more qualify", () => {
     const rows = Array.from({ length: 1007 }, (_, index) => eligible(`license-${String(index).padStart(4, "0")}`));
     const result = selectWalletInventory({ owner: OWNER, snapshot: snapshot(rows), groups: [], walletSettings: DEFAULTS, durableLockedLicenseIds: [], now: Date.parse("2026-10-14T12:00:01.000Z") });

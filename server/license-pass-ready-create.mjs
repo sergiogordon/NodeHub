@@ -24,6 +24,7 @@ export function compareReadyLeaseCandidates(left, right, nowMs) {
 
 export function isReadyCreateProviderCooldownError(error) {
   const code = error?.code;
+  if (code === "LICENSE_PASS_EXISTING_CODE_REQUIRES_STOCK_REVIEW") return true;
   if (code === "PROVIDER_HTTP_400" || code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE" || code === "LEASE_CODE_NOT_PRESENT") return true;
   if (code === "LEASE_CODE_GENERATION_UNCONFIRMED" || code === "LEASE_CODE_READBACK_MISMATCH") return true;
   return false;

@@ -2196,7 +2196,7 @@ test("d1: a token rotated at the stock commit boundary cannot authorize assignme
     await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0"], exclusiveStock: true });
     const claim = h.store.claimReadyLease;
     h.store.claimReadyLease = async input => { await change(h, opened.widget, "publish"); return claim(input); };
-    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "rotated-at-commit"), error => error.code === "LICENSE_PASS_POOL_EMPTY");
+    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "rotated-at-commit"), error => error.code === "LICENSE_PASS_BUSY");
     assert.equal((await h.store.listReservations(ACCOUNT, { widgetId: opened.widget.widgetId })).length, 0);
     assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId }), 1);
     assert.equal(h.writes.length, 0);
@@ -2211,7 +2211,7 @@ test("d1: stale existing stock fails closed, review refreshes it without creatin
     h.rows.get("synthetic-0").nodeId = "synthetic-historical-node";
     await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0"], exclusiveStock: true });
     h.advance(21 * 60_000);
-    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "stale-existing"), error => error.code === "LICENSE_PASS_POOL_EMPTY");
+    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "stale-existing"), error => error.code === "LICENSE_PASS_BUSY");
     assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 2 })).created, 0);
     assert.equal((await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "fresh-existing")).data.leaseCode, "SYNTHETIC-EXISTING-synthetic-0");
     assert.equal(h.writes.length, 0);
@@ -2244,7 +2244,7 @@ test("lease term starts when the provider creates the code", () => {
   assert.ok(day.lostFraction > 0.002 && day.lostFraction < 0.003);
 });
 
-test("d1: a published pass claims a pre-issued code, replays it, and falls back when the pool is empty", async () => {
+test("d1: a prepared pass claims pre-issued codes, replays them, and backpressures when empty", async () => {
   const h = harness("d1", { licenseCount: 3, env: READY_POOL_ENV });
   try {
     const opened = await walletPass(h, { inventoryLimit: 3 });
@@ -2262,6 +2262,7 @@ test("d1: a published pass claims a pre-issued code, replays it, and falls back 
     assert.equal(creates(h).length, 2);
     const readyEnds = new Map([...h.leases.entries()].map(([id, lease]) => [id, lease.endAt]));
     h.advance(60 * 60 * 1000);
+    await h.feature.replenishReadyLeases({ maxCreates: 2 });
     const writesBeforeClaim = h.writes.length;
     const first = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-one");
     assert.match(first.data.leaseCode, /^SYNTHETIC-CODE-synthetic-\d+$/);
@@ -2280,10 +2281,9 @@ test("d1: a published pass claims a pre-issued code, replays it, and falls back 
     const second = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-two");
     assert.notEqual(second.data.leaseCode, first.data.leaseCode);
     assert.equal(creates(h).length, 2);
-    const live = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-fallback");
-    assert.match(live.data.leaseCode, /^SYNTHETIC-CODE-synthetic-\d+$/);
-    assert.equal(creates(h).length, 3, "an empty ready pool uses the live issuance path");
-    assert.equal(new Set([first.data.leaseCode, second.data.leaseCode, live.data.leaseCode]).size, 3);
+    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-fallback"), { code: 'LICENSE_PASS_POOL_EMPTY' });
+    assert.equal(creates(h).length, 2, "an empty prepared pool never creates on the visitor path");
+    assert.notEqual(first.data.leaseCode, second.data.leaseCode);
   } finally { h.close(); }
 });
 
@@ -2294,13 +2294,13 @@ test("d1: two visitors cannot take the same ready code", async () => {
     await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 2, readyLeaseLimit: 1, groupOverrides: [], name: opened.widget.name });
     assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 1 })).created, 1);
     const pooled = [...h.leases.values()][0].leaseCode;
-    const [left, right] = await Promise.all([
+    const results = await Promise.allSettled([
       request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "race-left"),
       request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "race-right"),
     ]);
-    assert.equal([left.data.leaseCode, right.data.leaseCode].filter(code => code === pooled).length, 1);
-    assert.notEqual(left.data.leaseCode, right.data.leaseCode);
-    assert.equal(creates(h).length, 2);
+    assert.equal(results.filter(row => row.status === 'fulfilled' && row.value.data.leaseCode === pooled).length, 1);
+    assert.equal(results.filter(row => row.status === 'rejected' && row.reason.code === 'LICENSE_PASS_POOL_EMPTY').length, 1);
+    assert.equal(creates(h).length, 1);
   } finally { h.close(); }
 });
 

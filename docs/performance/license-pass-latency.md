@@ -150,3 +150,76 @@ The lease window and stock verification window are separate from code
 expiration. Crown Capital continues to display “Lease code: No expiration.”
 No database migration is needed for this change. The stored generation limit
 of zero is retained; enabling stock delivery does not authorize new leases.
+
+## Prepared inventory burst review (2026-10-25, source candidate)
+
+PR164's prepared-stock claim selected the same oldest row before asynchronous
+cryptography. Isolated exact-stock tests initially fulfilled 3/50 requests; the
+new claim reserves a row inside the SQL write before encryption, and an
+interrupted settlement resumes the same reservation. The new local actual
+Worker HTTP test fulfilled 50/50 requests from one synthetic egress address in
+both existing-code and live modes, with 50 distinct codes and zero provider
+requests. Observed local p95 was 691–741 ms. This is not a production SLO or a
+provider benchmark. Run `npm run cf:accept` for the isolated acceptance fixture.
+
+A scalable pass with `readyLeaseLimit > 0` now uses prepared stock on its visitor
+path. Empty stock returns `LICENSE_PASS_POOL_EMPTY` (409); stock needing fresh
+verification returns `LICENSE_PASS_BUSY` (503). Both signal coalesced refill.
+They never fall through to provider creation. Passes explicitly configured with
+limit zero retain the existing live behavior. The existing-code-only flag,
+origin/token/tenant/owner checks, pause/freeze gates and replay contract remain.
+Ready admission is durable across isolates: per client 64/10 seconds and
+120/minute, plus 500/minute per widget; subjects are purpose-derived HMACs.
+These bounds allow a shared CCV server address to submit a fifty-request burst.
+
+Refill reserves durable operations before dispatch, including failed attempts
+in a global four-attempt/minute ceiling. Ready plus unresolved operations must
+fit the configured limit. Uncertain writes retain their license and capacity
+fence; recovery uses read-only owned-code checks after backoff. Existing codes
+are observed and sent for explicit exclusive-stock review, never silently
+reminted or imported. Cooldowns are excluded before the inventory ceiling.
+A durable generation-fenced queue job coalesces visitor signals and drives
+minute-scale refill/review, with the existing 15-minute cron healing lost sends.
+This uses the existing queue binding; no additional infrastructure is required.
+
+The four-attempt ceiling is an application policy, not a verified provider
+quota. At four successful creates per minute, fifty stock units require thirteen
+rate windows (about 12–13 minutes plus provider latency); provider failures,
+unresolved writes and other tenants extend this. The prior two-per-15-minute
+cron alone required twenty-five ticks. Fifty verified units can absorb one
+fifty-request burst; a configured target of 25 cannot. Repeated bursts require
+`buffer >= burst + arrival_rate * refill_lead_time + safety_margin`, within owned
+eligible inventory and approved provider economics. A 60–75 unit buffer may be
+sensible once creation is authorized and review throughput is raised: four
+reviews/minute with a five-minute review age and twenty-minute claim-freshness
+window safely supports about fifty units with little outage margin. Do not
+increase stock or provider budgets based solely on this local test.
+
+Public shipped UDash and official provider clients support a better preparation
+shape: one `licenses_bulk_create_license_leases` call, bounded point readbacks,
+then bulk dispenser stock insertion. UDash visitor `grab_claim` consumes persisted
+stock separately. Sources: [UDash API client](https://www.udash.xyz/_next/static/chunks/0wx6_yf6gw632.js?dpl=dpl_5E3wTUgJTMg6JjZueKrvXv2MHu2p),
+[UDash dispenser workflow](https://www.udash.xyz/_next/static/chunks/0l8m9hay65tc4.js?dpl=dpl_5E3wTUgJTMg6JjZueKrvXv2MHu2p),
+[official provider client](https://manage.unetwork.io/assets/index-GQeSp9_f.js).
+No live RPC was invoked. Batch maximum, eligibility, response/partial-failure
+semantics, idempotency, atomicity and legitimate provider throughput remain
+unverified. The generic bulk mutation remains disabled; this candidate adopts
+the proven preparation/dispensing split without guessing a production batch
+contract. A later batch adapter must reserve each operation, keep the same
+attempt/license budget, and durably reconcile each member under partial failure.
+
+UDash's advertised fifteen-minute visitor reservation is not proof that its
+provider code expires. NodeHub never recycles issued/emailed codes based on a
+hold timer. Original terms and codes stay attached to their original assignment.
+Lease time starts on provider creation, so pre-generation spends useful lifetime
+before claim: a one-day delay loses about 1/365 of a twelve-month lease, or 1/61
+of a two-month lease. No automatic extension, revoke or remint is introduced.
+
+Acceptance limits: all tests use synthetic stock/provider callbacks and ephemeral
+D1; no real customer, email, Slack, provider write or production load is exercised.
+A live fifty-request guarantee additionally needs reviewed deployment/schema,
+fifty currently valid exclusively owned stock units, provider limits and batch
+acceptance if used, monitoring/queue failure alarms and CCV waitlist recovery.
+The CCV cron currently excludes NodeHub request keys; empty-pool waitlisting
+therefore needs its own durable retry reconciliation before claiming end-to-end
+cold-pool completion. Production migration 0047 remains intentionally held.

@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { d1ReadyHarness, openWalletPass, SITE } from './test-fixtures/license-pass-burst.mjs';
+
+async function configure(h, limit = 50) {
+  const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: h.rows.size });
+  await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: limit, expectedRevision: pass.widget.revision });
+  return pass;
+}
+
+async function stock(h, pass, count) {
+  const pool = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 1000 });
+  for (const entry of pool.slice(0, count)) {
+    const lease = { licenseId: entry.licenseId, leaseCode: `SYNTHETIC-STOCK-${h.tenantId}-${entry.licenseId}`, startAt: new Date(h.now()).toISOString(), endAt: new Date(h.now() + 365.25 * 86400000).toISOString(), sharePercentage: 45, minUptimePercentage: 50 };
+    h.leases.set(entry.licenseId, lease);
+    assert.equal(await h.store.importReadyLease({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, entryId: entry.entryId, licenseId: entry.licenseId, leaseCode: lease.leaseCode, leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: 45, minUptimePercentage: 50, durationMonths: 12, marketplaceOn: false, verifiedAt: new Date(h.now()).toISOString() }), true);
+  }
+}
+
+function body(pass, index) {
+  return { widgetId: pass.widget.widgetId, token: pass.token, requestKey: `burst-request-fixture-${index}`, email: `synthetic-${index}@example.com` };
+}
+const options = { origin: SITE, clientKey: 'synthetic-ccv-shared-egress' };
+
+function fixture(name, settings, run) {
+  test(name, async t => {
+    t.mock.method(console, 'log', () => {});
+    const h = d1ReadyHarness(settings);
+    t.after(h.close);
+    const pass = await configure(h, settings.readyLimit ?? 50);
+    await run(h, pass, t);
+  });
+}
+
+for (const mode of ['0', '1']) fixture(`D1 burst: 50 distinct requests, 50 exact stock, shared egress, mode ${mode}`, { licenseCount: 50, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: mode } }, async (h, pass) => {
+  await stock(h, pass, 50);
+  h.resetMetrics();
+  const results = await Promise.all(Array.from({ length: 50 }, (_, i) => h.newFeature().request(body(pass, i), options)));
+  assert.equal(new Set(results.map(result => result.data.leaseCode)).size, 50);
+  assert.equal(h.metrics.settings, 0);
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal(h.metrics.readbacks, 0);
+  assert.equal(h.metrics.targetReads, 0);
+  assert.equal(h.metrics.sessions, 0);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_allocations WHERE state='issued'").first()).n, 50);
+  assert.equal(await h.store.countReadyLeases({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), 0);
+});
+
+fixture('D1 ready admission remains bounded across isolates sharing one address', { licenseCount: 50, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: '1' } }, async (h, pass) => {
+  await stock(h, pass, 50);
+  const results = await Promise.allSettled(Array.from({ length: 70 }, (_, i) => h.newFeature().request(body(pass, i), options)));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 50);
+  assert.equal(results.filter(result => result.status === 'rejected' && result.reason.code === 'LICENSE_PASS_RATE_LIMITED').length, 6);
+  const rows = (await h.db.prepare('SELECT subject_hash, attempt_count, window_ms FROM license_pass_ready_admission').all()).results;
+  assert.ok(rows.every(row => /^[0-9a-f]{64}$/.test(row.subject_hash)));
+  assert.ok(!JSON.stringify(rows).includes(options.clientKey));
+  assert.equal(h.metrics.createAttempts, 0);
+});
+
+fixture('D1 overlapping duplicates and later retries keep one stock assignment', { licenseCount: 50 }, async (h, pass) => {
+  await stock(h, pass, 50);
+  h.resetMetrics();
+  const same = body(pass, 'same');
+  const first = await Promise.all(Array.from({ length: 50 }, () => h.newFeature().request(same, options)));
+  assert.equal(new Set(first.map(result => result.data.leaseCode)).size, 1);
+  h.advance(2000);
+  const replay = await h.newFeature().request(same, options);
+  assert.deepEqual(replay.data, first[0].data);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n, 1);
+  assert.equal(h.metrics.createAttempts, 0);
+});
+
+fixture('D1 interrupted stock encryption/settlement resumes the same claim without provider access', { licenseCount: 1 }, async (h, pass) => {
+  await stock(h, pass, 1);
+  const batch = h.db.batch;
+  let interrupted = false;
+  h.db.batch = async statements => {
+    if (!interrupted && statements[0]?.__sql.includes("UPDATE license_pass_reservations SET state = 'assigned'")) {
+      interrupted = true;
+      throw new Error('SYNTHETIC_INTERRUPTED_SETTLEMENT');
+    }
+    return batch(statements);
+  };
+  h.resetMetrics();
+  await assert.rejects(() => h.feature.request(body(pass, 'interrupted'), options), /SYNTHETIC_INTERRUPTED_SETTLEMENT/);
+  assert.equal(interrupted, true);
+  h.db.batch = batch;
+  const resumed = await h.newFeature().request(body(pass, 'interrupted'), options);
+  assert.match(resumed.data.leaseCode, /^SYNTHETIC-STOCK-/);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n, 1);
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal(h.metrics.sessions, 0);
+});
+
+fixture('D1 expired stock inside the verification window is never assigned', { licenseCount: 1, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: '1' } }, async (h, pass) => {
+  await stock(h, pass, 1);
+  await h.db.prepare('UPDATE license_pass_ready_leases SET lease_end_at=?').bind(new Date(h.now() + 60000).toISOString()).run();
+  h.advance(120000);
+  await assert.rejects(() => h.feature.request(body(pass, 'expired'), options), { code: 'LICENSE_PASS_POOL_EMPTY' });
+  assert.equal(await h.store.countReadyLeases({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), 0);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n, 0);
+});
+
+fixture('D1 stale stock waits for read-only revalidation rather than creating a competing code', { licenseCount: 1 }, async (h, pass) => {
+  await stock(h, pass, 1);
+  h.advance(21 * 60000);
+  h.resetMetrics();
+  await assert.rejects(() => h.feature.request(body(pass, 'stale'), options), { code: 'LICENSE_PASS_BUSY' });
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n, 0);
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  const verified = await h.feature.request(body(pass, 'stale'), options);
+  assert.match(verified.data.leaseCode, /^SYNTHETIC-STOCK-/);
+  assert.equal(h.metrics.createAttempts, 0);
+});
+
+fixture('D1 ownership changes invalidate stock during review without recycling an assigned code', { licenseCount: 1, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: '1' } }, async (h, pass) => {
+  await stock(h, pass, 1);
+  h.rows.get('synthetic-0').ownerWalletAddress = `0x${'b'.repeat(40)}`;
+  h.advance(6 * 60000);
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  await assert.rejects(() => h.feature.request(body(pass, 'changed-owner'), options), { code: 'LICENSE_PASS_POOL_EMPTY' });
+  assert.equal(h.metrics.createAttempts, 0);
+});
+
+fixture('D1 ten refill producers reserve one in-flight slot for a limit of one', { licenseCount: 20, readyLimit: 1, providerDelayMs: 1 }, async (h, pass) => {
+  h.resetMetrics();
+  await Promise.all(Array.from({ length: 10 }, () => h.newFeature().replenishReadyLeases({ maxCreates: 4 })));
+  assert.equal(h.metrics.createAttempts, 1);
+  assert.equal(await h.store.countReadyLeases({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), 1);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_operations WHERE state='ready'").first()).n, 1);
+});
+
+fixture('D1 systemic settings outage stops a 16-round automation after one attempt', { licenseCount: 10, faults: { settings: true } }, async (h, pass) => {
+  h.resetMetrics();
+  const result = await h.feature.replenishReadyLeasePoolAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, maxRounds: 16 });
+  assert.equal(result.created, 0);
+  assert.equal(h.metrics.settings, 1);
+  assert.equal(h.metrics.createAttempts, 0);
+  for (let i = 0; i < 10; i++) await h.newFeature().replenishReadyLeases({ maxCreates: 4 });
+  assert.equal(h.metrics.settings, 4, 'failed attempts also exhaust the shared minute budget');
+});
+
+fixture('D1 candidate failures consume four attempt tokens, then progress in a later window', { licenseCount: 10, failLicenseIds: new Set(Array.from({ length: 10 }, (_, i) => `synthetic-${i}`)) }, async (h, pass) => {
+  h.resetMetrics();
+  await h.feature.replenishReadyLeasePoolAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name });
+  assert.equal(h.metrics.createAttempts, 4);
+  await h.newFeature().replenishReadyLeases({ maxCreates: 4 });
+  assert.equal(h.metrics.createAttempts, 4);
+  h.advance(61000);
+  await h.feature.replenishReadyLeasePoolAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name });
+  assert.equal(h.metrics.createAttempts, 8);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_create_cooldown').first()).n, 8);
+});
+
+for (const failure of ['readback', 'storage']) fixture(`D1 successful create with ${failure} failure recovers by readback, never another create`, { licenseCount: 1 }, async (h, pass) => {
+  const put = h.store.putReadyLease;
+  if (failure === 'readback') h.faults.readback = true;
+  else h.store.putReadyLease = async () => { throw new Error('SYNTHETIC_STORAGE_FAILURE'); };
+  h.resetMetrics();
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  assert.equal(h.metrics.createAttempts, 1);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_operations WHERE state='uncertain'").first()).n, 1);
+  h.faults.readback = false;
+  h.store.putReadyLease = put;
+  h.advance(61000);
+  await h.newFeature().replenishReadyLeases({ maxCreates: 1 });
+  assert.equal(h.metrics.createAttempts, 1);
+  assert.equal(await h.store.countReadyLeases({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), 1);
+});
+
+fixture('D1 an expired unassigned stock record can be replaced without overwriting issued history', { licenseCount: 1 }, async (h, pass) => {
+  await stock(h, pass, 1);
+  const [entry] = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId });
+  await h.store.expireReadyLease({ tenantId: h.tenantId, entryId: entry.entryId, updatedAt: new Date(h.now()).toISOString(), releaseInventory: true });
+  h.leases.delete(entry.licenseId);
+  h.advance(61000);
+  h.resetMetrics();
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  assert.equal(h.metrics.createAttempts, 1);
+  const issued = await h.feature.request(body(pass, 'replacement'), options);
+  assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-/);
+  await h.store.expireReadyLease({ tenantId: h.tenantId, entryId: entry.entryId, updatedAt: new Date(h.now()).toISOString(), releaseInventory: true });
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE state='claimed'").first()).n, 1);
+});
+
+test('D1 two tenants each fulfill a 50-request shared-egress burst without sharing stock or quotas', async t => {
+  t.mock.method(console, 'log', () => {});
+  const a = d1ReadyHarness({ licenseCount: 50, tenantId: 'acct_synthetic_tenant_a' });
+  const b = d1ReadyHarness({ licenseCount: 50, tenantId: 'acct_synthetic_tenant_b', ownerWallet: `0x${'b'.repeat(40)}`, dbOverride: { ...a.db, exec: () => {}, close: () => {} } });
+  t.after(a.close);
+  const [pa, pb] = await Promise.all([configure(a), configure(b)]);
+  await Promise.all([stock(a, pa, 50), stock(b, pb, 50)]);
+  const result = await Promise.all([a, b].flatMap((h, index) => Array.from({ length: 50 }, (_, i) => h.newFeature().request(body(index ? pb : pa, i), options))));
+  assert.equal(new Set(result.map(row => row.data.leaseCode)).size, 100);
+  assert.equal(a.metrics.createAttempts + b.metrics.createAttempts, 0);
+  const groups = (await a.db.prepare("SELECT tenant_id,COUNT(*) AS n FROM license_pass_reservations WHERE state='assigned' GROUP BY tenant_id").all()).results;
+  assert.deepEqual(groups.map(row => row.n), [50, 50]);
+});
+
+test('D1 refill signals coalesce and duplicate queue delivery cannot duplicate provider work', async t => {
+  t.mock.method(console, 'log', () => {});
+  const messages = [];
+  const h = d1ReadyHarness({ licenseCount: 100, sendReadyQueue: async message => { messages.push(message); } });
+  t.after(h.close);
+  const pass = await configure(h);
+  await stock(h, pass, 50);
+  await Promise.all(Array.from({ length: 50 }, (_, i) => h.newFeature().request(body(pass, i), options)));
+  assert.equal(messages.length, 1);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_jobs').first()).n, 1);
+  h.advance(61000);
+  h.resetMetrics();
+  const results = await Promise.all([h.newFeature().processReadyLeaseJob(messages[0].workId), h.newFeature().processReadyLeaseJob(messages[0].workId)]);
+  assert.equal(results.filter(result => result.state === 'rescheduled').length, 1);
+  assert.equal(results.filter(result => result.state === 'busy').length, 1);
+  assert.equal(h.metrics.createAttempts, 2);
+  const next = results.find(result => result.state === 'rescheduled');
+  assert.notEqual(next.workId, messages[0].workId);
+  const old = await h.newFeature().processReadyLeaseJob(messages[0].workId);
+  assert.equal(old.state, 'rescheduled', 'redelivery can heal a lost next-generation queue send');
+  assert.equal(old.workId, next.workId);
+  assert.equal(h.metrics.createAttempts, 2);
+  const second = await h.newFeature().processReadyLeaseJob(next.workId);
+  assert.equal(h.metrics.createAttempts, 4);
+  assert.equal(second.delaySeconds, 60);
+});
+
+fixture('D1 background discovery records existing-code observations without minting or importing', { licenseCount: 2, readyLimit: 1 }, async (h, pass) => {
+  h.leases.set('synthetic-0', { licenseId: 'synthetic-0', leaseCode: 'SYNTHETIC-OTHER-DISPENSER-CODE', startAt: new Date(h.now()).toISOString(), endAt: new Date(h.now() + 365.25 * 86400000).toISOString(), sharePercentage: 45, minUptimePercentage: 50 });
+  // Ensure the existing-code candidate is considered first regardless of the
+  // randomly minted pool entry IDs.
+  await h.db.prepare("UPDATE license_pass_pool SET added_at=? WHERE license_id='synthetic-0'").bind(new Date(h.now() - 1000).toISOString()).run();
+  h.resetMetrics();
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  const observed = await h.db.prepare("SELECT observed_lease_end_at,observed_lease_checked_at FROM license_pass_wallet_pool_facts WHERE license_id='synthetic-0'").first();
+  assert.ok(observed.observed_lease_end_at);
+  assert.equal(observed.observed_lease_checked_at, new Date(h.now()).toISOString());
+  assert.deepEqual(h.creates, ['synthetic-1']);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE license_id='synthetic-0'").first()).n, 0);
+  assert.equal(h.metrics.createAttempts, 1);
+  assert.equal(await h.store.countReadyLeases({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), 1);
+});
+
+fixture('D1 cooldown exclusions precede the inventory ceiling and do not become ownership locks', { licenseCount: 100, readyLimit: 1 }, async (h, pass) => {
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  await h.feature.ownerPassUpdate({ tenantId: h.tenantId }, { action: 'wallet-configure', widgetId: config.widgetId, expectedRevision: config.revision,
+    explicitOptIn: true, inventoryLimit: 50, readyLeaseLimit: 1, groupOverrides: [], name: config.name });
+  const ids = [...h.rows.keys()].sort((a,b) => a.localeCompare(b));
+  for (const id of ids.slice(0,50)) await h.store.putReadyCreateCooldown({ tenantId: h.tenantId, licenseId: id, cooldownUntil: new Date(h.now()+86400000).toISOString(), updatedAt: new Date(h.now()).toISOString(), reasonCode: 'PROVIDER_HTTP_400' });
+  const latest = await h.store.readConfigByWidget(config.widgetId);
+  await h.feature.ownerPassUpdate({ tenantId: h.tenantId }, { action: 'refresh-pool', widgetId: config.widgetId, expectedRevision: latest.revision });
+  assert.deepEqual(await h.store.listLockedLicenseIds(h.tenantId, { licenseIds: ids }), []);
+  h.resetMetrics();
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  assert.equal(h.metrics.createAttempts, 1);
+  assert.ok(ids.slice(50).includes(h.creates[0]));
+});
+
+test('D1 a lost queue send preserves intent and a later cron signal heals delivery', async t => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'error', () => {});
+  let unavailable = true;
+  const messages = [];
+  const h = d1ReadyHarness({ licenseCount: 4, sendReadyQueue: async message => { if (unavailable) throw new Error('SYNTHETIC_QUEUE_UNAVAILABLE'); messages.push(message); } });
+  t.after(h.close);
+  const pass = await configure(h, 1);
+  await stock(h, pass, 1);
+  const first = await h.feature.request(body(pass, 'lost-send'), options);
+  assert.ok(first.data.leaseCode);
+  assert.equal(messages.length, 0);
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_ready_jobs').first()).state, 'queued');
+  unavailable = false;
+  h.advance(6 * 60000);
+  await h.feature.scheduledWalletInventoryRefresh();
+  assert.equal(messages.length, 1);
+  await h.feature.processReadyLeaseJob(messages[0].workId);
+  assert.equal(h.metrics.createAttempts, 1);
+});
+
+test('D1 a queued job stops when the owner closes the dispenser', async t => {
+  t.mock.method(console, 'log', () => {});
+  const messages = [];
+  const h = d1ReadyHarness({ licenseCount: 4, sendReadyQueue: async message => messages.push(message) });
+  t.after(h.close);
+  const pass = await configure(h, 1);
+  await stock(h, pass, 1);
+  await h.feature.request(body(pass, 'close'), options);
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  await h.feature.ownerPassUpdate({ tenantId: h.tenantId }, { action: 'close', widgetId: config.widgetId, expectedRevision: config.revision });
+  h.resetMetrics();
+  assert.deepEqual(await h.feature.processReadyLeaseJob(messages[0].workId), { state: 'done' });
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_ready_jobs').first()).state, 'idle');
+});
+
+test('D1 fifty empty-pool requests receive explicit backpressure and one refill signal, with no provider dispatch', async t => {
+  t.mock.method(console, 'log', () => {});
+  const messages = [];
+  const h = d1ReadyHarness({ licenseCount: 100, sendReadyQueue: async message => messages.push(message) });
+  t.after(h.close);
+  const pass = await configure(h);
+  h.resetMetrics();
+  const result = await Promise.allSettled(Array.from({ length: 50 }, (_,i) => h.newFeature().request(body(pass, i), options)));
+  assert.ok(result.every(row => row.status === 'rejected' && row.reason.code === 'LICENSE_PASS_POOL_EMPTY'));
+  assert.equal(messages.length, 1);
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal(h.metrics.settings, 0);
+  assert.equal(h.metrics.sessions, 0);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n, 0);
+});

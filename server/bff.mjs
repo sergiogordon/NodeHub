@@ -1664,6 +1664,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // reviewed constant plus deployment flags; cap-one keeps its separate profile.
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
+    sendReadyQueue: typeof env.AUTOMATION_QUEUE?.send === 'function' ? message => env.AUTOMATION_QUEUE.send(message) : null,
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
     readLicenseIdentities: liveData.readLicenseIdentities,
@@ -4449,6 +4450,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       finally { await flushStorage(); }
     },
     async process(workId) {
+      if (workId.startsWith('work-license-pass-ready-')) return licensePass.processReadyLeaseJob(workId);
       await storage.hydrate();
       try {
         if (workId.startsWith('work-community-delivery-')) return await communityDelivery.process(workId);
