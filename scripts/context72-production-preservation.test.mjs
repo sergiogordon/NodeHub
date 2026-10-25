@@ -21,7 +21,8 @@ const revertGraph=(graph,changes)=>{
  }
  return graph;
 };
-const graphBeforeGrokLease=(root,entry)=>revertGraph(localGraph(root,entry),grokLeaseExtend.graphs[entry]);
+const graphBeforeReadyPoolAutomation=(root,entry)=>revertGraph(localGraph(root,entry),readyPoolAutomation.graphs[entry]);
+const graphBeforeGrokLease=(root,entry)=>revertGraph(graphBeforeReadyPoolAutomation(root,entry),grokLeaseExtend.graphs[entry]);
 const graphBeforeUnboundStock=(root,entry)=>revertGraph(graphBeforeGrokLease(root,entry),unboundStock.graphs[entry]);
 const graphBeforeExistingStock=(root,entry)=>revertGraph(graphBeforeUnboundStock(root,entry),existingStock.graphs[entry]);
 const impeccableLayout=JSON.parse(readFileSync(new URL('../docs/context72-production/impeccable-dashboard-layout-delta.json',import.meta.url)));

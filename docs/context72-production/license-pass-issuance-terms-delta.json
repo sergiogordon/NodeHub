@@ -13,11 +13,11 @@
     "server/cloudflare-worker.mjs": {
       "server/license-pass.mjs": {
         "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
-        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+        "after": "8c0313de1db958ceeff3b37095313cb8a8d70faca38517f80dd96f9a2f7b9823"
       },
       "server/license-pass-inventory.mjs": {
         "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
-        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
       },
       "server/license-pass-group-overrides.mjs": {
         "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
@@ -25,7 +25,7 @@
       },
       "server/license-pass-provider.mjs": {
         "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
-        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+        "after": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204"
       },
       "server/storage/d1-license-pass-store.mjs": {
         "before": "e93b58ec90180ad888128b4d147520631a72cef8555cbd01ede99a7a0745a9ee",
@@ -35,11 +35,11 @@
     "server/owner-manual-api.mjs": {
       "server/license-pass.mjs": {
         "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
-        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+        "after": "8c0313de1db958ceeff3b37095313cb8a8d70faca38517f80dd96f9a2f7b9823"
       },
       "server/license-pass-inventory.mjs": {
         "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
-        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
       },
       "server/license-pass-group-overrides.mjs": {
         "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
@@ -47,17 +47,17 @@
       },
       "server/license-pass-provider.mjs": {
         "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
-        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+        "after": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204"
       }
     },
     "server/broadcast-community-production-api.mjs": {
       "server/license-pass.mjs": {
         "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
-        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+        "after": "8c0313de1db958ceeff3b37095313cb8a8d70faca38517f80dd96f9a2f7b9823"
       },
       "server/license-pass-inventory.mjs": {
         "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
-        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
       },
       "server/license-pass-group-overrides.mjs": {
         "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
@@ -65,17 +65,17 @@
       },
       "server/license-pass-provider.mjs": {
         "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
-        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+        "after": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204"
       }
     },
     "server/owner-beta-ocr-worker.mjs": {
       "server/license-pass.mjs": {
         "before": "216fdf9407f134150828b535f64486cb52f6e1fd367e362f2e389d82c2e9385c",
-        "after": "ace18ca5b02c1536520cfc3fe6202c74ca642bf87fd4f3083f530478dff5dc58"
+        "after": "8c0313de1db958ceeff3b37095313cb8a8d70faca38517f80dd96f9a2f7b9823"
       },
       "server/license-pass-inventory.mjs": {
         "before": "8e401a356c07f66fbb2551912beb75c54dbabe27ad9d2cd1489368bd7e20b602",
-        "after": "6f74770af5faed103e44fb916f03a91ae8ca9f328d7231e289f7d96958172978"
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
       },
       "server/license-pass-group-overrides.mjs": {
         "before": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e",
@@ -83,7 +83,7 @@
       },
       "server/license-pass-provider.mjs": {
         "before": "52aecf4cf187002acc68d2fc1d4079c8fa72ee52dc348e763fee837e9c20fac1",
-        "after": "f1490e9d658eec51bbb3b9d6f9c24fd7907c5ebfe42d69ffcdda448a8922df53"
+        "after": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204"
       }
     }
   }

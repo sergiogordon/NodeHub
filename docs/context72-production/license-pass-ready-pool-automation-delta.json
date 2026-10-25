@@ -1,21 +1,90 @@
 {
   "baselineSource": "2c6f17114dce75168cc9758a92e4e8f86ec6ddc5",
-  "purpose": "Signed Grok automation for CCV ready lease limits and replenishment.",
+  "purpose": "Signed Grok automation for CCV ready lease limits and replenishment, plus ready-create cooldown and candidate skip.",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
   "productionMigrationApplied": false,
   "allowedPaths": [
-    "server/grok-license-pass-ready-pool.mjs"
+    "server/grok-license-pass-ready-pool.mjs",
+    "server/license-pass.mjs",
+    "server/license-pass-inventory.mjs",
+    "server/storage/d1-license-pass-store.mjs",
+    "server/license-pass-ready-create.mjs",
+    "migrations/0051_license_pass_ready_create_cooldown.sql"
   ],
   "addedRuntimeFiles": [
-    "server/grok-license-pass-ready-pool.mjs"
+    "server/grok-license-pass-ready-pool.mjs",
+    "server/license-pass-ready-create.mjs"
   ],
-  "addedMigrations": [],
+  "addedMigrations": [
+    {
+      "path": "migrations/0051_license_pass_ready_create_cooldown.sql",
+      "sha256": "e7386d4517eaad46a26949e6e435089baab709a708f2dc0bd36fd9a0b2c27e38"
+    }
+  ],
   "graphs": {
     "server/cloudflare-worker.mjs": {
       "server/grok-license-pass-ready-pool.mjs": {
         "before": null,
         "after": "7d9bc9236a9e03c24f88936fceb2812d792cd7d289f88f3872e5a811ffa6997a"
+      },
+      "server/license-pass.mjs": {
+        "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
+        "after": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405",
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "39ee0404d5da05593dafed13218c544d7f0d0165fc30e05ba6067d887529456e",
+        "after": "4eccab5ecb14a0356f646f064b313d3e1dc38334b1ac8dd6a9ada7eea3e9e4a5"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": null,
+        "after": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
+        "after": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405",
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": null,
+        "after": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
+        "after": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405",
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": null,
+        "after": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "4364cfefc994c3839c1fe5709cc3a39828d94d283e60c56f1cb6f09573698d91",
+        "after": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "7af2725129ca9da9c9b48eb835585c713164d35663725dcf08ed7f9e8eb43405",
+        "after": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": null,
+        "after": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b"
       }
     }
   }
