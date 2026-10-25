@@ -106,6 +106,12 @@ const authIsolation=JSON.parse(readFileSync(new URL('../docs/context72-productio
 const passLatency=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-latency-delta.json',import.meta.url)));
 assert.deepEqual(passLatency.allowedPaths,['server/bff.mjs','server/live-data.mjs']);
 assert.deepEqual(passLatency.addedRuntimeFiles,[]);
+const issuancePointReads=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-issuance-point-read-delta.json',import.meta.url)));
+assert.equal(issuancePointReads.baselineSource,'87f7df154f7354e8eae7167bed567b4c5968bd12');
+assert.equal(issuancePointReads.scope,'source-only-license-pass-issuance-point-reads');
+assert.equal(issuancePointReads.productionDeploymentVerified,false);
+assert.deepEqual(issuancePointReads.allowedPaths,['server/license-pass.mjs','server/live-data.mjs']);
+assert.deepEqual(issuancePointReads.addedRuntimeFiles,[]);
 const graphBeforePass=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(passLatency.graphs[entry]??{}))graph[path]=change.before;return graph;};
 assert.deepEqual(authIsolation.allowedPaths,['server/bff.mjs','server/runtime/cloudflare-runtime.mjs']);
 assert.deepEqual(authIsolation.addedRuntimeFiles,[]);
@@ -713,7 +719,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(passLatency.graphs[entry]??{})) {
    assert.ok(passLatency.allowedPaths.includes(path),'pass latency changes only the request boundary and target reads');
    assert.equal(expected[path]??null,change.before,'pass latency starts from the exact main graph');
-   assert.equal(localGraph(root,entry)[path]??null,change.after,'pass latency pins the candidate runtime bytes');
+   assert.equal(change.after,issuancePointReads.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'pass latency pins the candidate runtime bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(issuancePointReads.graphs[entry]??{})) {
+   assert.ok(issuancePointReads.allowedPaths.includes(path),'issuance point reads stay on the selected license and its pass runtime');
+   assert.equal(expected[path]??null,change.before,'issuance point reads start from the pinned latency graph');
+   assert.equal(localGraph(root,entry)[path]??null,change.after,'issuance point reads pin the candidate runtime bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
