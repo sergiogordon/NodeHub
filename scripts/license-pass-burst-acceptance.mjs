@@ -10,9 +10,38 @@ import { runMigrationStatements } from '../server/storage/migration-fixtures.mjs
 import { d1ReadyHarness, openWalletPass, SITE, START } from '../server/test-fixtures/license-pass-burst.mjs';
 
 const STORAGE_KEY = '5b'.repeat(32); // Synthetic local encryption key only.
-const origin = 'http://127.0.0.1:8787';
 const bundled = await build({ entryPoints: ['server/cloudflare-worker.mjs'], bundle: true, write: false, format: 'esm', platform: 'node', external: ['node:*', 'cloudflare:workers'] });
 const report = { scope: 'Local actual Worker HTTP and Workerd D1, synthetic stock and durable-admission attestor fixture; all provider egress denied', scenarios: [] };
+const usedPorts = new Set();
+async function startFixture(workerOptions, workerNames) {
+  // Reserve the proxy port as well as every direct port, keeping all sockets
+  // held until the entire set is allocated. Never fall back to shared8787.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const servers = [], ports = [];
+    try {
+      while (ports.length <= workerNames.length) {
+        const server = createServer();
+        await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+        const port = server.address().port;
+        if (usedPorts.has(port)) { await new Promise(resolve=>server.close(resolve)); continue; }
+        usedPorts.add(port); servers.push(server); ports.push(port);
+      }
+    } finally { await Promise.all(servers.map(server=>new Promise(resolve=>server.close(resolve)))); }
+    const mf = new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:ports[0],cf:false,
+      workers:workerNames.map((name,index)=>({...workerOptions,name,
+        bindings:{...workerOptions.bindings,UNETWORK_ALLOWED_ORIGINS:`http://127.0.0.1:${ports[index+1]}`},
+        d1Databases:{DB:'synthetic-shared-burst-db'},unsafeDirectSockets:[{host:'127.0.0.1',port:ports[index+1],proxy:false}]}))}));
+    try {
+      const db = await mf.getD1Database('DB',workerNames[0]);
+      const directURLs = await Promise.all(workerNames.map(name=>mf.unsafeGetDirectURL(name)));
+      return {mf,db,directURLs,startupRetries:attempt};
+    } catch(error) {
+      await mf.dispose();
+      // Only retry a local bind race before any database setup or test traffic.
+      if(error?.code !== 'ERR_ADDRESS_IN_USE' || attempt === 2) throw error;
+    }
+  }
+}
 for (const scenario of [{mode:'0',kind:'admitted'},{mode:'1',kind:'admitted'},{mode:'0',kind:'admitted-fleet'},{mode:'0',kind:'invented'},{mode:'0',kind:'attestor-outage'},{mode:'0',kind:'foreign-widget'}]) {
   const {mode,kind}=scenario;
   let outboundAttempts = 0, admissionChecks = 0, currentTokenHash = null;
@@ -33,25 +62,14 @@ for (const scenario of [{mode:'0',kind:'admitted'},{mode:'1',kind:'admitted'},{m
       return new Response('SYNTHETIC_EGRESS_DENIED', {status:503});
     },
     bindings: { NODE_ENV: 'development', NODEHUB_DEPLOYMENT: 'cloudflare-workers', NODEHUB_STORAGE_KEY: STORAGE_KEY,
-      BFF_MODE: 'live', UNETWORK_ALLOWED_ORIGINS: origin, SUPPORT_KNOWLEDGE_TEXT_ONLY: '1',
+      BFF_MODE: 'live', SUPPORT_KNOWLEDGE_TEXT_ONLY: '1',
       NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: '1', NODEHUB_LICENSE_PASS_ISSUING: '1', UNETWORK_LIVE_MUTATIONS: '1',
       NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: mode, NODEHUB_GROK_LICENSE_PASS_READY_POOL: '1' },
   };
   const fleetSize=kind==='admitted-fleet'?5:1;
   const workerNames=Array.from({length:fleetSize},(_,i)=>`license-pass-fixture-${i}`);
-  const ports=await Promise.all(workerNames.map(async()=>{
-    const server=createServer();
-    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
-    const port=server.address().port;
-    await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
-    return port;
-  }));
-  const mf = new Miniflare(convertV4MiniflareOptions({cf:false, workers:workerNames.map((name,index)=>({...workerOptions,name,
-    bindings:{...workerOptions.bindings,UNETWORK_ALLOWED_ORIGINS:`http://127.0.0.1:${ports[index]}`},
-    d1Databases:{DB:'synthetic-shared-burst-db'},unsafeDirectSockets:[{host:'127.0.0.1',port:ports[index],proxy:false}]}))}));
+  const {mf,db,directURLs,startupRetries} = await startFixture(workerOptions,workerNames);
   try {
-    const db = await mf.getD1Database('DB',workerNames[0]);
-    const directURLs=await Promise.all(workerNames.map(name=>mf.unsafeGetDirectURL(name)));
     assert.ok(directURLs.every(url=>url.hostname==='127.0.0.1'),'all direct test sockets remain loopback-only');
     await runMigrationStatements(db);
     const directory = createD1TenantDirectory({ db, storageKey: STORAGE_KEY });
@@ -85,7 +103,7 @@ for (const scenario of [{mode:'0',kind:'admitted'},{mode:'1',kind:'admitted'},{m
       return { status: response.status, body };
     }));
     timings.sort((a,b)=>a-b);
-    const row = { mode, kind, workerIsolates:fleetSize, statuses, errors, uniqueCodes: new Set(responses.filter(r=>r.status===200).map(r=>r.body.data.leaseCode)).size,
+    const row = { mode, kind, workerIsolates:fleetSize, startupRetries, statuses, errors, uniqueCodes: new Set(responses.filter(r=>r.status===200).map(r=>r.body.data.leaseCode)).size,
       elapsedMs: Math.round(performance.now()-started), p50Ms: Math.round(timings[24]), p95Ms: Math.round(timings[47]), maxMs: Math.round(timings[49]), providerEgressAttempts:outboundAttempts, admissionChecks };
     report.scenarios.push(row);
     const success = kind === 'admitted' || kind === 'admitted-fleet';
