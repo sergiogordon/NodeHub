@@ -18,10 +18,12 @@ for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later
       const support = migrations.find(item => item.name === "0017_support_runs.sql");
       const walletInventory = migrations.find(item => item.name === "0025_wallet_scoped_license_pass_inventory.sql");
       const liveBound = migrations.find(item => item.name === "0040_license_pass_live_bound.sql");
+      const readyLeases = migrations.find(item => item.name === "0049_license_pass_ready_leases.sql");
       assert.ok(support);
       assert.ok(walletInventory);
       assert.ok(liveBound);
-      for (const migration of migrations.filter(item => item !== support && item !== walletInventory && item !== liveBound && item.name !== multipassName)) db.exec(migration.sql);
+      assert.ok(readyLeases);
+      for (const migration of migrations.filter(item => item !== support && item !== walletInventory && item !== liveBound && item !== readyLeases && item.name !== multipassName)) db.exec(migration.sql);
       db.exec(`INSERT INTO license_pass_configs (tenant_id,widget_id,name,terms,state,created_at,updated_at,share_percentage,duration_months,min_uptime_percentage)
         VALUES ('migration-tenant','widget-one','Existing pass','Existing terms','open','2026-10-02T00:00:00.000Z','2026-10-02T00:00:00.000Z',45,2,60);
         INSERT INTO license_pass_pool (tenant_id,entry_id,license_id,lease_state,state,added_at,updated_at)
@@ -35,6 +37,7 @@ for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later
       await store.claimRun(run);
       if (order.startsWith("support")) { db.exec(reservedPr39); db.exec(walletInventory.sql); }
       db.exec(liveBound.sql);
+      db.exec(readyLeases.sql);
       const oldConfig = await db.prepare("SELECT state,share_percentage FROM license_pass_configs").bind().first();
       assert.deepEqual({ ...oldConfig }, { state: "open", share_percentage: 45 });
       const definition = await db.prepare("SELECT state,share_percentage,legacy FROM license_pass_definitions").bind().first();
