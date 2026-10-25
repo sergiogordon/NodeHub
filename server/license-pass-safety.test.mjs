@@ -2107,6 +2107,8 @@ test("d1: existing stock preserves codes and terms with no provider session or c
     const opened = await walletPass(h, { inventoryLimit: 3 });
     for (const id of ["synthetic-0", "synthetic-1"]) seedExisting(h, id);
     h.leases.get("synthetic-0").minUptimePercentage = 60;
+    h.rows.get("synthetic-0").nodeId = "synthetic-historical-node";
+    delete h.rows.get("synthetic-0").leaseState;
     const original = structuredClone([...h.leases.entries()]);
     const stocked = await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0", "synthetic-1"], exclusiveStock: true });
     assert.deepEqual(stocked.stockResult, { imported: 2, verified: 0, rejected: [] });
@@ -2142,6 +2144,7 @@ test("d1: existing stock rejects assigned, unknown, mismatched, and shared inven
     for (let i = 0; i < 5; i++) seedExisting(h, `synthetic-${i}`);
     h.rows.get("synthetic-0").leaseUserId = "synthetic-active-ulo";
     h.rows.get("synthetic-1").nodeId = "synthetic-device";
+    h.rows.get("synthetic-1").isBound = true;
     h.rows.get("synthetic-2").flagged = undefined;
     h.leases.get("synthetic-3").sharePercentage = 50;
     await assert.rejects(() => change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-4"] }), error => error.code === "LICENSE_PASS_EXCLUSIVE_STOCK_REQUIRED");
@@ -2205,6 +2208,7 @@ test("d1: stale existing stock fails closed, review refreshes it without creatin
   try {
     const opened = await walletPass(h, { inventoryLimit: 2 });
     seedExisting(h, "synthetic-0");
+    h.rows.get("synthetic-0").nodeId = "synthetic-historical-node";
     await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0"], exclusiveStock: true });
     h.advance(21 * 60_000);
     await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "stale-existing"), error => error.code === "LICENSE_PASS_POOL_EMPTY");

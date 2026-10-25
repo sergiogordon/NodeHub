@@ -126,6 +126,12 @@ preserves the provider code and timestamps. Unknown or incompatible terms are
 rejected rather than rewritten. Each code retains its original uptime
 requirement, which is returned to the visitor. The importer has no provider write call.
 
+The provider retains `nodeId` on some unclaimed, unbound licenses. Its presence
+alone does not prove a device is currently bound. Import and background review
+use fresh `isBound`, recipient and lease-state facts; missing flags, an assigned
+recipient or a current device binding still refuse stock. The live rejected
+samples exposed this difference between historical linkage and current occupancy.
+
 Claims require stock verified within 20 minutes. The existing 15-minute cron
 reviews up to 20 stale stock rows per pass without creating replacements,
 independently of the paused generation limit. Unreviewed stock becomes
