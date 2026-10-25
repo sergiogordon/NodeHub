@@ -110,3 +110,36 @@ read have both succeeded, and the reservation compare-and-set still runs
 immediately before each of those writes. Phase names `lookup`, `facts`,
 `renew`, `reread`, `cas`, and `settle` time those steps. `sweep` is present
 when the reservation is not a fresh claim.
+
+## Existing code delivery
+
+`NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY=1` switches scalable passes to verified
+stock delivery. Production enables it; the cap-one replay remains separate.
+An empty or stale pool refuses the request. It never falls back to settings or
+lease creation, including pending reservations from an earlier release.
+
+The owner imports up to 25 existing pool license IDs through More → Stock
+existing codes. The owner must first remove them from other active dispensers.
+Import checks fresh ownership, recipient/device occupancy, flags, transfers,
+the existing code, matching share/uptime and the original lease window. It
+preserves the provider code and timestamps. Unknown or incompatible terms are
+rejected rather than rewritten. The importer has no provider write call.
+
+Claims require stock verified within 20 minutes. The existing 15-minute cron
+reviews up to 20 stale stock rows per pass without creating replacements,
+independently of the paused generation limit. Unreviewed stock becomes
+unavailable when its verification window lapses. Ownership changes, rotation,
+pause and competing claims are checked at the durable assignment boundary.
+One database batch commits the reservation, allocation, job and stock draw;
+its insert/transition receipts authorize the response without repeated
+settlement reads. Same-key retries return the durable original code.
+
+The Crown Capital browser baseline on October 25 was a successful `/api/lead`
+POST taking 4887.517 ms, using a previously prepared NodeHub code. No code was
+redeemed. The final comparison must use a fresh checkout after the production
+release; local fixtures and branch previews do not establish that timing.
+
+The lease window and stock verification window are separate from code
+expiration. Crown Capital continues to display “Lease code: No expiration.”
+No database migration is needed for this change. The stored generation limit
+of zero is retained; enabling stock delivery does not authorize new leases.

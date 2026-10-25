@@ -58,6 +58,7 @@ export type DispenserOperatorProps = {
   onPauseOrResume: () => void;
   onRotate: () => void;
   onRefreshInventory: () => void;
+  onStockExisting?: (licenseIds: string[]) => void;
   onRefreshPass: () => void;
   onBindToken: () => void;
 };
@@ -75,10 +76,14 @@ export function DispenserOperator({
   onPauseOrResume,
   onRotate,
   onRefreshInventory,
+  onStockExisting,
   onRefreshPass,
   onBindToken,
 }: DispenserOperatorProps) {
   const widget = config.widget;
+  const [stockIds, setStockIds] = useState("");
+  const [exclusiveStock, setExclusiveStock] = useState(false);
+  const parsedStockIds = [...new Set(stockIds.split(/[\s,]+/).filter(Boolean))];
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const prefix = widget?.hostedRequestPathPrefix ?? "/api/public/license-pass/hosted/";
   const secret = token || TOKEN_PLACEHOLDER;
@@ -157,6 +162,15 @@ export function DispenserOperator({
             <Button type="button" variant="outline" onClick={startRotate} disabled={rotateDisabled || working}>Rotate integration token</Button>
             <Button type="button" variant="outline" onClick={() => { closeMenu(); onRefreshInventory(); }} disabled={refreshDisabled || working}>Refresh inventory</Button>
             <Button type="button" variant="outline" onClick={() => { closeMenu(); onRefreshPass(); }} disabled={working}>Refresh pass</Button>
+            {config.existingCodesOnly && onStockExisting ? <details className="license-pass-manual-setup">
+              <summary>Stock existing codes</summary>
+              <form className="license-pass-manual-body" onSubmit={event => { event.preventDefault(); if (exclusiveStock && parsedStockIds.length > 0 && parsedStockIds.length <= 25) onStockExisting(parsedStockIds); }}>
+                <p className="panel-note">Import codes for licenses already in this pass. Their codes and terms stay the same. No new leases are created.</p>
+                <label className="license-pass-field" htmlFor={`${shareId}-stock-ids`}><span className="ui-label">License IDs (up to 25)</span><textarea id={`${shareId}-stock-ids`} className="ui-field" rows={3} value={stockIds} onChange={event => setStockIds(event.target.value)} /></label>
+                <label className="panel-note"><input type="checkbox" checked={exclusiveStock} onChange={event => setExclusiveStock(event.target.checked)} /> These licenses are removed from other active dispensers.</label>
+                <Button type="submit" variant="outline" disabled={refreshDisabled || working || !exclusiveStock || parsedStockIds.length < 1 || parsedStockIds.length > 25}>Verify and stock codes</Button>
+              </form>
+            </details> : null}
             <form className="license-pass-bind-form" onSubmit={event => { event.preventDefault(); if (!bindDisabled) onBindToken(); }}>
               <label className="license-pass-field" htmlFor="license-pass-bind-token"><span className="ui-label">Saved integration token</span><Input id="license-pass-bind-token" name="integration-token-bind" type="password" autoComplete="off" spellCheck={false} value={bindToken} onChange={event => onBindTokenChange(event.target.value)} placeholder="Paste a saved token" /></label>
               <Button type="submit" variant="outline" disabled={bindDisabled || working}>Bind token</Button>

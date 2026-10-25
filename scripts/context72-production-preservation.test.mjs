@@ -5,6 +5,11 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {localGraph} from './context72-production-preservation.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
+const existingStock=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-existing-stock-delta.json',import.meta.url)));
+assert.equal(existingStock.baselineSource,'b86b91abe468cd22480bc98e6ddaf7f910a948a7');
+assert.deepEqual(existingStock.allowedPaths,["server/license-pass.mjs","server/license-pass-issuing-freeze.mjs","server/storage/d1-license-pass-store.mjs"]);
+assert.deepEqual(existingStock.addedRuntimeFiles,[]);
+const graphBeforeExistingStock=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(existingStock.graphs[entry]??{}))graph[path]=change.before;return graph;};
 const impeccableLayout=JSON.parse(readFileSync(new URL('../docs/context72-production/impeccable-dashboard-layout-delta.json',import.meta.url)));
 assert.deepEqual(impeccableLayout.allowedPaths,['src/lib/dashboard-schema.mjs']);
 assert.equal(impeccableLayout.baselineSource,'9c0b08225211330602baca9ce7e6a48d36f77999');
@@ -130,7 +135,7 @@ assert.equal(readyPool.scope,'source-only-license-pass-ready-lease-pool');
 assert.equal(readyPool.productionDeploymentVerified,false);
 assert.deepEqual(readyPool.allowedPaths,['server/bff.mjs','server/license-pass.mjs','server/license-pass-policy.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.deepEqual(readyPool.addedRuntimeFiles,[]);
-const graphBeforePass=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(passLatency.graphs[entry]??{}))graph[path]=change.before;return graph;};
+const graphBeforePass=(root,entry)=>{const graph=graphBeforeExistingStock(root,entry);for(const [path,change] of Object.entries(passLatency.graphs[entry]??{}))graph[path]=change.before;return graph;};
 assert.deepEqual(authIsolation.allowedPaths,['server/bff.mjs','server/runtime/cloudflare-runtime.mjs']);
 assert.deepEqual(authIsolation.addedRuntimeFiles,[]);
 const graphBeforeAuth=(root,entry)=>{const graph=graphBeforePass(root,entry);for(const [path,change] of Object.entries(authIsolation.graphs[entry]??{}))graph[path]=change.before;return graph;};
@@ -738,37 +743,43 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(impeccableLayout.graphs[entry]??{})) {
    assert.ok(impeccableLayout.allowedPaths.includes(path),'UI preview changes only the shared widget sizing registry');
    assert.equal(expected[path]??null,change.before,'UI preview binds the existing registry bytes');
-   assert.equal(localGraph(root,entry)[path]??null,change.after,'UI preview pins the exact candidate registry bytes');
+   assert.equal(graphBeforeExistingStock(root,entry)[path]??null,change.after,'UI preview pins the exact candidate registry bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(passLatency.graphs[entry]??{})) {
    assert.ok(passLatency.allowedPaths.includes(path),'pass latency changes only the request boundary and target reads');
    assert.equal(expected[path]??null,change.before,'pass latency starts from the exact main graph');
-   assert.equal(change.after,issuancePointReads.graphs[entry]?.[path]?.before??claimJoin.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'pass latency pins the candidate runtime bytes');
+   assert.equal(change.after,issuancePointReads.graphs[entry]?.[path]?.before??claimJoin.graphs[entry]?.[path]?.before??graphBeforeExistingStock(root,entry)[path]??null,'pass latency pins the candidate runtime bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(issuancePointReads.graphs[entry]??{})) {
    assert.ok(issuancePointReads.allowedPaths.includes(path),'issuance point reads stay on the selected license and its pass runtime');
    assert.equal(expected[path]??null,change.before,'issuance point reads start from the pinned latency graph');
-   assert.equal(change.after,claimJoin.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'issuance point reads pin the candidate runtime bytes');
+   assert.equal(change.after,claimJoin.graphs[entry]?.[path]?.before??graphBeforeExistingStock(root,entry)[path]??null,'issuance point reads pin the candidate runtime bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(claimJoin.graphs[entry]??{})) {
    assert.ok(claimJoin.allowedPaths.includes(path),'claim join stays on the pass runtime and its published inventory');
    assert.equal(expected[path]??null,change.before,'claim join starts from the pinned point-read graph');
-   assert.equal(change.after,activationFence.graphs[entry]?.[path]?.before??readyPool.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'claim join pins the candidate runtime bytes');
+   assert.equal(change.after,activationFence.graphs[entry]?.[path]?.before??readyPool.graphs[entry]?.[path]?.before??graphBeforeExistingStock(root,entry)[path]??null,'claim join pins the candidate runtime bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(activationFence.graphs[entry]??{})) {
    assert.ok(activationFence.allowedPaths.includes(path),'activation fence stays on the pass runtime and its storage reads');
    assert.equal(expected[path]??null,change.before,'activation fence starts from the pinned claim-join graph');
-   assert.equal(change.after,readyPool.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'activation fence pins the candidate runtime bytes');
+   assert.equal(change.after,readyPool.graphs[entry]?.[path]?.before??graphBeforeExistingStock(root,entry)[path]??null,'activation fence pins the candidate runtime bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(readyPool.graphs[entry]??{})) {
    assert.ok(readyPool.allowedPaths.includes(path),'ready lease pool stays on the pass runtime and its claim storage');
    assert.equal(expected[path]??null,change.before,'ready lease pool starts from the pinned activation-fence graph');
-   assert.equal(localGraph(root,entry)[path]??null,change.after,'ready lease pool pins the candidate runtime bytes');
+   assert.equal(graphBeforeExistingStock(root,entry)[path]??null,change.after,'ready lease pool pins the candidate runtime bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(existingStock.graphs[entry]??{})) {
+   assert.ok(existingStock.allowedPaths.includes(path),'existing-code stock remains within its explicit runtime scope');
+   assert.equal(expected[path]??null,change.before,'existing-code stock starts from exact main bytes');
+   assert.equal(localGraph(root,entry)[path]??null,change.after,'existing-code stock pins exact candidate bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

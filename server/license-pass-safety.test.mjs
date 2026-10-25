@@ -2092,6 +2092,138 @@ const READY_POOL_ENV = {
   UNETWORK_LIVE_MUTATIONS: "1",
 };
 
+const EXISTING_STOCK_ENV = { ...READY_POOL_ENV, NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: "1" };
+function seedExisting(h, id, patch = {}) {
+  h.rows.set(id, { ...h.rows.get(id), leaseState: "awaiting_claim" });
+  h.leases.set(id, { licenseId: id, leaseCode: `SYNTHETIC-EXISTING-${id}`, startAt: new Date(START).toISOString(), endAt: new Date(START + 365.25 * 86400000).toISOString(), sharePercentage: 45, minUptimePercentage: 50, ...patch });
+}
+
+test("d1: existing stock preserves codes and terms with no provider session or catalog on checkout", async () => {
+  let providerAllowed = true;
+  const h = harness("d1", { licenseCount: 3, env: EXISTING_STOCK_ENV, sessionLookup: tenant => {
+    assert.ok(providerAllowed, "checkout cannot open a provider session"); return sessionFor(tenant);
+  }, readPublishedInventoryGeneration: async () => { throw Error("no catalog reads on a stocked claim"); } });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 3 });
+    for (const id of ["synthetic-0", "synthetic-1"]) seedExisting(h, id);
+    const original = structuredClone([...h.leases.entries()]);
+    const stocked = await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0", "synthetic-1"], exclusiveStock: true });
+    assert.deepEqual(stocked.stockResult, { imported: 2, verified: 0, rejected: [] });
+    assert.equal(stocked.pool.available, 2);
+    assert.equal(stocked.existingCodesOnly, true);
+    assert.equal((await h.feature.publicWidget(opened.widget.widgetId, { origin: SITE })).data.availableCount, 2);
+    const reverified = await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0", "synthetic-1"], exclusiveStock: true });
+    assert.deepEqual(reverified.stockResult, { imported: 0, verified: 2, rejected: [] });
+    providerAllowed = false;
+    const first = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-fast");
+    assert.ok(["SYNTHETIC-EXISTING-synthetic-0", "SYNTHETIC-EXISTING-synthetic-1"].includes(first.data.leaseCode));
+    assert.equal(first.data.leaseEndsAt, h.leases.get("synthetic-0").endAt);
+    const replay = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-fast");
+    assert.deepEqual(replay.data, first.data);
+    const [left, right] = await Promise.allSettled([
+      request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-left"),
+      request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-right"),
+    ]);
+    assert.equal([left, right].filter(result => result.status === "fulfilled").length, 1);
+    assert.notEqual([left, right].find(result => result.status === "fulfilled").value.data.leaseCode, first.data.leaseCode);
+    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "existing-empty"), error => error.code === "LICENSE_PASS_POOL_EMPTY");
+    assert.deepEqual([...h.leases.entries()], original);
+    assert.equal(h.writes.length, 0);
+  } finally { h.close(); }
+});
+
+test("d1: existing stock rejects assigned, unknown, mismatched, and shared inventory without writes", async () => {
+  const h = harness("d1", { licenseCount: 5, env: EXISTING_STOCK_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 5 });
+    for (let i = 0; i < 5; i++) seedExisting(h, `synthetic-${i}`);
+    h.rows.get("synthetic-0").leaseUserId = "synthetic-active-ulo";
+    h.rows.get("synthetic-1").nodeId = "synthetic-device";
+    h.rows.get("synthetic-2").flagged = undefined;
+    h.leases.get("synthetic-3").sharePercentage = 50;
+    await assert.rejects(() => change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-4"] }), error => error.code === "LICENSE_PASS_EXCLUSIVE_STOCK_REQUIRED");
+    const result = await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0", "synthetic-1", "synthetic-2", "synthetic-3", "synthetic-4"], exclusiveStock: true });
+    assert.equal(result.stockResult.imported, 1);
+    assert.equal(result.rejected.length, 4);
+    assert.equal(h.writes.length, 0);
+    assert.equal((await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId })), 1);
+  } finally { h.close(); }
+});
+
+test("d1: stock contention retries another code without generating a replacement", async () => {
+  const h = harness("d1", { licenseCount: 2, env: EXISTING_STOCK_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 2 });
+    for (const id of ["synthetic-0", "synthetic-1"]) seedExisting(h, id);
+    await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0", "synthetic-1"], exclusiveStock: true });
+    const results = await Promise.all([request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "two-left"), request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "two-right")]);
+    assert.equal(new Set(results.map(result => result.data.leaseCode)).size, 2);
+    assert.equal(h.writes.length, 0);
+  } finally { h.close(); }
+});
+
+test("d1: the stock response keeps origin, token, owner, pause and freeze checks", async () => {
+  let changedOwner = false;
+  const h = harness("d1", { licenseCount: 1, env: EXISTING_STOCK_ENV, ownerResolver: tenantId => ({ tenantId, subjectId: changedOwner ? "different-owner" : `owner-${tenantId}`, walletAddress: OWNER_WALLET }) });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 1 }); seedExisting(h, "synthetic-0");
+    await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0"], exclusiveStock: true });
+    const p = { widgetId: opened.widget.widgetId, token: opened.token };
+    await assert.rejects(() => request(h, { ...p, token: "wrong-token-that-is-long-enough" }, "bad-token"), error => error.code === "LICENSE_PASS_TOKEN_INVALID");
+    await assert.rejects(() => request(h, p, "bad-origin", h.feature, "https://wrong.example"), error => error.code === "LICENSE_PASS_DOMAIN_NOT_ALLOWED");
+    changedOwner = true;
+    await assert.rejects(() => request(h, p, "bad-owner"), error => error.code === "LICENSE_PASS_OWNER_REQUIRED");
+    changedOwner = false; h.env.NODEHUB_LICENSE_PASS_WRITES_FROZEN = "1";
+    await assert.rejects(() => request(h, p, "frozen"), error => error.code === "LICENSE_PASS_GENERATION_DISABLED");
+    h.env.NODEHUB_LICENSE_PASS_WRITES_FROZEN = "0";
+    await change(h, opened.widget, "close");
+    await assert.rejects(() => request(h, p, "paused"), error => error.code === "LICENSE_PASS_WIDGET_CLOSED");
+    assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId }), 1);
+    assert.equal(h.writes.length, 0);
+  } finally { h.close(); }
+});
+
+test("d1: a token rotated at the stock commit boundary cannot authorize assignment", async () => {
+  const h = harness("d1", { licenseCount: 1, env: EXISTING_STOCK_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 1 }); seedExisting(h, "synthetic-0");
+    await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0"], exclusiveStock: true });
+    const claim = h.store.claimReadyLease;
+    h.store.claimReadyLease = async input => { await change(h, opened.widget, "publish"); return claim(input); };
+    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "rotated-at-commit"), error => error.code === "LICENSE_PASS_POOL_EMPTY");
+    assert.equal((await h.store.listReservations(ACCOUNT, { widgetId: opened.widget.widgetId })).length, 0);
+    assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId }), 1);
+    assert.equal(h.writes.length, 0);
+  } finally { h.close(); }
+});
+
+test("d1: stale existing stock fails closed, review refreshes it without creating a lease", async () => {
+  const h = harness("d1", { licenseCount: 2, env: EXISTING_STOCK_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 2 });
+    seedExisting(h, "synthetic-0");
+    await change(h, opened.widget, "stock-existing", { licenseIds: ["synthetic-0"], exclusiveStock: true });
+    h.advance(21 * 60_000);
+    await assert.rejects(() => request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "stale-existing"), error => error.code === "LICENSE_PASS_POOL_EMPTY");
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 2 })).created, 0);
+    assert.equal((await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "fresh-existing")).data.leaseCode, "SYNTHETIC-EXISTING-synthetic-0");
+    assert.equal(h.writes.length, 0);
+  } finally { h.close(); }
+});
+
+test("d1: stock-only mode also blocks generation for pending reservations from an older release", async () => {
+  const h = harness("d1", { licenseCount: 2, env: READY_POOL_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 2 });
+    const body = { widgetId: opened.widget.widgetId, token: opened.token, requestKey: "synthetic-request-older-pending", email: requestVisitorEmail("older-pending") };
+    const claim = await h.feature.claim(body, { origin: SITE });
+    assert.equal(claim.data.state, "reserved");
+    h.env.NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY = "1";
+    await assert.rejects(() => h.feature.request(body, { origin: SITE, clientKey: "older-pending" }), error => error.code === "LICENSE_PASS_GENERATION_DISABLED");
+    assert.equal(h.writes.length, 0);
+  } finally { h.close(); }
+});
+
 test("lease term starts when the provider creates the code", () => {
   const startAt = "2026-10-01T00:00:00.000Z";
   const endAt = new Date(Date.parse(startAt) + 365.25 * 86400000).toISOString();

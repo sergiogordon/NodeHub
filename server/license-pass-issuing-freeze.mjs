@@ -10,7 +10,7 @@ export function licensePassIssuingFrozenFromEnv(env = {}) {
   return flag === "1";
 }
 
-const ISSUING_OWNER_ACTIONS = new Set(["open", "add-pool", "remove-pool", "refresh-pool"]);
+const ISSUING_OWNER_ACTIONS = new Set(["open", "add-pool", "remove-pool", "refresh-pool", "stock-existing"]);
 
 /**
  * @param {string} action normalized owner action (wallet-create, save, publish, …)

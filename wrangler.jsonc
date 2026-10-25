@@ -185,6 +185,9 @@
         // Wallet-inventory create-lease opt-in. Live mutations and scalable
         // mode are unchanged and still required.
         "NODEHUB_LICENSE_PASS_ISSUING": "1",
+        // Deliver verified existing codes; never create leases for a visitor
+        // or during background stocking. Original terms remain untouched.
+        "NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY": "1",
         "NODEHUB_LICENSE_PASS_SCALABLE_ENABLED": "1",
         // Requires separately verified 0017/0018 schema. Every account remains
         // off until its owner submits a key and accepts data/spend terms.
