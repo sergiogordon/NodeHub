@@ -611,6 +611,33 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return row;
   }
 
+  function projectLicensePassTarget(row, identity = null) {
+    return {
+      id: row.id,
+      alias: row.alias ?? identity?.alias ?? null,
+      isBound: identity?.isBound === true || row.isBound === true ? true : identity?.isBound ?? row.isBound ?? null,
+      isLeased: identity?.isLeased === true || row.isLeased === true ? true : identity?.isLeased ?? row.isLeased ?? null,
+      leaseId: row.leaseId ?? null,
+      leaseUserId: typeof row.leaseUserId === "string" && row.leaseUserId.length > 0 ? row.leaseUserId : null,
+      leaseTo: typeof row.leaseTo === "string" && row.leaseTo.length > 0 ? row.leaseTo : null,
+      nodeId: typeof row.nodeId === "string" && row.nodeId.length > 0 ? row.nodeId : null,
+      revoked: row.revoked === true || row.leaseRevoked === true,
+      ownerWalletAddress: row.ownerWalletAddress ?? null,
+      flagged: identity?.flagged === true || row.flagged === true ? true : row.flagged ?? identity?.flagged ?? null,
+      flagReason: row.flagReason ?? null,
+      inTransit: identity?.inTransit === true || row.inTransit === true ? true : row.inTransit ?? identity?.inTransit ?? null,
+      leaseState: row.leaseState ?? null,
+    };
+  }
+
+  function pointRowReportsEligibility(row) {
+    // Captured license rows always carry these three. `inTransit` is optional
+    // on that contract and is treated as not-in-transit only when the row
+    // already reports the other flags, so a missing transit bit does not
+    // force an account-wide membership download.
+    return ["isBound", "isLeased", "flagged"].every((field) => row?.[field] === true || row?.[field] === false);
+  }
+
   async function readOwnedLicenseRow(session, licenseId, requestOptions = {}) {
     const identities = await readSource("licenses.ids", session, undefined, undefined, requestOptions);
     const identity = identities.find(candidate => candidate.id === licenseId);
@@ -945,24 +972,31 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       const freshIdentity = identities.find(candidate => candidate.id === licenseId);
       if (!freshIdentity) continue;
       const row = assertOwnedLicenseRow(session, licenseId, rows);
-      targets.push({
-        id: row.id,
-        alias: row.alias ?? freshIdentity.alias ?? null,
-        isBound: freshIdentity.isBound === true || row.isBound === true ? true : freshIdentity.isBound ?? row.isBound ?? null,
-        isLeased: freshIdentity.isLeased === true || row.isLeased === true ? true : freshIdentity.isLeased ?? row.isLeased ?? null,
-        leaseId: row.leaseId ?? null,
-        leaseUserId: typeof row.leaseUserId === "string" && row.leaseUserId.length > 0 ? row.leaseUserId : null,
-        leaseTo: typeof row.leaseTo === "string" && row.leaseTo.length > 0 ? row.leaseTo : null,
-        nodeId: typeof row.nodeId === "string" && row.nodeId.length > 0 ? row.nodeId : null,
-        revoked: row.revoked === true || row.leaseRevoked === true,
-        ownerWalletAddress: row.ownerWalletAddress ?? null,
-        flagged: freshIdentity.flagged === true || row.flagged === true ? true : row.flagged ?? freshIdentity.flagged ?? null,
-        flagReason: row.flagReason ?? null,
-        inTransit: freshIdentity.inTransit === true || row.inTransit === true ? true : row.inTransit ?? freshIdentity.inTransit ?? null,
-        leaseState: row.leaseState ?? null,
-      });
+      targets.push(projectLicensePassTarget(row, freshIdentity));
     }
     return targets;
+  }
+
+  /**
+   * One selected license for public issuance. `licenses_get_licenses` with
+   * `licenseId` is the portal's getLicense call and already carries owner,
+   * lease state, and the eligibility booleans. The account-wide id list and
+   * group catalog are not consulted when that row reports every boolean:
+   * repeating those reads before settings, create, and readback was the
+   * multi-second wait on a 5,005-license account. A row that omits a boolean
+   * still merges one fresh membership record, and never guesses the flag.
+   */
+  async function readSelectedLicensePassTarget(session, licenseId) {
+    const rows = await readSource("licenses.list", session, undefined, { licenseId });
+    const row = assertOwnedLicenseRow(session, licenseId, rows);
+    if (pointRowReportsEligibility(row)) {
+      const reported = row.inTransit === true || row.inTransit === false ? row : { ...row, inTransit: false };
+      return projectLicensePassTarget(reported, null);
+    }
+    const identities = await readSource("licenses.ids", session);
+    const identity = identities.find(candidate => candidate.id === licenseId);
+    if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    return projectLicensePassTarget(row, identity);
   }
 
   /**
@@ -972,8 +1006,13 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    * expose a bearer code to the caller that only needs inventory facts.
    */
   async function readLicensePassLease(session, licenseId, requestOptions = {}) {
-    const { row } = await readOwnedLicenseRow(session, licenseId, requestOptions);
-    const lease = await readSource("lease.id-by-license", session, undefined, { licenseId }, requestOptions);
+    // Ownership and the code are independent. Neither read is the account
+    // catalog: the code RPC is one license, and the row read is the same
+    // selected-license call used before the write.
+    const [row, lease] = await Promise.all([
+      readSource("licenses.list", session, undefined, { licenseId }, requestOptions).then(rows => assertOwnedLicenseRow(session, licenseId, rows)),
+      readSource("lease.id-by-license", session, undefined, { licenseId }, requestOptions),
+    ]);
     if (!lease || typeof lease !== "object" || Array.isArray(lease)) return null;
     return {
       licenseId: row.id,
@@ -1076,17 +1115,19 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
-  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null } = {}) {
+  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false } = {}) {
     const sessionWallet = normalizedWalletAddress(session?.walletAddress);
     if (!sessionWallet || sessionWallet !== normalizedWalletAddress(ownerWalletAddress)) throw new ProviderError("LICENSE_PASS_OWNER_REQUIRED", 403);
-    const [targets, groups, walletSettings] = await Promise.all([
-      readLicensePassTargets(session, [licenseId]),
-      readSource("licenses.groups", session),
+    // Group payloads include every member license. Fetch them only when this
+    // pass has an override or a selected group to revalidate.
+    const needsGroups = includeGroups === true || groupId !== null;
+    const [target, groups, walletSettings] = await Promise.all([
+      readSelectedLicensePassTarget(session, licenseId),
+      needsGroups ? readSource("licenses.groups", session) : Promise.resolve([]),
       readWalletSettings(session),
     ]);
     if (typeof assertSession === "function") await assertSession(session);
-    const target = targets.find(row => row?.id === licenseId) ?? null;
-    if (!target || normalizedWalletAddress(target.ownerWalletAddress) !== sessionWallet) throw new ProviderError("LICENSE_PASS_TARGET_NOT_OWNED", 403);
+    if (!target || target.id !== licenseId || normalizedWalletAddress(target.ownerWalletAddress) !== sessionWallet) throw new ProviderError("LICENSE_PASS_TARGET_NOT_OWNED", 403);
     if (groupId !== null && !groups.some(group => group.id === groupId && group.licenseIds.includes(licenseId))) throw new ProviderError("LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED", 409);
     return { target, groups, walletSettings, owner: { subjectId: session.subjectId, walletAddress: sessionWallet } };
   }

@@ -1356,6 +1356,7 @@ export function createLicensePass({
         licenseId: reservation.licenseId,
         groupId: reservation.selectedGroupId ?? null,
         ownerWalletAddress: reservation.ownerWalletAddress,
+        includeGroups: (Array.isArray(config.groupOverrides) && config.groupOverrides.length > 0) || reservation.selectedGroupId != null,
         assertSession: async () => assertSessionStillOwner(session, tenantId),
       });
     } catch (error) {
@@ -1621,7 +1622,19 @@ export function createLicensePass({
     if (!reservation || reservation.state !== "reserved" || reservation.updatedAt !== activationStartedAt) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
 
     let createCommandDispatched = false;
+    const issuePhases = [];
+    const markPhase = (phase, startedAt) => {
+      if (!publicResponse) return;
+      const ms = Math.round(performance.now() - startedAt);
+      if (!Number.isFinite(ms) || ms < 0 || ms > 120_000) return;
+      issuePhases.push({ phase, ms });
+    };
+    const logIssuePhases = () => {
+      if (!publicResponse || issuePhases.length === 0) return;
+      console.log(JSON.stringify({ event: "license_pass_issue_phases", scalable: scalable === true, phases: issuePhases }));
+    };
     const settleActivationFailure = async (error, { prewrite = false } = {}) => {
+      logIssuePhases();
       if (error?.code === "LICENSE_PASS_ALREADY_LEASED" && typeof store.releaseForeignLease === "function") {
         let released;
         try {
@@ -1709,22 +1722,30 @@ export function createLicensePass({
     let target;
     if (scalable) {
       try {
+        const sessionStarted = performance.now();
         targetSession = publicResponse ? await getProviderSession(tenantId) : session;
+        markPhase("session", sessionStarted);
         if (!publicResponse) await assertProviderOwner(targetSession, tenantId);
+        const started = performance.now();
         const verified = await validateWalletTarget(targetSession, tenantId, reservation, config);
+        markPhase("prevalidate", started);
         target = verified.target;
         terms = verified.terms;
       } catch (error) {
         await settleActivationFailure(error, { prewrite: true });
       }
     } else {
+      const sessionStarted = performance.now();
       targetSession = publicResponse ? await getProviderSession(tenantId) : session;
+      markPhase("session", sessionStarted);
       if (!publicResponse) await assertProviderOwner(targetSession, tenantId);
+      const started = performance.now();
       try {
         targetRows = await readOwnedLicenses(targetSession, [reservation.licenseId]);
       } catch {
         targetRows = null;
       }
+      markPhase("prevalidate", started);
       target = Array.isArray(targetRows) ? targetRows.find((row) => row?.id === reservation.licenseId) ?? null : null;
     }
     let targetFactFailure = false;
@@ -1741,6 +1762,7 @@ export function createLicensePass({
       await store.updateReservation({ reservationId, state: "released", leaseCode: null, updatedAt: activationStartedAt });
       await updateAllocation({ tenantId, reservationId, state: "failed_safe", reason, updatedAt: activationStartedAt });
       if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason, updatedAt: activationStartedAt });
+      logIssuePhases();
       throw invalid(targetFactFailure ? "LICENSE_PASS_TARGET_NOT_ELIGIBLE" : "LICENSE_PASS_TARGET_READ_UNAVAILABLE", targetFactFailure ? 409 : 503);
     }
 
@@ -1760,33 +1782,47 @@ export function createLicensePass({
           if (!timingSafeHexEqual(latest.tokenHash, presentedTokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
         }
         if (effectiveWriteGate({ scalable })?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
+        const sessionStarted = performance.now();
         const latestProviderSession = await getProviderSession(tenantId);
+        markPhase("session", sessionStarted);
+        const validateStarted = performance.now();
         if (scalable) await validateWalletTarget(latestProviderSession, tenantId, reservation, latest);
         else await freshOwnedTarget(latestProviderSession, tenantId, reservation.licenseId, { strict: latest.policyVersion === 2 });
+        markPhase("revalidate", validateStarted);
         // This must be the final awaited check: configuration reads can suspend.
         // A command already dispatched at quarantine may still finish; recovery
         // never creates and keeps an unconfirmed readback quarantined.
         const active = await readReservation(tenantId, reservationId);
         if (active?.state !== "reserved" || active.updatedAt !== activationStartedAt) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
         if (path === command.path) createCommandDispatched = true;
-        return request(path, { ...options, accessToken: latestProviderSession.accessToken });
+        const writeStarted = performance.now();
+        try {
+          return await request(path, { ...options, accessToken: latestProviderSession.accessToken });
+        } finally {
+          markPhase(path === command.path ? "create" : "settings", writeStarted);
+        }
       };
       const guardedReadback = async ({ licenseId, timeoutMs }) => {
-        const latestProviderSession = await getProviderSession(tenantId);
-        const readOptions = Number.isFinite(timeoutMs) ? { timeoutMs } : undefined;
-        // A successful provider create changes the target from unleased to
-        // leased before its authoritative readback. Keep the tenant/wallet
-        // ownership check, but apply eligibility only before the write.
-        if (scalable) {
+        const started = performance.now();
+        try {
+          const latestProviderSession = await getProviderSession(tenantId);
+          const readOptions = Number.isFinite(timeoutMs) ? { timeoutMs } : undefined;
+          // A successful provider create changes the target from unleased to
+          // leased before its authoritative readback. Keep the tenant/wallet
+          // ownership check, but apply eligibility only before the write.
+          if (scalable) {
+            if (typeof readLeaseCode === "function") return readLeaseCode(latestProviderSession, licenseId, readOptions);
+            const latest = await currentConfig(tenantId, reservation.widgetId);
+            await validateWalletTarget(latestProviderSession, tenantId, reservation, latest);
+            return null;
+          }
+          await freshOwnedTarget(latestProviderSession, tenantId, licenseId, { strict: config.policyVersion === 2, requireEligible: false });
           if (typeof readLeaseCode === "function") return readLeaseCode(latestProviderSession, licenseId, readOptions);
-          const latest = await currentConfig(tenantId, reservation.widgetId);
-          await validateWalletTarget(latestProviderSession, tenantId, reservation, latest);
-          return null;
+          const rows = await readOwnedLicenses(latestProviderSession, [licenseId]);
+          return Array.isArray(rows) ? rows.find((candidate) => candidate?.id === licenseId) ?? null : null;
+        } finally {
+          markPhase("readback", started);
         }
-        await freshOwnedTarget(latestProviderSession, tenantId, licenseId, { strict: config.policyVersion === 2, requireEligible: false });
-        if (typeof readLeaseCode === "function") return readLeaseCode(latestProviderSession, licenseId, readOptions);
-        const rows = await readOwnedLicenses(latestProviderSession, [licenseId]);
-        return Array.isArray(rows) ? rows.find((candidate) => candidate?.id === licenseId) ?? null : null;
       };
       if (!publicResponse && typeof readLeaseCode !== "function") {
         // Compatibility for the pre-PR15 owner-only test seam. The public
@@ -1835,6 +1871,7 @@ export function createLicensePass({
       await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt }).catch(() => {});
       await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "LOCAL_SETTLEMENT_FAILED", updatedAt: activationStartedAt });
       if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason: "LOCAL_SETTLEMENT_FAILED", updatedAt: activationStartedAt });
+      logIssuePhases();
       throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
     }
     if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "completed", reason: "READBACK_CONFIRMED", updatedAt: activationStartedAt });
@@ -1843,6 +1880,7 @@ export function createLicensePass({
     const assigned = await readReservation(tenantId, reservationId);
     const operation = await readAllocation(tenantId, reservationId);
     if (!assigned || assigned.state !== "assigned" || typeof assigned.leaseCode !== "string" || assigned.leaseCode.length === 0) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+    logIssuePhases();
     return publicResponse
       ? { data: { leaseCode: assigned.leaseCode, issuedAt: operation?.updatedAt ?? assigned.updatedAt, leaseEndsAt: operation?.leaseEndAt ?? null, ...shareView(operation?.sharePercentage), minimumUptimePercentage: operation?.minUptimePercentage ?? null } }
       : { data: reservationView(assigned, { nowMs: now(), replayed: false, generation: "completed", generationReason: "READBACK_CONFIRMED", includeLicenseId: true, allocation: operation }) };

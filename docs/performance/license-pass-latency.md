@@ -45,3 +45,32 @@ the production baseline; no post-release latency or subsecond issuance has been
 established. The provider must still create and confirm a lease before NodeHub
 can return its code. Compare natural, authorized production traffic after both
 releases before claiming the visitor wait is fixed.
+
+## Measured after the storage change shipped
+
+On October 25, 2026 the production Worker (version
+`fdaf6b50-186d-405b-aa5b-50622c0e645c`, uploaded after that change) logged one
+successful `POST /api/public/license-pass/request`:
+
+| phase | ms |
+| --- | ---: |
+| hydrate | 153 |
+| handler | 15,563 |
+| flush | 100 |
+| total | 15,816 |
+
+Hydration and flush were no longer the wait. The handler still repeated, before
+the settings write, before create, and again on readback, the account-wide
+`licenses_get_all_ids` membership list and `license_groups_get_all` (every
+group, including member licenses). The signed-in account has 5,005 licenses.
+Those catalog reads are what the official portal does not do when it generates
+one lease: it saves settings, creates the lease, and reads that lease back.
+
+Public issuance now validates with `licenses_get_licenses` for the one selected
+license, in parallel with the small wallet-settings read. Group membership is
+read only when the pass has a group override or a selected group. The code
+readback runs that same selected-license ownership check in parallel with
+`get_lease_id_by_license`. A selected row that omits an eligibility boolean
+still merges a fresh membership record and does not guess the flag. Fresh
+checks still run before each provider write. `license_pass_issue_phases` records
+only phase names and durations.
