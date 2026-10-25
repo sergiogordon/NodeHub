@@ -5,11 +5,16 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {localGraph} from './context72-production-preservation.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
+const unboundStock=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-unbound-stock-delta.json',import.meta.url)));
+assert.equal(unboundStock.baselineSource,'8232ecc941c4db6024ed295afbc1e873f03c875c');
+assert.deepEqual(unboundStock.allowedPaths,['server/license-pass.mjs']);
+assert.deepEqual(unboundStock.addedRuntimeFiles,[]);
+const graphBeforeUnboundStock=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change]of Object.entries(unboundStock.graphs[entry]??{}))graph[path]=change.before;return graph;};
 const existingStock=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-existing-stock-delta.json',import.meta.url)));
 assert.equal(existingStock.baselineSource,'b86b91abe468cd22480bc98e6ddaf7f910a948a7');
 assert.deepEqual(existingStock.allowedPaths,["server/license-pass.mjs","server/license-pass-issuing-freeze.mjs","server/storage/d1-license-pass-store.mjs"]);
 assert.deepEqual(existingStock.addedRuntimeFiles,[]);
-const graphBeforeExistingStock=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(existingStock.graphs[entry]??{}))graph[path]=change.before;return graph;};
+const graphBeforeExistingStock=(root,entry)=>{const graph=graphBeforeUnboundStock(root,entry);for(const [path,change] of Object.entries(existingStock.graphs[entry]??{}))graph[path]=change.before;return graph;};
 const impeccableLayout=JSON.parse(readFileSync(new URL('../docs/context72-production/impeccable-dashboard-layout-delta.json',import.meta.url)));
 assert.deepEqual(impeccableLayout.allowedPaths,['src/lib/dashboard-schema.mjs']);
 assert.equal(impeccableLayout.baselineSource,'9c0b08225211330602baca9ce7e6a48d36f77999');
@@ -779,7 +784,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(existingStock.graphs[entry]??{})) {
    assert.ok(existingStock.allowedPaths.includes(path),'existing-code stock remains within its explicit runtime scope');
    assert.equal(expected[path]??null,change.before,'existing-code stock starts from exact main bytes');
-   assert.equal(localGraph(root,entry)[path]??null,change.after,'existing-code stock pins exact candidate bytes');
+   assert.equal(graphBeforeUnboundStock(root,entry)[path]??null,change.after,'existing-code stock pins exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change]of Object.entries(unboundStock.graphs[entry]??{})){
+   assert.ok(unboundStock.allowedPaths.includes(path));
+   assert.equal(expected[path]??null,change.before);
+   assert.equal(localGraph(root,entry)[path]??null,change.after);
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

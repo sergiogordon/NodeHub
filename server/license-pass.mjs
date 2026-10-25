@@ -2425,7 +2425,7 @@ export function createLicensePass({
       const ready = await store.claimReadyLease({ reservation, job, verifiedAfter: verifiedStockAfter(), requireMatchingTerms: true });
       if (ready?.existing) return requestExistingStock(body, { origin: requestOrigin, clientKey });
       if (ready?.assigned && ready.readyResult) {
-        record({ eventType: "license_pass_claimed", accountId: config.tenantId, metadata: { state: "assigned", source: "existing_stock" } });
+        record({ eventType: "license_pass_claimed", accountId: config.tenantId, metadata: { state: "assigned" } });
         console.log(JSON.stringify({ event: "license_pass_ready_response", ms: Math.round(performance.now() - started) }));
         return { data: ready.readyResult };
       }
@@ -2461,7 +2461,9 @@ export function createLicensePass({
         const ownerOkay = verified?.owner?.subjectId === config.ownerSubjectId && normalizedWallet(verified?.owner?.walletAddress) === normalizedWallet(config.ownerWalletAddress);
         const unoccupied = row?.id === licenseId && normalizedWallet(row.ownerWalletAddress) === normalizedWallet(config.ownerWalletAddress)
           && row.isBound === false && typeof row.isLeased === "boolean" && row.flagged === false && row.inTransit === false
-          && !row.leaseUserId && !row.nodeId && row.revoked !== true && row.leaseRevoked !== true
+          // The provider retains nodeId on unbound licenses. isBound=false
+          // and the fresh recipient/lease facts establish current occupancy.
+          && !row.leaseUserId && row.revoked !== true && row.leaseRevoked !== true
           && classifyLicenseOccupancy({ row, nowMs: now() }).occupancy === "available";
         if (!ownerOkay || !unoccupied) throw invalid("LICENSE_PASS_ALREADY_LEASED", 409);
         const start = Date.parse(code?.startAt), end = Date.parse(code?.endAt);
@@ -2511,7 +2513,7 @@ export function createLicensePass({
     const occupancy = classifyLicenseOccupancy({ row: target, nowMs: now() });
     const owned = target?.id === ready.licenseId && normalizedWallet(target.ownerWalletAddress) === normalizedWallet(config.ownerWalletAddress);
     const flagged = target?.flagged !== false || target?.inTransit !== false || target?.isBound !== false || typeof target?.isLeased !== "boolean" || target?.revoked === true;
-    const assignedElsewhere = occupancy.occupancy !== "available" || Boolean(target?.leaseUserId) || Boolean(target?.nodeId);
+    const assignedElsewhere = occupancy.occupancy !== "available" || Boolean(target?.leaseUserId);
     let code;
     try {
       code = await readLeaseCode(session, ready.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
@@ -3222,7 +3224,7 @@ export function createLicensePass({
         if (ready?.assigned && ready.entry) {
           const term = describeLeaseTermStart({ startAt: ready.leaseStartAt, endAt: ready.leaseEndAt, claimedAt: at });
           console.log(JSON.stringify({ event: "license_pass_ready_claim", deferredStart: term.deferredStart, termMs: term.termMs, lostMs: term.lostMs, lostFraction: term.lostFraction === null ? null : Number(term.lostFraction.toFixed(6)) }));
-          record({ eventType: "license_pass_claimed", accountId: tenantId, metadata: { state: "assigned", source: "ready_pool" } });
+          record({ eventType: "license_pass_claimed", accountId: tenantId, metadata: { state: "assigned" } });
           return { data: reservationView({ ...reservationSeed, entryId: ready.entry.entryId, licenseId: ready.entry.licenseId, state: "assigned" }, { nowMs: now(), replayed: false, generation: "completed", generationReason: "READBACK_CONFIRMED" }) };
         }
       }

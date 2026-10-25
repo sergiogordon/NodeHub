@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "baselineSource": "8232ecc941c4db6024ed295afbc1e873f03c875c",
+  "scope": "source-only-license-pass-unbound-stock",
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/license-pass.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb",
+        "after": "4afc375007f56fb1b3f49697d62d2ee9e07b71cfc1466a6da6001b17331aad5e"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb",
+        "after": "4afc375007f56fb1b3f49697d62d2ee9e07b71cfc1466a6da6001b17331aad5e"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb",
+        "after": "4afc375007f56fb1b3f49697d62d2ee9e07b71cfc1466a6da6001b17331aad5e"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "88dae32765273cfaf4f7cb6636badc5b897741b671ed8710fcae01f50cdef2eb",
+        "after": "4afc375007f56fb1b3f49697d62d2ee9e07b71cfc1466a6da6001b17331aad5e"
+      }
+    }
+  }
+}
