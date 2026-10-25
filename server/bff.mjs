@@ -4238,11 +4238,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     let publish = null;
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     const authenticationRequest = pathname === "/api/session" || pathname.startsWith("/api/auth/");
+    // License Pass uses direct, awaited D1 operations for its pool, admission,
+    // reservation and settlement. Only tenant/session/audit adapters need the
+    // lifecycle here; dashboard reports and scan queues are not dependencies.
+    const publicPassRequest = isPublicLicensePassRequest(pathname);
+    const scopedStorageRequest = authenticationRequest || publicPassRequest;
+    const timedPassRequest = [LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_REPLAY_ROUTE].includes(pathname);
+    const startedAt = performance.now();
     try {
-      await (authenticationRequest ? authStorage : storage).hydrate();
+      await (scopedStorageRequest ? authStorage : storage).hydrate();
     } catch (error) {
       failure = error;
     }
+    const hydratedAt = performance.now();
     if (!failure) {
       try {
         publish = await handleRequest(req, res);
@@ -4250,12 +4258,24 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         failure = error;
       }
     }
+    const handledAt = performance.now();
     try {
       // Always attempted, even when hydration or the handler failed, so a delta
       // queued earlier in this isolate is never stranded.
-      await (authenticationRequest ? flushAuthStorage() : flushStorage());
+      await (scopedStorageRequest ? flushAuthStorage() : flushStorage());
     } catch (error) {
       failure ??= error;
+    }
+    if (timedPassRequest) {
+      const finishedAt = performance.now();
+      console.log(JSON.stringify({
+        event: "license_pass_request_timing", route: pathname, method: req.method,
+        status: failure ? 500 : res.statusCode,
+        hydrateMs: Math.round(hydratedAt - startedAt),
+        handlerMs: Math.round(handledAt - hydratedAt),
+        flushMs: Math.round(finishedAt - handledAt),
+        totalMs: Math.round(finishedAt - startedAt),
+      }));
     }
     if (!failure) {
       if (typeof publish === "function") await publish();
