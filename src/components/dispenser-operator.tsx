@@ -1,5 +1,5 @@
 import { Clipboard, Ellipsis, Eye, EyeOff, LoaderCircle } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { LicensePassConfigData, LicensePassLeaseTerms } from "../lib/license-pass-api";
 import { buildLicensePassAgentPrompt } from "../lib/license-pass-agent-prompt";
 import { Badge } from "./ui/badge";
@@ -8,23 +8,33 @@ import { Input } from "./ui/input";
 
 const TOKEN_PLACEHOLDER = "$NODEHUB_LICENSE_PASS_TOKEN";
 
-function CopyField({ label, value, masked = false }: { label: string; value: string; masked?: boolean }) {
+function CopyField({ label, value, masked = false, disabled = false, visiblePrefix = "" }: { label: string; value: string; masked?: boolean; disabled?: boolean; visiblePrefix?: string }) {
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState(false);
-  const display = masked && !revealed ? "•".repeat(Math.min(24, Math.max(value.length, 8))) : value;
+  const [error, setError] = useState("");
+  const display = masked && !revealed ? `${visiblePrefix}${"•".repeat(Math.min(24, Math.max(value.length - visiblePrefix.length, 8)))}` : value;
   const copy = async () => {
-    if (!value || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(value);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    if (!value || disabled) return;
+    try {
+      if (!navigator.clipboard) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(value);
+      setError("");
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+      setError(`Could not copy ${label.toLowerCase()}. ${masked && !revealed ? "Reveal it to copy manually." : "Select the text to copy manually."}`);
+    }
   };
   return <div className="license-pass-copy-field">
     <span className="ui-label">{label}</span>
     <div className="license-pass-copy-row">
       <code className="license-pass-copy-value">{display}</code>
       {masked ? <Button type="button" variant="ghost" onClick={() => setRevealed(current => !current)} aria-pressed={revealed} aria-label={revealed ? `Hide ${label}` : `Reveal ${label}`}>{revealed ? <EyeOff size={16} /> : <Eye size={16} />}</Button> : null}
-      <Button type="button" variant="outline" onClick={() => void copy()} disabled={!value}><Clipboard size={16} aria-hidden="true" />{copied ? "Copied" : "Copy"}</Button>
+      <Button type="button" variant="outline" onClick={() => void copy()} disabled={!value || disabled} aria-label={`Copy ${label.toLowerCase()}`}><Clipboard size={16} aria-hidden="true" />{copied ? "Copied" : "Copy"}</Button>
     </div>
+    <span className="sr-only" role="status">{copied ? `${label} copied` : ""}</span>
+    {error ? <p className="panel-note" role="alert">{error}</p> : null}
   </div>;
 }
 
@@ -95,6 +105,9 @@ export function DispenserOperator({
   const [promptError, setPromptError] = useState("");
   const [confirmingRotate, setConfirmingRotate] = useState(false);
   const [seenToken, setSeenToken] = useState(token);
+  const [shareTab, setShareTab] = useState<"link" | "embed">("link");
+  const shareId = useId();
+  const shareTabsRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDetailsElement>(null);
   const confirmRef = useRef<HTMLDivElement>(null);
   if (token !== seenToken) {
@@ -166,19 +179,38 @@ export function DispenserOperator({
           <Button type="button" variant="ghost" onClick={() => setConfirmingRotate(false)} disabled={working}>Keep current token</Button>
         </div>
       </div> : null}
-      <p className="license-pass-agent-hint">{hint}</p>
-      <div className="license-pass-agent-actions">
-        <Button type="button" variant="outline" className="license-pass-agent-copy" onClick={() => void copyPrompt()} disabled={!clipboardPrompt}><Clipboard size={16} aria-hidden="true" />{promptCopied ? "Copied" : "Copy for your AI agent"}</Button>
+      <div className="license-pass-share">
+        <div className="license-pass-share-tabs" role="tablist" aria-label="Share your dispenser" ref={shareTabsRef} onKeyDown={event => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === "Home" ? "link" : event.key === "End" ? "embed" : shareTab === "link" ? "embed" : "link";
+          setShareTab(next);
+          shareTabsRef.current?.querySelector<HTMLButtonElement>(`[data-share-tab="${next}"]`)?.focus();
+        }}>
+          <button type="button" role="tab" id={`${shareId}-link-tab`} aria-controls={`${shareId}-link-panel`} aria-selected={shareTab === "link"} tabIndex={shareTab === "link" ? 0 : -1} data-share-tab="link" onClick={() => setShareTab("link")}>Public link</button>
+          <button type="button" role="tab" id={`${shareId}-embed-tab`} aria-controls={`${shareId}-embed-panel`} aria-selected={shareTab === "embed"} tabIndex={shareTab === "embed" ? 0 : -1} data-share-tab="embed" onClick={() => setShareTab("embed")}>Embed on your website</button>
+        </div>
+        <div className="license-pass-share-panel" role="tabpanel" id={`${shareId}-link-panel`} aria-labelledby={`${shareId}-link-tab`} hidden={shareTab !== "link"}>
+          <p className="panel-note">Share a link so visitors can request a lease code.</p>
+          <CopyField key={`link-${token}`} label="Public link" value={hostedUrl} masked={Boolean(token)} disabled={!token} visiblePrefix={`${origin}${prefix}`} />
+        </div>
+        <div className="license-pass-share-panel" role="tabpanel" id={`${shareId}-embed-panel`} aria-labelledby={`${shareId}-embed-tab`} hidden={shareTab !== "embed"}>
+          <p className="panel-note">Paste this HTML where you want the dispenser to appear.</p>
+          <CopyField key={`embed-${token}`} label="Website embed" value={embedSnippet} masked={Boolean(token)} disabled={!token} />
+        </div>
+        {!token ? <p className="panel-note license-pass-share-token-note">{hasSavedToken ? "Use More → Saved integration token to load your existing link and embed. This browser does not store the token." : "Create an integration token from More to get your public link and website embed."}</p> : null}
       </div>
-      {promptError ? <p role="alert" className="text-xs text-[var(--danger)]">{promptError}</p> : null}
       {syntheticDemoToken ? <p className="state-callout" role="status">This is a synthetic demo token. It is not a live dispenser credential and cannot issue a lease.</p> : null}
       {envBlock ? <details className="license-pass-manual-setup">
         <summary>Manual setup</summary>
         <div className="license-pass-manual-body">
+          <p className="license-pass-agent-hint">{hint}</p>
+          <div className="license-pass-agent-actions">
+            <Button type="button" variant="outline" className="license-pass-agent-copy" onClick={() => void copyPrompt()} disabled={!clipboardPrompt}><Clipboard size={16} aria-hidden="true" />{promptCopied ? "Copied" : "Copy for your AI agent"}</Button>
+          </div>
+          {promptError ? <p role="alert" className="text-xs text-[var(--danger)]">{promptError}</p> : null}
           {!token ? <p className="panel-note">{hasSavedToken ? `Replace ${TOKEN_PLACEHOLDER} with the token you saved. This browser does not store it.` : `Create an integration token from More before using these values. ${TOKEN_PLACEHOLDER} is only a placeholder.`}</p> : null}
           <CopyField label="Server environment" value={envBlock} masked={Boolean(token)} />
-          {embedSnippet ? <CopyField label="HTML embed" value={embedSnippet} /> : null}
-          {hostedUrl ? <CopyField label="Hosted link" value={hostedUrl} /> : null}
         </div>
       </details> : null}
     </div>
