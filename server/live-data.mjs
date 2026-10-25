@@ -1142,8 +1142,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       readTimed("target", readSelectedLicensePassTarget(session, licenseId)),
       needsGroups ? readTimed("groups", readSource("licenses.groups", session)) : Promise.resolve([]),
       includeWalletSettings === false ? Promise.resolve(null) : readTimed("wallet", readWalletSettings(session)),
+      // The session refresh does not need the license row. Running it beside
+      // the eligibility read keeps that round trip inside the same wait.
+      typeof assertSession === "function" ? assertSession(session) : Promise.resolve(null),
     ]);
-    if (typeof assertSession === "function") await assertSession(session);
     if (!target || target.id !== licenseId || normalizedWalletAddress(target.ownerWalletAddress) !== sessionWallet) throw new ProviderError("LICENSE_PASS_TARGET_NOT_OWNED", 403);
     if (groupId !== null && !groups.some(group => group.id === groupId && group.licenseIds.includes(licenseId))) throw new ProviderError("LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED", 409);
     return { target, groups, walletSettings, owner: { subjectId: session.subjectId, walletAddress: sessionWallet } };

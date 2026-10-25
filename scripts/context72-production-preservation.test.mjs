@@ -118,6 +118,12 @@ assert.equal(claimJoin.scope,'source-only-license-pass-claim-join');
 assert.equal(claimJoin.productionDeploymentVerified,false);
 assert.deepEqual(claimJoin.allowedPaths,['server/bff.mjs','server/license-pass.mjs','server/live-data.mjs','server/storage/d1-early-match-inventory-store.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.deepEqual(claimJoin.addedRuntimeFiles,[]);
+const activationFence=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-activation-fence-delta.json',import.meta.url)));
+assert.equal(activationFence.baselineSource,'e9e5ad95c93105d956e73d32e4a6712873a9faca');
+assert.equal(activationFence.scope,'source-only-license-pass-activation-fence');
+assert.equal(activationFence.productionDeploymentVerified,false);
+assert.deepEqual(activationFence.allowedPaths,['server/license-pass.mjs','server/live-data.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(activationFence.addedRuntimeFiles,[]);
 const graphBeforePass=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(passLatency.graphs[entry]??{}))graph[path]=change.before;return graph;};
 assert.deepEqual(authIsolation.allowedPaths,['server/bff.mjs','server/runtime/cloudflare-runtime.mjs']);
 assert.deepEqual(authIsolation.addedRuntimeFiles,[]);
@@ -744,7 +750,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(claimJoin.graphs[entry]??{})) {
    assert.ok(claimJoin.allowedPaths.includes(path),'claim join stays on the pass runtime and its published inventory');
    assert.equal(expected[path]??null,change.before,'claim join starts from the pinned point-read graph');
-   assert.equal(localGraph(root,entry)[path]??null,change.after,'claim join pins the candidate runtime bytes');
+   assert.equal(change.after,activationFence.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'claim join pins the candidate runtime bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(activationFence.graphs[entry]??{})) {
+   assert.ok(activationFence.allowedPaths.includes(path),'activation fence stays on the pass runtime and its storage reads');
+   assert.equal(expected[path]??null,change.before,'activation fence starts from the pinned claim-join graph');
+   assert.equal(localGraph(root,entry)[path]??null,change.after,'activation fence pins the candidate runtime bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

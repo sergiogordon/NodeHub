@@ -643,6 +643,12 @@ WHERE reservation_id = ? AND state = 'reserved' AND reserved_until = ? AND reser
     AND license_pass_reservations.expires_at = ?
     AND license_pass_reservations.expires_at > ?
 )`;
+// Same confirmation the follow-up reads used to do, kept in the renew batch so
+// the fence does not pay two more round trips after the compare-and-set.
+const POOL_RENEW_READBACK = `SELECT state, reserved_until FROM license_pass_pool
+WHERE reservation_id = ?
+  AND tenant_id = (SELECT tenant_id FROM license_pass_reservations WHERE reservation_id = ?)
+LIMIT 1`;
 
 const RESERVATION_SELECT_ONE = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE reservation_id = ? LIMIT 1`;
 const RESERVATION_SELECT_BY_TENANT_ID = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE tenant_id = ? AND reservation_id = ? LIMIT 1`;
@@ -1347,7 +1353,28 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return row ? configRow(row) : null;
   }
 
+  // A positive probe is sticky: production columns are only added, and every
+  // later read in this isolate was repeating seven PRAGMA round trips before
+  // the real statement. A negative probe is not cached, so a migration that
+  // lands in the same isolate is still observed.
+  let walletSchemaMemo = null;
   async function walletSchemaAvailable() {
+    if (walletSchemaMemo) {
+      const known = await walletSchemaMemo;
+      if (known === true) return true;
+    }
+    const probe = probeWalletSchema();
+    walletSchemaMemo = probe;
+    try {
+      const known = await probe;
+      if (known !== true) walletSchemaMemo = null;
+      return known;
+    } catch (error) {
+      walletSchemaMemo = null;
+      throw error;
+    }
+  }
+  async function probeWalletSchema() {
     let definitions; let pool; let reservations; let jobs; let allocations; let snapshots; let facts;
     try {
       [definitions, pool, reservations, jobs, allocations, snapshots, facts] = await Promise.all([
@@ -2217,20 +2244,24 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const expires = stamp(expiresAt);
     const updated = stamp(updatedAt);
     if (expected <= updated || expires <= updated || expires <= expected) throw invalid();
+    // One batch: the reservation compare-and-set, the pool deadline, and the
+    // confirmation reads. The selects run after the updates in the same
+    // transaction, so they observe the new deadline without another round trip.
     const renewed = await db.batch([
       db.prepare(RESERVATION_RENEW).bind(expires, updated, id, expected, updated, expected, updated),
       // The reservation statement runs first in the transaction. The pool
       // guard therefore observes its new deadline, while the outer predicates
       // still require the old deadline as the compare-and-set value.
       db.prepare(POOL_RENEW).bind(expires, updated, id, expected, updated, expires, updated),
+      db.prepare(RESERVATION_SELECT_ONE).bind(id),
+      db.prepare(POOL_RENEW_READBACK).bind(id, id),
     ]);
     if (rowsOf(renewed[0]).length !== 1) return false;
-    const reservation = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
-    const pool = reservation?.tenant_id
-      ? await db.prepare(POOL_RESERVATION_READBACK).bind(reservation.tenant_id, id).first()
-      : null;
+    const reservation = rowsOf(renewed[2])[0] ?? null;
+    const pool = rowsOf(renewed[3])[0] ?? null;
     return reservation?.state === "reserved"
       && reservation.expires_at === expires
+      && reservation.updated_at === updated
       && pool?.state === "reserved"
       && pool.reserved_until === expires;
   }
@@ -2268,6 +2299,13 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     if ((next === "queued") !== (settledReason === null)) throw invalid();
     const values = [next, settledReason, stamp(updatedAt), tenant, id];
     return changesOf(await db.prepare(JOB_SETTLE).bind(...values).run()) === 1;
+  }
+
+  async function readJobByReservation({ tenantId, reservationId } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const row = await (await readStatement(`SELECT ${JOB_COLUMNS} FROM license_pass_jobs WHERE tenant_id = ? AND reservation_id = ? ORDER BY created_at DESC, job_id DESC LIMIT 1`)).bind(tenant, id).first();
+    return row ? jobRow(row) : null;
   }
 
   async function listJobs(tenantId, { limit, widgetId } = {}) {
@@ -2360,6 +2398,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     renewReservation,
     updateReservation,
     updateJob,
+    readJobByReservation,
     listJobs,
     readAllocation,
     readAllocationForTenant,
