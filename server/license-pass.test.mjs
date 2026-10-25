@@ -585,6 +585,34 @@ describe("license pass module", () => {
     assert.deepEqual((await state.feature.ownerConfig({ session: "a" })).data.pool, { available: 1, reserved: 0, assigned: 0, disabled: 0, total: 1 });
   });
 
+  it("reads provider eligibility once when the pass has no group override", async () => {
+    const state = scalableFixture();
+    const context = { session: "a" };
+    const created = (await state.feature.ownerPassUpdate(context, {
+      action: "wallet-create",
+      name: "Direct pass",
+      explicitOptIn: true,
+      inventoryLimit: 1,
+      policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+    })).data;
+    const update = async (widgetId, action) => {
+      const widget = (await state.feature.ownerList(context, widgetId)).data.widget;
+      return (await state.feature.ownerPassUpdate(context, { widgetId, expectedRevision: widget.revision, action })).data;
+    };
+    const published = await update(created.widget.widgetId, "publish");
+    await update(created.widget.widgetId, "open");
+    const issued = await state.feature.request({
+      widgetId: created.widget.widgetId,
+      token: published.token,
+      requestKey: "request-key-one-eligibility-aaa",
+      email: "visitor-one-check@example.test",
+    }, { origin: ORIGIN });
+    assert.match(issued.data.leaseCode, /^CODE-a-free-0$/);
+    assert.equal(state.selectionReads, 1, "settings and CREATE do not repeat the eligibility read");
+    assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path).length, 1);
+    assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_CREATE_LEASE_COMMAND.path).length, 1);
+  });
+
   it("releases a scalable reservation when the initial membership revalidation rejects before any provider write", async () => {
     await assertInitialMembershipDriftIsSafe(createInMemoryLicensePassStore());
   });

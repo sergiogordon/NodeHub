@@ -1074,6 +1074,7 @@ export function createLicensePass({
   rateLimit = null,
   createToken = createLicensePassToken,
   readPublishedInventory = null,
+  readPublishedInventoryGeneration = null,
 } = {}) {
   if (!store || typeof store.claimReservation !== "function" || typeof store.renewReservation !== "function" || typeof store.assignReservation !== "function" || typeof store.releaseUnstartedReservation !== "function") throw new Error("LICENSE_PASS_STORE_REQUIRED");
   if (!sessions || typeof sessions.requireSession !== "function") throw new Error("LICENSE_PASS_SESSIONS_REQUIRED");
@@ -1348,7 +1349,11 @@ export function createLicensePass({
     return { config: durable, selected };
   }
 
-  async function validateWalletTarget(session, tenantId, reservation, config) {
+  function licensePassNeedsGroupRecheck(config, reservation) {
+    return (Array.isArray(config?.groupOverrides) && config.groupOverrides.length > 0) || reservation?.selectedGroupId != null;
+  }
+
+  async function validateWalletTarget(session, tenantId, reservation, config, onRead = null) {
     if (typeof validateWalletSelection !== "function") throw invalid("LICENSE_PASS_TARGET_READ_UNAVAILABLE", 503);
     let verified;
     try {
@@ -1356,7 +1361,12 @@ export function createLicensePass({
         licenseId: reservation.licenseId,
         groupId: reservation.selectedGroupId ?? null,
         ownerWalletAddress: reservation.ownerWalletAddress,
-        includeGroups: (Array.isArray(config.groupOverrides) && config.groupOverrides.length > 0) || reservation.selectedGroupId != null,
+        includeGroups: licensePassNeedsGroupRecheck(config, reservation),
+        // The pass definition is the terms source once it exists. Wallet
+        // settings are not read again on this path; the selected-license row
+        // is the eligibility read.
+        includeWalletSettings: false,
+        onRead,
         assertSession: async () => assertSessionStillOwner(session, tenantId),
       });
     } catch (error) {
@@ -1530,7 +1540,7 @@ export function createLicensePass({
     return store.updateAllocation({ tenantId, reservationId, state, reason, updatedAt, ...metadata });
   }
 
-  async function activateReservation({ session, tenantId, reservationId, publicResponse = false, requestOrigin = null, presentedTokenHash = null }) {
+  async function activateReservation({ session, tenantId, reservationId, publicResponse = false, requestOrigin = null, presentedTokenHash = null, priorPhases = null }) {
     let reservation = await readReservation(tenantId, reservationId);
     if (!reservation) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
     const at = stamp();
@@ -1623,12 +1633,20 @@ export function createLicensePass({
 
     let createCommandDispatched = false;
     const issuePhases = [];
-    const markPhase = (phase, startedAt) => {
+    if (publicResponse && Array.isArray(priorPhases)) {
+      for (const row of priorPhases) {
+        if (!row || typeof row.phase !== "string" || !/^[a-z]{3,16}$/.test(row.phase)) continue;
+        if (!Number.isInteger(row.ms) || row.ms < 0 || row.ms > 120_000) continue;
+        issuePhases.push({ phase: row.phase, ms: row.ms });
+      }
+    }
+    const markPhase = (phase, startedAt, durationMs = null) => {
       if (!publicResponse) return;
-      const ms = Math.round(performance.now() - startedAt);
+      const ms = durationMs == null ? Math.round(performance.now() - startedAt) : durationMs;
       if (!Number.isFinite(ms) || ms < 0 || ms > 120_000) return;
       issuePhases.push({ phase, ms });
     };
+    const noteRead = (phase, ms) => markPhase(phase, 0, ms);
     const logIssuePhases = () => {
       if (!publicResponse || issuePhases.length === 0) return;
       console.log(JSON.stringify({ event: "license_pass_issue_phases", scalable: scalable === true, phases: issuePhases }));
@@ -1723,11 +1741,14 @@ export function createLicensePass({
     if (scalable) {
       try {
         const sessionStarted = performance.now();
-        targetSession = publicResponse ? await getProviderSession(tenantId) : session;
-        markPhase("session", sessionStarted);
+        // Public request already loaded this session immediately before
+        // activation. Reusing it avoids a second owner round trip before the
+        // eligibility read. A caller that did not load one still does.
+        targetSession = session ?? await getProviderSession(tenantId);
+        if (!session) markPhase("session", sessionStarted);
         if (!publicResponse) await assertProviderOwner(targetSession, tenantId);
         const started = performance.now();
-        const verified = await validateWalletTarget(targetSession, tenantId, reservation, config);
+        const verified = await validateWalletTarget(targetSession, tenantId, reservation, config, noteRead);
         markPhase("prevalidate", started);
         target = verified.target;
         terms = verified.terms;
@@ -1736,8 +1757,8 @@ export function createLicensePass({
       }
     } else {
       const sessionStarted = performance.now();
-      targetSession = publicResponse ? await getProviderSession(tenantId) : session;
-      markPhase("session", sessionStarted);
+      targetSession = session ?? await getProviderSession(tenantId);
+      if (!session) markPhase("session", sessionStarted);
       if (!publicResponse) await assertProviderOwner(targetSession, tenantId);
       const started = performance.now();
       try {
@@ -1786,9 +1807,22 @@ export function createLicensePass({
         const latestProviderSession = await getProviderSession(tenantId);
         markPhase("session", sessionStarted);
         const validateStarted = performance.now();
-        if (scalable) await validateWalletTarget(latestProviderSession, tenantId, reservation, latest);
-        else await freshOwnedTarget(latestProviderSession, tenantId, reservation.licenseId, { strict: latest.policyVersion === 2 });
-        markPhase("revalidate", validateStarted);
+        // A pass with no group override already proved this license before any
+        // provider write. Repeating that read before settings and again before
+        // CREATE was two more full eligibility round trips. Group overrides
+        // and a selected group still recheck immediately before each write,
+        // because membership can change after settings and must fail closed
+        // before CREATE. The provider session and the reservation CAS below
+        // still run immediately before every write.
+        if (scalable) {
+          if (licensePassNeedsGroupRecheck(latest, reservation)) {
+            await validateWalletTarget(latestProviderSession, tenantId, reservation, latest, noteRead);
+            markPhase("revalidate", validateStarted);
+          }
+        } else {
+          await freshOwnedTarget(latestProviderSession, tenantId, reservation.licenseId, { strict: latest.policyVersion === 2 });
+          markPhase("revalidate", validateStarted);
+        }
         // This must be the final awaited check: configuration reads can suspend.
         // A command already dispatched at quarantine may still finish; recovery
         // never creates and keeps an unconfirmed readback quarantined.
@@ -2689,7 +2723,7 @@ export function createLicensePass({
      * the pool, and a caller who can, cannot consume more than one entry per
      * key.
      */
-    async claim(body, { origin: requestOrigin, requirePolicy = false, clientKey = "anonymous" } = {}) {
+    async claim(body, { origin: requestOrigin, requirePolicy = false, clientKey = "anonymous", onPhase = null } = {}) {
       // The legacy HTTP route must run the complete issuance flow. Exposing a
       // reservation-only step would let browser-visible tokens consume lifetime
       // budget without attempting issuance. Only module callers retain that seam.
@@ -2733,11 +2767,33 @@ export function createLicensePass({
       if (scalable) {
         if (gate?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
         if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
-        publishedLicenseIds = await publishedPassCandidates(tenantId);
+        const inventoryStarted = performance.now();
+        try {
+          if (typeof readPublishedInventoryGeneration === "function") {
+            let generation;
+            try {
+              generation = await readPublishedInventoryGeneration(tenantId);
+            } catch (error) {
+              if (error?.code === "LICENSE_PASS_BUSY") throw error;
+              throw invalid("LICENSE_PASS_BUSY", 503);
+            }
+            // One indexed generation read. The claim joins the published rows
+            // in the same database instead of copying every unleased id back
+            // through the Worker.
+            if (!Number.isSafeInteger(generation) || generation < 1) throw invalid("LICENSE_PASS_BUSY", 503);
+            publishedLicenseIds = true;
+          } else {
+            publishedLicenseIds = await publishedPassCandidates(tenantId);
+          }
+        } finally {
+          if (typeof onPhase === "function") onPhase("inventory", inventoryStarted);
+        }
       }
 
       const at = stamp();
+      const expireStarted = performance.now();
       await store.expireReservations(at);
+      if (typeof onPhase === "function") onPhase("expire", expireStarted);
       const reservationId = createId("lpr");
       const expiresAt = new Date(now() + LICENSE_PASS_RESERVATION_TTL_MS).toISOString();
       const reservationSeed = {
@@ -2772,11 +2828,17 @@ export function createLicensePass({
         createdAt: at,
         updatedAt: at,
       };
-      const claimed = await store.claimReservation({
-        reservation: reservationSeed,
-        job: jobSeed,
-        ...(Array.isArray(publishedLicenseIds) ? { publishedLicenseIds } : {}),
-      });
+      const reserveStarted = performance.now();
+      let claimed;
+      try {
+        claimed = await store.claimReservation({
+          reservation: reservationSeed,
+          job: jobSeed,
+          ...(publishedLicenseIds === true || Array.isArray(publishedLicenseIds) ? { publishedLicenseIds } : {}),
+        });
+      } finally {
+        if (typeof onPhase === "function") onPhase("reserve", reserveStarted);
+      }
       if (!claimed.reserved || !claimed.entry) {
         if (claimed.existing) return { data: reservationView(claimed.existing, { nowMs: now(), replayed: true, generation: claimed.existing.state === "assigned" ? "completed" : "queued", generationReason: gate.reason }) };
         if (!scalable && config.policyVersion === 2 && await store.countAdmissions(tenantId, widgetId) >= config.hardLimit) throw invalid("LICENSE_PASS_LIMIT_REACHED", 409);
@@ -2879,9 +2941,19 @@ export function createLicensePass({
     },
 
     async request(body, { clientKey = "anonymous", origin: requestOrigin } = {}) {
+      const priorPhases = [];
+      const mark = (phase, startedAt) => {
+        const ms = Math.round(performance.now() - startedAt);
+        if (typeof phase !== "string" || !/^[a-z]{3,16}$/.test(phase)) return;
+        if (!Number.isFinite(ms) || ms < 0 || ms > 120_000) return;
+        priorPhases.push({ phase, ms: Math.round(ms) });
+      };
+      let started = performance.now();
       const recovered = await feature.recoverAssignedRequest(body, { origin: requestOrigin });
+      mark("recover", started);
       if (recovered) return recovered;
       if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
+      started = performance.now();
       const widgetId = await resolveRequestWidgetId(body);
       const policy = await store.readConfigByWidget(widgetId);
       if (!policy) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
@@ -2898,10 +2970,11 @@ export function createLicensePass({
       }
       const owner = await ownerIdentity(policy.tenantId);
       await checkRequestRate({ tenantId: policy.tenantId, widgetId, walletAddress: owner?.walletAddress ?? "nonproduction-unbound-owner", clientKey });
+      mark("admit", started);
       const attempts = scalable ? 5 : 1;
       let lastError;
       for (let attempt = 0; attempt < attempts; attempt += 1) {
-        const claim = await feature.claim({ ...body, widgetId }, { origin: requestOrigin });
+        const claim = await feature.claim({ ...body, widgetId }, { origin: requestOrigin, onPhase: mark });
         const passId = claim?.data?.passId;
         if (typeof passId !== "string" || !passId) throw invalid("LICENSE_PASS_REQUEST_FAILED", 502);
         const reservation = await readReservation(policy.tenantId, passId);
@@ -2911,7 +2984,7 @@ export function createLicensePass({
         const currentHash = await hashLicensePassToken(body.token);
         if (!timingSafeHexEqual(currentHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
         if (reservation.widgetId !== config.widgetId || reservation.tenantId !== config.tenantId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);
-        if (reservation.state === "assigned") return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
+        if (reservation.state === "assigned") return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
         if (reservation.state !== "reserved") {
           const allocation = await readAllocation(config.tenantId, passId);
           // A terminal/released reservation is an idempotent record of an earlier
@@ -2922,6 +2995,7 @@ export function createLicensePass({
           throw invalid("LICENSE_PASS_PASS_NOT_ACTIVE", 409);
         }
         let providerSession;
+        const sessionStarted = performance.now();
         try { providerSession = await getProviderSession(config.tenantId); } catch (sessionError) {
           const at = stamp();
           let released = false;
@@ -2944,13 +3018,14 @@ export function createLicensePass({
             allocation = await readAllocation(config.tenantId, passId);
           } catch { /* an unreadable outcome must preserve the original key */ }
           if (current?.state === "assigned") {
-            return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
+            return activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
           }
           if (current?.state === "released" && allocation?.state === "failed_safe") throw invalid("PROVIDER_SESSION_UNAVAILABLE", 503);
           throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
         }
+        mark("session", sessionStarted);
         try {
-          return await activateReservation({ session: providerSession, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash });
+          return await activateReservation({ session: providerSession, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
         } catch (error) {
           lastError = error;
           if (error?.code === "LICENSE_PASS_ALREADY_LEASED" && attempt + 1 < attempts) continue;

@@ -1115,16 +1115,33 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
-  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false } = {}) {
+  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false, includeWalletSettings = true, onRead = null } = {}) {
     const sessionWallet = normalizedWalletAddress(session?.walletAddress);
     if (!sessionWallet || sessionWallet !== normalizedWalletAddress(ownerWalletAddress)) throw new ProviderError("LICENSE_PASS_OWNER_REQUIRED", 403);
     // Group payloads include every member license. Fetch them only when this
-    // pass has an override or a selected group to revalidate.
+    // pass has an override or a selected group to revalidate. Wallet settings
+    // are a parallel read and are not a terms source once the pass has its own
+    // terms, so issuance can skip them. The selected-license edge function is
+    // the eligibility read; there is no cheaper allowlisted single-license
+    // route that reports isBound, isLeased, flagged, and inTransit.
     const needsGroups = includeGroups === true || groupId !== null;
+    const readTimed = async (phase, promise) => {
+      const started = performance.now();
+      try {
+        return await promise;
+      } finally {
+        if (typeof onRead === "function") {
+          const ms = Math.round(performance.now() - started);
+          if (Number.isFinite(ms) && ms >= 0 && ms <= 120_000) {
+            try { onRead(phase, ms); } catch { /* an observer cannot change eligibility */ }
+          }
+        }
+      }
+    };
     const [target, groups, walletSettings] = await Promise.all([
-      readSelectedLicensePassTarget(session, licenseId),
-      needsGroups ? readSource("licenses.groups", session) : Promise.resolve([]),
-      readWalletSettings(session),
+      readTimed("target", readSelectedLicensePassTarget(session, licenseId)),
+      needsGroups ? readTimed("groups", readSource("licenses.groups", session)) : Promise.resolve([]),
+      includeWalletSettings === false ? Promise.resolve(null) : readTimed("wallet", readWalletSettings(session)),
     ]);
     if (typeof assertSession === "function") await assertSession(session);
     if (!target || target.id !== licenseId || normalizedWalletAddress(target.ownerWalletAddress) !== sessionWallet) throw new ProviderError("LICENSE_PASS_TARGET_NOT_OWNED", 403);
