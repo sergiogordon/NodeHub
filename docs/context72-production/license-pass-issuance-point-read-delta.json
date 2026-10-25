@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "baselineSource": "87f7df154f7354e8eae7167bed567b4c5968bd12",
+  "scope": "source-only-license-pass-issuance-point-reads",
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/license-pass.mjs",
+    "server/live-data.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500",
+        "after": "14e347dd51c4407a90102dbef76ed05a0e33f3d5c28a7de602f2bc0d720e8106"
+      },
+      "server/live-data.mjs": {
+        "before": "8b76a8df78bc8f64445cd036703d7efeea4057c655fd8117dc93e4ddd83456d7",
+        "after": "302e36e3e1d928a23bcfbb55b7bdcf5c0e70e3e65a9b98663eb778f966536496"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500",
+        "after": "14e347dd51c4407a90102dbef76ed05a0e33f3d5c28a7de602f2bc0d720e8106"
+      },
+      "server/live-data.mjs": {
+        "before": "8b76a8df78bc8f64445cd036703d7efeea4057c655fd8117dc93e4ddd83456d7",
+        "after": "302e36e3e1d928a23bcfbb55b7bdcf5c0e70e3e65a9b98663eb778f966536496"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500",
+        "after": "14e347dd51c4407a90102dbef76ed05a0e33f3d5c28a7de602f2bc0d720e8106"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "cd4953843ac80daa194734b822e72e16105d09373f7860fa68a63f4f88601500",
+        "after": "14e347dd51c4407a90102dbef76ed05a0e33f3d5c28a7de602f2bc0d720e8106"
+      }
+    }
+  }
+}
