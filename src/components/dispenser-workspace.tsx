@@ -372,6 +372,8 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         setPoolNotice(next.rejected?.length ? `${next.rejected.length} selected license${next.rejected.length === 1 ? " was" : "s were"} not added. ${conflicts ? `${conflicts} already belong to another pass or remain locked by an issued or uncertain allocation.` : "Provider state or ownership could not be verified."}` : "Selected licenses are now configured in the durable pool.");
       } else if (body && "action" in body && body.action === "remove-pool") {
         setPoolNotice("Selected pool membership was updated.");
+      } else if (body && "action" in body && body.action === "stock-existing") {
+        setPoolNotice(`${next.stockResult?.imported ?? 0} existing codes stocked; ${next.stockResult?.verified ?? 0} already stocked codes verified. ${next.rejected?.length ?? 0} could not be imported. No leases were created or changed.`);
       }
     } catch (cause) {
       if (generation === epoch.current) {
@@ -517,9 +519,11 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         onPauseOrResume={setState}
         onRotate={issueToken}
         onRefreshInventory={refreshWalletInventory}
+        onStockExisting={licenseIds => void mutate({ action: "stock-existing", licenseIds, exclusiveStock: true })}
         onRefreshPass={() => void load(config.widget?.widgetId)}
         onBindToken={bindExistingToken}
       /> : null}
+      {showOperator && poolNotice ? <p className="license-pass-handoff-note" role="status" aria-live="polite">{poolNotice}</p> : null}
       {showPassEditor && <PassSettingsFrame operator={showOperator} note={advancedNote}>
       <div className="license-pass-pass-bar">
         {showPassPicker ? <label className="license-pass-field" htmlFor="license-pass-select"><span className="ui-label">Your License Passes</span><select id="license-pass-select" className="ui-field" value={creating ? "new" : config?.widget?.widgetId ?? ""} disabled={working} onChange={event => void load(event.target.value)}>
@@ -568,7 +572,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
           <label className="license-pass-field" htmlFor="license-pass-origins"><span className="ui-label">Allowed site origins (optional)</span><textarea id="license-pass-origins" className="ui-field license-pass-textarea" rows={3} value={allowedOrigins} onChange={event => setAllowedOrigins(event.target.value)} placeholder="https://partner.example" /><span className="panel-note">One exact HTTPS origin per line. Leave empty to skip browser origin checks.</span></label>
           {scalableControls && <>
             <label className="license-pass-field" htmlFor="license-pass-inventory-limit"><span className="ui-label">Current inventory ceiling</span><Input id="license-pass-inventory-limit" type="number" min={1} max={1000} step={1} value={inventoryLimit} onChange={event => setInventoryLimit(Number(event.target.value))} /><span className="panel-note">Selects up to this many currently eligible wallet-owned licenses. It is not a lifetime issuance cap; new eligible inventory can refill the pool.</span></label>
-            <label className="license-pass-field" htmlFor="license-pass-ready-lease-limit"><span className="ui-label">Ready lease pool</span><Input id="license-pass-ready-lease-limit" type="number" min={0} max={1000} step={1} value={readyLeaseLimit} onChange={event => setReadyLeaseLimit(Number(event.target.value))} /><span className="panel-note">How many lease codes to keep ready for this pass. Default 1000. The provider starts the one-year term when the code is created, so a visitor receives the time left on that code. Set 0 to create a code only when someone asks.</span></label>
+            {config?.existingCodesOnly ? <p className="panel-note">Only verified existing codes are delivered. Use More → Stock existing codes to prepare inventory. Codes and lease terms are preserved; visitors do not create new leases.</p> : <label className="license-pass-field" htmlFor="license-pass-ready-lease-limit"><span className="ui-label">Ready lease pool</span><Input id="license-pass-ready-lease-limit" type="number" min={0} max={1000} step={1} value={readyLeaseLimit} onChange={event => setReadyLeaseLimit(Number(event.target.value))} /><span className="panel-note">How many lease codes to keep ready for this pass. Default 1000. The provider starts the one-year term when the code is created, so a visitor receives the time left on that code. Set 0 to create a code only when someone asks.</span></label>}
             <div className="license-pass-terms"><div className="license-pass-terms-head"><span className="ui-label">Same-wallet group overrides</span><Badge variant="muted">Optional</Badge></div>
               {groupOverrides.map((override, index) => {
                 const selectedGroup = walletGroups.find(group => group.groupId === override.groupId);

@@ -27,6 +27,7 @@ server.on("request", (req, res) => {
 });
 const evidence = resolve(process.env.LICENSE_PASS_EVIDENCE_DIR ?? "artifacts/dispenser-share");
 const baseline = process.env.DISPENSER_BASELINE === "1";
+const existingStock = process.env.DISPENSER_EXISTING_STOCK === "1";
 mkdirSync(evidence, { recursive: true });
 const browser = await chromium.launch({ executablePath, headless: true });
 const views = [];
@@ -47,6 +48,7 @@ try {
           const response = await route.fetch();
           const body = await response.json();
           if (body.data?.widget) body.data.widget.readyLeaseLimit = 0;
+          if (body.data && existingStock) body.data.existingCodesOnly = true;
           if (hideToken && body.data) body.data.token = null;
           return route.fulfill({ response, json: body });
         }
@@ -71,7 +73,7 @@ try {
       const operator = page.locator(".license-pass-operator");
       await operator.waitFor();
       assert.equal(await page.locator(".license-pass-settings-drawer").getAttribute("open"), null);
-      assert.equal(await page.locator(".license-pass-manual-setup").getAttribute("open"), null);
+      assert.equal(await page.locator(".license-pass-operator-handoff > .license-pass-manual-setup").getAttribute("open"), null);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
       await capture(`${baseline ? "before" : "after"}-${width}.png`);
       if (!baseline) {
@@ -100,13 +102,22 @@ try {
         assert.equal(await linkTab.getAttribute("aria-selected"), "true");
         await page.keyboard.press("End");
         assert.equal(await embedTab.getAttribute("aria-selected"), "true");
-        await page.locator(".license-pass-manual-setup > summary").click();
+        await page.locator(".license-pass-operator-handoff > .license-pass-manual-setup > summary").click();
         await button("Copy for your AI agent").click();
         const prompt = await page.evaluate(() => navigator.clipboard.readText());
         assert.ok(prompt.includes("$NODEHUB_LICENSE_PASS_TOKEN"));
         assert.ok(!prompt.includes(token), "AI prompt must never disclose the token");
         await page.locator(".license-pass-more > summary").click();
         for (const name of ["Refresh inventory", "Refresh pass", "Bind token"]) assert.equal(await button(name).isVisible(), true);
+        if (existingStock) {
+          await page.locator(".license-pass-more-panel summary").filter({ hasText: "Stock existing codes" }).click();
+          await page.getByLabel("License IDs (up to 25)", { exact: true }).fill("synthetic-license-one\nsynthetic-license-two");
+          assert.equal(await button("Verify and stock codes").isDisabled(), true);
+          await page.getByRole("checkbox", { name: "These licenses are removed from other active dispensers." }).check();
+          assert.equal(await button("Verify and stock codes").isDisabled(), false);
+          await capture(`stock-form-${width}.png`);
+          await page.locator(".license-pass-more-panel summary").filter({ hasText: "Stock existing codes" }).click();
+        }
         await button("Rotate integration token").click();
         const confirmation = page.getByRole("group", { name: "Rotate integration token", exact: true });
         await confirmation.waitFor();
@@ -115,7 +126,11 @@ try {
         assert.equal(await confirmation.count(), 0);
         assert.equal(await page.evaluate(token => Object.values(localStorage).concat(Object.values(sessionStorage)).some(value => value.includes(token)), token), false);
         await page.locator(".license-pass-settings-summary").click();
-        assert.equal(await page.locator("#license-pass-ready-lease-limit").inputValue(), "0", "A saved disabled ready pool remains disabled");
+        if (existingStock) {
+          await page.locator(".license-pass-advanced-summary").click();
+          await page.getByText("Only verified existing codes are delivered.", { exact: false }).waitFor();
+        }
+        else assert.equal(await page.locator("#license-pass-ready-lease-limit").inputValue(), "0", "A saved disabled ready pool remains disabled");
         await page.locator(".license-pass-settings-summary").click();
         await linkTab.click();
         await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error("Synthetic clipboard denial"); }; });

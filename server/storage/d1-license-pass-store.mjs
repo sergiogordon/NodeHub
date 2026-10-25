@@ -2435,9 +2435,9 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return existing?.tenantId === values[0];
   }
 
-  async function countReadyLeases({ tenantId, widgetId } = {}) {
+  async function countReadyLeases({ tenantId, widgetId, verifiedAfter = '1970-01-01T00:00:00.000Z', requireMatchingTerms = false } = {}) {
     if (!(await readyLeaseSchemaAvailable())) return 0;
-    const row = await db.prepare("SELECT COUNT(*) AS count FROM license_pass_ready_leases WHERE tenant_id = ? AND widget_id = ? AND state = 'ready'").bind(assertPattern(tenantId, TENANT_ID), assertPattern(widgetId, WIDGET_ID)).first();
+    const row = await db.prepare(`SELECT COUNT(*) AS count FROM license_pass_ready_leases r JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id JOIN license_pass_definitions d ON d.tenant_id = r.tenant_id AND d.widget_id = r.widget_id WHERE r.tenant_id = ? AND r.widget_id = ? AND r.state = 'ready' AND r.verified_at >= ? AND p.state = 'available' AND p.reservation_id IS NULL AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.duration_months = d.duration_months))`).bind(assertPattern(tenantId, TENANT_ID), assertPattern(widgetId, WIDGET_ID), stamp(verifiedAfter), requireMatchingTerms ? 1 : 0).first();
     return row.count;
   }
 
@@ -2489,7 +2489,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return opened;
   }
 
-  async function putReadyLease({ tenantId, widgetId, entryId, licenseId, leaseCode, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, durationMonths, marketplaceOn = false, verifiedAt } = {}) {
+  async function putReadyLease({ tenantId, widgetId, entryId, licenseId, leaseCode, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, durationMonths, marketplaceOn = false, verifiedAt, existingCode = false } = {}) {
     if (!(await readyLeaseSchemaAvailable())) return false;
     const tenant = assertPattern(tenantId, TENANT_ID);
     const widget = assertPattern(widgetId, WIDGET_ID);
@@ -2505,7 +2505,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const envelope = await sealReadyLeaseCode(tenant, entry, leaseCode);
     const result = await db.batch([
       db.prepare(`UPDATE license_pass_pool SET lease_state = 'awaiting_claim', updated_at = ?
-        WHERE tenant_id = ? AND widget_id = ? AND entry_id = ? AND license_id = ? AND state = 'available' AND lease_state = 'not_leased' AND reservation_id IS NULL
+        WHERE tenant_id = ? AND widget_id = ? AND entry_id = ? AND license_id = ? AND state = 'available' AND ${existingCode ? "lease_state IN ('not_leased', 'awaiting_claim', 'leased', 'leased_no_device')" : "lease_state = 'not_leased'"} AND reservation_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM license_pass_reservations locked JOIN license_pass_allocations a ON a.tenant_id = locked.tenant_id AND a.reservation_id = locked.reservation_id WHERE locked.tenant_id = license_pass_pool.tenant_id AND locked.license_id = license_pass_pool.license_id AND a.state IN ('reserved', 'issued', 'ambiguous'))
         AND NOT EXISTS (SELECT 1 FROM license_pass_ready_leases r WHERE r.tenant_id = license_pass_pool.tenant_id AND r.license_id = license_pass_pool.license_id AND r.state = 'ready')`).bind(at, tenant, widget, entry, license),
       db.prepare(`INSERT INTO license_pass_ready_leases (
           tenant_id, widget_id, entry_id, license_id, lease_code, lease_start_at, lease_end_at,
@@ -2513,7 +2514,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
         )
         SELECT ?, ?, p.entry_id, p.license_id, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?, NULL
         FROM license_pass_pool p
-        WHERE p.tenant_id = ? AND p.widget_id = ? AND p.entry_id = ? AND p.license_id = ? AND p.state = 'available' AND p.lease_state = 'awaiting_claim'
+        WHERE p.tenant_id = ? AND p.widget_id = ? AND p.entry_id = ? AND p.license_id = ? AND p.state = 'available' AND p.lease_state = 'awaiting_claim' AND p.reservation_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM license_pass_reservations locked JOIN license_pass_allocations a ON a.tenant_id = locked.tenant_id AND a.reservation_id = locked.reservation_id WHERE locked.tenant_id = p.tenant_id AND locked.license_id = p.license_id AND a.state IN ('reserved', 'issued', 'ambiguous'))
           AND NOT EXISTS (SELECT 1 FROM license_pass_ready_leases r WHERE r.tenant_id = p.tenant_id AND r.entry_id = p.entry_id AND r.state = 'ready')
         RETURNING entry_id`).bind(tenant, widget, envelope, start, end, share, uptime, months, market, at, at, at, tenant, widget, entry, license),
     ]);
@@ -2546,7 +2548,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return rowsOf(result[0]).length === 1;
   }
 
-  async function claimReadyLease({ reservation, job } = {}) {
+  async function claimReadyLease({ reservation, job, verifiedAfter = '1970-01-01T00:00:00.000Z', requireMatchingTerms = false } = {}) {
     if (!(await readyLeaseSchemaAvailable())) return { assigned: false, entry: null, existing: null };
     const { tenantId, reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, jobId } = claimValues(reservation, job);
     if (reservation.scalableMode !== true) return { assigned: false, entry: null, existing: null };
@@ -2557,10 +2559,14 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id
       JOIN license_pass_definitions d ON d.tenant_id = p.tenant_id AND d.widget_id = p.widget_id
       WHERE r.tenant_id = ? AND r.widget_id = ? AND r.state = 'ready'
+        AND r.verified_at >= ?
         AND p.state = 'available' AND p.reservation_id IS NULL
         AND d.state = 'open' AND d.scalable_mode = 1 AND d.explicit_opt_in = 1 AND d.hard_limit = 0
         AND d.owner_subject_id = ? AND d.owner_wallet_address = ?
-      ORDER BY r.created_at, r.entry_id LIMIT 1`).bind(tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress).first();
+        AND p.owner_subject_id = d.owner_subject_id AND p.owner_wallet_address = d.owner_wallet_address
+        AND d.token_hash = ? AND d.revision = ?
+        AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.duration_months = d.duration_months))
+      ORDER BY r.created_at, r.entry_id LIMIT 1`).bind(tenantId, widgetId, stamp(verifiedAfter), owner.ownerSubjectId, owner.ownerWalletAddress, reservation.tokenHash, reservation.configRevision, requireMatchingTerms ? 1 : 0).first();
     if (!picked) return { assigned: false, entry: null, existing: null };
     const entryId = assertPattern(picked.entry_id, ENTRY_ID);
     let plaintext;
@@ -2577,12 +2583,13 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const start = stamp(picked.lease_start_at);
     const end = stamp(picked.lease_end_at);
     const termsJson = JSON.stringify({ sharePercentage: share, durationMonths: months, minUptimePercentage: uptime, marketplaceOn: picked.marketplace_on === 1 });
+    let settlement;
     try {
-      await db.batch([
+      settlement = await db.batch([
         db.prepare(`UPDATE license_pass_pool SET state = 'assigned', reservation_id = NULL, reserved_until = NULL, lease_state = 'awaiting_claim', updated_at = ?
           WHERE tenant_id = ? AND entry_id = ? AND state = 'available' AND reservation_id IS NULL
-          AND EXISTS (SELECT 1 FROM license_pass_ready_leases r WHERE r.tenant_id = license_pass_pool.tenant_id AND r.entry_id = license_pass_pool.entry_id AND r.state = 'ready' AND r.reservation_id IS NULL)
-          AND EXISTS (SELECT 1 FROM license_pass_definitions d WHERE d.tenant_id = license_pass_pool.tenant_id AND d.widget_id = license_pass_pool.widget_id AND d.state = 'open' AND d.scalable_mode = 1 AND d.explicit_opt_in = 1 AND d.hard_limit = 0)`).bind(updatedAt, tenantId, entryId),
+          AND EXISTS (SELECT 1 FROM license_pass_ready_leases r WHERE r.tenant_id = license_pass_pool.tenant_id AND r.entry_id = license_pass_pool.entry_id AND r.state = 'ready' AND r.reservation_id IS NULL AND r.verified_at >= ?)
+          AND EXISTS (SELECT 1 FROM license_pass_definitions d WHERE d.tenant_id = license_pass_pool.tenant_id AND d.widget_id = license_pass_pool.widget_id AND d.state = 'open' AND d.scalable_mode = 1 AND d.explicit_opt_in = 1 AND d.hard_limit = 0 AND d.token_hash = ? AND d.revision = ? AND d.owner_subject_id = ? AND d.owner_wallet_address = ?)`).bind(updatedAt, tenantId, entryId, stamp(verifiedAfter), reservation.tokenHash, reservation.configRevision, owner.ownerSubjectId, owner.ownerWalletAddress),
         db.prepare(`INSERT INTO license_pass_reservations (${RESERVATION_INSERT_COLUMNS})
           SELECT p.tenant_id, ?, p.widget_id, p.entry_id, p.license_id, p.alias, ?, 'assigned', ?, ?, ?, ?, p.owner_subject_id, p.owner_wallet_address, p.selected_group_id, 1, d.revision, d.inventory_revision
           FROM license_pass_pool p
@@ -2605,8 +2612,12 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       if (existing) return { assigned: false, entry: null, existing };
       throw error;
     }
-    const settled = await readReservationByClaim({ tenantId, widgetId, claimHash });
-    if (!settled || settled.reservationId !== reservationId) return { assigned: false, entry: null, existing: settled };
+    // D1 returns only after the complete batch commits. The insert and stock
+    // transition receipts prove this exact reservation owns the code, without
+    // a second read/decrypt round trip on the normal response path.
+    const committed = [1, 2, 3, 5].every(index => changesOf(settlement[index]) === 1);
+    const settled = committed ? { reservationId, state: "assigned", updatedAt } : await readReservationByClaim({ tenantId, widgetId, claimHash });
+    if (!settled || settled.reservationId !== reservationId) return { assigned: false, entry: null, existing: settled, contended: !settled };
     if (settled.state !== "assigned") return { assigned: false, entry: null, existing: settled };
     return {
       assigned: true,
@@ -2614,6 +2625,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       existing: null,
       leaseStartAt: start,
       leaseEndAt: end,
+      readyResult: { leaseCode: plaintext, issuedAt: settled.updatedAt, leaseEndsAt: end, unoSharePercentage: share, uloSharePercentage: 100 - share, minimumUptimePercentage: uptime },
     };
   }
 
@@ -2638,6 +2650,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     claimReservation,
     claimReadyLease,
     putReadyLease,
+    // This writes encrypted stock only. Provider generation is not reachable.
+    importReadyLease: input => putReadyLease({ ...input, existingCode: true }),
     countReadyLeases,
     countRecentReadyCreates,
     listReadyLeaseCandidates,
