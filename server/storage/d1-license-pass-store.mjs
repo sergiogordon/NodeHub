@@ -1481,7 +1481,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       scalableMode: row.scalable_mode === 1 || row.scalable_mode === true,
       explicitOptIn: row.explicit_opt_in === 1 || row.explicit_opt_in === true,
       inventoryLimit: row.inventory_limit ?? 1000,
-      readyLeaseLimit: row.ready_lease_limit ?? 1000,
+      readyLeaseLimit: row.ready_lease_limit ?? 0,
       groupOverrides,
       ownerSubjectId: row.owner_subject_id ?? null,
       ownerWalletAddress: row.owner_wallet_address ?? null,
@@ -1510,7 +1510,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const walletSchema = await walletSchemaAvailable();
     const readySchema = await readyLeaseSchemaAvailable();
     if (!walletSchema && walletPolicy.scalableMode) throw new Error("LICENSE_PASS_WALLET_SCHEMA_REQUIRED");
-    const readyLimit = readySchema ? integer(walletPolicy.readyLeaseLimit ?? 1000, 0, 1000) : null;
+    const readyLimit = readySchema ? integer(walletPolicy.readyLeaseLimit ?? 0, 0, 1000) : null;
     const conflicting = config.tokenHash ? await db.prepare("SELECT widget_id FROM license_pass_configs WHERE token_hash = ? AND widget_id <> ?").bind(config.tokenHash, config.widgetId).first() : null;
     if (conflicting) throw invalid();
     const fields = "hard_limit, allowed_origins, pass_expires_at, revision, legacy";

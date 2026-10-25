@@ -113,6 +113,14 @@ import {
   parseGrokLeaseExtendBody,
   parseGrokLeaseExtendQuery,
 } from "./grok-lease-extend.mjs";
+import {
+  createGrokLicensePassReadyPool,
+  grokLicensePassReadyPoolConfig,
+  GROK_LICENSE_PASS_READY_LIMIT_ROUTE,
+  GROK_LICENSE_PASS_REPLENISH_ROUTE,
+  parseGrokLicensePassReadyLimitBody,
+  parseGrokLicensePassReplenishBody,
+} from "./grok-license-pass-ready-pool.mjs";
 import { createD1GrokLeaseExtendStore, createMemoryGrokLeaseExtendStore } from "./grok-lease-extend-store.mjs";
 import { assertGrokTenantId, GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
@@ -2284,6 +2292,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     config: grokLeaseExtendConfig(env),
     auditLog,
   });
+  const grokLicensePassReadyPool = createGrokLicensePassReadyPool({
+    licensePass,
+    config: grokLicensePassReadyPoolConfig(env),
+    auditLog,
+  });
   const grokBroadcastAutomation = grokBroadcastStore
     ? createGrokBroadcastAutomation({
       store: grokBroadcastStore,
@@ -2757,6 +2770,43 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           defaultCode: "ULO_REPLY_FAILED",
           internalCode: "ULO_REPLY_INTERNAL",
           logEvent: "ulo_reply_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === GROK_LICENSE_PASS_READY_LIMIT_ROUTE || url.pathname === GROK_LICENSE_PASS_REPLENISH_ROUTE) {
+      try {
+        if (req.method !== "POST") {
+          json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+          return;
+        }
+        if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+          throw new ProviderError("LICENSE_PASS_READY_AUTOMATION_BODY_INVALID", 400);
+        }
+        const rawBody = await readRawBody(req, 8192);
+        await verifyAndClaimGrokRequest({
+          secret: grokLicensePassReadyPoolConfig(env).grokSecret,
+          timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+          signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+          method: "POST",
+          path: url.pathname,
+          rawBody,
+        });
+        let parsed;
+        try { parsed = JSON.parse(rawBody); }
+        catch { throw new ProviderError("LICENSE_PASS_READY_AUTOMATION_BODY_INVALID", 400); }
+        const data = url.pathname === GROK_LICENSE_PASS_READY_LIMIT_ROUTE
+          ? await grokLicensePassReadyPool.setReadyLimit(parseGrokLicensePassReadyLimitBody(parsed))
+          : await grokLicensePassReadyPool.replenish(parseGrokLicensePassReplenishBody(parsed));
+        json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "LICENSE_PASS_READY_AUTOMATION_FAILED",
+          internalCode: "LICENSE_PASS_READY_AUTOMATION_INTERNAL",
+          logEvent: "license_pass_ready_automation_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);

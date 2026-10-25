@@ -187,7 +187,7 @@
         "NODEHUB_LICENSE_PASS_ISSUING": "1",
         // Deliver verified existing codes; never create leases for a visitor
         // or during background stocking. Original terms remain untouched.
-        "NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY": "1",
+        "NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY": "0",
         "NODEHUB_LICENSE_PASS_SCALABLE_ENABLED": "1",
         // Requires separately verified 0017/0018 schema. Every account remains
         // off until its owner submits a key and accepts data/spend terms.
@@ -215,6 +215,9 @@
         // Signed POST /api/automation/leases/extend for that same tenant.
         // A reported nonzero extension cost still refuses the provider call.
         "NODEHUB_GROK_LEASE_EXTEND": "1",
+        // Signed POST /api/automation/license-pass/ready-limit and replenish for
+        // allowlisted tenants. Uses the stored provider session only.
+        "NODEHUB_GROK_LICENSE_PASS_READY_POOL": "1",
         // Requires separately verified 0019 outbox and both duplicate indexes.
         // Every message still needs exact human review and Send confirmation.
         "NODEHUB_REVIEWED_MESSAGING": "1",

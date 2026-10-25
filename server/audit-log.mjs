@@ -75,6 +75,7 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   authorization_denied: Object.freeze(["capability", "reason"]),
   license_pass_published: Object.freeze(["state"]),
   license_pass_pool_updated: Object.freeze(["route", "quantity"]),
+  license_pass_ready_limit_updated: Object.freeze(["route", "quantity"]),
   license_pass_generation_refused: Object.freeze(["reason"]),
   license_pass_generation_completed: Object.freeze(["state"]),
   license_pass_claimed: Object.freeze(["state"]),

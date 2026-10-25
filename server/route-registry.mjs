@@ -123,6 +123,8 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   // lease_extension_extend. GET reads the expiry back. Wallet-session routes
   // are unchanged.
   "/api/automation/leases/extend": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: false }),
+  "/api/automation/license-pass/ready-limit": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: false }),
+  "/api/automation/license-pass/replenish": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: false }),
 });
 
 export const APP_READ_ROUTES = Object.freeze({
