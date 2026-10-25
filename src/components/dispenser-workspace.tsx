@@ -129,6 +129,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const [walletMode, setWalletMode] = useState(false);
   const [walletOptIn, setWalletOptIn] = useState(false);
   const [inventoryLimit, setInventoryLimit] = useState(1000);
+  const [readyLeaseLimit, setReadyLeaseLimit] = useState(1000);
   const [groupOverrides, setGroupOverrides] = useState<GroupOverrideDraft[]>([]);
   const [groupToAdd, setGroupToAdd] = useState("");
   const [config, setConfig] = useState<LicensePassConfigData | null>(null);
@@ -170,6 +171,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     setWalletMode(next?.widget?.scalableMode === true);
     setWalletOptIn(next?.widget?.explicitOptIn === true);
     setInventoryLimit(next?.widget?.inventoryLimit ?? 1000);
+    setReadyLeaseLimit(next?.widget?.readyLeaseLimit ?? 1000);
     setGroupOverrides(groupOverrideDrafts(next));
     setGroupToAdd("");
     setOneTimeToken(null);
@@ -362,6 +364,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       setWalletMode(next.widget?.scalableMode === true);
       setWalletOptIn(next.widget?.explicitOptIn === true);
       setInventoryLimit(next.widget?.inventoryLimit ?? 1000);
+      setReadyLeaseLimit(next.widget?.readyLeaseLimit ?? 1000);
       setGroupOverrides(groupOverrideDrafts(next));
       setGroupToAdd("");
       if (body && "action" in body && body.action === "add-pool") {
@@ -411,8 +414,8 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   });
   const saveConfig = () => void mutate(walletMode
     ? creating || !config?.widget
-      ? { action: "wallet-create", explicitOptIn: walletOptIn, inventoryLimit, groupOverrides: serializedGroupOverrides, policy: { ...policy, hardLimit: 0, passExpiresAt: passExpiry ? policy.passExpiresAt : null }, name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
-      : { action: "wallet-configure", explicitOptIn: walletOptIn, inventoryLimit, groupOverrides: serializedGroupOverrides, policy: { ...policy, hardLimit: 0, passExpiresAt: passExpiry ? policy.passExpiresAt : null }, name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
+      ? { action: "wallet-create", explicitOptIn: walletOptIn, inventoryLimit, readyLeaseLimit, groupOverrides: serializedGroupOverrides, policy: { ...policy, hardLimit: 0, passExpiresAt: passExpiry ? policy.passExpiresAt : null }, name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
+      : { action: "wallet-configure", explicitOptIn: walletOptIn, inventoryLimit, readyLeaseLimit, groupOverrides: serializedGroupOverrides, policy: { ...policy, hardLimit: 0, passExpiresAt: passExpiry ? policy.passExpiresAt : null }, name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
     : { action: creating || !config?.widget ? "create" : "save", policy, name: name.trim() || "License dispenser", terms: publicTerms.trim(), leaseTerms });
   const issueToken = () => void mutate(walletMode
     ? { action: "publish", name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
@@ -560,11 +563,12 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
             {config?.walletOptions?.defaults && config?.widget?.scalableMode && <p className="panel-note">These values are read from the signed-in wallet settings. New claims inherit them unless a selected same-wallet group override applies.</p>}
           </div>}
           <details className="license-pass-advanced-disclosure">
-            <summary className="license-pass-advanced-summary"><span>Advanced</span><span className="panel-note">Origins, groups, and inventory ceiling</span></summary>
+            <summary className="license-pass-advanced-summary"><span>Advanced</span><span className="panel-note">Origins, groups, inventory, and ready lease pool</span></summary>
             <div className="license-pass-advanced-content">
           <label className="license-pass-field" htmlFor="license-pass-origins"><span className="ui-label">Allowed site origins (optional)</span><textarea id="license-pass-origins" className="ui-field license-pass-textarea" rows={3} value={allowedOrigins} onChange={event => setAllowedOrigins(event.target.value)} placeholder="https://partner.example" /><span className="panel-note">One exact HTTPS origin per line. Leave empty to skip browser origin checks.</span></label>
           {scalableControls && <>
             <label className="license-pass-field" htmlFor="license-pass-inventory-limit"><span className="ui-label">Current inventory ceiling</span><Input id="license-pass-inventory-limit" type="number" min={1} max={1000} step={1} value={inventoryLimit} onChange={event => setInventoryLimit(Number(event.target.value))} /><span className="panel-note">Selects up to this many currently eligible wallet-owned licenses. It is not a lifetime issuance cap; new eligible inventory can refill the pool.</span></label>
+            <label className="license-pass-field" htmlFor="license-pass-ready-lease-limit"><span className="ui-label">Ready lease pool</span><Input id="license-pass-ready-lease-limit" type="number" min={0} max={1000} step={1} value={readyLeaseLimit} onChange={event => setReadyLeaseLimit(Number(event.target.value))} /><span className="panel-note">How many lease codes to keep ready for this pass. Default 1000. The provider starts the one-year term when the code is created, so a visitor receives the time left on that code. Set 0 to create a code only when someone asks.</span></label>
             <div className="license-pass-terms"><div className="license-pass-terms-head"><span className="ui-label">Same-wallet group overrides</span><Badge variant="muted">Optional</Badge></div>
               {groupOverrides.map((override, index) => {
                 const selectedGroup = walletGroups.find(group => group.groupId === override.groupId);
