@@ -1,5 +1,5 @@
 {
-  "baselineSource": "8232ecc941c4db6024ed295afbc1e873f03c875c",
+  "baselineSource": "3d55acb03570006c18098680c4f54ecc27aad004",
   "purpose": "Signed Grok lease extension. One license, extend only, zero-cost guard, idempotent audit.",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
@@ -16,7 +16,7 @@
     "server/grok-lease-extend-store.mjs"
   ],
   "addedMigrations": [
-    "migrations/0049_grok_lease_extend.sql"
+    "migrations/0050_grok_lease_extend.sql"
   ],
   "graphs": {
     "server/cloudflare-worker.mjs": {
