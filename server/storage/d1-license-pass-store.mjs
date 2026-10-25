@@ -2715,6 +2715,20 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return row?.present === 1;
   }
 
+  async function hasReadyLeaseMaintenance({ tenantId, widgetId } = {}) {
+    if (!await readyLeaseSchemaAvailable()) return false;
+    const tenant = assertPattern(tenantId, TENANT_ID), widget = assertPattern(widgetId, WIDGET_ID);
+    const stock = await db.prepare(`SELECT 1 AS present FROM license_pass_ready_leases r
+      WHERE r.tenant_id=? AND r.widget_id=? AND (r.state='ready' OR (r.state='claimed' AND EXISTS (
+        SELECT 1 FROM license_pass_reservations q WHERE q.tenant_id=r.tenant_id AND q.reservation_id=r.reservation_id AND q.state='reserved'
+      ))) LIMIT 1`).bind(tenant, widget).first();
+    if (stock?.present === 1) return true;
+    if (!await readyOperationSchemaAvailable()) return false;
+    const operation = await db.prepare(`SELECT 1 AS present FROM license_pass_ready_operations
+      WHERE tenant_id=? AND widget_id=? AND state IN ('reserved','creating','uncertain') LIMIT 1`).bind(tenant, widget).first();
+    return operation?.present === 1;
+  }
+
   async function countReadyLeases({ tenantId, widgetId, verifiedAfter = '1970-01-01T00:00:00.000Z', requireMatchingTerms = false, nowAt = new Date().toISOString() } = {}) {
     if (!(await readyLeaseSchemaAvailable())) return 0;
     const row = await db.prepare(`SELECT COUNT(*) AS count FROM license_pass_ready_leases r JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id JOIN license_pass_definitions d ON d.tenant_id = r.tenant_id AND d.widget_id = r.widget_id WHERE r.tenant_id = ? AND r.widget_id = ? AND r.state = 'ready' AND r.lease_end_at > ? AND r.verified_at >= ? AND p.state = 'available' AND p.reservation_id IS NULL AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.duration_months = d.duration_months))`).bind(assertPattern(tenantId, TENANT_ID), assertPattern(widgetId, WIDGET_ID), stamp(nowAt), stamp(verifiedAfter), requireMatchingTerms ? 1 : 0).first();
@@ -3024,6 +3038,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     importReadyLease: input => putReadyLease({ ...input, existingCode: true }),
     countReadyLeases,
     hasReadyStockOrClaim,
+    hasReadyLeaseMaintenance,
     countRecentReadyCreates,
     listReadyLeaseCandidates,
     putReadyCreateCooldown,

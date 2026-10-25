@@ -188,6 +188,11 @@ A durable generation-fenced queue job coalesces visitor signals and drives
 minute-scale refill/review, with the existing 15-minute cron healing lost sends.
 This uses the existing queue binding; no additional infrastructure is required.
 
+Read-only maintenance is independent of the creation limit and attempt budget.
+An owner reducing the target to zero does not strand remaining stock or an
+interrupted original claim. A zero-limit job stops once no stock or uncertain
+operation needs maintenance; it never creates replacement leases.
+
 The four-attempt ceiling is an application policy, not a verified provider
 quota. At four successful creates per minute, fifty stock units require thirteen
 rate windows (about 12–13 minutes plus provider latency); provider failures,
@@ -195,8 +200,10 @@ unresolved writes and other tenants extend this. The prior two-per-15-minute
 cron alone required twenty-five ticks. Fifty verified units can absorb one
 fifty-request burst; a configured target of 25 cannot. Repeated bursts require
 `buffer >= burst + arrival_rate * refill_lead_time + safety_margin`, within owned
-eligible inventory and approved provider economics. A 60–75 unit buffer may be
-sensible once creation is authorized and review throughput is raised: four
+eligible inventory and approved provider economics. The current configured
+ceiling is fifty, so it supports one fully stocked fifty-request burst without
+a spare-code margin. A future 60–75 unit buffer would require separate capacity
+work, authorized inventory and higher review throughput: four
 reviews/minute with a five-minute review age and twenty-minute claim-freshness
 window safely supports about fifty units with little outage margin. Do not
 increase stock or provider budgets based solely on this local test.

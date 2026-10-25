@@ -2781,48 +2781,34 @@ export function createLicensePass({
   }
 
   async function fillReadyLeasePool({ maxCreates = 2, tenantId: scopeTenantId = null, widgetId: scopeWidgetId = null } = {}) {
-    if (existingCodesOnly()) {
-      if (!readyPoolEnabled() || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: true };
-      let reviewed = 0;
-      for (const { tenantId, widgetId } of await store.listOpenScalableWidgetDefinitions()) {
-        try {
-          const config = await currentConfig(tenantId, widgetId);
-          if (scopeTenantId && tenantId !== scopeTenantId) continue;
-          if (scopeWidgetId && widgetId !== scopeWidgetId) continue;
-          const stale = await store.listReadyLeasesForReview({ tenantId, widgetId, verifiedBefore: new Date(now() - 5 * 60_000).toISOString(), limit: 4 });
-          if (stale.length === 0) continue;
-          const session = await getProviderSession(tenantId);
-          for (const ready of stale) { await reviewReadyLease(session, config, ready); reviewed += 1; }
-        } catch { /* stale verification never becomes a fresh claim */ }
-      }
-      return { created: 0, skipped: false, reviewed };
-    }
-    if (!readyPoolEnabled() || !Number.isSafeInteger(maxCreates) || maxCreates < 1) return { created: 0, skipped: true };
+    if (!readyPoolEnabled() || !Number.isSafeInteger(maxCreates) || maxCreates < 0 || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: true };
     const since = new Date(now() - 60_000).toISOString();
-    let budget = maxCreates;
+    let budget = existingCodesOnly() ? 0 : maxCreates;
     if (typeof store.countRecentReadyCreates === "function") {
       const recent = await store.countRecentReadyCreates(since);
       budget = Math.min(budget, Math.max(0, LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE - recent));
     }
-    if (budget < 1 || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: budget < 1 };
     const open = await store.listOpenScalableWidgetDefinitions();
     let created = 0;
     let attempted = 0;
     let candidateFailures = 0;
+    let reviewed = 0;
     for (const { tenantId, widgetId } of open) {
       if (scopeTenantId && tenantId !== scopeTenantId) continue;
       if (scopeWidgetId && widgetId !== scopeWidgetId) continue;
-      if (created >= budget) break;
       try {
         const config = await currentConfig(tenantId, widgetId);
         const limit = config?.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT;
-        if (!config || config.state !== "open" || config.scalableMode !== true || !Number.isSafeInteger(limit) || limit < 1) continue;
+        if (!config || config.state !== "open" || config.scalableMode !== true || !Number.isSafeInteger(limit) || limit < 0) continue;
         const session = await getProviderSession(tenantId);
         if (typeof store.listReadyLeasesForReview === "function") {
           const stale = await store.listReadyLeasesForReview({ tenantId, widgetId, verifiedBefore: new Date(now() - 5 * 60_000).toISOString(), limit: 4 });
-          for (const ready of stale) await reviewReadyLease(session, config, ready);
+          for (const ready of stale) { await reviewReadyLease(session, config, ready); reviewed += 1; }
         }
         await recoverReadyLeaseOperations(session, config);
+        // Creation limits and the shared attempt budget must not disable
+        // read-only maintenance of codes that already exist.
+        if (existingCodesOnly() || limit === 0 || created >= budget) continue;
         let readyCount = await store.countReadyLeases({ tenantId, widgetId, nowAt: stamp() });
         const successCap = Math.min(limit - readyCount, budget - created, 2);
         let widgetCreated = 0;
@@ -2850,7 +2836,7 @@ export function createLicensePass({
         }
       } catch { /* one pass must not stop the others */ }
     }
-    return { created, skipped: false, attempted, candidateFailures };
+    return { created, skipped: budget < 1 && reviewed === 0, attempted, candidateFailures, reviewed };
   }
 
   const feature = {
@@ -3749,14 +3735,17 @@ export function createLicensePass({
       if (generation < job.generation) return job.state === 'queued' ? { state: 'rescheduled', workId: readyWorkId(job), delaySeconds: 60 } : { state: 'busy' };
       if (!await store.claimReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp() })) return { state: 'busy' };
       const config = await currentConfig(job.tenantId, job.widgetId);
-      const enabled = readyPoolEnabled() && config?.state === 'open' && config.scalableMode === true && (config.readyLeaseLimit > 0 || existingCodesOnly());
+      const needsMaintenance = config && await store.hasReadyLeaseMaintenance?.({ tenantId: job.tenantId, widgetId: job.widgetId });
+      const enabled = readyPoolEnabled() && config?.state === 'open' && config.scalableMode === true && (config.readyLeaseLimit > 0 || existingCodesOnly() || needsMaintenance);
       if (!enabled) {
         await store.completeReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp(), repeat: false });
         return { state: 'done' };
       }
       const result = await fillReadyLeasePool({ maxCreates: 2, tenantId: job.tenantId, widgetId: job.widgetId });
-      const next = await store.completeReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp(), repeat: true });
+      const repeat = config.readyLeaseLimit > 0 || existingCodesOnly() || await store.hasReadyLeaseMaintenance?.({ tenantId: job.tenantId, widgetId: job.widgetId }) === true;
+      const next = await store.completeReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp(), repeat });
       if (!next) return { state: 'busy' };
+      if (!repeat) return { state: 'done' };
       const count = await store.countReadyLeases({ tenantId: job.tenantId, widgetId: job.widgetId, nowAt: stamp() });
       const recent = await store.countRecentReadyCreates(new Date(now() - 60_000).toISOString());
       const delaySeconds = result.created > 0 && !result.blocked && !result.limited && count < config.readyLeaseLimit && recent < LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE ? 0 : 60;

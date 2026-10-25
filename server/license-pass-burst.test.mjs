@@ -117,6 +117,56 @@ fixture('D1 stale stock waits for read-only revalidation rather than creating a 
   assert.equal(h.metrics.createAttempts, 0);
 });
 
+for (const mode of ['0', '1']) fixture(`D1 zero creation limit still reviews stale stock in mode ${mode}`, { licenseCount: 2, readyLimit: 0, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: mode } }, async (h, pass) => {
+  await stock(h, pass, 1);
+  h.advance(21 * 60000);
+  h.resetMetrics();
+  await assert.rejects(() => h.feature.request(body(pass, 'zero-stale'), options), { code: 'LICENSE_PASS_BUSY' });
+  const result = await h.feature.replenishReadyLeases({ maxCreates: 0 });
+  assert.equal(result.reviewed, 1);
+  assert.equal(result.created, 0);
+  assert.match((await h.feature.request(body(pass, 'zero-stale'), options)).data.leaseCode, /^SYNTHETIC-STOCK-/);
+  assert.equal(h.metrics.settings, 0);
+  assert.equal(h.metrics.createAttempts, 0);
+});
+
+fixture('D1 exhausted creation budget still reviews already prepared stock', { licenseCount: 6 }, async (h, pass) => {
+  await stock(h, pass, 1);
+  h.advance(21 * 60000);
+  await h.feature.replenishReadyLeases({ maxCreates: 4 });
+  await h.feature.replenishReadyLeases({ maxCreates: 4 });
+  assert.equal(h.metrics.createAttempts, 4);
+  await h.db.prepare('UPDATE license_pass_ready_leases SET verified_at=?').bind(new Date(h.now() - 21 * 60000).toISOString()).run();
+  h.resetMetrics();
+  const result = await h.feature.replenishReadyLeases({ maxCreates: 4 });
+  assert.equal(result.created, 0);
+  assert.equal(result.reviewed, 4);
+  assert.equal(h.metrics.createAttempts, 0);
+});
+
+test('D1 a queued zero-limit job maintains stock without creating and stops after consumption', async t => {
+  t.mock.method(console, 'log', () => {});
+  const messages = [];
+  const h = d1ReadyHarness({ licenseCount: 2, sendReadyQueue: async message => messages.push(message) });
+  t.after(h.close);
+  const pass = await configure(h, 1);
+  await stock(h, pass, 1);
+  await h.store.signalReadyLeaseJob({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, jobId:'lpf-zero-limit-fixture', nowAt:new Date(h.now()).toISOString() });
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  await h.feature.setReadyLeaseLimitAutomation({ tenantId:h.tenantId, widgetName:config.name, readyLeaseLimit:0, expectedRevision:config.revision });
+  h.advance(21 * 60000);
+  h.resetMetrics();
+  const result = await h.feature.processReadyLeaseJob('work-license-pass-ready-lpf-zero-limit-fixture-1');
+  assert.equal(result.state, 'rescheduled');
+  assert.equal(h.metrics.readbacks, 1);
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.match((await h.feature.request(body(pass, 'zero-job'), options)).data.leaseCode, /^SYNTHETIC-STOCK-/);
+  h.advance(61000);
+  assert.deepEqual(await h.feature.processReadyLeaseJob(result.workId), { state:'done' });
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_ready_jobs').first()).state, 'idle');
+});
+
 fixture('D1 ownership changes invalidate stock during review without recycling an assigned code', { licenseCount: 1, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: '1' } }, async (h, pass) => {
   await stock(h, pass, 1);
   h.rows.get('synthetic-0').ownerWalletAddress = `0x${'b'.repeat(40)}`;
