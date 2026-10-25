@@ -206,6 +206,25 @@ fixture('D1 candidate failures consume four attempt tokens, then progress in a l
   assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_create_cooldown').first()).n, 8);
 });
 
+for (const delayed of [false,true]) fixture(`D1 definitive400 with ${delayed ? 'delayed' : 'immediate'} absence frees capacity for a healthy candidate`, {licenseCount:3,readyLimit:1,failLicenseIds:new Set(['synthetic-0']),faults:{rejectReadback:delayed}},async(h,pass)=>{
+  const [first]=await h.store.listReadyLeaseCandidates({tenantId:h.tenantId,widgetId:pass.widget.widgetId,limit:1,nowAt:new Date(h.now()).toISOString()});
+  h.failLicenseIds.clear();h.failLicenseIds.add(first.licenseId);
+  await h.feature.replenishReadyLeases({maxCreates:2});
+  if(delayed) {
+    assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_operations WHERE state='uncertain'").first()).n,1);
+    h.advance(61000);
+    await h.feature.replenishReadyLeases({maxCreates:0});
+    assert.equal((await h.db.prepare('SELECT reason_code FROM license_pass_ready_operations').first()).reason_code,'PROVIDER_HTTP_400');
+    h.faults.rejectReadback=false;
+    h.advance(61000);
+    await h.feature.replenishReadyLeases({maxCreates:2});
+  }
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_operations WHERE state='rejected'").first()).n,1);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_operations WHERE state='uncertain'").first()).n,0);
+  assert.equal(await h.store.countReadyLeases({tenantId:h.tenantId,widgetId:pass.widget.widgetId,nowAt:new Date(h.now()).toISOString()}),1);
+  assert.equal(h.metrics.createAttempts,2,'one rejected candidate and one healthy create; never retry the rejected candidate');
+});
+
 for (const failure of ['readback', 'storage']) fixture(`D1 successful create with ${failure} failure recovers by readback, never another create`, { licenseCount: 1 }, async (h, pass) => {
   const put = h.store.putReadyLease;
   if (failure === 'readback') h.faults.readback = true;

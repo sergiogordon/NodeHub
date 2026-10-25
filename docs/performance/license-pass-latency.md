@@ -194,6 +194,9 @@ Read-only maintenance is independent of the creation limit and attempt budget.
 An owner reducing the target to zero does not strand remaining stock or an
 interrupted original claim. A zero-limit job stops once no stock or uncertain
 operation needs maintenance; it never creates replacement leases.
+An explicit provider400 releases its operation capacity only after a successful
+read-only absence check. If that read fails, the rejection evidence is retained
+for later reconciliation. Timeouts and ambiguous outcomes keep their fences.
 
 The four-attempt ceiling is an application policy, not a verified provider
 quota. At four successful creates per minute, fifty stock units require thirteen

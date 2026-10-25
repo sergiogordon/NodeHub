@@ -2716,8 +2716,14 @@ export function createLicensePass({
     } catch (error) {
       if (operation) {
         try {
+          let rejected = false;
+          if (createDispatched && error instanceof ProviderError && error.code === 'PROVIDER_HTTP_400') {
+            try {
+              rejected = await readLeaseCode(await getProviderSession(config.tenantId), candidate.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }) === null;
+            } catch { /* a rejected write with unavailable readback stays fenced */ }
+          }
           await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId,
-            state: createDispatched ? 'uncertain' : 'failed_safe',
+            state: rejected ? 'rejected' : createDispatched ? 'uncertain' : 'failed_safe',
             reasonCode: typeof error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.code) ? error.code : 'READY_CREATE_FAILED', updatedAt: stamp() });
         } catch { /* a failed state write retains the original durable fence */ }
       }
@@ -2740,6 +2746,10 @@ export function createLicensePass({
         // terms/group against current ownership and policy instead.
         await validateWalletTarget(session, config.tenantId, { licenseId: operation.licenseId, selectedGroupId: operation.selectedGroupId, ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot: operation.terms }, config);
         const code = await readLeaseCode(session, operation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+        if (code === null && operation.reasonCode === 'PROVIDER_HTTP_400') {
+          await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId, state: 'rejected', reasonCode: 'PROVIDER_HTTP_400', updatedAt: stamp() });
+          continue;
+        }
         const start = Date.parse(code?.startAt), end = Date.parse(code?.endAt);
         if (!code || (code.licenseId !== undefined && code.licenseId !== operation.licenseId) || typeof code.leaseCode !== 'string'
           || !Number.isFinite(start) || !Number.isFinite(end) || start > now() || end <= now()
@@ -2756,7 +2766,7 @@ export function createLicensePass({
         recovered += 1;
       } catch (error) {
         await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId, state: 'uncertain',
-          reasonCode: typeof error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.code) ? error.code : 'READY_RECOVERY_UNCONFIRMED', updatedAt: stamp() });
+          reasonCode: operation.reasonCode === 'PROVIDER_HTTP_400' ? operation.reasonCode : typeof error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.code) ? error.code : 'READY_RECOVERY_UNCONFIRMED', updatedAt: stamp() });
       }
     }
     return recovered;

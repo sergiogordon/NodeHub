@@ -114,6 +114,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     },
     readLeaseCode: async (_session, id) => {
       metrics.readbacks++;
+      if (faults.rejectReadback && failLicenseIds.has(id) && metrics.createAttempts > 0) throw new ProviderError("PROVIDER_HTTP_503", 503);
       if ((readbackFail || faults.readback) && leases.has(id)) throw new ProviderError("PROVIDER_HTTP_503", 503);
       if (failLicenseIds.has(id)) return null;
       return structuredClone(leases.get(id) ?? null);
@@ -129,7 +130,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
   const feature = createLicensePass(dependencies);
   return {
     feature,
-    tenantId, ownerWallet, leases, faults, admissions, now: () => clock,
+    tenantId, ownerWallet, leases, faults, admissions, failLicenseIds, now: () => clock,
     newFeature: () => createLicensePass(dependencies),
     newIsolate: () => createLicensePass({ ...dependencies, store:createD1LicensePassStore({db,storageKey:'5b'.repeat(32)}) }),
     metrics,
