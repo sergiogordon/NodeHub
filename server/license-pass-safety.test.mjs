@@ -1184,6 +1184,110 @@ test("pass membership and exact owned-row reads overlap without accepting an uno
   }
 });
 
+test("issuance validation and lease readback do not wait on the account catalog when the selected row reports its flags", async () => {
+  const session = sessionFor(ACCOUNT);
+  const row = {
+    id: "synthetic-point",
+    alias: "Point",
+    ownerWalletAddress: session.walletAddress,
+    isBound: false,
+    isLeased: false,
+    flagged: false,
+    inTransit: false,
+    leaseState: "not_leased",
+  };
+  let releaseCatalog;
+  const catalog = new Promise(resolve => { releaseCatalog = resolve; });
+  const calls = [];
+  const live = createLiveData({ request: async path => {
+    calls.push(path);
+    if (path.endsWith("licenses_get_all_ids") || path.endsWith("license_groups_get_all")) return catalog;
+    if (path.endsWith("licenses_get_licenses")) return [row];
+    if (path.endsWith("wallet_settings_get")) return [];
+    if (path.endsWith("get_lease_id_by_license")) return { leaseCode: "SYNTHETIC-CODE", startAt: "2026-10-13T00:00:00.000Z", endAt: "2027-10-13T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 50 };
+    throw new Error(`unexpected synthetic provider route ${path}`);
+  } });
+  const verified = await Promise.race([
+    live.validateLicensePassSelection(session, { licenseId: row.id, ownerWalletAddress: session.walletAddress, includeGroups: false, assertSession: async () => {} }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("catalog read blocked issuance validation")), 50)),
+  ]);
+  assert.equal(verified.target.id, row.id);
+  assert.equal(verified.target.isLeased, false);
+  assert.equal(verified.target.flagged, false);
+  assert.equal(verified.target.inTransit, false);
+  assert.deepEqual(verified.groups, []);
+  const lease = await Promise.race([
+    live.readLicensePassLease(session, row.id),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("catalog read blocked lease readback")), 50)),
+  ]);
+  assert.equal(lease.leaseCode, "SYNTHETIC-CODE");
+  assert.equal(lease.licenseId, row.id);
+  assert.equal(calls.some(path => path.endsWith("licenses_get_all_ids") || path.endsWith("license_groups_get_all")), false);
+  const withoutTransit = { ...row };
+  delete withoutTransit.inTransit;
+  const transitCalls = [];
+  const transitLive = createLiveData({ request: async path => {
+    transitCalls.push(path);
+    if (path.endsWith("licenses_get_all_ids") || path.endsWith("license_groups_get_all")) return catalog;
+    if (path.endsWith("licenses_get_licenses")) return [withoutTransit];
+    if (path.endsWith("wallet_settings_get")) return [];
+    throw new Error(`unexpected synthetic provider route ${path}`);
+  } });
+  const unreportedTransit = await Promise.race([
+    transitLive.validateLicensePassSelection(session, { licenseId: row.id, ownerWalletAddress: session.walletAddress }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("omitted inTransit waited on the catalog")), 50)),
+  ]);
+  assert.equal(unreportedTransit.target.inTransit, false);
+  assert.equal(transitCalls.some(path => path.endsWith("licenses_get_all_ids")), false);
+  releaseCatalog();
+});
+
+test("a selected row that omits an eligibility boolean still merges fresh membership, and group overrides still read groups", async () => {
+  const session = sessionFor(ACCOUNT);
+  const calls = [];
+  const live = createLiveData({ request: async path => {
+    calls.push(path.split("/").at(-1));
+    if (path.endsWith("licenses_get_all_ids")) return [{ id: "synthetic-incomplete", alias: "Incomplete", isBound: false, isLeased: true, attested: null, flagged: false, inTransit: false }];
+    if (path.endsWith("licenses_get_licenses")) return [{ id: "synthetic-incomplete", ownerWalletAddress: session.walletAddress, leaseState: "not_leased" }];
+    if (path.endsWith("wallet_settings_get")) return [];
+    if (path.endsWith("license_groups_get_all")) return [{ id: "group-1", name: "Group", licenseCount: 1, licenseIds: ["synthetic-incomplete"], licenses: [], createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z" }];
+    throw new Error(`unexpected synthetic provider route ${path}`);
+  } });
+  const incomplete = await live.validateLicensePassSelection(session, { licenseId: "synthetic-incomplete", ownerWalletAddress: session.walletAddress });
+  assert.equal(incomplete.target.isLeased, true, "membership true overrides a row that omitted isLeased");
+  assert.equal(calls.includes("licenses_get_all_ids"), true);
+  assert.equal(calls.includes("license_groups_get_all"), false);
+  calls.length = 0;
+  const grouped = await live.validateLicensePassSelection(session, { licenseId: "synthetic-incomplete", groupId: "group-1", ownerWalletAddress: session.walletAddress, includeGroups: true });
+  assert.equal(grouped.groups[0].id, "group-1");
+  assert.equal(calls.includes("license_groups_get_all"), true);
+  await assert.rejects(
+    () => live.validateLicensePassSelection(session, { licenseId: "synthetic-incomplete", groupId: "missing-group", ownerWalletAddress: session.walletAddress, includeGroups: true }),
+    { code: "LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED" },
+  );
+});
+
+test("public issuance logs phase durations without license identifiers", async () => {
+  const h = harness("memory", { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  const lines = [];
+  const original = console.log;
+  console.log = (line) => lines.push(String(line));
+  try {
+    const pass = await walletPass(h);
+    await request(h, { widgetId: pass.widget.widgetId, token: pass.token }, "phase-log");
+    const logged = lines.map(line => JSON.parse(line)).filter(row => row.event === "license_pass_issue_phases");
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].scalable, true);
+    const names = logged[0].phases.map(phase => phase.phase);
+    for (const phase of ["prevalidate", "settings", "create", "readback"]) assert.ok(names.includes(phase), phase);
+    assert.equal(names.filter(name => name === "revalidate").length, 2);
+    const text = JSON.stringify(logged[0]);
+    assert.equal(text.includes("synthetic"), false);
+    assert.equal(text.includes("@"), false);
+    for (const phase of logged[0].phases) assert.deepEqual(Object.keys(phase), ["phase", "ms"]);
+  } finally { console.log = original; h.close(); }
+});
+
 test("fresh owned-license reads retain flags, transit, eligibility and owner identity", async () => {
   const session = sessionFor(ACCOUNT);
   for (const field of ["flagged", "inTransit", "isBound", "isLeased"]) {
