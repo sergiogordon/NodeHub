@@ -328,3 +328,46 @@ fixture('D1 recovery restores the original selected group after a lost create re
   assert.equal(h.metrics.createAttempts, 1);
   assert.equal((await h.db.prepare('SELECT state FROM license_pass_ready_operations').first()).state, 'ready');
 });
+
+for (const minutes of [16,21]) fixture(`D1 interrupted stock delivery retains its original owner after ${minutes} minutes and an expiry sweep`, { licenseCount: 1, readyLimit: 1 }, async (h, pass) => {
+  await stock(h, pass, 1);
+  const batch = h.db.batch;
+  let interrupted = false;
+  h.db.batch = async statements => {
+    if (!interrupted && statements[0]?.__sql.includes("UPDATE license_pass_reservations SET state = 'assigned'")) {
+      interrupted = true;
+      throw new Error('SYNTHETIC_INTERRUPTED_SETTLEMENT');
+    }
+    return batch(statements);
+  };
+  const original = body(pass, 'delayed-original');
+  await assert.rejects(() => h.feature.request(original, options), /SYNTHETIC_INTERRUPTED_SETTLEMENT/);
+  h.db.batch = batch;
+  h.advance(minutes*60000);
+  await h.store.expireReservations(new Date(h.now()).toISOString());
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_reservations').first()).state, 'reserved');
+  h.resetMetrics();
+  if (minutes > 20) {
+    await assert.rejects(() => h.newFeature().request(original, options), { code: 'LICENSE_PASS_BUSY' });
+    await h.newFeature().replenishReadyLeases({ maxCreates: 1 });
+  }
+  const recovered = await h.newFeature().request(original, options);
+  assert.match(recovered.data.leaseCode, /^SYNTHETIC-STOCK-/);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n, 1);
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_reservations').first()).state, 'assigned');
+  assert.equal(h.metrics.createAttempts, 0);
+  await assert.rejects(() => h.newFeature().request(body(pass, 'other-visitor'), options), { code: 'LICENSE_PASS_POOL_EMPTY' });
+});
+
+fixture('D1 failed verification advances scheduling without granting freshness or starving other stock', { licenseCount: 6, readyLimit: 6, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: '1' } }, async (h, pass) => {
+  await stock(h, pass, 6);
+  h.advance(21*60000);
+  h.faults.readback = true;
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  h.faults.readback = false;
+  h.advance(60000);
+  await h.feature.replenishReadyLeases({ maxCreates: 1 });
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE verified_at=?').bind(new Date(h.now()).toISOString()).first()).n, 2);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE review_attempted_at IS NOT NULL').first()).n, 6);
+  assert.equal(h.metrics.createAttempts, 0);
+});

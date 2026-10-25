@@ -57,3 +57,9 @@ CREATE TABLE license_pass_ready_jobs (
   updated_at TEXT NOT NULL,
   UNIQUE (tenant_id, widget_id)
 ) STRICT;
+
+-- Failed point reads advance review scheduling without asserting freshness.
+ALTER TABLE license_pass_ready_leases ADD COLUMN review_attempted_at TEXT
+  CHECK (review_attempted_at IS NULL OR review_attempted_at LIKE '____-__-__T__:__:__.___Z');
+CREATE INDEX license_pass_ready_review_schedule
+  ON license_pass_ready_leases (tenant_id, widget_id, state, review_attempted_at, verified_at);

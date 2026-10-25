@@ -2583,6 +2583,7 @@ export function createLicensePass({
 
   async function reviewReadyLease(session, config, ready) {
     const at = stamp();
+    await store.noteReadyLeaseReviewAttempt?.({ tenantId: config.tenantId, entryId: ready.entryId, attemptedAt: at });
     if (typeof validateWalletSelection !== "function" || typeof readLeaseCode !== "function") return true;
     let target;
     try {
@@ -2622,6 +2623,10 @@ export function createLicensePass({
       return false;
     }
     await store.noteReadyLeaseVerified({ tenantId: config.tenantId, entryId: ready.entryId, verifiedAt: at });
+    if (ready.reservationId) {
+      try { await store.resumeReadyLeaseClaim({ tenantId: config.tenantId, widgetId: config.widgetId, reservationId: ready.reservationId, updatedAt: stamp() }); }
+      catch { /* ownership/config changes keep the original stock claim fenced */ }
+    }
     return true;
   }
 
