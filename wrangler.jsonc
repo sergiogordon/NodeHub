@@ -212,6 +212,9 @@
         // closed gate, not an implicit allow.
         "NODEHUB_ULO_REPLY_HMAC_TENANT_IDS": "acct_0a61587b405e4210b9fce96dbf3b498b",
         "NODEHUB_GROK_BROADCAST_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
+        // Signed POST /api/automation/leases/extend for that same tenant.
+        // A reported nonzero extension cost still refuses the provider call.
+        "NODEHUB_GROK_LEASE_EXTEND": "1",
         // Requires separately verified 0019 outbox and both duplicate indexes.
         // Every message still needs exact human review and Send confirmation.
         "NODEHUB_REVIEWED_MESSAGING": "1",

@@ -105,6 +105,17 @@ the body contains the exact acknowledgement `REVOKE LEASE`. Request, approve,
 decline, cancel, and settings reset remain review-only. This approval does not
 assert provider-side role authorization, cost, or unobserved side effects.
 
+`POST /api/automation/leases/extend` is a separate signed route for Grok Bot.
+It uses the same HMAC and stored tenant provider session as
+`/api/automation/earnings/daily`. The body is `{ tenantId, licenseId,
+durationMonths?, preview?, idempotencyKey? }`. `durationMonths` defaults to 12
+and must be 1–12. `preview: true` returns the current expiry and the UTC
+month-add proposal and does not call the provider. A real call sends only
+`lease_extension_extend` and only when every reported cost is integer zero; a
+nonzero cost is returned as `LEASE_EXTEND_COST_UNAPPROVED` and is not submitted.
+`GET` with `tenantId` and `licenseId` reads the expiry back. The wallet preview
+and confirm routes are unchanged.
+
 The provider's selected-license settings editor was opened read-only in Comet
 on 2026-09-13. Its visible controls are `Share % (ULO)` with a `0–100` range,
 `Duration of Lease (Months)` with a `1–12` range, `Uptime Requirement

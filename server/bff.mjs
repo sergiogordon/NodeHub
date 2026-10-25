@@ -106,6 +106,14 @@ import {
   EARNINGS_DAILY_DEFAULT_TIME_ZONE,
   EARNINGS_DAILY_ROUTE,
 } from "./earnings-daily-automation.mjs";
+import {
+  createGrokLeaseExtend,
+  grokLeaseExtendConfig,
+  GROK_LEASE_EXTEND_ROUTE,
+  parseGrokLeaseExtendBody,
+  parseGrokLeaseExtendQuery,
+} from "./grok-lease-extend.mjs";
+import { createD1GrokLeaseExtendStore, createMemoryGrokLeaseExtendStore } from "./grok-lease-extend-store.mjs";
 import { assertGrokTenantId, GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
@@ -1482,6 +1490,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const grokHmacReplayStore = env.DB
     ? createD1GrokHmacReplayStore({ db: env.DB })
     : createMemoryGrokHmacReplayStore();
+  const grokLeaseExtendStore = env.DB
+    ? createD1GrokLeaseExtendStore({ db: env.DB })
+    : createMemoryGrokLeaseExtendStore();
   const stripeBilling = createStripeBilling({ env, tenantDirectory, stripeFetch, checkoutReservationStore });
   const sessionStore = walletSessionStoreFromEnv(env);
   const authSecurityStore = walletAuthSecurityStoreFromEnv(env);
@@ -2264,6 +2275,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     authorizeAccount,
     config: uloReplyConfig,
   });
+  const grokLeaseExtend = createGrokLeaseExtend({
+    liveData,
+    requireTenantSession: walletSessions.requireTenantSession,
+    authorizeAccount,
+    request: providerRequest,
+    store: grokLeaseExtendStore,
+    config: grokLeaseExtendConfig(env),
+    auditLog,
+  });
   const grokBroadcastAutomation = grokBroadcastStore
     ? createGrokBroadcastAutomation({
       store: grokBroadcastStore,
@@ -2737,6 +2757,63 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           defaultCode: "ULO_REPLY_FAILED",
           internalCode: "ULO_REPLY_INTERNAL",
           logEvent: "ulo_reply_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === GROK_LEASE_EXTEND_ROUTE) {
+      try {
+        if (req.method === "GET") {
+          await verifyAndClaimGrokRequest({
+            secret: grokLeaseExtendConfig(env).grokSecret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "GET",
+            path: `${url.pathname}${url.search}`,
+            rawBody: "",
+          });
+          const query = parseGrokLeaseExtendQuery(url.searchParams);
+          const data = await grokLeaseExtend.read(query);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+          return;
+        }
+        if (req.method !== "POST") {
+          json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+          return;
+        }
+        if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+          throw new ProviderError("LEASE_EXTEND_BODY_INVALID", 400);
+        }
+        const rawBody = await readRawBody(req, 8192);
+        await verifyAndClaimGrokRequest({
+          secret: grokLeaseExtendConfig(env).grokSecret,
+          timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+          signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+          method: "POST",
+          path: url.pathname,
+          rawBody,
+        });
+        let parsed;
+        try { parsed = JSON.parse(rawBody); }
+        catch { throw new ProviderError("LEASE_EXTEND_BODY_INVALID", 400); }
+        const body = parseGrokLeaseExtendBody(parsed);
+        const data = body.preview ? await grokLeaseExtend.preview(body) : await grokLeaseExtend.extend(body);
+        const rejected = data.refused === true || data.status === "rejected";
+        json(res, rejected ? 409 : 200, {
+          version: 1,
+          route: url.pathname,
+          state: rejected ? "rejected" : "ok",
+          ...(rejected ? { reason: data.errorCode ?? "LEASE_EXTEND_COST_UNAPPROVED" } : {}),
+          data,
+        }, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "LEASE_EXTEND_FAILED",
+          internalCode: "LEASE_EXTEND_INTERNAL",
+          logEvent: "grok_lease_extend_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);

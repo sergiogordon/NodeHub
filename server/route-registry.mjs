@@ -118,6 +118,11 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   // tz (optional; defaults to America/Chicago). Auth matches the other
   // `grok_hmac` automation routes (`x-grok-timestamp`, `x-grok-signature`).
   "/api/automation/earnings/daily": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
+  // Signed lease extension for an allowlisted tenant. POST with preview:true
+  // reads the current and proposed expiry. POST without preview submits only
+  // lease_extension_extend. GET reads the expiry back. Wallet-session routes
+  // are unchanged.
+  "/api/automation/leases/extend": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: false }),
 });
 
 export const APP_READ_ROUTES = Object.freeze({
