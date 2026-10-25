@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createLicensePass, createInMemoryLicensePassStore, hashLicensePassToken } from "./license-pass.mjs";
+import { createLicensePass, createInMemoryLicensePassStore, describeLeaseTermStart, hashLicensePassToken } from "./license-pass.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1EarlyMatchInventoryStore } from "./storage/d1-early-match-inventory-store.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
@@ -2084,4 +2084,195 @@ test("tenant identity resolution is mandatory in production and fails closed bef
   });
   await assert.rejects(() => feature.ownerConfig(context), error => error.code === "LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE" && error.status === 503);
   assert.equal(await store.readConfig(ACCOUNT), null);
+});
+
+const READY_POOL_ENV = {
+  NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1",
+  NODEHUB_LICENSE_PASS_ISSUING: "1",
+  UNETWORK_LIVE_MUTATIONS: "1",
+};
+
+test("lease term starts when the provider creates the code", () => {
+  const startAt = "2026-10-01T00:00:00.000Z";
+  const endAt = new Date(Date.parse(startAt) + 365.25 * 86400000).toISOString();
+  const day = describeLeaseTermStart({ startAt, endAt, claimedAt: "2026-10-02T00:00:00.000Z" });
+  const hour = describeLeaseTermStart({ startAt, endAt, claimedAt: "2026-10-01T01:00:00.000Z" });
+  assert.equal(day.clock, "provider-create");
+  assert.equal(day.deferredStart, false);
+  assert.equal(day.lostMs, 86400000);
+  assert.equal(hour.lostMs, 3600000);
+  assert.ok(Math.abs(day.lostFraction - (86400000 / day.termMs)) < 1e-12);
+  assert.ok(day.lostFraction > 0.002 && day.lostFraction < 0.003);
+});
+
+test("d1: a published pass claims a pre-issued code, replays it, and falls back when the pool is empty", async () => {
+  const h = harness("d1", { licenseCount: 3, env: READY_POOL_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 3 });
+    assert.equal(opened.widget.readyLeaseLimit, 1000);
+    const configured = await change(h, opened.widget, "wallet-configure", {
+      explicitOptIn: true,
+      inventoryLimit: 3,
+      readyLeaseLimit: 2,
+      groupOverrides: [],
+      name: opened.widget.name,
+    });
+    assert.equal(configured.widget.readyLeaseLimit, 2);
+    const filled = await h.feature.replenishReadyLeases({ maxCreates: 2 });
+    assert.equal(filled.created, 2);
+    assert.equal(creates(h).length, 2);
+    const readyEnds = new Map([...h.leases.entries()].map(([id, lease]) => [id, lease.endAt]));
+    h.advance(60 * 60 * 1000);
+    const writesBeforeClaim = h.writes.length;
+    const first = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-one");
+    assert.match(first.data.leaseCode, /^SYNTHETIC-CODE-synthetic-\d+$/);
+    assert.equal(h.writes.length, writesBeforeClaim, "a ready claim makes no provider call");
+    const reservations = await h.store.listReservations(ACCOUNT, { widgetId: opened.widget.widgetId });
+    assert.equal(reservations.length, 1);
+    assert.equal(reservations[0].state, "assigned");
+    assert.equal(first.data.leaseEndsAt, readyEnds.get(reservations[0].licenseId));
+    const term = describeLeaseTermStart({ startAt: h.leases.get(reservations[0].licenseId).startAt, endAt: first.data.leaseEndsAt, claimedAt: new Date(START + 60 * 60 * 1000).toISOString() });
+    assert.equal(term.deferredStart, false);
+    assert.equal(term.lostMs, 60 * 60 * 1000);
+    const replay = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-one");
+    assert.equal(replay.data.leaseCode, first.data.leaseCode);
+    assert.equal(replay.data.leaseEndsAt, first.data.leaseEndsAt);
+    assert.equal(creates(h).length, 2);
+    const second = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-two");
+    assert.notEqual(second.data.leaseCode, first.data.leaseCode);
+    assert.equal(creates(h).length, 2);
+    const live = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "ready-fallback");
+    assert.match(live.data.leaseCode, /^SYNTHETIC-CODE-synthetic-\d+$/);
+    assert.equal(creates(h).length, 3, "an empty ready pool uses the live issuance path");
+    assert.equal(new Set([first.data.leaseCode, second.data.leaseCode, live.data.leaseCode]).size, 3);
+  } finally { h.close(); }
+});
+
+test("d1: two visitors cannot take the same ready code", async () => {
+  const h = harness("d1", { licenseCount: 2, env: READY_POOL_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 2 });
+    await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 2, readyLeaseLimit: 1, groupOverrides: [], name: opened.widget.name });
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 1 })).created, 1);
+    const pooled = [...h.leases.values()][0].leaseCode;
+    const [left, right] = await Promise.all([
+      request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "race-left"),
+      request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "race-right"),
+    ]);
+    assert.equal([left.data.leaseCode, right.data.leaseCode].filter(code => code === pooled).length, 1);
+    assert.notEqual(left.data.leaseCode, right.data.leaseCode);
+    assert.equal(creates(h).length, 2);
+  } finally { h.close(); }
+});
+
+test("d1: one request key claims one ready code even when the requests overlap", async () => {
+  const h = harness("d1", { licenseCount: 2, env: READY_POOL_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 2 });
+    await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 2, readyLeaseLimit: 1, groupOverrides: [], name: opened.widget.name });
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 1 })).created, 1);
+    const pooled = [...h.leases.values()][0].leaseCode;
+    const [same, again] = await Promise.all([
+      request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "race-same"),
+      request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "race-same"),
+    ]);
+    assert.equal(same.data.leaseCode, pooled);
+    assert.equal(again.data.leaseCode, pooled);
+    assert.equal(creates(h).length, 1);
+  } finally { h.close(); }
+});
+
+test("d1: a ready code that no longer matches the provider is not dispensed", async () => {
+  const h = harness("d1", { licenseCount: 3, env: READY_POOL_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 3 });
+    await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 3, readyLeaseLimit: 2, groupOverrides: [], name: opened.widget.name });
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 2 })).created, 2);
+    const staleId = creates(h)[0].body.licenseId;
+    const staleCode = h.leases.get(staleId).leaseCode;
+    h.leases.set(staleId, { ...h.leases.get(staleId), leaseCode: "SYNTHETIC-CODE-STALE" });
+    h.advance(16 * 60 * 1000);
+    const reviewed = await h.feature.replenishReadyLeases({ maxCreates: 2 });
+    assert.equal(reviewed.created, 1, "review expires the mismatched code and refills that one seat");
+    assert.equal(creates(h).length, 3);
+    const issued = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "after-stale");
+    assert.notEqual(issued.data.leaseCode, staleCode);
+    assert.equal(creates(h).length, 3);
+  } finally { h.close(); }
+});
+
+test("d1: ready-pool creates stay inside the provider minute budget and stop on 429", async () => {
+  const h = harness("d1", { licenseCount: 8, env: READY_POOL_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 8 });
+    await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 8, readyLeaseLimit: 8, groupOverrides: [], name: opened.widget.name });
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 4 })).created, 2);
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 4 })).created, 2);
+    const blocked = await h.feature.replenishReadyLeases({ maxCreates: 4 });
+    assert.equal(blocked.created, 0);
+    assert.equal(blocked.skipped, true);
+    assert.equal(creates(h).length, 4);
+    h.advance(61_000);
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 4 })).created, 2);
+    assert.equal(creates(h).length, 6);
+  } finally { h.close(); }
+});
+
+test("d1: an unreadable provider lease stays in the ready pool", async () => {
+  let failRead = false;
+  let leases = new Map();
+  const h = harness("d1", {
+    licenseCount: 2,
+    env: READY_POOL_ENV,
+    readLeaseCode: async (_session, id) => {
+      if (failRead) throw Object.assign(new Error("synthetic readback unavailable"), { code: "PROVIDER_TIMEOUT" });
+      return leases.get(id) ?? null;
+    },
+  });
+  leases = h.leases;
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 2 });
+    await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 2, readyLeaseLimit: 2, groupOverrides: [], name: opened.widget.name });
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 2 })).created, 2);
+    failRead = true;
+    h.advance(16 * 60 * 1000);
+    const reviewed = await h.feature.replenishReadyLeases({ maxCreates: 2 });
+    assert.equal(reviewed.created, 0);
+    assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId }), 2);
+    assert.equal(creates(h).length, 2);
+  } finally { h.close(); }
+});
+
+test("d1: a provider 429 stops the ready-pool tick", async () => {
+  let createsAttempted = 0;
+  const h = harness("d1", {
+    licenseCount: 3,
+    env: READY_POOL_ENV,
+    beforeCreate: async () => {
+      createsAttempted += 1;
+      throw Object.assign(new Error("slow down"), { status: 429, code: "PROVIDER_HTTP_429" });
+    },
+  });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 3 });
+    await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 3, readyLeaseLimit: 2, groupOverrides: [], name: opened.widget.name });
+    const filled = await h.feature.replenishReadyLeases({ maxCreates: 2 });
+    assert.equal(filled.limited, true);
+    assert.equal(filled.created, 0);
+    assert.equal(createsAttempted, 1);
+    assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId }), 0);
+  } finally { h.close(); }
+});
+
+test("d1: a ready lease limit of zero keeps issuance on the live path", async () => {
+  const h = harness("d1", { licenseCount: 2, env: READY_POOL_ENV });
+  try {
+    const opened = await walletPass(h, { inventoryLimit: 2 });
+    const configured = await change(h, opened.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 2, readyLeaseLimit: 0, groupOverrides: [], name: opened.widget.name });
+    assert.equal(configured.widget.readyLeaseLimit, 0);
+    assert.equal((await h.feature.replenishReadyLeases({ maxCreates: 2 })).created, 0);
+    const issued = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "live-only");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-synthetic-\d+$/);
+    assert.equal(creates(h).length, 1);
+  } finally { h.close(); }
 });

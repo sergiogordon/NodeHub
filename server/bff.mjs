@@ -3957,7 +3957,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if (!result) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
           } else {
           result = url.pathname === LICENSE_PASS_REQUEST_ROUTE
-            ? await feature.request(body, { clientKey: publicLicensePassClientKey(req), origin: requestOrigin })
+            ? await feature.request(body, { clientKey: publicLicensePassClientKey(req), origin: requestOrigin, schedule: typeof req.waitUntil === "function" ? req.waitUntil.bind(req) : null })
             : await feature.claim(body, { origin: requestOrigin, requirePolicy: true, clientKey: publicLicensePassClientKey(req) });
           }
         } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {

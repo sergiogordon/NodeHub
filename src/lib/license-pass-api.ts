@@ -50,6 +50,7 @@ export type LicensePassConfigData = {
     scalableMode?: boolean;
     explicitOptIn?: boolean;
     inventoryLimit?: number | null;
+    readyLeaseLimit?: number | null;
     inventoryRevision?: number | null;
     groupOverrides?: LicensePassWalletGroupOverride[];
     legacy?: boolean;
