@@ -34,7 +34,7 @@
       },
       "server/grok-lease-extend.mjs": {
         "before": null,
-        "after": "4ee391f8114c075c0ceff1015e4193c2df9bae7ad98e71c75ec4b95c6fbdbc19"
+        "after": "d312ee70914d961b7d3185ffec39ca6dfecce03aa28c6d5c7464cf1842d16dba"
       },
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",
@@ -88,7 +88,7 @@
       },
       "server/grok-lease-extend.mjs": {
         "before": null,
-        "after": "4ee391f8114c075c0ceff1015e4193c2df9bae7ad98e71c75ec4b95c6fbdbc19"
+        "after": "d312ee70914d961b7d3185ffec39ca6dfecce03aa28c6d5c7464cf1842d16dba"
       },
       "server/route-registry.mjs": {
         "before": "7375e8346fb0a1dc1b4e87df5a7fecc5f5589a0617029ca125dd450ddf6e5a98",

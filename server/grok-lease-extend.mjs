@@ -121,6 +121,9 @@ export function addUtcMonths(value, months) {
 }
 
 function assertEnabled(config) {
+  // This is its own reviewed gate, `NODEHUB_GROK_LEASE_EXTEND=1`. It does not
+  // change `providerWritesOptedIn` or the wallet confirm path, which stay
+  // loopback-only. A nonzero reported cost still refuses the provider call.
   if (!config?.enabled) throw new ProviderError("LEASE_EXTEND_DISABLED", 503);
   const command = getLeaseWriteCommand("lease.extension.extend");
   if (!command || command.liveAccepted !== true) throw new ProviderError("LEASE_EXTEND_DISABLED", 503);
@@ -305,7 +308,14 @@ export function createGrokLeaseExtend({
     const leaseEndAt = await loadLicense(session, input.licenseId)
       .then(reread => reread.management.lease?.endAt ?? null)
       .catch(() => null);
-    const verified = leaseEndAt != null && Date.parse(leaseEndAt) > Date.parse(previousLeaseEndAt) && leaseEndAt === proposedLeaseEndAt;
+    // Same instant check as the wallet readback. The provider may return
+    // `+00:00` or extra fractional seconds; textual equality would record a
+    // successful extension as unconfirmed.
+    const previousMs = Date.parse(previousLeaseEndAt);
+    const nextMs = Date.parse(leaseEndAt ?? "");
+    const expectedMs = Date.parse(proposedLeaseEndAt ?? "");
+    const verified = Number.isFinite(previousMs) && Number.isFinite(nextMs) && Number.isFinite(expectedMs)
+      && nextMs > previousMs && nextMs === expectedMs;
     const record = await store.finish(reserved.id, {
       status: verified ? "verified" : "unconfirmed",
       resultState: verified ? "verified" : "unconfirmed",

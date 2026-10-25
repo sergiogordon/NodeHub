@@ -28,7 +28,7 @@ function sessionFor(tenantId) {
   };
 }
 
-function harness({ endAt = END, bound = true, leased = true, owner = WALLET, price = undefined, response = { error: null }, failReadback = false } = {}) {
+function harness({ endAt = END, bound = true, leased = true, owner = WALLET, price = undefined, response = { error: null }, afterEnd = NEXT } = {}) {
   const calls = [];
   let currentEnd = endAt;
   const liveData = {
@@ -54,7 +54,7 @@ function harness({ endAt = END, bound = true, leased = true, owner = WALLET, pri
       assert.equal(path, "/rest/v1/rpc/lease_extension_extend");
       assert.deepEqual(Object.keys(options.body).sort(), ["p_durationMonths", "p_licenseId"]);
       if (response && response.priceMicros) return response;
-      currentEnd = NEXT;
+      currentEnd = afterEnd;
       return response;
     },
     store: createMemoryGrokLeaseExtendStore(),
@@ -66,7 +66,7 @@ function harness({ endAt = END, bound = true, leased = true, owner = WALLET, pri
     auditLog: { record() {} },
     now: () => NOW,
   });
-  return { service, calls, readback: () => { if (failReadback) currentEnd = endAt; } };
+  return { service, calls };
 }
 
 const body = (extra = {}) => ({ tenantId: TENANT, licenseId: LICENSE, idempotencyKey: "extend-key-000001", ...extra });
@@ -132,6 +132,14 @@ test("extension cost treats an absent quote as zero and any other reported value
   assert.equal(extensionCost([{ price: "0" }]).zero, true);
   assert.equal(extensionCost([{ cost: "12.50" }]).zero, false);
   assert.equal(extensionCost([{ feeMicros: 1 }]).zero, false);
+});
+
+test("an offset timestamp for the same instant still verifies the extension", async () => {
+  const h = harness({ afterEnd: "2028-09-09T00:00:00+00:00" });
+  const result = await h.service.extend(body({ durationMonths: 12 }));
+  assert.equal(result.status, "verified");
+  assert.equal(result.leaseEndAt, "2028-09-09T00:00:00+00:00");
+  assert.equal(h.calls.length, 1);
 });
 
 test("a successful extend is idempotent and a later read shows the new expiry", async () => {
