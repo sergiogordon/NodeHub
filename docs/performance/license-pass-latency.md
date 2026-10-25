@@ -94,3 +94,19 @@ generation, then reserves one pool row with a join to
 window. The in-memory profile has no shared table to join, so it keeps the id
 list. `license_pass_issue_phases` records only phase names and durations,
 including recover, admit, inventory, expire, reserve, and the provider reads.
+
+The activation fence is still a compare-and-set: `renewReservation` extends
+the deadline and bumps `updatedAt` before any provider write, and the
+reservation is re-read before that write is allowed. A reservation this
+request just created skips the second expiry sweep, because claim already
+swept and the 15-minute TTL cannot have elapsed. The renew confirmation reads
+ride in the same D1 batch as the update. The wallet-schema probe is remembered
+after the first positive result, instead of seven `PRAGMA` queries before
+every later statement. The provider session starts during the claim, and the
+single eligibility read starts as soon as the license id and pass terms are
+known, overlapping the fence. It cannot start before the claim: the license id
+is the claim's result. Settings and CREATE still wait until the fence and that
+read have both succeeded, and the reservation compare-and-set still runs
+immediately before each of those writes. Phase names `lookup`, `facts`,
+`renew`, `reread`, `cas`, and `settle` time those steps. `sweep` is present
+when the reservation is not a fresh claim.

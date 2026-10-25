@@ -1353,7 +1353,7 @@ test("public issuance logs phase durations without license identifiers", async (
     assert.equal(logged.length, 1);
     assert.equal(logged[0].scalable, true);
     const names = logged[0].phases.map(phase => phase.phase);
-    for (const phase of ["recover", "admit", "inventory", "expire", "reserve", "session", "prevalidate", "settings", "create", "readback"]) assert.ok(names.includes(phase), phase);
+    for (const phase of ["recover", "admit", "inventory", "expire", "reserve", "session", "lookup", "facts", "renew", "reread", "prevalidate", "cas", "settings", "create", "readback", "settle"]) assert.ok(names.includes(phase), phase);
     assert.equal(names.filter(name => name === "revalidate").length, 0, "a pass with no group override keeps one eligibility read");
     const text = JSON.stringify(logged[0]);
     assert.equal(text.includes("synthetic"), false);

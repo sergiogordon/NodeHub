@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "baselineSource": "e9e5ad95c93105d956e73d32e4a6712873a9faca",
+  "scope": "source-only-license-pass-activation-fence",
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/license-pass.mjs",
+    "server/live-data.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "3bed887e51bde1d83c8750e75e444e051f238343528852ed410197afd3303442",
+        "after": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57"
+      },
+      "server/live-data.mjs": {
+        "before": "8c6b818f9a6c1ac95c2f8d542df7158be85afce286e98509c8e4a340e2050962",
+        "after": "0a073fc9cda58e807c1d7aadcebc50c605a746c8afe58f25e2889dc25204a6ed"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "94e5e1b0aaa3f6153d005083b7cfba391614613b2ec111da7bb6c95aff65f7fe",
+        "after": "a51ae74e50b91754713d5dec6526993e418e866ba771e130b3e7cfbf717a3f13"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "3bed887e51bde1d83c8750e75e444e051f238343528852ed410197afd3303442",
+        "after": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57"
+      },
+      "server/live-data.mjs": {
+        "before": "8c6b818f9a6c1ac95c2f8d542df7158be85afce286e98509c8e4a340e2050962",
+        "after": "0a073fc9cda58e807c1d7aadcebc50c605a746c8afe58f25e2889dc25204a6ed"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "3bed887e51bde1d83c8750e75e444e051f238343528852ed410197afd3303442",
+        "after": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "3bed887e51bde1d83c8750e75e444e051f238343528852ed410197afd3303442",
+        "after": "585f75d0bd881e1095a44b5668e37c524d9bc88ba0c58334d6371d337fe0eb57"
+      }
+    }
+  }
+}

@@ -613,6 +613,39 @@ describe("license pass module", () => {
     assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_CREATE_LEASE_COMMAND.path).length, 1);
   });
 
+  it("starts the eligibility read before the activation fence returns", async () => {
+    const state = scalableFixture();
+    const renew = state.store.renewReservation.bind(state.store);
+    let readsWhenRenewStarted = null;
+    state.store.renewReservation = async (...args) => {
+      readsWhenRenewStarted = state.selectionReads;
+      return renew(...args);
+    };
+    const context = { session: "a" };
+    const created = (await state.feature.ownerPassUpdate(context, {
+      action: "wallet-create",
+      name: "Overlapped pass",
+      explicitOptIn: true,
+      inventoryLimit: 1,
+      policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+    })).data;
+    const update = async (widgetId, action) => {
+      const widget = (await state.feature.ownerList(context, widgetId)).data.widget;
+      return (await state.feature.ownerPassUpdate(context, { widgetId, expectedRevision: widget.revision, action })).data;
+    };
+    const published = await update(created.widget.widgetId, "publish");
+    await update(created.widget.widgetId, "open");
+    const issued = await state.feature.request({
+      widgetId: created.widget.widgetId,
+      token: published.token,
+      requestKey: "request-key-overlap-fence-aaaa",
+      email: "visitor-overlap-fence@example.test",
+    }, { origin: ORIGIN });
+    assert.match(issued.data.leaseCode, /^CODE-a-free-0$/);
+    assert.equal(readsWhenRenewStarted, 1, "the eligibility read is already in flight when the fence renew starts");
+    assert.equal(state.selectionReads, 1);
+  });
+
   it("releases a scalable reservation when the initial membership revalidation rejects before any provider write", async () => {
     await assertInitialMembershipDriftIsSafe(createInMemoryLicensePassStore());
   });
