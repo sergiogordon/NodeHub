@@ -1151,6 +1151,39 @@ for (const kind of ["memory", "d1"]) test(`${kind}: pass proof is bound to the e
   } finally { h.close(); }
 });
 
+test("pass membership and exact owned-row reads overlap without accepting an unowned or mismatched row", async () => {
+  const session = sessionFor(ACCOUNT);
+  for (const invalid of [null, "owner", "selector"]) {
+    let release;
+    let timer;
+    const rowStarted = new Promise(resolve => { release = resolve; });
+    let identities = 0, rows = 0;
+    const live = createLiveData({ request: async path => {
+      if (path.endsWith("licenses_get_all_ids")) {
+        identities += 1;
+        await rowStarted;
+        return [{ id: "synthetic-parallel", alias: null, isBound: false, isLeased: false, attested: true, flagged: false, inTransit: false }];
+      }
+      if (path.endsWith("licenses_get_licenses")) {
+        rows += 1;
+        release();
+        return [{ id: invalid === "selector" ? "synthetic-other" : "synthetic-parallel", ownerWalletAddress: invalid === "owner" ? `0x${"99".repeat(20)}` : session.walletAddress }];
+      }
+      throw new Error("unexpected synthetic provider route");
+    } });
+    try {
+      const result = Promise.race([
+        live.readLicensePassTargets(session, ["synthetic-parallel"]),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("target reads did not overlap")), 1000); }),
+      ]);
+      if (invalid) await assert.rejects(result, { code: invalid === "owner" ? "UPSTREAM_SUBJECT_MISMATCH" : "LICENSE_NOT_AVAILABLE" });
+      else assert.equal((await result)[0].id, "synthetic-parallel");
+      assert.equal(identities, 1);
+      assert.equal(rows, 1);
+    } finally { clearTimeout(timer); release(); }
+  }
+});
+
 test("fresh owned-license reads retain flags, transit, eligibility and owner identity", async () => {
   const session = sessionFor(ACCOUNT);
   for (const field of ["flagged", "inTransit", "isBound", "isLeased"]) {
@@ -1163,6 +1196,9 @@ test("fresh owned-license reads retain flags, transit, eligibility and owner ide
       if (path.endsWith("licenses_get_licenses")) return [{ id: "synthetic-fresh", ownerWalletAddress: session.walletAddress, flagged: false, inTransit: false, isBound: false, isLeased: false, flagReason: "Synthetic eligibility fact", leaseState: "not_leased" }];
       throw new Error("unexpected synthetic provider route");
     } });
+    const [initial] = await live.readLicensePassTargets(session, ["synthetic-fresh"]);
+    assert.equal(identityReads, 1, "one fresh membership read per validation");
+    assert.equal(initial[field], false);
     const [target] = await live.readLicensePassTargets(session, ["synthetic-fresh"]);
     assert.equal(identityReads, 2);
     assert.equal(target[field], true, `${field} from the latest read must override stale false`);

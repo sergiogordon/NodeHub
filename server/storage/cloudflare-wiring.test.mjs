@@ -239,6 +239,44 @@ test("session checks and challenges complete while unrelated dashboard hydration
   assert.ok(db.statements.some(sql => sql.startsWith("INSERT INTO auth_challenges")), "challenge is committed before its cookie is published");
 });
 
+test("public License Pass requests do not wait for dashboard storage", async t => {
+  const db = fakeDb();
+  const prepare = db.prepare.bind(db);
+  let release, started;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const loading = new Promise(resolve => { started = resolve; });
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    if (sql.includes("FROM earning_history")) {
+      const all = statement.all;
+      statement.all = async () => { started(); await blocked; return all(); };
+    }
+    return statement;
+  };
+  const handler = createBffRequestHandler({
+    env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: "http://localhost:8787", DB: db, NODEHUB_STORAGE_KEY: STORAGE_KEY },
+    upstreamFetch: async () => { throw new Error("invalid public requests must not call the provider"); },
+  });
+  const dashboard = handle(handler);
+  t.after(async () => { release(); await dashboard; });
+  await loading;
+  for (const route of ["/widget.js", "/api/public/license-pass/request", "/api/public/license-pass/claim", "/api/public/license-pass/replay"]) {
+    let timer;
+    try {
+      const response = await Promise.race([
+        handle(handler, request({
+          url: route, method: route === "/widget.js" ? "GET" : "POST",
+          headers: { host: "localhost:8787", origin: "https://partner.example", "content-type": "application/json" },
+          async *[Symbol.asyncIterator]() { yield Buffer.from("{}"); },
+        })),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${route} waited for dashboard storage`)), 1000); }),
+      ]);
+      const expectedStatus = route === "/widget.js" ? 200 : route.endsWith("/replay") ? 409 : 401;
+      assert.equal(response.status, expectedStatus);
+    } finally { clearTimeout(timer); }
+  }
+});
+
 test("concurrent sign-in challenges retain one ordered durable commit queue", async t => {
   const db = fakeDb();
   let release, started;

@@ -602,17 +602,21 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const partial = statisticsGroupsDegraded || outputSources.some(source => source.state !== "ok");
     return assertAppEnvelope(pathname, { version: 1, route: pathname, state: partial ? "partial" : "ok", reason: partial ? (statisticsGroupsDegraded ? "some_statistics_metadata_unavailable" : "some_sources_unavailable") : undefined, data: outputData, sources: outputSources });
   }
-  async function readOwnedLicenseRow(session, licenseId, requestOptions = {}) {
-    const identities = await readSource("licenses.ids", session, undefined, undefined, requestOptions);
-    const identity = identities.find(candidate => candidate.id === licenseId);
-    if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
-    const rows = await readSource("licenses.list", session, undefined, { licenseId }, requestOptions);
+  function assertOwnedLicenseRow(session, licenseId, rows) {
     // A provider ignoring the selector must never expose or mutate a different
     // license, even when that different row belongs to the same account.
     if (rows.length !== 1 || rows[0].id !== licenseId) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
     const row = rows[0];
     if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
-    return { row, identity };
+    return row;
+  }
+
+  async function readOwnedLicenseRow(session, licenseId, requestOptions = {}) {
+    const identities = await readSource("licenses.ids", session, undefined, undefined, requestOptions);
+    const identity = identities.find(candidate => candidate.id === licenseId);
+    if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    const rows = await readSource("licenses.list", session, undefined, { licenseId }, requestOptions);
+    return { row: assertOwnedLicenseRow(session, licenseId, rows), identity };
   }
 
   async function readOwnedLicense(session, { licenseId }) {
@@ -929,15 +933,21 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    */
   async function readLicensePassTargets(session, licenseIds) {
     if (!Array.isArray(licenseIds) || licenseIds.length === 0 || licenseIds.length > 25) throw new ProviderError("LICENSE_PASS_TARGET_INVALID", 400);
-    const identities = new Map((await readSource("licenses.ids", session)).map(row => [row.id, row]));
     const targets = [];
     for (const licenseId of [...new Set(licenseIds)]) {
-      const identity = identities.get(licenseId);
-      if (!identity) continue;
-      const { row, identity: freshIdentity } = await readOwnedLicenseRow(session, licenseId);
+      // Membership and the exact account-scoped row are independent reads.
+      // Join only after both fresh results arrive; every pre-write validation
+      // repeats both reads, without caching status or ownership across phases.
+      const [identities, rows] = await Promise.all([
+        readSource("licenses.ids", session),
+        readSource("licenses.list", session, undefined, { licenseId }),
+      ]);
+      const freshIdentity = identities.find(candidate => candidate.id === licenseId);
+      if (!freshIdentity) continue;
+      const row = assertOwnedLicenseRow(session, licenseId, rows);
       targets.push({
         id: row.id,
-        alias: row.alias ?? identity.alias ?? null,
+        alias: row.alias ?? freshIdentity.alias ?? null,
         isBound: freshIdentity.isBound === true || row.isBound === true ? true : freshIdentity.isBound ?? row.isBound ?? null,
         isLeased: freshIdentity.isLeased === true || row.isLeased === true ? true : freshIdentity.isLeased ?? row.isLeased ?? null,
         leaseId: row.leaseId ?? null,

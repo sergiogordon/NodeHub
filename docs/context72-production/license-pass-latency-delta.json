@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "baselineSource": "1d67c8871ffe9b016c18a4caef947a9901477e89",
+  "scope": "source-only-license-pass-request-latency",
+  "productionDeploymentVerified": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/live-data.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "ca66b9acc438e4163b8dde6e802417b9011e2f9ed87e594b8deb51fca6face68",
+        "after": "5b88190aac2edda24b5fc03f8200957113ad377b55c9fb2dd4a8c22d5b596317"
+      },
+      "server/live-data.mjs": {
+        "before": "c4f27bf85248789fd1a3d9bccddbe5b7c0b7db4f55a7cda1945b674cfaa60b4f",
+        "after": "8b76a8df78bc8f64445cd036703d7efeea4057c655fd8117dc93e4ddd83456d7"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "c4f27bf85248789fd1a3d9bccddbe5b7c0b7db4f55a7cda1945b674cfaa60b4f",
+        "after": "8b76a8df78bc8f64445cd036703d7efeea4057c655fd8117dc93e4ddd83456d7"
+      }
+    }
+  }
+}

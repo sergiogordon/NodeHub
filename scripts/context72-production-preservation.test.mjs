@@ -103,9 +103,13 @@ const tasksAllocationRead=JSON.parse(readFileSync(new URL('../docs/context72-pro
 const taskTimeframe=JSON.parse(readFileSync(new URL('../docs/context72-production/tasks-timeframe-report-delta.json',import.meta.url)));
 const taskStartup=JSON.parse(readFileSync(new URL('../docs/context72-production/tasks-startup-performance-delta.json',import.meta.url)));
 const authIsolation=JSON.parse(readFileSync(new URL('../docs/context72-production/authentication-storage-isolation-delta.json',import.meta.url)));
+const passLatency=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-latency-delta.json',import.meta.url)));
+assert.deepEqual(passLatency.allowedPaths,['server/bff.mjs','server/live-data.mjs']);
+assert.deepEqual(passLatency.addedRuntimeFiles,[]);
+const graphBeforePass=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(passLatency.graphs[entry]??{}))graph[path]=change.before;return graph;};
 assert.deepEqual(authIsolation.allowedPaths,['server/bff.mjs','server/runtime/cloudflare-runtime.mjs']);
 assert.deepEqual(authIsolation.addedRuntimeFiles,[]);
-const graphBeforeAuth=(root,entry)=>{const graph=localGraph(root,entry);for(const [path,change] of Object.entries(authIsolation.graphs[entry]??{}))graph[path]=change.before;return graph;};
+const graphBeforeAuth=(root,entry)=>{const graph=graphBeforePass(root,entry);for(const [path,change] of Object.entries(authIsolation.graphs[entry]??{}))graph[path]=change.before;return graph;};
 assert.deepEqual(taskStartup.allowedPaths,['server/live-data.mjs','server/task-report.mjs']);
 assert.deepEqual(taskStartup.addedRuntimeFiles,[]);
 const localSourceGraphBeforeAudit=(entry,path)=>owaspAudit.graphs[entry]?.[path]?.before??billingOrdering.graphs[entry]?.[path]?.before??taskTimeframe.graphs[entry]?.[path]?.before??graphBeforeAuth(root,entry)[path];
@@ -697,13 +701,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(authIsolation.graphs[entry]??{})) {
    assert.ok(authIsolation.allowedPaths.includes(path),'authentication isolation stays within the request and storage boundaries');
    assert.equal(expected[path]??null,change.before,'authentication isolation starts from the verified main graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'authentication isolation binds the candidate bytes');
+   assert.equal(change.after,graphBeforePass(root,entry)[path]??null,'authentication isolation binds the bytes before pass latency changes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(impeccableLayout.graphs[entry]??{})) {
    assert.ok(impeccableLayout.allowedPaths.includes(path),'UI preview changes only the shared widget sizing registry');
    assert.equal(expected[path]??null,change.before,'UI preview binds the existing registry bytes');
    assert.equal(localGraph(root,entry)[path]??null,change.after,'UI preview pins the exact candidate registry bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(passLatency.graphs[entry]??{})) {
+   assert.ok(passLatency.allowedPaths.includes(path),'pass latency changes only the request boundary and target reads');
+   assert.equal(expected[path]??null,change.before,'pass latency starts from the exact main graph');
+   assert.equal(localGraph(root,entry)[path]??null,change.after,'pass latency pins the candidate runtime bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
