@@ -1,3 +1,4 @@
+import { requiresCCVAdmission } from './license-pass-admission.mjs';
 /**
  * License Pass Widget: the claim, the reservation, and the owner's control of it.
  *
@@ -1144,6 +1145,8 @@ export function createLicensePass({
   createToken = createLicensePassToken,
   readPublishedInventory = null,
   readPublishedInventoryGeneration = null,
+  sendReadyQueue = null,
+  verifyReadyAdmission = null,
 } = {}) {
   if (!store || typeof store.claimReservation !== "function" || typeof store.renewReservation !== "function" || typeof store.assignReservation !== "function" || typeof store.releaseUnstartedReservation !== "function") throw new Error("LICENSE_PASS_STORE_REQUIRED");
   if (!sessions || typeof sessions.requireSession !== "function") throw new Error("LICENSE_PASS_SESSIONS_REQUIRED");
@@ -1323,6 +1326,7 @@ export function createLicensePass({
       ...(Number.isSafeInteger(passSnapshotMaxAgeMs) ? { maxAgeMs: passSnapshotMaxAgeMs } : {}),
     });
     let durableLockedLicenseIds;
+    let cooldownLicenseIds = [];
     try {
       if (typeof store.listLockedLicenseIds !== "function") throw new Error("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE");
       // Only currently eligible provider candidates can be selected. Read locks
@@ -1333,12 +1337,18 @@ export function createLicensePass({
           for (const candidate of prepared.eligible) yield candidate.licenseId;
         })(),
       });
+      if (typeof store.listReadyCreateCooldownLicenseIds === 'function') {
+        cooldownLicenseIds = await store.listReadyCreateCooldownLicenseIds(tenantId, {
+          licenseIds: prepared.eligible.map(row => row.licenseId), nowAt: stamp(),
+        });
+      }
     } catch {
       throw invalid("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE", 503);
     }
     if (!Array.isArray(durableLockedLicenseIds)) throw invalid("LICENSE_PASS_INVENTORY_LOCKS_UNAVAILABLE", 503);
     return selectPreparedWalletInventory(prepared, {
       durableLockedLicenseIds,
+      cooldownLicenseIds,
       inventoryLimit,
     });
   }
@@ -1581,7 +1591,7 @@ export function createLicensePass({
     };
   }
 
-  async function checkRequestRate({ tenantId, widgetId, walletAddress, clientKey }) {
+  async function checkRequestRate({ tenantId, widgetId, walletAddress, clientKey, readyStock = false, verifiedDemand = false }) {
     const safeKey = safeClientKey(clientKey);
     if (typeof rateLimit === "function") {
       let allowed;
@@ -1591,6 +1601,12 @@ export function createLicensePass({
       // silently become an allow. The seam is deliberately boolean so a
       // provider/storage outage fails closed at the public boundary.
       if (allowed !== true) throw invalid("LICENSE_PASS_RATE_LIMITED", 429);
+    }
+    if (readyStock && store.durable === true) {
+      let allowed = false;
+      try { allowed = await store.consumeReadyAdmission?.({ tenantId, widgetId, clientKey: safeKey, nowAt: now(), verifiedDemand }); } catch { /* missing schema/storage fails closed before a stock claim */ }
+      if (allowed !== true) throw invalid("LICENSE_PASS_RATE_LIMITED", 429);
+      return;
     }
     const current = now();
     const key = `${tenantId}:${walletAddress}:${widgetId}:${safeKey}`;
@@ -1609,7 +1625,7 @@ export function createLicensePass({
     record.minuteCount += 1;
     record.burstCount += 1;
     requestWindows.set(key, record);
-    if (record.minuteCount > LICENSE_PASS_MAX_REQUESTS_PER_MINUTE || record.burstCount > LICENSE_PASS_MAX_REQUESTS_PER_TEN_SECONDS) throw invalid("LICENSE_PASS_RATE_LIMITED", 429);
+    if (record.minuteCount > (readyStock && verifiedDemand ? 120 : LICENSE_PASS_MAX_REQUESTS_PER_MINUTE) || record.burstCount > (readyStock && verifiedDemand ? 64 : LICENSE_PASS_MAX_REQUESTS_PER_TEN_SECONDS)) throw invalid("LICENSE_PASS_RATE_LIMITED", 429);
     const issuanceKey = `${tenantId}:${walletAddress}:${widgetId}:${minute}`;
     const issued = issuanceWindows.get(issuanceKey) ?? 0;
     if (issued >= LICENSE_PASS_MAX_ISSUANCES_PER_WINDOW) throw invalid("LICENSE_PASS_RATE_LIMITED", 429);
@@ -2427,40 +2443,84 @@ export function createLicensePass({
 
   const existingCodesOnly = () => env.NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY === "1";
   const verifiedStockAfter = () => new Date(now() - 20 * 60_000).toISOString();
+  const readyWorkId = job => `work-license-pass-ready-${job.job_id ?? job.jobId}-${job.generation}`;
 
-  async function requestExistingStock(body, { origin: requestOrigin, clientKey }) {
+  async function signalReadyRefill(tenantId, widgetId) {
+    if (!readyPoolEnabled() || typeof sendReadyQueue !== 'function' || typeof store.signalReadyLeaseJob !== 'function') return false;
+    const job = await store.signalReadyLeaseJob({ tenantId, widgetId, jobId: createId('lpf').replaceAll('_', '-'), nowAt: stamp() });
+    if (!job) return false;
+    // The intent is durable before queue delivery. Cron/next signal can reclaim
+    // an expired delivery lease if the send fails after this database write.
+    await sendReadyQueue({ workId: readyWorkId(job) });
+    return true;
+  }
+
+  async function requestExistingStock(body, { origin: requestOrigin, clientKey, allowEmpty = false }) {
     const started = performance.now();
     if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
     const tokenHash = await hashLicensePassToken(assertPattern(body?.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401));
     const config = typeof body?.widgetId === "string"
       ? await store.readConfigByWidget(assertPattern(body.widgetId, WIDGET_ID, "LICENSE_PASS_WIDGET_NOT_FOUND", 404))
       : await store.readConfigByTokenHash(tokenHash);
-    if (!config || config.tokenHash === null) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+    if (!config || config.tokenHash === null) {
+      if (allowEmpty) return null;
+      throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+    }
     if (!timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
     // Legacy cap-one passes keep their separately reviewed policy and replay.
     if (config.scalableMode !== true) return null;
+    // Opted-in prepared dispensers use stock only on the visitor path. An
+    // empty pool queues refill instead of dispatching an unbounded create burst.
+    if ((config.readyLeaseLimit ?? 0) > 0) allowEmpty = false;
     if (!scalableModeEnabled()) throw invalid("LICENSE_PASS_SCALABLE_DISABLED", 503);
     assertWalletInventoryPolicy(config, { origin: requestOrigin, now: now() });
-    const owner = await ownerIdentity(config.tenantId);
-    if (owner?.subjectId !== config.ownerSubjectId || normalizedWallet(owner?.walletAddress) !== normalizedWallet(config.ownerWalletAddress)) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
     const requestKey = assertPattern(body?.requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
     const claimHash = await hashLicensePassClaim({ requestKey, email: normalizeLicensePassRequestEmail(body?.email), emailScoped: true });
-    const existing = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
+    if (allowEmpty) {
+      const available = typeof store.hasReadyStockOrClaim === 'function'
+        ? await store.hasReadyStockOrClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash })
+        : typeof store.countReadyLeases === 'function' && await store.countReadyLeases({ tenantId: config.tenantId, widgetId: config.widgetId, nowAt: stamp() }) > 0;
+      if (!available) return null;
+    }
+    const owner = await ownerIdentity(config.tenantId);
+    if (owner?.subjectId !== config.ownerSubjectId || normalizedWallet(owner?.walletAddress) !== normalizedWallet(config.ownerWalletAddress)) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
+    let existing = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
+    if (existing?.state === "reserved" && readyPoolEnabled() && typeof store.resumeReadyLeaseClaim === "function") {
+      await store.resumeReadyLeaseClaim({ tenantId: config.tenantId, widgetId: config.widgetId, reservationId: existing.reservationId, updatedAt: stamp() });
+      existing = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
+    }
     if (existing) {
       if (existing.scalableMode !== true || existing.ownerSubjectId !== owner.subjectId || normalizedWallet(existing.ownerWalletAddress) !== normalizedWallet(owner.walletAddress)) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
       const allocation = await readAllocation(config.tenantId, existing.reservationId);
-      if (existing.state !== "assigned" || allocation?.state !== "issued" || !existing.leaseCode) throw invalid(existing.state === "reserved" ? "LICENSE_PASS_GENERATION_DISABLED" : "LICENSE_PASS_GENERATION_UNCONFIRMED", 409);
+      if (existing.state !== "assigned" || allocation?.state !== "issued" || !existing.leaseCode) {
+        if (allowEmpty) return null;
+        throw invalid(existing.state === "reserved" ? "LICENSE_PASS_GENERATION_DISABLED" : "LICENSE_PASS_GENERATION_UNCONFIRMED", 409);
+      }
       return { data: { leaseCode: existing.leaseCode, issuedAt: allocation.updatedAt ?? existing.updatedAt, leaseEndsAt: allocation.leaseEndAt ?? null, ...shareView(allocation.sharePercentage), minimumUptimePercentage: allocation.minUptimePercentage ?? null } };
     }
     if (licensePassIssuingFrozenFromEnv(env) || effectiveWriteGate({ scalable: true })?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
-    await checkRequestRate({ tenantId: config.tenantId, widgetId: config.widgetId, walletAddress: owner.walletAddress, clientKey });
+    let verifiedDemand = false;
+    if (requiresCCVAdmission(config)) {
+      // Bound read-only proof traffic too; missing schema/attestor fails closed.
+      try {
+        const budget = store.durable !== true || await store.consumeReadyProofBudget?.({ tenantId: config.tenantId, widgetId: config.widgetId, clientKey: safeClientKey(clientKey), nowAt: now() });
+        if (budget === false) throw invalid('LICENSE_PASS_RATE_LIMITED', 429);
+        verifiedDemand = budget === true && await verifyReadyAdmission?.({ tenantId: config.tenantId, widgetId: config.widgetId,
+          requestKey, email: normalizeLicensePassRequestEmail(body?.email), tokenHash: config.tokenHash }) === true;
+      } catch (error) {
+        if (error?.code === 'LICENSE_PASS_RATE_LIMITED') throw error;
+        /* no proof, no stock admission */
+      }
+      if (!verifiedDemand) throw invalid('LICENSE_PASS_ADMISSION_REQUIRED', 403);
+    }
+    await checkRequestRate({ tenantId: config.tenantId, widgetId: config.widgetId, walletAddress: owner.walletAddress, clientKey, readyStock: true, verifiedDemand });
     if (typeof store.claimReadyLease !== "function") throw invalid("LICENSE_PASS_POOL_EMPTY", 409);
     const at = stamp(), reservationId = createId("lpr");
     const reservation = { tenantId: config.tenantId, widgetId: config.widgetId, reservationId, claimHash, policyVersion: 2, configRevision: config.revision, tokenHash, scalableMode: true, ownerSubjectId: owner.subjectId, ownerWalletAddress: normalizedWallet(owner.walletAddress), inventoryRevision: config.inventoryRevision, state: "reserved", leaseCode: null, createdAt: at, expiresAt: new Date(now() + LICENSE_PASS_RESERVATION_TTL_MS).toISOString(), updatedAt: at };
     const job = { tenantId: config.tenantId, jobId: createId("lpj"), reservationId, kind: LICENSE_PASS_JOB_KIND_PROVIDER_GENERATION, status: "queued", reason: null, createdAt: at, updatedAt: at };
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const ready = await store.claimReadyLease({ reservation, job, verifiedAfter: verifiedStockAfter(), requireMatchingTerms: true });
-      if (ready?.existing) return requestExistingStock(body, { origin: requestOrigin, clientKey });
+      const ready = await store.claimReadyLease({ reservation, job, verifiedAfter: verifiedStockAfter(), requireMatchingTerms: existingCodesOnly(), verifiedDemand });
+      if (ready?.existing) return requestExistingStock(body, { origin: requestOrigin, clientKey, allowEmpty });
       if (ready?.assigned && ready.readyResult) {
         record({ eventType: "license_pass_claimed", accountId: config.tenantId, metadata: { state: "assigned" } });
         console.log(JSON.stringify({ event: "license_pass_ready_response", ms: Math.round(performance.now() - started) }));
@@ -2468,7 +2528,14 @@ export function createLicensePass({
       }
       if (!ready?.contended) break;
     }
-    throw invalid("LICENSE_PASS_POOL_EMPTY", 409);
+    if (allowEmpty) {
+      const stillListed = typeof store.hasReadyStockOrClaim === 'function'
+        ? await store.hasReadyStockOrClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash })
+        : await store.countReadyLeases({ tenantId: config.tenantId, widgetId: config.widgetId }) > 0;
+      return stillListed ? { stockMiss: true } : null;
+    }
+    const remaining = await store.countReadyLeases({ tenantId: config.tenantId, widgetId: config.widgetId, nowAt: stamp() });
+    throw invalid(remaining > 0 ? "LICENSE_PASS_BUSY" : "LICENSE_PASS_POOL_EMPTY", remaining > 0 ? 503 : 409);
   }
 
   // Owner-only preparation. This function has no settings/create/revoke path.
@@ -2532,6 +2599,7 @@ export function createLicensePass({
 
   async function reviewReadyLease(session, config, ready) {
     const at = stamp();
+    await store.noteReadyLeaseReviewAttempt?.({ tenantId: config.tenantId, entryId: ready.entryId, attemptedAt: at });
     if (typeof validateWalletSelection !== "function" || typeof readLeaseCode !== "function") return true;
     let target;
     try {
@@ -2571,6 +2639,10 @@ export function createLicensePass({
       return false;
     }
     await store.noteReadyLeaseVerified({ tenantId: config.tenantId, entryId: ready.entryId, verifiedAt: at });
+    if (ready.reservationId) {
+      try { await store.resumeReadyLeaseClaim({ tenantId: config.tenantId, widgetId: config.widgetId, reservationId: ready.reservationId, updatedAt: stamp() }); }
+      catch { /* ownership/config changes keep the original stock claim fenced */ }
+    }
     return true;
   }
 
@@ -2585,64 +2657,119 @@ export function createLicensePass({
       marketplaceOn: config.marketplaceOn,
       ...(claimOverride?.leaseTerms && typeof claimOverride.leaseTerms === "object" ? claimOverride.leaseTerms : {}),
     });
-    const verified = await validateWalletTarget(session, config.tenantId, {
-      licenseId: candidate.licenseId,
-      selectedGroupId: candidate.selectedGroupId,
-      ownerSubjectId: config.ownerSubjectId,
-      ownerWalletAddress: config.ownerWalletAddress,
-      termsSnapshot,
-    }, config);
-    const terms = verified.terms;
-    const commands = writeCommandsFor({ scalable: true });
+    const operation = typeof store.reserveReadyLeaseOperation === 'function'
+      ? await store.reserveReadyLeaseOperation({ operationId: createId('lpo'), tenantId: config.tenantId, widgetId: config.widgetId, entryId: candidate.entryId, licenseId: candidate.licenseId, configRevision: config.revision, terms: termsSnapshot, createdAt: stamp(), expiresAt: new Date(now() + 5 * 60_000).toISOString() })
+      : null;
+    if (store.durable === true && !operation) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY', 429);
+    let createDispatched = false;
     let rateLimited = false;
-    const rateLimit = () => Object.assign(new Error("PROVIDER_HTTP_429"), { status: 429, code: "PROVIDER_HTTP_429" });
-    let outcome;
     try {
-      // The provider portal persists default lease settings before create; mirror
-      // that ordering here. Local ready rows are written only after readback
-      // confirms a new code in putReadyLease below.
-      outcome = await issueLeaseCode({
-        session,
-        ownerWalletAddress: session.walletAddress,
-        row: verified.target,
+      const verified = await validateWalletTarget(session, config.tenantId, {
+        licenseId: candidate.licenseId, selectedGroupId: candidate.selectedGroupId,
+        ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot,
+      }, config);
+      const terms = verified.terms, commands = writeCommandsFor({ scalable: true });
+      // Preserve an existing redeemable code until explicit exclusive-stock
+      // review. An unbound license does not establish another issuer is absent.
+      const existing = await readLeaseCode(session, candidate.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+      if (typeof store.noteReadyLeaseObservation === 'function') {
+        const observedEnd = Date.parse(existing?.endAt);
+        await store.noteReadyLeaseObservation({ tenantId: config.tenantId, widgetId: config.widgetId, licenseId: candidate.licenseId, configRevision: config.revision,
+          leaseEndAt: Number.isFinite(observedEnd) ? new Date(observedEnd).toISOString() : null, checkedAt: stamp() });
+      }
+      if (existing != null) throw invalid('LICENSE_PASS_EXISTING_CODE_REQUIRES_STOCK_REVIEW', 409);
+      const outcome = await issueLeaseCode({
+        session, ownerWalletAddress: session.walletAddress, row: verified.target,
         selection: { licenseId: candidate.licenseId, ...terms },
         request: async (path, options) => {
+          const latestSession = await getProviderSession(config.tenantId);
+          if (!readyPoolEnabled()) throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
+          const current = await currentConfig(config.tenantId, config.widgetId);
+          if (current?.state !== 'open' || current.revision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
+          if (path === commands.command.path) {
+            if (operation && !await store.beginReadyLeaseCreate({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY', 429);
+            createDispatched = true;
+          }
           try {
-            return await request(path, { ...options, accessToken: (await getProviderSession(config.tenantId)).accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+            return await request(path, { ...options, accessToken: latestSession.accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
           } catch (error) {
-            if (error?.status === 429 || error?.code === "PROVIDER_HTTP_429") rateLimited = true;
+            if (error?.status === 429 || error?.code === 'PROVIDER_HTTP_429') rateLimited = true;
             throw error;
           }
         },
-        readback: async ({ licenseId }) => (typeof readLeaseCode === "function" ? readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }) : null),
-        enabled: true,
-        settingsCommand: commands.settingsCommand,
-        command: commands.command,
-        propagateCreateClientErrors: true,
-        now,
+        readback: async ({ licenseId }) => (typeof readLeaseCode === 'function' ? readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }) : null),
+        enabled: true, settingsCommand: commands.settingsCommand, command: commands.command,
+        propagateCreateClientErrors: true, now,
       });
+      const stored = await store.putReadyLease({
+        tenantId: config.tenantId, widgetId: config.widgetId, entryId: candidate.entryId, licenseId: candidate.licenseId,
+        leaseCode: outcome.code, leaseStartAt: outcome.startAt, leaseEndAt: outcome.endAt,
+        sharePercentage: outcome.sharePercentage, minUptimePercentage: outcome.minUptimePercentage,
+        durationMonths: terms.durationMonths, marketplaceOn: terms.marketplaceOn === true, verifiedAt: stamp(),
+      });
+      if (!stored) throw invalid('LICENSE_PASS_READY_STORAGE_UNCONFIRMED', 503);
+      if (operation) await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId, state: 'ready', updatedAt: stamp() });
+      // A confirmed readback remains real stock after a lost/429 response, but
+      // the producer stops and leaves the rest of its work for a later window.
+      if (rateLimited) throw invalid('PROVIDER_HTTP_429', 429);
+      return true;
     } catch (error) {
-      if (rateLimited) throw rateLimit();
+      if (operation) {
+        try {
+          let rejected = false;
+          if (createDispatched && error instanceof ProviderError && error.code === 'PROVIDER_HTTP_400') {
+            try {
+              rejected = await readLeaseCode(await getProviderSession(config.tenantId), candidate.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }) === null;
+            } catch { /* a rejected write with unavailable readback stays fenced */ }
+          }
+          await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId,
+            state: rejected ? 'rejected' : createDispatched ? 'uncertain' : 'failed_safe',
+            reasonCode: typeof error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.code) ? error.code : 'READY_CREATE_FAILED', updatedAt: stamp() });
+        } catch { /* a failed state write retains the original durable fence */ }
+      }
+      if (rateLimited) throw invalid('PROVIDER_HTTP_429', 429);
       throw error;
     }
-    const stored = await store.putReadyLease({
-      tenantId: config.tenantId,
-      widgetId: config.widgetId,
-      entryId: candidate.entryId,
-      licenseId: candidate.licenseId,
-      leaseCode: outcome.code,
-      leaseStartAt: outcome.startAt,
-      leaseEndAt: outcome.endAt,
-      sharePercentage: outcome.sharePercentage,
-      minUptimePercentage: outcome.minUptimePercentage,
-      durationMonths: terms.durationMonths,
-      marketplaceOn: terms.marketplaceOn === true,
-      verifiedAt: stamp(),
-    });
-    // A confirmed readback after a 429 is a real code and stays in the pool.
-    // Further creates in this tick stop so the provider can recover.
-    if (rateLimited) throw rateLimit();
-    return stored;
+  }
+
+  async function recoverReadyLeaseOperations(session, config) {
+    if (typeof store.listReadyLeaseOperations !== 'function') return 0;
+    let recovered = 0;
+    const operations = await store.listReadyLeaseOperations({ tenantId: config.tenantId, widgetId: config.widgetId, nowAt: stamp(), limit: 2 });
+    for (const operation of operations) {
+      const at = stamp();
+      if (!await store.claimReadyLeaseRecovery({ tenantId: config.tenantId, operationId: operation.operationId, expectedUpdatedAt: operation.updatedAt, updatedAt: at, expiresAt: new Date(now() + 5 * 60_000).toISOString() })) continue;
+      try {
+        if (await store.settleReadyOperationFromStock({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) { recovered += 1; continue; }
+        // The revision also changes for creation-limit-only edits. This path
+        // only reads an already-dispatched operation; validate its original
+        // terms/group against current ownership and policy instead.
+        await validateWalletTarget(session, config.tenantId, { licenseId: operation.licenseId, selectedGroupId: operation.selectedGroupId, ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot: operation.terms }, config);
+        const code = await readLeaseCode(session, operation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+        if (code === null && operation.reasonCode === 'PROVIDER_HTTP_400') {
+          await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId, state: 'rejected', reasonCode: 'PROVIDER_HTTP_400', updatedAt: stamp() });
+          continue;
+        }
+        const start = Date.parse(code?.startAt), end = Date.parse(code?.endAt);
+        if (!code || (code.licenseId !== undefined && code.licenseId !== operation.licenseId) || typeof code.leaseCode !== 'string'
+          || !Number.isFinite(start) || !Number.isFinite(end) || start > now() || end <= now()
+          || code.sharePercentage !== operation.terms.sharePercentage || code.minUptimePercentage !== operation.terms.minUptimePercentage
+          || Math.abs(end - start - operation.terms.durationMonths * 365.25 / 12 * 86400000) > 3.5 * 86400000) throw invalid('LEASE_CODE_GENERATION_UNCONFIRMED', 502);
+        const latest = await currentConfig(config.tenantId, config.widgetId);
+        if (latest?.revision !== config.revision || latest.state !== 'open') throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
+        const stored = await store.putReadyLease({ tenantId: config.tenantId, widgetId: config.widgetId, entryId: operation.entryId, licenseId: operation.licenseId,
+          leaseCode: code.leaseCode, leaseStartAt: new Date(start).toISOString(), leaseEndAt: new Date(end).toISOString(),
+          sharePercentage: code.sharePercentage, minUptimePercentage: code.minUptimePercentage,
+          durationMonths: operation.terms.durationMonths, marketplaceOn: operation.terms.marketplaceOn, verifiedAt: stamp() });
+        if (!stored) throw invalid('LICENSE_PASS_READY_STORAGE_UNCONFIRMED', 503);
+        await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId, state: 'ready', updatedAt: stamp() });
+        recovered += 1;
+      } catch (error) {
+        await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId, state: 'uncertain',
+          reasonCode: operation.reasonCode === 'PROVIDER_HTTP_400' ? operation.reasonCode : typeof error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.code) ? error.code : 'READY_RECOVERY_UNCONFIRMED', updatedAt: stamp() });
+      }
+    }
+    return recovered;
   }
 
   async function resolveScalableWidgetByName(tenantId, widgetName) {
@@ -2672,46 +2799,35 @@ export function createLicensePass({
   }
 
   async function fillReadyLeasePool({ maxCreates = 2, tenantId: scopeTenantId = null, widgetId: scopeWidgetId = null } = {}) {
-    if (existingCodesOnly()) {
-      if (!readyPoolEnabled() || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: true };
-      let reviewed = 0;
-      for (const { tenantId, widgetId } of await store.listOpenScalableWidgetDefinitions()) {
-        try {
-          const config = await currentConfig(tenantId, widgetId);
-          const stale = await store.listReadyLeasesForReview({ tenantId, widgetId, verifiedBefore: new Date(now() - 5 * 60_000).toISOString(), limit: 20 });
-          if (stale.length === 0) continue;
-          const session = await getProviderSession(tenantId);
-          for (const ready of stale) { await reviewReadyLease(session, config, ready); reviewed += 1; }
-        } catch { /* stale verification never becomes a fresh claim */ }
-      }
-      return { created: 0, skipped: false, reviewed };
-    }
-    if (!readyPoolEnabled() || !Number.isSafeInteger(maxCreates) || maxCreates < 1) return { created: 0, skipped: true };
+    if (!readyPoolEnabled() || !Number.isSafeInteger(maxCreates) || maxCreates < 0 || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: true };
     const since = new Date(now() - 60_000).toISOString();
-    let budget = maxCreates;
+    let budget = existingCodesOnly() ? 0 : maxCreates;
     if (typeof store.countRecentReadyCreates === "function") {
       const recent = await store.countRecentReadyCreates(since);
       budget = Math.min(budget, Math.max(0, LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE - recent));
     }
-    if (budget < 1 || typeof store.listOpenScalableWidgetDefinitions !== "function") return { created: 0, skipped: budget < 1 };
     const open = await store.listOpenScalableWidgetDefinitions();
     let created = 0;
     let attempted = 0;
     let candidateFailures = 0;
+    let reviewed = 0;
     for (const { tenantId, widgetId } of open) {
       if (scopeTenantId && tenantId !== scopeTenantId) continue;
       if (scopeWidgetId && widgetId !== scopeWidgetId) continue;
-      if (created >= budget) break;
       try {
         const config = await currentConfig(tenantId, widgetId);
         const limit = config?.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT;
-        if (!config || config.state !== "open" || config.scalableMode !== true || !Number.isSafeInteger(limit) || limit < 1) continue;
+        if (!config || config.state !== "open" || config.scalableMode !== true || !Number.isSafeInteger(limit) || limit < 0) continue;
         const session = await getProviderSession(tenantId);
         if (typeof store.listReadyLeasesForReview === "function") {
-          const stale = await store.listReadyLeasesForReview({ tenantId, widgetId, verifiedBefore: new Date(now() - 15 * 60_000).toISOString(), limit: 2 });
-          for (const ready of stale) await reviewReadyLease(session, config, ready);
+          const stale = await store.listReadyLeasesForReview({ tenantId, widgetId, verifiedBefore: new Date(now() - 5 * 60_000).toISOString(), limit: 4 });
+          for (const ready of stale) { await reviewReadyLease(session, config, ready); reviewed += 1; }
         }
-        let readyCount = await store.countReadyLeases({ tenantId, widgetId });
+        await recoverReadyLeaseOperations(session, config);
+        // Creation limits and the shared attempt budget must not disable
+        // read-only maintenance of codes that already exist.
+        if (existingCodesOnly() || limit === 0 || created >= budget) continue;
+        let readyCount = await store.countReadyLeases({ tenantId, widgetId, nowAt: stamp() });
         const successCap = Math.min(limit - readyCount, budget - created, 2);
         let widgetCreated = 0;
         let widgetAttempts = 0;
@@ -2733,11 +2849,12 @@ export function createLicensePass({
             }
             candidateFailures += 1;
             await recordReadyCreateCandidateFailure(config, candidate, error);
+            if (!isReadyCreateProviderCooldownError(error)) return { created, skipped: false, blocked: true, attempted, candidateFailures };
           }
         }
       } catch { /* one pass must not stop the others */ }
     }
-    return { created, skipped: false, attempted, candidateFailures };
+    return { created, skipped: budget < 1 && reviewed === 0, attempted, candidateFailures, reviewed };
   }
 
   const feature = {
@@ -3137,7 +3254,7 @@ export function createLicensePass({
       const config = await store.readConfigByWidget(id);
       if (!config || config.tokenHash === null) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
       const counts = await store.countPool(config.tenantId, config.policyVersion === 2 ? { widgetId: config.widgetId } : {});
-      if (config.scalableMode === true && existingCodesOnly()) counts.available = typeof store.countReadyLeases === "function" ? await store.countReadyLeases({ tenantId: config.tenantId, widgetId: config.widgetId, verifiedAfter: verifiedStockAfter(), requireMatchingTerms: true }) : 0;
+      if (config.scalableMode === true && existingCodesOnly()) counts.available = typeof store.countReadyLeases === "function" ? await store.countReadyLeases({ tenantId: config.tenantId, widgetId: config.widgetId, nowAt: stamp(), verifiedAfter: verifiedStockAfter(), requireMatchingTerms: true }) : 0;
       let remaining = counts.available;
       let policyAvailable = false;
       let pilotAvailable = false;
@@ -3223,7 +3340,11 @@ export function createLicensePass({
         ? await hashLicensePassClaim({ requestKey, email: normalizeLicensePassRequestEmail(body?.email), emailScoped: true })
         : await hashLicensePassToken(requestKey);
       const gate = effectiveWriteGate({ scalable });
-      const replay = await store.readReservationByClaim({ tenantId, widgetId, claimHash });
+      let replay = await store.readReservationByClaim({ tenantId, widgetId, claimHash });
+      if (replay?.state === "reserved" && gate.enabled === true && typeof store.resumeReadyLeaseClaim === "function") {
+        await store.resumeReadyLeaseClaim({ tenantId, widgetId, reservationId: replay.reservationId, updatedAt: stamp() });
+        replay = await store.readReservationByClaim({ tenantId, widgetId, claimHash });
+      }
       if (replay) {
         // A replay is not an error and does not consume anything. The gate
         // reason is reported the same way it would be on the first answer.
@@ -3300,7 +3421,7 @@ export function createLicensePass({
       if (scalable && typeof store.claimReadyLease === "function") {
         let ready;
         for (let attempt = 0; attempt < 3; attempt += 1) {
-          ready = await store.claimReadyLease({ reservation: reservationSeed, job: jobSeed, ...(existingCodesOnly() ? { verifiedAfter: verifiedStockAfter(), requireMatchingTerms: true } : {}) });
+          ready = await store.claimReadyLease({ reservation: reservationSeed, job: jobSeed, verifiedAfter: verifiedStockAfter(), requireMatchingTerms: existingCodesOnly() });
           if (!ready?.contended) break;
         }
         if (ready?.existing) return { data: reservationView(ready.existing, { nowMs: now(), replayed: true, generation: ready.existing.state === "assigned" ? "completed" : "queued", generationReason: gate.reason }) };
@@ -3425,15 +3546,31 @@ export function createLicensePass({
     },
 
     async request(body, { clientKey = "anonymous", origin: requestOrigin, schedule = null } = {}) {
-      if (existingCodesOnly()) {
-        const stocked = await requestExistingStock(body, { origin: requestOrigin, clientKey });
-        if (stocked) return stocked;
-      }
-      const refillReadyPool = () => {
-        if (!readyPoolEnabled() || typeof schedule !== "function") return;
+      const refillReadyPool = async () => {
+        if (!readyPoolEnabled()) return;
+        if (typeof sendReadyQueue === 'function') {
+          try {
+            const widgetId = await resolveRequestWidgetId(body);
+            const config = await store.readConfigByWidget(widgetId);
+            if (config) await signalReadyRefill(config.tenantId, widgetId);
+          } catch { console.error(JSON.stringify({ event: 'license_pass_refill_signal_failed' })); }
+          return;
+        }
+        if (typeof schedule !== 'function') return;
         const work = fillReadyLeasePool({ maxCreates: 1 }).catch(() => {});
-        try { schedule(work); } catch { /* the visitor response does not wait on the refill */ }
+        try { schedule(work); } catch { /* Node/test fallback has no durable queue binding */ }
       };
+      const preparedStockRequest = async allowEmpty => {
+        try { return await requestExistingStock(body, { origin: requestOrigin, clientKey, allowEmpty }); }
+        catch (error) {
+          if (['LICENSE_PASS_POOL_EMPTY', 'LICENSE_PASS_BUSY'].includes(error?.code)) await refillReadyPool();
+          throw error;
+        }
+      };
+      if (existingCodesOnly()) {
+        const stocked = await preparedStockRequest(false);
+        if (stocked) { await refillReadyPool(); return stocked; }
+      }
       const priorPhases = [];
       const mark = (phase, startedAt) => {
         const ms = Math.round(performance.now() - startedAt);
@@ -3445,6 +3582,16 @@ export function createLicensePass({
       const recovered = await feature.recoverAssignedRequest(body, { origin: requestOrigin });
       mark("recover", started);
       if (recovered) return recovered;
+      // Ready stock does not need a provider session or the published provider
+      // inventory. Keep those reads off the visitor path, including live mode.
+      const stocked = await preparedStockRequest(true);
+      if (stocked?.data) { await refillReadyPool(); return stocked; }
+      if (stocked?.stockMiss) {
+        await refillReadyPool();
+        // A ready row that needs verification is not empty inventory and must
+        // not cause a competing provider create for another license.
+        throw invalid('LICENSE_PASS_BUSY', 503);
+      }
       if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
       started = performance.now();
       const widgetId = await resolveRequestWidgetId(body);
@@ -3492,7 +3639,7 @@ export function createLicensePass({
         if (reservation.widgetId !== config.widgetId || reservation.tenantId !== config.tenantId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);
         if (reservation.state === "assigned") {
           const issued = await activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
-          refillReadyPool();
+          await refillReadyPool();
           return issued;
         }
         if (reservation.state !== "reserved") {
@@ -3539,7 +3686,7 @@ export function createLicensePass({
           } catch { /* an unreadable outcome must preserve the original key */ }
           if (current?.state === "assigned") {
             const issued = await activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
-            refillReadyPool();
+            await refillReadyPool();
             return issued;
           }
           if (current?.state === "released" && allocation?.state === "failed_safe") throw invalid("PROVIDER_SESSION_UNAVAILABLE", 503);
@@ -3547,7 +3694,7 @@ export function createLicensePass({
         }
         try {
           const issued = await activateReservation({ session: providerSession, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
-          refillReadyPool();
+          await refillReadyPool();
           return issued;
         } catch (error) {
           lastError = error;
@@ -3596,6 +3743,33 @@ export function createLicensePass({
       return fillReadyLeasePool(options);
     },
 
+    async processReadyLeaseJob(workId) {
+      const match = /^work-license-pass-ready-([A-Za-z0-9-]{8,64})-([0-9]{1,16})$/.exec(workId ?? '');
+      if (!match || typeof store.readReadyLeaseJob !== 'function') return { state: 'done' };
+      const generation = Number(match[2]);
+      if (!Number.isSafeInteger(generation) || generation < 1) return { state: 'done' };
+      const job = await store.readReadyLeaseJob(match[1]);
+      if (!job || job.state === 'idle' || generation > job.generation) return { state: 'done' };
+      if (generation < job.generation) return job.state === 'queued' ? { state: 'rescheduled', workId: readyWorkId(job), delaySeconds: 60 } : { state: 'busy' };
+      if (!await store.claimReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp() })) return { state: 'busy' };
+      const config = await currentConfig(job.tenantId, job.widgetId);
+      const needsMaintenance = config && await store.hasReadyLeaseMaintenance?.({ tenantId: job.tenantId, widgetId: job.widgetId });
+      const enabled = readyPoolEnabled() && config?.state === 'open' && config.scalableMode === true && (config.readyLeaseLimit > 0 || existingCodesOnly() || needsMaintenance);
+      if (!enabled) {
+        await store.completeReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp(), repeat: false });
+        return { state: 'done' };
+      }
+      const result = await fillReadyLeasePool({ maxCreates: 2, tenantId: job.tenantId, widgetId: job.widgetId });
+      const repeat = config.readyLeaseLimit > 0 || existingCodesOnly() || await store.hasReadyLeaseMaintenance?.({ tenantId: job.tenantId, widgetId: job.widgetId }) === true;
+      const next = await store.completeReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp(), repeat });
+      if (!next) return { state: 'busy' };
+      if (!repeat) return { state: 'done' };
+      const count = await store.countReadyLeases({ tenantId: job.tenantId, widgetId: job.widgetId, nowAt: stamp() });
+      const recent = await store.countRecentReadyCreates(new Date(now() - 60_000).toISOString());
+      const delaySeconds = result.created > 0 && !result.blocked && !result.limited && count < config.readyLeaseLimit && recent < LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE ? 0 : 60;
+      return { state: 'rescheduled', workId: readyWorkId(next), delaySeconds, created: result.created, readyCount: count };
+    },
+
     async replenishReadyLeasePoolAutomation({ tenantId, widgetName, maxRounds = 16, maxCreates = LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE } = {}) {
       if (!scalableModeEnabled()) throw invalid("LICENSE_PASS_SCALABLE_DISABLED", 503);
       const widget = await resolveScalableWidgetByName(tenantId, widgetName);
@@ -3607,20 +3781,20 @@ export function createLicensePass({
         const result = await fillReadyLeasePool({ maxCreates, tenantId, widgetId: widget.widgetId });
         created += result.created ?? 0;
         limited = limited || result.limited === true;
-        if (result.skipped || result.limited) {
+        if (result.skipped || result.limited || result.blocked) {
           skipped = result.skipped === true;
           break;
         }
         const config = await currentConfig(tenantId, widget.widgetId);
         const limit = config?.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT;
         if (!Number.isSafeInteger(limit) || limit < 1) break;
-        const readyCount = await store.countReadyLeases({ tenantId, widgetId: widget.widgetId });
+        const readyCount = await store.countReadyLeases({ tenantId, widgetId: widget.widgetId, nowAt: stamp() });
         if (readyCount >= limit) break;
         if ((result.created ?? 0) === 0 && (result.candidateFailures ?? 0) === 0) break;
       }
       const config = await currentConfig(tenantId, widget.widgetId);
       const readyLeaseLimit = config?.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT;
-      const readyCount = await store.countReadyLeases({ tenantId, widgetId: widget.widgetId });
+      const readyCount = await store.countReadyLeases({ tenantId, widgetId: widget.widgetId, nowAt: stamp() });
       return { widgetId: widget.widgetId, widgetName: widget.name, created, rounds, limited, skipped, readyCount, readyLeaseLimit };
     },
 
@@ -3639,7 +3813,10 @@ export function createLicensePass({
         readyLeaseLimit,
         updatedAt: at,
       };
-      if (!await store.writeDefinition(next, expectedRevision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
+      const savedLimit = typeof store.writeReadyLeaseLimit === 'function'
+        ? await store.writeReadyLeaseLimit({ tenantId, widgetId:config.widgetId, readyLeaseLimit, expectedRevision, updatedAt:at })
+        : await store.writeDefinition(next, expectedRevision);
+      if (!savedLimit) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
       const saved = await currentConfig(tenantId, widget.widgetId);
       return { widgetId: saved.widgetId, widgetName: saved.name, readyLeaseLimit: saved.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT, revision: saved.revision };
     },
@@ -3654,13 +3831,14 @@ export function createLicensePass({
         try {
           const config = await currentConfig(tenantId, widgetId);
           if (!config || config.tenantId !== tenantId || config.scalableMode !== true || config.explicitOptIn !== true || config.state !== "open") continue;
+          if (typeof sendReadyQueue === 'function') await signalReadyRefill(tenantId, widgetId);
           const session = await getProviderSession(tenantId);
           await refreshWalletConfig(session, config, { forceRefresh: true });
           refreshed += 1;
         } catch { /* one broken tenant must not block the sweep */ }
       }
       let readyPool = { created: 0, skipped: true };
-      if (readyPoolEnabled()) {
+      if (readyPoolEnabled() && typeof sendReadyQueue !== 'function') {
         try { readyPool = await fillReadyLeasePool({ maxCreates: LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE }); } catch { readyPool = { created: 0, skipped: false }; }
       }
       return { refreshed, skipped: false, readyPool };

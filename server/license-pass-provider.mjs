@@ -493,8 +493,8 @@ function normalizeIssuedLeaseReadback(value, licenseId, terms) {
   }
   return Object.freeze({
     code: value.leaseCode,
-    startAt: value.startAt,
-    endAt: value.endAt,
+    startAt: new Date(value.startAt).toISOString(),
+    endAt: new Date(value.endAt).toISOString(),
     sharePercentage: value.sharePercentage,
     minUptimePercentage: value.minUptimePercentage,
   });

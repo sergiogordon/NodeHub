@@ -112,6 +112,12 @@ test("the verified sequence saves settings, creates once, then reads the selecte
   assert.doesNotMatch(JSON.stringify(calls), /TEST-LEASE-CODE-001/);
 });
 
+test('issued provider timestamps are canonical before reaching durable storage', async () => {
+  const result = await issueLeaseCode(options({ request: async () => {}, readback: async () => ({ ...fixture.readback.responseBody, startAt: '2026-09-17T02:00:00+02:00', endAt: '2027-09-17T00:00:00Z' }) }));
+  assert.equal(result.startAt, '2026-09-17T00:00:00.000Z');
+  assert.equal(result.endAt, '2027-09-17T00:00:00.000Z');
+});
+
 test("propagateCreateClientErrors surfaces provider HTTP 400 without a readback retry", async () => {
   const calls = [];
   await assert.rejects(issueLeaseCode(options({

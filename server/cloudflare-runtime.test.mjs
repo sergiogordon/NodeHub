@@ -322,3 +322,21 @@ test("a sign-in through the Worker returns both cookies as separate headers", as
     "__Host-nodehub_challenge",
   ]);
 });
+
+test("rescheduled queue generations use the returned work ID and delay only after send succeeds", async () => {
+  const actions = [];
+  const handler = async () => {};
+  handler.automation = { process: async () => ({ state: 'rescheduled', workId: 'work-license-pass-ready-synthetic01-2', delaySeconds: 60 }) };
+  let fail = true;
+  const runtime = createCloudflareRuntime({ env: publicEnv({ AUTOMATION_QUEUE: { async send(body, options) {
+    if (fail) throw new Error('SYNTHETIC_QUEUE_UNAVAILABLE');
+    actions.push(['send', body.workId, options.delaySeconds]);
+  } } }), assets: builtAssets, requestHandler: handler });
+  const message = { body: { workId: 'work-license-pass-ready-synthetic01-1' }, ack() { actions.push('ack'); }, retry(options) { actions.push(['retry', options.delaySeconds]); } };
+  await runtime.queue({ messages: [message] });
+  assert.deepEqual(actions, [['retry', 60]]);
+  fail = false;
+  actions.length = 0;
+  await runtime.queue({ messages: [message] });
+  assert.deepEqual(actions, [['send', 'work-license-pass-ready-synthetic01-2', 60], 'ack']);
+});

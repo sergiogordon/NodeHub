@@ -1,3 +1,4 @@
+import { verifyCCVAdmission } from './license-pass-admission.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
@@ -1664,6 +1665,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // reviewed constant plus deployment flags; cap-one keeps its separate profile.
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
+    sendReadyQueue: typeof env.AUTOMATION_QUEUE?.send === 'function' ? message => env.AUTOMATION_QUEUE.send(message) : null,
+    verifyReadyAdmission: demand => verifyCCVAdmission(demand, upstreamFetch),
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
     readLicenseIdentities: liveData.readLicenseIdentities,
@@ -4449,6 +4452,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       finally { await flushStorage(); }
     },
     async process(workId) {
+      if (workId.startsWith('work-license-pass-ready-')) return licensePass.processReadyLeaseJob(workId);
       await storage.hydrate();
       try {
         if (workId.startsWith('work-community-delivery-')) return await communityDelivery.process(workId);

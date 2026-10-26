@@ -201,7 +201,7 @@ async function openWalletPass(feature, { inventoryLimit = 4 } = {}) {
   return { widget: opened.widget, token: published.token };
 }
 
-test("d1: replenish skips provider 400 candidates and advances to the next license", async () => {
+test("d1: confirmed provider 400 absence frees rejected capacity without overfilling", async () => {
   const h = d1ReadyHarness({ licenseCount: 4, failLicenseIds: new Set(["synthetic-0", "synthetic-1"]) });
   try {
     const { widget } = await openWalletPass(h.feature);
@@ -220,10 +220,16 @@ test("d1: replenish skips provider 400 candidates and advances to the next licen
       expectedRevision: configured.widget.revision,
       action: "refresh-pool",
     });
+    // Deterministically encounter both failing writes before healthy stock.
+    await h.db.prepare("UPDATE license_pass_pool SET added_at=? WHERE license_id IN ('synthetic-0','synthetic-1')").bind(new Date(START - 1000).toISOString()).run();
     const result = await h.feature.replenishReadyLeases({ maxCreates: 4, tenantId: ACCOUNT, widgetId: configured.widget.widgetId });
     assert.equal(result.created, 2);
-    assert.deepEqual(h.creates.sort(), ["synthetic-2", "synthetic-3"]);
+    assert.deepEqual([...h.creates].sort(), ['synthetic-2','synthetic-3']);
+    assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_operations WHERE state='rejected'").first()).n, 2);
+    assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_operations WHERE state='uncertain'").first()).n, 0);
     assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: configured.widget.widgetId }), 2);
+    await h.feature.replenishReadyLeases({ maxCreates: 4, tenantId: ACCOUNT, widgetId: configured.widget.widgetId });
+    assert.equal(h.creates.length, 2, 'the configured target remains the capacity ceiling');
   } finally { h.close(); }
 });
 

@@ -80,6 +80,11 @@ export function prepareWalletInventorySelection({ owner, snapshot, groups, walle
     const termsSnapshot = validatedPassTerms({ ...issuanceBase, ...groupTerms });
     const hasLeaseWindow = (typeof row.leaseFrom === "string" && row.leaseFrom.length > 0)
       || (typeof row.leaseTo === "string" && row.leaseTo.length > 0);
+    const observedEnd = typeof row.leaseTo === "string" && row.leaseTo.length > 0 ? Date.parse(row.leaseTo) : null;
+    // Provider timestamps need not include milliseconds or use UTC. Persist
+    // canonical instants; an unusable lease observation excludes this license
+    // rather than invalidating every other license in the snapshot.
+    if (observedEnd !== null && !Number.isFinite(observedEnd)) continue;
     eligible.push({
       licenseId: row.id,
       alias: typeof row.alias === "string" && row.alias.length > 0 ? row.alias.slice(0, 128) : null,
@@ -87,7 +92,7 @@ export function prepareWalletInventorySelection({ owner, snapshot, groups, walle
       selectedGroupId,
       termsSnapshot,
       hasLeaseWindow,
-      observedLeaseEndAt: typeof row.leaseTo === "string" && row.leaseTo.length > 0 ? row.leaseTo : null,
+      observedLeaseEndAt: observedEnd === null ? null : new Date(observedEnd).toISOString(),
     });
   }
   const prepared = Object.freeze({
@@ -107,20 +112,21 @@ export function prepareWalletInventorySelection({ owner, snapshot, groups, walle
 }
 
 /** Apply durable locks after the store has checked every eligible candidate. */
-export function selectPreparedWalletInventory(prepared, { durableLockedLicenseIds, inventoryLimit = 1000 } = {}) {
+export function selectPreparedWalletInventory(prepared, { durableLockedLicenseIds, cooldownLicenseIds = [], inventoryLimit = 1000 } = {}) {
   if (!preparedWalletInventorySelections.has(prepared)) fail("LICENSE_PASS_INVENTORY_INVALID");
   if (!Number.isSafeInteger(inventoryLimit) || inventoryLimit < 1 || inventoryLimit > 1000) fail("LICENSE_PASS_INVENTORY_LIMIT_INVALID");
   if (!Array.isArray(durableLockedLicenseIds) && !(durableLockedLicenseIds instanceof Set)) fail("LICENSE_PASS_INVENTORY_INVALID");
+  if (!Array.isArray(cooldownLicenseIds)) fail("LICENSE_PASS_INVENTORY_INVALID");
   const { eligible } = prepared;
+  const excludedIds = new Set([...durableLockedLicenseIds, ...cooldownLicenseIds]);
   const selected = selectLicensePassInventory({
     providerEligibleLicenses: eligible,
-    durableLockedLicenseIds,
+    durableLockedLicenseIds: excludedIds,
     inventoryLimit,
     compare: (left, right) => left.licenseId.localeCompare(right.licenseId),
     licenseIdOf: row => row.licenseId,
   });
-  const lockedIds = new Set(durableLockedLicenseIds);
-  const unlockedEligible = eligible.filter(row => !lockedIds.has(row.licenseId));
+  const unlockedEligible = eligible.filter(row => !excludedIds.has(row.licenseId));
   return Object.freeze({
     snapshotId: prepared.snapshotId,
     ownerSubjectId: prepared.ownerSubjectId,

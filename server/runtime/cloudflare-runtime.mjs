@@ -212,7 +212,10 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
         if (result.state === "retry") message.retry({ delaySeconds: Math.max(1, Math.min(3600, result.delaySeconds ?? 60)) });
         else if (result.state === "rescheduled") {
           if (typeof env.AUTOMATION_QUEUE?.send !== "function") throw new Error("AUTOMATION_QUEUE_BINDING_REQUIRED");
-          await env.AUTOMATION_QUEUE.send({ workId });
+          const nextId = typeof result.workId === 'string' ? result.workId : workId;
+          if (!/^work-[A-Za-z0-9-]{8,96}$/.test(nextId)) throw new Error('AUTOMATION_QUEUE_MESSAGE_INVALID');
+          const delay = Number.isSafeInteger(result.delaySeconds) ? Math.max(0, Math.min(3600, result.delaySeconds)) : 0;
+          await env.AUTOMATION_QUEUE.send({ workId: nextId }, { delaySeconds: delay });
           message.ack();
         } else if (result.state === "busy") message.retry({ delaySeconds: 30 });
         else if (result.state === "failed") message.retry({ delaySeconds: 3600 });

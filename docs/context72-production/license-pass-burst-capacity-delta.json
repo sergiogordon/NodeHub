@@ -1,0 +1,129 @@
+{
+  "baselineSource": "fef307f769f9d504e242199721d37883c148921a",
+  "purpose": "Atomic prepared-stock claims, bounded durable refill and distributed ready-stock admission for fifty-request bursts.",
+  "scope": "source-only-license-pass-burst-capacity",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass-admission.mjs",
+    "server/license-pass-inventory.mjs",
+    "server/license-pass-provider.mjs",
+    "server/license-pass-ready-create.mjs",
+    "server/license-pass.mjs",
+    "server/runtime/cloudflare-runtime.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/license-pass-admission.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0052_license_pass_ready_operations.sql",
+      "sha256": "0181e96cecf3121f4c34ca4283646ca54bcdffeacaddf474229ffecc3c00bb25"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "359e2a95169d1190afdca03bcd60d425ccfeda678149cd1e8fea40b86543a9b3",
+        "after": "23c5ee41f53c80ee75bc3ed38265fb9f5b721f48c66b7b1cbbd5776c4de1e921"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687",
+        "after": "abd420ac21a526565307e0c6965094a00989b8c904176b4653d945b915ce6c18"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204",
+        "after": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b",
+        "after": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02"
+      },
+      "server/license-pass.mjs": {
+        "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
+      },
+      "server/runtime/cloudflare-runtime.mjs": {
+        "before": "1cb7612ea9cc901c5a12c8a266db453e8907ea19c689788e9a3b4f1a2160fdd2",
+        "after": "03e7cfbe7480e4b5f649bd1ebac38cc44dda39b38e11d7b6f18436642ec36944"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "4eccab5ecb14a0356f646f064b313d3e1dc38334b1ac8dd6a9ada7eea3e9e4a5",
+        "after": "f30408819a1383fd60099366f9f5baf2d3afae1543a7d09b7d9d07449d9fe64e"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": null,
+        "after": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687",
+        "after": "abd420ac21a526565307e0c6965094a00989b8c904176b4653d945b915ce6c18"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204",
+        "after": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b",
+        "after": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02"
+      },
+      "server/license-pass.mjs": {
+        "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": null,
+        "after": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687",
+        "after": "abd420ac21a526565307e0c6965094a00989b8c904176b4653d945b915ce6c18"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204",
+        "after": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b",
+        "after": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02"
+      },
+      "server/license-pass.mjs": {
+        "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": null,
+        "after": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": "915b905a195de52d0f137bd1bfb55d7cfedc1981c8c18a73963a60d7bd1e9687",
+        "after": "abd420ac21a526565307e0c6965094a00989b8c904176b4653d945b915ce6c18"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "becd68a24e825ee3ddd4fe13d1d6519578d6fac909de77d245d6a2e234612204",
+        "after": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "1d9fa3b18ed4b2da2cedec7a4b97bbdad340b3bce8203875673c6fe6924a087b",
+        "after": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02"
+      },
+      "server/license-pass.mjs": {
+        "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": null,
+        "after": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102"
+      }
+    }
+  }
+}
