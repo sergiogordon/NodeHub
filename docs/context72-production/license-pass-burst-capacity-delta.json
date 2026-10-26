@@ -21,7 +21,7 @@
   "addedMigrations": [
     {
       "path": "migrations/0052_license_pass_ready_operations.sql",
-      "sha256": "011065b2b73d0a12e5e68dad53c07881fb5ef57bf059c0b44133a04662f654eb"
+      "sha256": "0181e96cecf3121f4c34ca4283646ca54bcdffeacaddf474229ffecc3c00bb25"
     }
   ],
   "graphs": {
@@ -44,7 +44,7 @@
       },
       "server/license-pass.mjs": {
         "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
-        "after": "2c82f37237c2c1a9227d8ed3e3cc978bdb0ef5ee1e44f5110357e73ba64b53b0"
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
       },
       "server/runtime/cloudflare-runtime.mjs": {
         "before": "1cb7612ea9cc901c5a12c8a266db453e8907ea19c689788e9a3b4f1a2160fdd2",
@@ -52,7 +52,7 @@
       },
       "server/storage/d1-license-pass-store.mjs": {
         "before": "4eccab5ecb14a0356f646f064b313d3e1dc38334b1ac8dd6a9ada7eea3e9e4a5",
-        "after": "88d6395c9955f8793c16c195a0f401560adbc8e3829ddcfc20e6dc2afa2635c5"
+        "after": "f30408819a1383fd60099366f9f5baf2d3afae1543a7d09b7d9d07449d9fe64e"
       },
       "server/license-pass-admission.mjs": {
         "before": null,
@@ -74,7 +74,7 @@
       },
       "server/license-pass.mjs": {
         "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
-        "after": "2c82f37237c2c1a9227d8ed3e3cc978bdb0ef5ee1e44f5110357e73ba64b53b0"
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
       },
       "server/license-pass-admission.mjs": {
         "before": null,
@@ -96,7 +96,7 @@
       },
       "server/license-pass.mjs": {
         "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
-        "after": "2c82f37237c2c1a9227d8ed3e3cc978bdb0ef5ee1e44f5110357e73ba64b53b0"
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
       },
       "server/license-pass-admission.mjs": {
         "before": null,
@@ -118,7 +118,7 @@
       },
       "server/license-pass.mjs": {
         "before": "cf66cc2f6f5a0d10ca47bc4624a10f6cae70e5bb2d89ac3a49835c44c22e4dd3",
-        "after": "2c82f37237c2c1a9227d8ed3e3cc978bdb0ef5ee1e44f5110357e73ba64b53b0"
+        "after": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15"
       },
       "server/license-pass-admission.mjs": {
         "before": null,

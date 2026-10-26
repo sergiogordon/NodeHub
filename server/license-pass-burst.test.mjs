@@ -453,6 +453,40 @@ for (const minutes of [16,21]) fixture(`D1 interrupted stock delivery retains it
   await assert.rejects(() => h.newFeature().request(body(pass, 'other-visitor'), options), { code: 'LICENSE_PASS_POOL_EMPTY' });
 });
 
+for (const edit of ['limit','equivalent-limit-write','terms','stale-limit-cas']) fixture(`D1 interrupted stock settlement across ${edit} keeps the exact original claim fence`, {licenseCount:1,readyLimit:1},async(h,pass)=>{
+  await stock(h,pass,1);
+  const batch=h.db.batch;
+  let interrupted=false;
+  h.db.batch=async statements=>{
+    if(!interrupted && statements[0]?.__sql.includes("UPDATE license_pass_reservations SET state = 'assigned'")) {interrupted=true;throw new Error('SYNTHETIC_INTERRUPTED_SETTLEMENT');}
+    return batch(statements);
+  };
+  const original=body(pass,'limit-edit-original');
+  await assert.rejects(()=>h.feature.request(original,options),/SYNTHETIC_INTERRUPTED_SETTLEMENT/);
+  h.db.batch=batch;
+  const config=await h.store.readConfigByWidget(pass.widget.widgetId);
+  if(edit==='limit') await h.feature.setReadyLeaseLimitAutomation({tenantId:h.tenantId,widgetName:config.name,readyLeaseLimit:0,expectedRevision:config.revision});
+  if(edit==='equivalent-limit-write') assert.equal(await h.store.writeDefinition({...config,readyLeaseLimit:0,updatedAt:new Date(h.now()).toISOString()},config.revision),true);
+  if(edit==='terms') assert.equal(await h.store.writeDefinition({...config,sharePercentage:46,updatedAt:new Date(h.now()).toISOString()},config.revision),true);
+  if(edit==='stale-limit-cas') assert.equal(await h.store.writeReadyLeaseLimit({tenantId:h.tenantId,widgetId:config.widgetId,readyLeaseLimit:0,expectedRevision:config.revision-1,updatedAt:new Date(h.now()).toISOString()}),false);
+  const pending=await h.db.prepare('SELECT config_revision,ready_settlement_revision FROM license_pass_reservations').first();
+  assert.equal(pending.config_revision,config.revision,'the original authorization binding stays immutable');
+  assert.equal(pending.ready_settlement_revision,['limit','equivalent-limit-write'].includes(edit)?config.revision+1:null);
+  h.advance(21*60000);
+  h.resetMetrics();
+  await h.store.expireReservations(new Date(h.now()).toISOString());
+  await h.feature.replenishReadyLeases({maxCreates:0});
+  if(edit==='terms') {
+    await assert.rejects(()=>h.newFeature().request(original,options),{code:'LICENSE_PASS_GENERATION_UNCONFIRMED'});
+    assert.equal((await h.db.prepare('SELECT state FROM license_pass_reservations').first()).state,'reserved');
+  } else {
+    assert.match((await h.newFeature().request(original,options)).data.leaseCode,/^SYNTHETIC-STOCK-/);
+    assert.equal((await h.db.prepare('SELECT state FROM license_pass_reservations').first()).state,'assigned');
+  }
+  assert.equal(h.metrics.createAttempts,0);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM license_pass_reservations').first()).n,1);
+});
+
 fixture('D1 failed verification advances scheduling without granting freshness or starving other stock', { licenseCount: 6, readyLimit: 6, envPatch: { NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: '1' } }, async (h, pass) => {
   await stock(h, pass, 6);
   h.advance(21*60000);

@@ -1752,6 +1752,19 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const readyLimit = readySchema ? integer(walletPolicy.readyLeaseLimit ?? 0, 0, 1000) : null;
     const conflicting = config.tokenHash ? await db.prepare("SELECT widget_id FROM license_pass_configs WHERE token_hash = ? AND widget_id <> ?").bind(config.tokenHash, config.widgetId).first() : null;
     if (conflicting) throw invalid();
+    if (expectedRevision > 0 && walletPolicy.scalableMode && await readyOperationSchemaAvailable()) {
+      const before = await readConfigByWidget(config.widgetId);
+      const withoutUpdatedAt = fields => fields.filter((_, index) => CONFIG_COLUMNS.split(', ')[index] !== 'updated_at');
+      const { readyLeaseLimit: _limit, ...otherWalletPolicy } = walletPolicy;
+      const { readyLeaseLimit: _beforeLimit, ...beforeWalletPolicy } = before ? normalizeWalletInventoryPolicy(before) : {};
+      if (before?.tenantId === config.tenantId && before.revision === expectedRevision
+        && JSON.stringify(withoutUpdatedAt(configValues(before))) === JSON.stringify(withoutUpdatedAt(values))
+        && JSON.stringify(normalizePassPolicy(before)) === JSON.stringify(policy)
+        && JSON.stringify(beforeWalletPolicy) === JSON.stringify(otherWalletPolicy)
+        && before.inventoryRevision === inventoryRevision && before.legacy === config.legacy) {
+        return writeReadyLeaseLimit({ tenantId:config.tenantId, widgetId:config.widgetId, readyLeaseLimit:readyLimit, expectedRevision, updatedAt:config.updatedAt });
+      }
+    }
     const fields = "hard_limit, allowed_origins, pass_expires_at, revision, legacy";
     const columns = CONFIG_COLUMNS.split(", ");
     let result;
@@ -1772,6 +1785,29 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       result = await db.prepare(`UPDATE license_pass_definitions SET ${columns.slice(2).map(field => `${field} = ?`).join(",")}, hard_limit = ?, allowed_origins = ?, pass_expires_at = ?, revision = revision + 1${walletFields}${readyFields} WHERE tenant_id = ? AND widget_id = ? AND revision = ?${immutableOwner}`).bind(...values.slice(2), policy.hardLimit, JSON.stringify(policy.allowedOrigins), policy.passExpiresAt, ...walletValues, ...readyValues, config.tenantId, config.widgetId, expectedRevision, ...(walletSchema ? [walletPolicy.ownerSubjectId, walletPolicy.ownerWalletAddress] : [])).run();
     }
     return changesOf(result) === 1;
+  }
+
+  async function writeReadyLeaseLimit({ tenantId, widgetId, readyLeaseLimit, expectedRevision, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID), widget = assertPattern(widgetId, WIDGET_ID);
+    const limit = integer(readyLeaseLimit, 0, 50), revision = integer(expectedRevision, 1, Number.MAX_SAFE_INTEGER);
+    // This transaction changes only the preparation limit. Advance interrupted
+    // stock claims with it, preserving the strict revision fence for all other
+    // policy edits, the original claimant, inventory version and owner binding.
+    const result = await db.batch([
+      db.prepare(`UPDATE license_pass_reservations SET ready_settlement_revision=COALESCE(ready_settlement_revision,config_revision)+1
+        WHERE tenant_id=? AND widget_id=? AND state='reserved' AND COALESCE(ready_settlement_revision,config_revision)=?
+          AND EXISTS (SELECT 1 FROM license_pass_ready_leases r WHERE r.tenant_id=license_pass_reservations.tenant_id
+            AND r.reservation_id=license_pass_reservations.reservation_id AND r.entry_id=license_pass_reservations.entry_id AND r.state='claimed')
+          AND EXISTS (SELECT 1 FROM license_pass_definitions d WHERE d.tenant_id=license_pass_reservations.tenant_id
+            AND d.widget_id=license_pass_reservations.widget_id AND d.scalable_mode=1 AND d.revision=?
+            AND d.inventory_revision=license_pass_reservations.inventory_revision
+            AND d.owner_subject_id=license_pass_reservations.owner_subject_id AND d.owner_wallet_address=license_pass_reservations.owner_wallet_address)`)
+        .bind(tenant, widget, revision, revision),
+      db.prepare(`UPDATE license_pass_definitions SET ready_lease_limit=?,revision=revision+1,updated_at=?
+        WHERE tenant_id=? AND widget_id=? AND scalable_mode=1 AND revision=?`)
+        .bind(limit, stamp(updatedAt), tenant, widget, revision),
+    ]);
+    return changesOf(result[1]) === 1;
   }
   async function countAdmissions(tenantId, widgetId) {
     const row = await db.prepare("SELECT COUNT(*) AS count FROM license_pass_reservations WHERE tenant_id = ? AND widget_id = ?").bind(assertPattern(tenantId, TENANT_ID), assertPattern(widgetId, WIDGET_ID)).first();
@@ -2922,7 +2958,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       db.prepare(`UPDATE license_pass_reservations SET state = 'assigned', lease_code = ?, terms_json = ?, updated_at = ?
         WHERE tenant_id = ? AND widget_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'reserved'
           AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.reservation_id = license_pass_reservations.reservation_id AND p.state = 'reserved')
-          AND EXISTS (SELECT 1 FROM license_pass_definitions d WHERE d.tenant_id = license_pass_reservations.tenant_id AND d.widget_id = license_pass_reservations.widget_id AND d.state = 'open' AND d.scalable_mode = 1 AND d.explicit_opt_in = 1 AND d.revision = license_pass_reservations.config_revision AND d.inventory_revision = license_pass_reservations.inventory_revision AND d.owner_subject_id = license_pass_reservations.owner_subject_id AND d.owner_wallet_address = license_pass_reservations.owner_wallet_address AND (d.pass_expires_at IS NULL OR d.pass_expires_at > ?))
+          AND EXISTS (SELECT 1 FROM license_pass_definitions d WHERE d.tenant_id = license_pass_reservations.tenant_id AND d.widget_id = license_pass_reservations.widget_id AND d.state = 'open' AND d.scalable_mode = 1 AND d.explicit_opt_in = 1 AND d.revision = COALESCE(license_pass_reservations.ready_settlement_revision,license_pass_reservations.config_revision) AND d.inventory_revision = license_pass_reservations.inventory_revision AND d.owner_subject_id = license_pass_reservations.owner_subject_id AND d.owner_wallet_address = license_pass_reservations.owner_wallet_address AND (d.pass_expires_at IS NULL OR d.pass_expires_at > ?))
         RETURNING reservation_id`).bind(envelope, termsJson, at, tenant, widget, id, entryId, at),
       db.prepare(POOL_ASSIGN_AFTER_RESERVATION).bind(at, tenant, entryId, id),
       db.prepare(ALLOCATION_ASSIGN_AFTER_RESERVATION).bind(start, end, share, uptime, at, tenant, id),
@@ -3010,6 +3046,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     listOpenScalableWidgetDefinitions,
     durable: true,
     writeDefinition,
+    writeReadyLeaseLimit,
     countAdmissions,
     readConfig,
     readConfigByWidget,

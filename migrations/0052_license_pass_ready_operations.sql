@@ -66,3 +66,8 @@ CREATE INDEX license_pass_ready_review_schedule
 
 -- A verified external demand cannot mint again by switching dispensers.
 CREATE INDEX license_pass_reservations_demand_lookup ON license_pass_reservations (claim_hash);
+
+-- Keep the original immutable authorization revision. Only a limit-only edit
+-- may advance this separate settlement fence for an interrupted stock claim.
+ALTER TABLE license_pass_reservations ADD COLUMN ready_settlement_revision INTEGER
+  CHECK (ready_settlement_revision IS NULL OR (config_revision IS NOT NULL AND scalable_mode=1 AND ready_settlement_revision>=config_revision));

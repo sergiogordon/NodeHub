@@ -3813,7 +3813,10 @@ export function createLicensePass({
         readyLeaseLimit,
         updatedAt: at,
       };
-      if (!await store.writeDefinition(next, expectedRevision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
+      const savedLimit = typeof store.writeReadyLeaseLimit === 'function'
+        ? await store.writeReadyLeaseLimit({ tenantId, widgetId:config.widgetId, readyLeaseLimit, expectedRevision, updatedAt:at })
+        : await store.writeDefinition(next, expectedRevision);
+      if (!savedLimit) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
       const saved = await currentConfig(tenantId, widget.widgetId);
       return { widgetId: saved.widgetId, widgetName: saved.name, readyLeaseLimit: saved.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT, revision: saved.revision };
     },
