@@ -47,11 +47,14 @@ off cannot remove a durable uncertainty fence or retry that license.
 
 The shared background producer handles queue, cron fallback and signed refill
 automation. A batch contains at most three same-term candidates and one RPC.
-Every reserved license counts toward the existing four-license/minute budget
-and ready-plus-inflight capacity. Atomic batch begin checks all operation,
-owner, revision and pool fences and allows one in-flight bulk request.
+Every reserved license counts toward the existing four-license/minute reservation
+budget and ready-plus-inflight capacity. Atomic batch begin also checks actual
+egress timestamps against the four-license/minute dispatch budget, all operation,
+owner, revision and pool fences, and allows one in-flight bulk request. Its
+five-minute in-flight lease starts at egress, after preflight.
 
-Fresh point reads must prove no lease window, lease code, holder, device,
+Current published historical windows are excluded in SQL. Fresh point reads must
+also prove no lease window, lease code, holder, device,
 activation, flag or transit condition before egress. Historical node identifiers
 alone are not active-holder proof. Existing and historical windows are excluded;
 there is no automatic reclamation or external-code import. The provider has no
@@ -70,7 +73,8 @@ An explicit per-item rejection plus a null readback is rejected/cooldown stock.
 Missing, duplicate, malformed or transport-error responses remain uncertain.
 They do not retry writes. Recovery can promote a known successful response only
 when its HMAC, original window and current owned eligibility match. Unknown
-outcomes require owner investigation; do not clear fences merely because time
+outcomes require owner investigation and are excluded from automatic recovery
+reads; do not clear fences merely because time
 passed or a later read is null. Partial successes remain independently durable.
 
 PR165's atomic ready-code assignment and abuse checks remain the customer path.
@@ -81,8 +85,10 @@ window. The configured ready target remains 25; inventory capacity is separate.
 ## Release and rollback
 
 Apply only `0053_license_pass_bulk_operations.sql`, using an isolated Wrangler
-migration directory after verifying 0052, the exact reviewed SQL hash, current
-ledger/schema, recovery bookmark and existing records. Do not apply the normal
+migration directory or a scoped connected-D1 migration batch with its normal
+new migration ledger record, after verifying 0052, the exact reviewed SQL hash,
+current ledger/schema, recovery bookmark and existing records. Never repair or
+rewrite historical ledger entries. Do not apply the normal
 migration directory or billing migration 0047. The additive columns are nullable
 for legacy rows and compatible with the prior Worker. The bulk path fails closed
 on an absent or partial 0053 schema.

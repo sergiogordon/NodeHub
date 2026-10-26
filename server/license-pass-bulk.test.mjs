@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { d1ReadyHarness,openWalletPass,SITE } from './test-fixtures/license-pass-burst.mjs';
-import { buildBulkLeaseBody,classifyBulkResponse } from './license-pass-bulk.mjs';
+import { buildBulkLeaseBody,classifyBulkResponse,assertFreshBulkTarget } from './license-pass-bulk.mjs';
+import { createLiveData } from './live-data.mjs';
 
 const TENANT='acct_synthetic_pilot';
 async function setup(t,options={}) {
@@ -126,6 +127,35 @@ test('bulk D1: a response HMAC cannot be moved to another operation',async t=>{
   assert.equal(h.metrics.bulkCalls,1);
 });
 
+test('bulk D1: delayed preflight cannot evade the dispatch budget, and lock starts at egress',async t=>{
+  const faults={readback:true};const {h,fill,ops}=await setup(t,{faults,licenseCount:8});
+  faults.beforeReadLease=(_id,metrics)=>{if(metrics.readbacks===3)h.advance(50_000);};
+  await fill();const first=await ops();
+  assert.equal(first.length,3);
+  assert.ok(first.every(x=>Date.parse(x.expires_at)-Date.parse(x.egress_at)===5*60_000));
+  h.advance(11_000);
+  await fill();
+  assert.equal(h.metrics.bulkCalls,1,'all three earlier sends still count even though their reservations are older than a minute');
+});
+
+test('bulk D1: current published historical windows are excluded before provider preflight',async t=>{
+  const tenantId='acct_'+'b'.repeat(32);
+  const {h,fill}=await setup(t,{tenantId,envPatch:{NODEHUB_LICENSE_PASS_BULK_TENANTS:tenantId},licenseCount:3});
+  await h.db.prepare('INSERT INTO early_match_snapshots(tenant_id,published_generation,published_at,updated_at) VALUES(?,1,?,?)').bind(tenantId,h.now(),h.now()).run();
+  await h.db.prepare("INSERT INTO early_match_license_rows(tenant_id,generation,license_id,is_leased,lease_from) VALUES(?,1,'synthetic-0',0,'2025-01-01T00:00:00Z')").bind(tenantId).run();
+  assert.equal((await fill()).created,2);
+  assert.ok(!h.creates.includes('synthetic-0'));
+});
+
+test('bulk D1: missing responses remain fenced without repeated provider recovery reads',async t=>{
+  const {h,fill,ops}=await setup(t,{licenseCount:3,faults:{bulkResponse:()=>[]}});
+  await fill();h.resetMetrics();h.advance(6*60_000);
+  await fill(0);await fill(0);
+  assert.equal(h.metrics.readbacks,0);
+  assert.equal(h.metrics.bulkCalls,0);
+  assert.ok((await ops()).every(x=>x.state==='uncertain'));
+});
+
 test('bulk D1: concurrent isolates respect one in-flight bulk call and four licenses per minute',async t=>{
   const {h,fill}=await setup(t,{providerDelayMs:5});
   await Promise.all(Array.from({length:8},()=>h.newIsolate().replenishReadyLeases({maxCreates:3})));
@@ -153,6 +183,26 @@ test('bulk contract: exact default keys, bounded IDs, and duplicate code rejecti
   assert.deepEqual(payload,{license_ids:['a','b','c'],sharePercentage:45,minUptimePercentage:55,durationMonths:12,leaseDefaultSharePercentage:45,leaseDefaultMinUptimePercentage:55,leaseDefaultDurationMonths:12,marketplaceOn:false});
   assert.throws(()=>buildBulkLeaseBody(['a','a'],{}));
   assert.ok(classifyBulkResponse([{license_id:'a',success:true,lease_id:'same',error:null},{license_id:'b',success:true,lease_id:'same',error:null}],['a','b']).every(x=>x.outcome==='unknown'));
+});
+
+test('bulk provider projection retains official point-row settings, windows and device facts with membership fallback',async()=>{
+  const session={subjectId:'synthetic-owner',walletAddress:'0x'+'a'.repeat(40),accessToken:'synthetic'};
+  const row={id:'synthetic-point',ownerWalletAddress:session.walletAddress,flagged:false,inTransit:false,
+    leaseFrom:null,leaseTo:null,deviceId:null,activationStartAt:null,activationEndAt:null,
+    settings:{leaseDefaultSharePercentage:45,leaseDefaultDurationMonths:12,leaseDefaultMinUptimePercentage:55,marketplaceOn:false}};
+  const live=createLiveData({request:async path=>{
+    if(path.endsWith('licenses_get_licenses'))return [row];
+    if(path.endsWith('licenses_get_all_ids'))return [{id:row.id,alias:null,attested:null,isBound:false,isLeased:false,flagged:false,inTransit:false}];
+    throw Error('UNEXPECTED_FIXTURE_READ');
+  }});
+  const read=()=>live.validateLicensePassSelection(session,{licenseId:row.id,ownerWalletAddress:session.walletAddress,includeWalletSettings:false});
+  const target=(await read()).target;
+  assert.deepEqual(target.leaseSettings,{sharePercentage:45,durationMonths:12,minUptimePercentage:55,marketplaceOn:false});
+  assert.doesNotThrow(()=>assertFreshBulkTarget(target,row.id,session.walletAddress));
+  row.leaseFrom='2025-01-01T00:00:00Z';row.deviceId='synthetic-bound-device';
+  const changed=(await read()).target;
+  assert.equal(changed.leaseFrom,row.leaseFrom);assert.equal(changed.deviceId,row.deviceId);
+  assert.throws(()=>assertFreshBulkTarget(changed,row.id,session.walletAddress));
 });
 
 test('bulk D1: incomplete 0053 schema blocks without falling back to single creates',async t=>{

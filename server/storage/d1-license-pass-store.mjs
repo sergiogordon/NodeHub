@@ -1665,6 +1665,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     if (!Array.isArray(operationIds) || !operationIds.length || operationIds.length > 3 || new Set(operationIds).size !== operationIds.length) throw invalid();
     const ids = JSON.stringify(operationIds.map(id => assertPattern(id,ENTRY_ID)));
     const tenant = assertPattern(tenantId,TENANT_ID), batch = assertPattern(batchId,ENTRY_ID), at = stamp(updatedAt);
+    const since = new Date(Date.parse(at)-60_000).toISOString(), expires = new Date(Date.parse(at)+5*60_000).toISOString();
     // Materialize before updating: all members pass their fences, or none
     // transition. The shared creating-row check serializes bulk egress across
     // isolates; per-license reserve still owns capacity and the 4/min budget.
@@ -1682,9 +1683,13 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     ), permitted AS MATERIALIZED (
       SELECT operation_id FROM eligible WHERE (SELECT COUNT(*) FROM eligible)=?
         AND NOT EXISTS (SELECT 1 FROM license_pass_ready_operations other WHERE other.state='creating' AND other.expires_at>?)
-    ) UPDATE license_pass_ready_operations SET state='creating',egress_at=?,updated_at=?
+        AND (SELECT COUNT(*) FROM license_pass_ready_operations recent
+          WHERE recent.egress_at>=? OR (recent.batch_id IS NULL AND recent.created_at>=?))
+          +(SELECT COUNT(*) FROM license_pass_ready_leases r WHERE r.created_at>=?
+            AND NOT EXISTS (SELECT 1 FROM license_pass_ready_operations op WHERE op.tenant_id=r.tenant_id AND op.license_id=r.license_id)) + ? <= 4
+    ) UPDATE license_pass_ready_operations SET state='creating',egress_at=?,updated_at=?,expires_at=?
       WHERE operation_id IN (SELECT operation_id FROM permitted) RETURNING operation_id`)
-      .bind(tenant,batch,ids,operationIds.length,at,at,at,operationIds.length,at,at,at).all();
+      .bind(tenant,batch,ids,operationIds.length,at,at,at,operationIds.length,at,since,since,since,operationIds.length,at,at,expires).all();
     return rowsOf(result).length === operationIds.length;
   }
 
@@ -1730,7 +1735,16 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     // time. A dispatched/uncertain operation stays excluded until readback.
     await db.prepare("UPDATE license_pass_ready_operations SET state='failed_safe',reason_code='RESERVATION_EXPIRED',updated_at=? WHERE tenant_id=? AND widget_id=? AND state='reserved' AND expires_at<=?").bind(at, tenant, widget, at).run();
     const retryBefore = new Date(Date.parse(at) - 60_000).toISOString();
-    const result = await db.prepare("SELECT * FROM license_pass_ready_operations WHERE tenant_id=? AND widget_id=? AND ((state='uncertain' AND updated_at<=?) OR (state='creating' AND expires_at<=?)) ORDER BY updated_at,operation_id LIMIT ?").bind(tenant, widget, retryBefore, at, assertLimit(limit)).all();
+    const bulk = await bulkReadySchemaAvailable();
+    if (bulk) await db.prepare(`UPDATE license_pass_ready_operations SET state='uncertain',reason_code='BULK_RESPONSE_UNRECORDED',updated_at=?
+      WHERE tenant_id=? AND widget_id=? AND batch_id IS NOT NULL AND state='creating' AND expires_at<=?
+        AND (provider_outcome<>'success' OR response_code_hmac IS NULL)`).bind(at,tenant,widget,at).run();
+    // Unrecorded/missing responses need owner investigation, not a permanent
+    // loop of provider reads that cannot establish the original response code.
+    const knownResponse = bulk ? "AND (batch_id IS NULL OR (provider_outcome='success' AND response_code_hmac IS NOT NULL))" : '';
+    const result = await db.prepare(`SELECT * FROM license_pass_ready_operations WHERE tenant_id=? AND widget_id=?
+      AND ((state='uncertain' AND updated_at<=?) OR (state='creating' AND expires_at<=?)) ${knownResponse}
+      ORDER BY updated_at,operation_id LIMIT ?`).bind(tenant, widget, retryBefore, at, assertLimit(limit)).all();
     return rowsOf(result).map(row => ({ operationId: assertPattern(row.operation_id, ENTRY_ID), tenantId: tenant, widgetId: widget, entryId: assertPattern(row.entry_id, ENTRY_ID), licenseId: assertPattern(row.license_id, LICENSE_ID), configRevision: integer(row.config_revision, 1, Number.MAX_SAFE_INTEGER), selectedGroupId: row.selected_group_id == null ? null : assertPattern(row.selected_group_id, GROUP_ID), terms: validatedPassTerms(JSON.parse(row.terms_json)), state: row.state, reasonCode: maybeText(row.reason_code, /^[A-Z0-9_]{1,80}$/), createdAt:stamp(row.created_at), batchId:row.batch_id ?? null, egressAt:row.egress_at ?? null, providerOutcome:row.provider_outcome ?? null, responseCodeHmac:row.response_code_hmac ?? null, updatedAt: stamp(row.updated_at) }));
   }
 
@@ -2877,7 +2891,12 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
         AND d.state = 'open' AND d.scalable_mode = 1 AND d.explicit_opt_in = 1
         AND NOT EXISTS (SELECT 1 FROM license_pass_ready_leases r WHERE r.tenant_id = p.tenant_id AND r.license_id = p.license_id AND r.state = 'ready')
       ORDER BY p.added_at, p.entry_id LIMIT ?`;
-    const freshSql = freshOnly && priority ? sql.replace('ORDER BY (CASE', 'AND f.observed_lease_end_at IS NULL ORDER BY (CASE') : sql;
+    const freshSql = freshOnly && priority ? sql.replace('ORDER BY (CASE', `AND f.observed_lease_end_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM early_match_license_rows e JOIN early_match_snapshots snap
+        ON snap.tenant_id=e.tenant_id AND snap.published_generation=e.generation
+        WHERE e.tenant_id=p.tenant_id AND e.license_id=p.license_id
+          AND (COALESCE(e.lease_from,'')<>'' OR COALESCE(e.lease_to,'')<>'' OR COALESCE(e.lease_id,'')<>''
+            OR COALESCE(e.lease_user_id,'')<>'' OR COALESCE(e.is_leased,1)<>0)) ORDER BY (CASE`) : sql;
     const guardedSql = await readyOperationSchemaAvailable() ? guardReadyLeases(freshSql, false, true) : freshSql;
     const result = priority
       ? await db.prepare(guardedSql).bind(tenant, widget, at, at, assertLimit(limit)).all()

@@ -40,7 +40,7 @@
       },
       "server/storage/d1-license-pass-store.mjs": {
         "before": "f30408819a1383fd60099366f9f5baf2d3afae1543a7d09b7d9d07449d9fe64e",
-        "after": "62b7897a26a6721133b37e134fd779504618c71d0e10500134bdf822db2ad002"
+        "after": "4de83c9ee0ca7c193a49b0492b163dc455981aa5c1b0d542265325c825b15c8c"
       }
     },
     "server/owner-manual-api.mjs": {

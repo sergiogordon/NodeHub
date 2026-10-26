@@ -134,6 +134,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     },
     readLeaseCode: async (_session, id) => {
       metrics.readbacks++;
+      await faults.beforeReadLease?.(id,metrics);
       if (faults.rejectReadback && failLicenseIds.has(id) && metrics.createAttempts > 0) throw new ProviderError("PROVIDER_HTTP_503", 503);
       if ((readbackFail || faults.readback) && leases.has(id)) throw new ProviderError("PROVIDER_HTTP_503", 503);
       if (failLicenseIds.has(id)) return null;
