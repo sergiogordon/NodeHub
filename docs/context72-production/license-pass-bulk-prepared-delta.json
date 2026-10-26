@@ -1,0 +1,93 @@
+{
+  "baselineSource": "923bade98f0be01f1cffb5b27e52a1f118d87e09",
+  "purpose": "Bounded official bulk preparation with per-license durable results, encrypted stock, original-term preservation and PR165 atomic claims.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/license-pass-bulk.mjs",
+    "server/license-pass-ready-create.mjs",
+    "server/license-pass.mjs",
+    "server/live-data.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/license-pass-bulk.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0053_license_pass_bulk_operations.sql",
+      "sha256": "0cf52b8d0377b23322881f131116022e150e2a9fb2202b2948db20636945e3f1"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass-bulk.mjs": {
+        "before": null,
+        "after": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02",
+        "after": "4d7c39a865faf3d2e6a5ea0ef859f62e00da63c13449872fac39d3b652ae7e11"
+      },
+      "server/license-pass.mjs": {
+        "before": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15",
+        "after": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1"
+      },
+      "server/live-data.mjs": {
+        "before": "0a073fc9cda58e807c1d7aadcebc50c605a746c8afe58f25e2889dc25204a6ed",
+        "after": "ac66c40d1c517eea5bed627197c58db459d3c743a84f7d827ece83a5148b48b4"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "f30408819a1383fd60099366f9f5baf2d3afae1543a7d09b7d9d07449d9fe64e",
+        "after": "62b7897a26a6721133b37e134fd779504618c71d0e10500134bdf822db2ad002"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-bulk.mjs": {
+        "before": null,
+        "after": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02",
+        "after": "4d7c39a865faf3d2e6a5ea0ef859f62e00da63c13449872fac39d3b652ae7e11"
+      },
+      "server/license-pass.mjs": {
+        "before": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15",
+        "after": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1"
+      },
+      "server/live-data.mjs": {
+        "before": "0a073fc9cda58e807c1d7aadcebc50c605a746c8afe58f25e2889dc25204a6ed",
+        "after": "ac66c40d1c517eea5bed627197c58db459d3c743a84f7d827ece83a5148b48b4"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-bulk.mjs": {
+        "before": null,
+        "after": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02",
+        "after": "4d7c39a865faf3d2e6a5ea0ef859f62e00da63c13449872fac39d3b652ae7e11"
+      },
+      "server/license-pass.mjs": {
+        "before": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15",
+        "after": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-bulk.mjs": {
+        "before": null,
+        "after": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15"
+      },
+      "server/license-pass-ready-create.mjs": {
+        "before": "67eea22c01bebf54ced78018dad093261b352d987605eebbe523708e588ecc02",
+        "after": "4d7c39a865faf3d2e6a5ea0ef859f62e00da63c13449872fac39d3b652ae7e11"
+      },
+      "server/license-pass.mjs": {
+        "before": "c2187fbcc490813bb1bd65b7e02c9184715b37154cee953182a26d32f4974e15",
+        "after": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1"
+      }
+    }
+  }
+}

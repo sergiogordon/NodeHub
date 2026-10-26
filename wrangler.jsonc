@@ -185,6 +185,9 @@
         // Wallet-inventory create-lease opt-in. Live mutations and scalable
         // mode are unchanged and still required.
         "NODEHUB_LICENSE_PASS_ISSUING": "1",
+        // Verified bulk API rollout for this owner only. Other tenants retain
+        // the existing producer. 0053 is required before this flag is deployed.
+        "NODEHUB_LICENSE_PASS_BULK_TENANTS": "acct_0a61587b405e4210b9fce96dbf3b498b",
         // Deliver verified existing codes; never create leases for a visitor
         // or during background stocking. Original terms remain untouched.
         "NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY": "0",
