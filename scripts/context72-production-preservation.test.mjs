@@ -25,7 +25,15 @@ const burstCapacity=JSON.parse(readFileSync(new URL('../docs/context72-productio
 assert.equal(burstCapacity.baselineSource,'fef307f769f9d504e242199721d37883c148921a');
 assert.equal(burstCapacity.productionDeploymentVerified,false);
 assert.equal(burstCapacity.productionMigrationApplied,false);
-const graphBeforeBurst=(root,entry)=>revertGraph(localGraph(root,entry),burstCapacity.graphs[entry]);
+const bulkPrepared=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-bulk-prepared-delta.json',import.meta.url)));
+assert.equal(bulkPrepared.baselineSource,'923bade98f0be01f1cffb5b27e52a1f118d87e09');
+assert.deepEqual(bulkPrepared.allowedPaths,['server/license-pass-bulk.mjs','server/license-pass-ready-create.mjs','server/license-pass.mjs','server/live-data.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(bulkPrepared.addedRuntimeFiles,['server/license-pass-bulk.mjs']);
+assert.equal(bulkPrepared.productionDeploymentVerified,false);
+assert.equal(bulkPrepared.productionMigrationApplied,false);
+for(const migration of bulkPrepared.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
+const graphBeforeBulk=(root,entry)=>revertGraph(localGraph(root,entry),bulkPrepared.graphs[entry]);
+const graphBeforeBurst=(root,entry)=>revertGraph(graphBeforeBulk(root,entry),burstCapacity.graphs[entry]);
 const graphBeforeReadyPoolAutomation=(root,entry)=>revertGraph(graphBeforeBurst(root,entry),readyPoolAutomation.graphs[entry]);
 const graphBeforeGrokLease=(root,entry)=>revertGraph(graphBeforeReadyPoolAutomation(root,entry),grokLeaseExtend.graphs[entry]);
 const graphBeforeUnboundStock=(root,entry)=>revertGraph(graphBeforeGrokLease(root,entry),unboundStock.graphs[entry]);
@@ -823,7 +831,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(burstCapacity.graphs[entry]??{})) {
    assert.ok(burstCapacity.allowedPaths.includes(path),'burst capacity stays within the declared pass runtime');
    assert.equal(expected[path]??null,change.before,'burst capacity starts from reviewed main bytes');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'burst capacity binds exact candidate bytes');
+   assert.equal(change.after,graphBeforeBulk(root,entry)[path]??null,'burst capacity binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(bulkPrepared.graphs[entry]??{})) {
+   assert.ok(bulkPrepared.allowedPaths.includes(path),'bulk preparation stays within its declared runtime scope');
+   assert.equal(expected[path]??null,change.before,'bulk preparation starts from reviewed PR165');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'bulk preparation binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

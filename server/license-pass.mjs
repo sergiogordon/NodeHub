@@ -87,6 +87,7 @@ import {
 import { LICENSE_PASS_GROUP_OVERRIDE_REVALIDATION, revalidateLicensePassGroupOverride } from "./license-pass-group-overrides.mjs";
 import { CAP1_PILOT_ORIGIN, cap1PilotProfile, assertCap1PilotOwner, assertCap1PilotPolicy, assertCap1PilotLicense } from "./license-pass-cap1-pilot.mjs";
 import { ProviderError } from "./provider-http.mjs";
+import { LICENSE_PASS_BULK_MAX, LICENSE_PASS_BULK_COMMAND, bulkReadyTenantEnabled, buildBulkLeaseBody, assertFreshBulkTarget, classifyBulkResponse, verifyBulkLeaseReadback, verifyBulkLeaseSettings } from './license-pass-bulk.mjs';
 
 /** How long one claimed pass holds its pool entry. */
 export const LICENSE_PASS_RESERVATION_TTL_MS = 15 * 60 * 1000;
@@ -2732,6 +2733,103 @@ export function createLicensePass({
     }
   }
 
+  async function issueReadyBatch(session, config, candidates) {
+    if (store.durable !== true || typeof store.bulkReadySchemaAvailable !== 'function' || !await store.bulkReadySchemaAvailable()) {
+      throw invalid('LICENSE_PASS_BULK_SCHEMA_REQUIRED',503);
+    }
+    const batchId = createId('lpb'), prepared = [];
+    let attempted = 0, candidateFailures = 0, created = 0, batchError = null, blocked = false;
+    const termsFor = candidate => validatedPassTerms({ sharePercentage:config.sharePercentage,durationMonths:config.durationMonths,
+      minUptimePercentage:config.minUptimePercentage,marketplaceOn:config.marketplaceOn,
+      ...(config.groupOverrides?.find(row => row.groupId === candidate.selectedGroupId)?.leaseTerms ?? {}) });
+    for (const candidate of candidates.slice(0,LICENSE_PASS_BULK_MAX)) {
+      const terms = termsFor(candidate);
+      if (prepared.length && JSON.stringify(terms) !== JSON.stringify(prepared[0].terms)) continue;
+      const operation = await store.reserveReadyLeaseOperation({ operationId:createId('lpo'),tenantId:config.tenantId,widgetId:config.widgetId,
+        entryId:candidate.entryId,licenseId:candidate.licenseId,configRevision:config.revision,terms,createdAt:stamp(),expiresAt:new Date(now()+5*60_000).toISOString() });
+      if (!operation) continue;
+      attempted += 1;
+      try {
+        const verified = await validateWalletTarget(session,config.tenantId,{ licenseId:candidate.licenseId,selectedGroupId:candidate.selectedGroupId,
+          ownerSubjectId:config.ownerSubjectId,ownerWalletAddress:config.ownerWalletAddress,termsSnapshot:terms },config);
+        assertFreshBulkTarget(verified.target,candidate.licenseId,config.ownerWalletAddress);
+        const existing = await readLeaseCode(session,candidate.licenseId,{timeoutMs:LICENSE_PASS_ISSUANCE_TIMEOUT_MS});
+        if (existing !== null) throw invalid('LICENSE_PASS_EXISTING_CODE_REQUIRES_STOCK_REVIEW',409);
+        prepared.push({candidate,operation,terms});
+      } catch (error) {
+        await store.updateReadyLeaseOperation({tenantId:config.tenantId,operationId:operation.operationId,state:'failed_safe',reasonCode:'BULK_PREFLIGHT_FAILED',updatedAt:stamp()});
+        candidateFailures += 1;
+        await recordReadyCreateCandidateFailure(config,candidate,error);
+        if (!isReadyCreateProviderCooldownError(error)) { blocked = true; break; }
+      }
+    }
+    const settleUnstarted = async () => {
+      for (const item of prepared) await store.updateReadyLeaseOperation({tenantId:config.tenantId,operationId:item.operation.operationId,state:'failed_safe',reasonCode:'BULK_NOT_DISPATCHED',updatedAt:stamp()});
+    };
+    if (!prepared.length || blocked) { await settleUnstarted(); return {created,attempted,candidateFailures,blocked}; }
+    let egressAt;
+    try {
+      for (const item of prepared) {
+        if (!await store.tagReadyLeaseBatch({tenantId:config.tenantId,operationId:item.operation.operationId,batchId,batchSize:prepared.length})) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY',429);
+      }
+      const latestSession = await getProviderSession(config.tenantId), current = await currentConfig(config.tenantId,config.widgetId);
+      if (!readyPoolEnabled() || !bulkReadyTenantEnabled(env,config.tenantId)) throw invalid('LICENSE_PASS_GENERATION_DISABLED',503);
+      if (current?.state !== 'open' || current.revision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT',409);
+      egressAt = stamp();
+      if (!await store.beginReadyLeaseBatch({tenantId:config.tenantId,batchId,operationIds:prepared.map(item=>item.operation.operationId),updatedAt:egressAt})) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY',429);
+      // All operation fences and egress evidence have committed. Exactly one
+      // non-retrying request; defaults and lease terms are in this same RPC.
+      let response;
+      try {
+        response = await request(LICENSE_PASS_BULK_COMMAND.path,{method:LICENSE_PASS_BULK_COMMAND.method,accessToken:latestSession.accessToken,
+          body:buildBulkLeaseBody(prepared.map(item=>item.candidate.licenseId),prepared[0].terms),timeoutMs:LICENSE_PASS_ISSUANCE_TIMEOUT_MS});
+      } catch (error) { batchError = error; }
+      const outcomes = classifyBulkResponse(response,prepared.map(item=>item.candidate.licenseId));
+      for (let i=0;i<prepared.length;i++) {
+        const {candidate,operation,terms} = prepared[i], outcome = outcomes[i];
+        try {
+          if (!await store.noteReadyLeaseBatchResult({tenantId:config.tenantId,operationId:operation.operationId,outcome:outcome.outcome,
+            leaseCode:outcome.code,reasonCode:outcome.reason})) throw invalid('LICENSE_PASS_READY_STORAGE_UNCONFIRMED',503);
+          // A missing/unknown response remains fenced for owner review. No
+          // transport failure or guessed result can turn a foreign code ready.
+          if (!['success','error'].includes(outcome.outcome)) throw invalid(outcome.reason,502);
+          const code = await readLeaseCode(await getProviderSession(config.tenantId),candidate.licenseId,{timeoutMs:LICENSE_PASS_ISSUANCE_TIMEOUT_MS});
+          if (outcome.outcome === 'error' && code === null) {
+            await store.updateReadyLeaseOperation({tenantId:config.tenantId,operationId:operation.operationId,state:'rejected',reasonCode:outcome.reason,updatedAt:stamp()});
+            await recordReadyCreateCandidateFailure(config,candidate,invalid(outcome.reason,409));
+            candidateFailures += 1;
+            continue;
+          }
+          if (outcome.outcome !== 'success') throw invalid('LEASE_CODE_GENERATION_UNCONFIRMED',502);
+          const verified = await validateWalletTarget(await getProviderSession(config.tenantId),config.tenantId,{licenseId:candidate.licenseId,
+            selectedGroupId:candidate.selectedGroupId,ownerSubjectId:config.ownerSubjectId,ownerWalletAddress:config.ownerWalletAddress,termsSnapshot:terms},config);
+          if (verified.target.leaseUserId || verified.target.deviceId || verified.target.activationStartAt || verified.target.activationEndAt) throw invalid('LICENSE_PASS_ALREADY_LEASED',409);
+          verifyBulkLeaseSettings(verified.target,terms);
+          const lease = verifyBulkLeaseReadback(code,{licenseId:candidate.licenseId,terms,egressAt,nowMs:now(),expectedCode:outcome.code});
+          const latest = await currentConfig(config.tenantId,config.widgetId);
+          if (latest?.revision !== config.revision || latest.state !== 'open' || !readyPoolEnabled()) throw invalid('LICENSE_PASS_EDIT_CONFLICT',409);
+          if (!await store.putReadyLease({tenantId:config.tenantId,widgetId:config.widgetId,entryId:candidate.entryId,licenseId:candidate.licenseId,
+            leaseCode:lease.code,leaseStartAt:lease.startAt,leaseEndAt:lease.endAt,sharePercentage:lease.sharePercentage,minUptimePercentage:lease.minUptimePercentage,
+            durationMonths:terms.durationMonths,marketplaceOn:terms.marketplaceOn,verifiedAt:stamp()})) throw invalid('LICENSE_PASS_READY_STORAGE_UNCONFIRMED',503);
+          await store.updateReadyLeaseOperation({tenantId:config.tenantId,operationId:operation.operationId,state:'ready',updatedAt:stamp()});
+          created += 1;
+        } catch (error) {
+          blocked = true;
+          candidateFailures += 1;
+          await store.updateReadyLeaseOperation({tenantId:config.tenantId,operationId:operation.operationId,state:'uncertain',reasonCode:'BULK_READBACK_UNCONFIRMED',updatedAt:stamp()});
+          logReadyCreateProviderFailure({tenantId:config.tenantId,widgetId:config.widgetId,licenseId:candidate.licenseId,error});
+        }
+      }
+    } catch (error) {
+      // failed_safe transitions only reserved rows. If batch begin committed
+      // but its receipt was lost, creating rows retain their recovery fence.
+      await settleUnstarted();
+      blocked = true;
+      batchError = error;
+    }
+    return {created,attempted,candidateFailures,blocked:blocked || Boolean(batchError),limited:batchError?.status===429 || batchError?.code==='PROVIDER_HTTP_429'};
+  }
+
   async function recoverReadyLeaseOperations(session, config) {
     if (typeof store.listReadyLeaseOperations !== 'function') return 0;
     let recovered = 0;
@@ -2744,8 +2842,14 @@ export function createLicensePass({
         // The revision also changes for creation-limit-only edits. This path
         // only reads an already-dispatched operation; validate its original
         // terms/group against current ownership and policy instead.
-        await validateWalletTarget(session, config.tenantId, { licenseId: operation.licenseId, selectedGroupId: operation.selectedGroupId, ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot: operation.terms }, config);
+        const recoveredTarget = await validateWalletTarget(session, config.tenantId, { licenseId: operation.licenseId, selectedGroupId: operation.selectedGroupId, ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot: operation.terms }, config);
         const code = await readLeaseCode(session, operation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+        if (operation.batchId) {
+          if (recoveredTarget.target.leaseUserId || recoveredTarget.target.deviceId || recoveredTarget.target.activationStartAt || recoveredTarget.target.activationEndAt) throw invalid('LICENSE_PASS_ALREADY_LEASED',409);
+          verifyBulkLeaseSettings(recoveredTarget.target,operation.terms);
+          if (!await store.matchesReadyLeaseBatchResponse({operation,leaseCode:code?.leaseCode})) throw invalid('LEASE_CODE_GENERATION_UNCONFIRMED',502);
+          verifyBulkLeaseReadback(code,{licenseId:operation.licenseId,terms:operation.terms,egressAt:operation.egressAt,nowMs:now()});
+        }
         if (code === null && operation.reasonCode === 'PROVIDER_HTTP_400') {
           await store.updateReadyLeaseOperation({ tenantId: config.tenantId, operationId: operation.operationId, state: 'rejected', reasonCode: 'PROVIDER_HTTP_400', updatedAt: stamp() });
           continue;
@@ -2828,6 +2932,16 @@ export function createLicensePass({
         // read-only maintenance of codes that already exist.
         if (existingCodesOnly() || limit === 0 || created >= budget) continue;
         let readyCount = await store.countReadyLeases({ tenantId, widgetId, nowAt: stamp() });
+        if (bulkReadyTenantEnabled(env,tenantId)) {
+          const size = Math.min(limit-readyCount,budget-created,LICENSE_PASS_BULK_MAX);
+          if (size>0) {
+            const candidates = await store.listReadyLeaseCandidates({tenantId,widgetId,limit:size,nowAt:stamp(),freshOnly:true});
+            const result = await issueReadyBatch(session,config,candidates);
+            created += result.created; attempted += result.attempted; candidateFailures += result.candidateFailures;
+            if (result.blocked || result.limited) return {created,skipped:false,blocked:result.blocked,limited:result.limited,attempted,candidateFailures,reviewed};
+          }
+          continue;
+        }
         const successCap = Math.min(limit - readyCount, budget - created, 2);
         let widgetCreated = 0;
         let widgetAttempts = 0;
@@ -2852,7 +2966,11 @@ export function createLicensePass({
             if (!isReadyCreateProviderCooldownError(error)) return { created, skipped: false, blocked: true, attempted, candidateFailures };
           }
         }
-      } catch { /* one pass must not stop the others */ }
+      } catch (error) {
+        if (bulkReadyTenantEnabled(env,tenantId)) return {created,skipped:false,blocked:true,attempted,candidateFailures,reviewed,
+          reason:error?.code === 'LICENSE_PASS_BULK_SCHEMA_REQUIRED' ? error.code : 'LICENSE_PASS_BULK_BLOCKED'};
+        // One legacy pass must not stop the others.
+      }
     }
     return { created, skipped: budget < 1 && reviewed === 0, attempted, candidateFailures, reviewed };
   }
@@ -3759,7 +3877,7 @@ export function createLicensePass({
         await store.completeReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp(), repeat: false });
         return { state: 'done' };
       }
-      const result = await fillReadyLeasePool({ maxCreates: 2, tenantId: job.tenantId, widgetId: job.widgetId });
+      const result = await fillReadyLeasePool({ maxCreates: bulkReadyTenantEnabled(env,job.tenantId) ? 3 : 2, tenantId: job.tenantId, widgetId: job.widgetId });
       const repeat = config.readyLeaseLimit > 0 || existingCodesOnly() || await store.hasReadyLeaseMaintenance?.({ tenantId: job.tenantId, widgetId: job.widgetId }) === true;
       const next = await store.completeReadyLeaseJob({ jobId: job.jobId, generation, nowAt: stamp(), repeat });
       if (!next) return { state: 'busy' };

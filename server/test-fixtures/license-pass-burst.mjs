@@ -5,6 +5,7 @@ import { createD1LicensePassStore } from "../storage/d1-license-pass-store.mjs";
 import { createSqliteD1 } from "../storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "../storage/migration-fixtures.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from "../license-pass-provider.mjs";
+import { LICENSE_PASS_BULK_COMMAND } from '../license-pass-bulk.mjs';
 const ACCOUNT = "acct_synthetic_pilot";
 export const SITE = "https://unetwork.crowncapitalventures.us";
 export const START = Date.parse("2026-10-01T00:00:00.000Z");
@@ -12,7 +13,7 @@ const OWNER_WALLET = `0x${"a".repeat(40)}`;
 const READY_POOL_ENV = { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: "0", NODEHUB_GROK_LICENSE_PASS_READY_POOL: "1" };
 export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), rowsPatch = () => {}, envPatch = {}, settingsFail = false, readbackFail = false, providerDelayMs = 0, dbOverride = null, createBudget = Infinity, tenantId = ACCOUNT, ownerSubjectId = `owner-${tenantId}`, ownerWallet = OWNER_WALLET, faults = {}, groupData = [], sendReadyQueue = null } = {}) {
   const rawDb = dbOverride ?? createSqliteD1();
-  const metrics = { dbCalls: 0, sqlStatements: 0, batches: 0, settings: 0, createAttempts: 0, readbacks: 0, targetReads: 0, sessions: 0, admissionChecks: 0 };
+  const metrics = { dbCalls: 0, sqlStatements: 0, batches: 0, settings: 0, createAttempts: 0, bulkCalls:0, readbacks: 0, targetReads: 0, sessions: 0, admissionChecks: 0 };
   const handle = stmt => ({ ...stmt, __source: stmt,
     bind: (...args) => handle(stmt.bind(...args)),
     all: async () => { metrics.dbCalls++; metrics.sqlStatements++; return stmt.all(); },
@@ -29,6 +30,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     isBound: false,
     flagged: false,
     inTransit: false,
+    leaseFrom:null,leaseTo:null,deviceId:null,activationStartAt:null,activationEndAt:null,
   }]));
   rowsPatch(rows);
   const creates = [];
@@ -100,6 +102,24 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     request: async (path, request) => {
       if (path === LICENSE_PASS_SETTINGS_COMMAND.path) { metrics.settings++; if (settingsFail || faults.settings) throw new ProviderError("PROVIDER_HTTP_503", 503); }
       if (providerDelayMs) await new Promise(resolve => setTimeout(resolve, providerDelayMs));
+      if (path === LICENSE_PASS_BULK_COMMAND.path) {
+        metrics.bulkCalls++;
+        await faults.beforeBulk?.(request);
+        const results = request.body.license_ids.map(licenseId => {
+          metrics.createAttempts++;
+          if (metrics.createAttempts>createBudget) throw new ProviderError('PROVIDER_HTTP_429',429);
+          if (failLicenseIds.has(licenseId) || leases.has(licenseId)) return {license_id:licenseId,success:false,lease_id:null,error:'SYNTHETIC_REJECTED'};
+          const code = `SYNTHETIC-CODE-${tenantId}-${licenseId}`;
+          const startAt = new Date(clock).toISOString(), endAt = new Date(clock+request.body.durationMonths*365.25/12*86400000).toISOString();
+          creates.push(licenseId);
+          leases.set(licenseId,{licenseId,leaseCode:code,sharePercentage:request.body.sharePercentage,minUptimePercentage:request.body.minUptimePercentage,startAt,endAt});
+          Object.assign(rows.get(licenseId),{leaseFrom:startAt,leaseTo:endAt,leaseSettings:{sharePercentage:request.body.sharePercentage,
+            durationMonths:request.body.durationMonths,minUptimePercentage:request.body.minUptimePercentage,marketplaceOn:request.body.marketplaceOn}});
+          return {license_id:licenseId,success:true,lease_id:code,error:null};
+        });
+        if (faults.bulkError) throw new ProviderError(faults.bulkError,502);
+        return faults.bulkResponse ? faults.bulkResponse(results,leases) : results;
+      }
       if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) {
         metrics.createAttempts++;
         if (metrics.createAttempts > createBudget) throw new ProviderError("PROVIDER_HTTP_429",429);
@@ -114,6 +134,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     },
     readLeaseCode: async (_session, id) => {
       metrics.readbacks++;
+      await faults.beforeReadLease?.(id,metrics);
       if (faults.rejectReadback && failLicenseIds.has(id) && metrics.createAttempts > 0) throw new ProviderError("PROVIDER_HTTP_503", 503);
       if ((readbackFail || faults.readback) && leases.has(id)) throw new ProviderError("PROVIDER_HTTP_503", 503);
       if (failLicenseIds.has(id)) return null;
@@ -129,7 +150,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
   };
   const feature = createLicensePass(dependencies);
   return {
-    feature,
+    feature, env:dependencies.env,
     tenantId, ownerWallet, leases, faults, admissions, failLicenseIds, now: () => clock,
     newFeature: () => createLicensePass(dependencies),
     newIsolate: () => createLicensePass({ ...dependencies, store:createD1LicensePassStore({db,storageKey:'5b'.repeat(32)}) }),
