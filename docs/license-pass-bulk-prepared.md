@@ -100,7 +100,8 @@ GET-only production smoke and aggregate operation/stock counts separately.
 No real customer claim or extra bulk test is required for release. If stock is
 already at target, record that live Worker bulk egress has not yet occurred.
 
-Rollback disables the tenant flag via a reviewed source release or republishes
-the prior verified Worker. Keep additive schema, encrypted stock and operation
-history. Investigate uncertain operations; never delete them or reclaim leases
-as rollback cleanup.
+Rollback disables the tenant flag in a reviewed source release that retains
+the batch ledger and HMAC recovery checks. A Worker from before 0053 must remain
+issuance-frozen: it cannot interpret the new batch uncertainty evidence safely.
+Keep additive schema, encrypted stock and operation history. Investigate
+uncertain operations; never delete them or reclaim leases as rollback cleanup.

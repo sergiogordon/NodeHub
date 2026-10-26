@@ -163,6 +163,22 @@ test('bulk D1: concurrent isolates respect one in-flight bulk call and four lice
   await fill(); assert.ok(h.metrics.createAttempts<=4);
 });
 
+test('bulk D1: a second batch cannot dispatch while the first RPC is in flight',async t=>{
+  let release,entered;
+  const barrier=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+  const faults={beforeBulk:async()=>{entered();await barrier;}};
+  const {h,fill}=await setup(t,{faults,licenseCount:8});
+  const first=fill(2);await started;
+  try {
+    const second=await h.newIsolate().replenishReadyLeases({maxCreates:2});
+    assert.equal(second.created,0);
+    assert.equal(second.blocked,true);
+    assert.equal(h.metrics.bulkCalls,1);
+  } finally {release();}
+  assert.equal((await first).created,2);
+  assert.equal(h.metrics.bulkCalls,1);
+});
+
 test('bulk D1: existing codes and old windows are never overwritten',async t=>{
   const {h,fill}=await setup(t,{licenseCount:3,rowsPatch:rows=>{rows.get('synthetic-1').leaseFrom='2025-01-01T00:00:00Z';}});
   h.leases.set('synthetic-0',{leaseCode:'SYNTHETIC-EXTERNAL-CODE',endAt:'2027-01-01T00:00:00Z'});
