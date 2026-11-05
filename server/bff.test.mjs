@@ -288,6 +288,7 @@ describe("live sign-out reply", () => {
       walletAddress: null,
       chainId: null,
       expiresAt: null,
+      providerSession: null,
       upstreamRevoked: true,
     });
   });

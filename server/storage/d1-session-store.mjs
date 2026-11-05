@@ -103,6 +103,58 @@ WHERE id = ? AND expires_at = ? AND expires_at > ? AND encrypted_refresh_token =
 // fresh isolate pays the same fixed cost whether the database holds ten rows or
 // ten million.
 const CHALLENGE_PROBE_SELECT = `SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges WHERE expires_at > ? ORDER BY id LIMIT ${KEY_PROBE_ROWS}`;
+
+const REFRESH_CONTROL_SELECT = "SELECT session_id, lease_owner, lease_expires_at, needs_reconnect, reconnect_reason, last_refresh_at, last_refresh_outcome, updated_at FROM session_refresh_control WHERE session_id = ? LIMIT 1";
+const REFRESH_CONTROL_ACQUIRE = `INSERT INTO session_refresh_control (
+  session_id, lease_owner, lease_expires_at, needs_reconnect, reconnect_reason, last_refresh_at, last_refresh_outcome, updated_at
+) VALUES (?, ?, ?, 0, NULL, NULL, NULL, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+  lease_owner = excluded.lease_owner,
+  lease_expires_at = excluded.lease_expires_at,
+  updated_at = excluded.updated_at
+WHERE session_refresh_control.needs_reconnect = 0
+  AND (
+    session_refresh_control.lease_owner IS NULL
+    OR session_refresh_control.lease_expires_at IS NULL
+    OR session_refresh_control.lease_expires_at <= excluded.updated_at
+    OR session_refresh_control.lease_owner = excluded.lease_owner
+  )
+RETURNING session_id, needs_reconnect`;
+const REFRESH_CONTROL_RELEASE = `UPDATE session_refresh_control
+SET lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+WHERE session_id = ? AND lease_owner = ?`;
+const REFRESH_CONTROL_MARK_RECONNECT = `INSERT INTO session_refresh_control (
+  session_id, lease_owner, lease_expires_at, needs_reconnect, reconnect_reason, last_refresh_at, last_refresh_outcome, updated_at
+) VALUES (?, NULL, NULL, 1, ?, ?, 'failed_reconnect', ?)
+ON CONFLICT(session_id) DO UPDATE SET
+  lease_owner = NULL,
+  lease_expires_at = NULL,
+  needs_reconnect = 1,
+  reconnect_reason = excluded.reconnect_reason,
+  last_refresh_at = excluded.last_refresh_at,
+  last_refresh_outcome = 'failed_reconnect',
+  updated_at = excluded.updated_at`;
+const REFRESH_CONTROL_CLEAR_RECONNECT = `UPDATE session_refresh_control
+SET needs_reconnect = 0, reconnect_reason = NULL, last_refresh_at = ?, last_refresh_outcome = ?, updated_at = ?
+WHERE session_id = ?`;
+const REFRESH_CONTROL_RECORD_OUTCOME = `INSERT INTO session_refresh_control (
+  session_id, lease_owner, lease_expires_at, needs_reconnect, reconnect_reason, last_refresh_at, last_refresh_outcome, updated_at
+) VALUES (?, NULL, NULL, 0, NULL, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+  last_refresh_at = excluded.last_refresh_at,
+  last_refresh_outcome = excluded.last_refresh_outcome,
+  updated_at = excluded.updated_at,
+  needs_reconnect = CASE WHEN excluded.last_refresh_outcome = 'failed_reconnect' THEN 1 ELSE session_refresh_control.needs_reconnect END`;
+const SESSION_SELECT_PROACTIVE = `SELECT s.id, s.account_id, s.access_expires_at, s.expires_at
+FROM sessions s
+LEFT JOIN session_refresh_control c ON c.session_id = s.id
+WHERE s.expires_at > ?
+  AND s.access_expires_at > ?
+  AND s.access_expires_at <= ?
+  AND IFNULL(c.needs_reconnect, 0) = 0
+ORDER BY s.access_expires_at ASC
+LIMIT ?`;
+
 const SESSION_PROBE_SELECT = `SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE expires_at > ? ORDER BY id LIMIT ${KEY_PROBE_ROWS}`;
 const CHALLENGE_PURGE = "DELETE FROM auth_challenges WHERE expires_at <= ?";
 const SESSION_PURGE = "DELETE FROM sessions WHERE expires_at <= ?";
@@ -933,7 +985,213 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     return null;
   }
 
-  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, isSessionActive, loadSessionByTenant, revokeChallenge, unreadable: () => ({ ...unreadable }) });
+
+  function refreshControlHealth(row) {
+    if (!row) {
+      return {
+        needsReconnect: false,
+        reconnectReason: null,
+        lastRefreshAt: null,
+        lastRefreshOutcome: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+      };
+    }
+    return {
+      needsReconnect: Number(row.needs_reconnect) === 1,
+      reconnectReason: typeof row.reconnect_reason === "string" ? row.reconnect_reason : null,
+      lastRefreshAt: Number.isFinite(Number(row.last_refresh_at)) ? Number(row.last_refresh_at) : null,
+      lastRefreshOutcome: typeof row.last_refresh_outcome === "string" ? row.last_refresh_outcome : null,
+      leaseOwner: typeof row.lease_owner === "string" ? row.lease_owner : null,
+      leaseExpiresAt: Number.isFinite(Number(row.lease_expires_at)) ? Number(row.lease_expires_at) : null,
+    };
+  }
+
+  async function readSessionProviderHealth(id) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return null;
+    const sessionRows = rowsOf(await db.prepare(SESSION_SELECT_ONE).bind(id, now()).all());
+    const sessionRow = sessionRows[0];
+    if (!sessionRow) return null;
+    let control = null;
+    try {
+      control = rowsOf(await db.prepare(REFRESH_CONTROL_SELECT).bind(id).all())[0] ?? null;
+    } catch (error) {
+      // Migration 0054 may not be applied yet; health degrades to access expiry only.
+      if (!/no such table/i.test(String(error?.message ?? error))) throw error;
+    }
+    const health = refreshControlHealth(control);
+    return {
+      sessionId: id,
+      accessExpiresAt: Number(sessionRow.access_expires_at),
+      sessionExpiresAt: Number(sessionRow.expires_at),
+      needsReconnect: health.needsReconnect,
+      reconnectReason: health.reconnectReason,
+      lastRefreshAt: health.lastRefreshAt,
+      lastRefreshOutcome: health.lastRefreshOutcome,
+    };
+  }
+
+  async function tryAcquireRefreshLease(id, owner, ttlMs = 15_000) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return { acquired: false, needsReconnect: false };
+    if (typeof owner !== "string" || !/^[0-9a-f]{16,64}$/.test(owner)) throw invalid();
+    if (!Number.isFinite(ttlMs) || ttlMs < 1_000 || ttlMs > 120_000) throw invalid();
+    const stamp = now();
+    if (!Number.isFinite(stamp) || stamp <= 0) throw invalid();
+    try {
+      const existing = rowsOf(await db.prepare(REFRESH_CONTROL_SELECT).bind(id).all())[0] ?? null;
+      if (existing && Number(existing.needs_reconnect) === 1) return { acquired: false, needsReconnect: true };
+      const rows = rowsOf(await db.prepare(REFRESH_CONTROL_ACQUIRE).bind(id, owner, stamp + ttlMs, stamp).all());
+      if (!rows.length) {
+        const again = rowsOf(await db.prepare(REFRESH_CONTROL_SELECT).bind(id).all())[0] ?? null;
+        return { acquired: false, needsReconnect: Number(again?.needs_reconnect) === 1 };
+      }
+      return { acquired: true, needsReconnect: Number(rows[0].needs_reconnect) === 1 };
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message ?? error))) return { acquired: true, needsReconnect: false };
+      throw error;
+    }
+  }
+
+  async function releaseRefreshLease(id, owner) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return;
+    if (typeof owner !== "string" || !/^[0-9a-f]{16,64}$/.test(owner)) return;
+    const stamp = now();
+    try {
+      await db.prepare(REFRESH_CONTROL_RELEASE).bind(stamp, id, owner).run();
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message ?? error))) return;
+      throw error;
+    }
+  }
+
+  async function markSessionNeedsReconnect(id, reason) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return;
+    if (typeof reason !== "string" || !/^[A-Z0-9_]{1,64}$/.test(reason)) reason = "PROVIDER_REFRESH_REJECTED";
+    const stamp = now();
+    try {
+      await db.prepare(REFRESH_CONTROL_MARK_RECONNECT).bind(id, reason, stamp, stamp).run();
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message ?? error))) return;
+      throw error;
+    }
+  }
+
+  async function recordSessionRefreshOutcome(id, outcome) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return;
+    if (!["refreshed", "skipped_changed_token", "failed_reconnect", "failed_transient"].includes(outcome)) throw invalid();
+    const stamp = now();
+    try {
+      if (outcome === "failed_reconnect") {
+        await db.prepare(REFRESH_CONTROL_MARK_RECONNECT).bind(id, "PROVIDER_REFRESH_REJECTED", stamp, stamp).run();
+        return;
+      }
+      await db.prepare(REFRESH_CONTROL_CLEAR_RECONNECT).bind(stamp, outcome, stamp, id).run();
+      // CLEAR only updates; ensure a row exists for first successful refresh.
+      const rows = rowsOf(await db.prepare(REFRESH_CONTROL_SELECT).bind(id).all());
+      if (!rows.length) {
+        await db.prepare(REFRESH_CONTROL_RECORD_OUTCOME).bind(id, stamp, outcome, stamp).run();
+      }
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message ?? error))) return;
+      throw error;
+    }
+  }
+
+  /**
+   * Re-read provider tokens from D1 into the working set. Used by refresh
+   * losers after the lease holder rotates, and by the winner immediately
+   * before calling upstream so a stale in-memory refresh token is never sent.
+   * Tokens stay in memory only; nothing here is logged.
+   */
+  async function reloadSessionTokens(id) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return null;
+    if (queuedForDeletion("session", id)) return null;
+    const cutoff = now();
+    if (!Number.isFinite(cutoff) || cutoff <= 0) throw invalid();
+    const rows = rowsOf(await db.prepare(SESSION_SELECT_ONE).bind(id, cutoff).all());
+    const row = rows[0];
+    if (!row) return null;
+    const [accessKey, refreshKey] = await Promise.all([derivedKey(ACCESS_LABEL), derivedKey(REFRESH_LABEL)]);
+    const { record, stale } = await sessionFromRow(row, accessKey, refreshKey);
+    if (stale) {
+      countUnreadable({ staleKeyVersion: unreadable.staleKeyVersion + 1 });
+      return null;
+    }
+    if (!record) {
+      countUnreadable({ sessions: unreadable.sessions + 1 });
+      return null;
+    }
+    const value = workingSession(record);
+    const current = sessions.get(id);
+    if (current) {
+      current.accessToken = value.accessToken;
+      current.refreshToken = value.refreshToken;
+      current.accessExpires = value.accessExpires;
+      current.origin = value.origin;
+      current.subjectId = value.subjectId;
+      current.walletAddress = value.walletAddress;
+      current.chainId = value.chainId;
+      current.tenantId = value.tenantId;
+      current.organizationId = value.organizationId;
+      current.expires = value.expires;
+      acceptLoaded("session", id, {
+        accessToken: current.accessToken,
+        refreshToken: current.refreshToken,
+        accessExpires: current.accessExpires,
+        origin: current.origin,
+        subjectId: current.subjectId,
+        walletAddress: current.walletAddress,
+        chainId: current.chainId,
+        tenantId: current.tenantId,
+        organizationId: current.organizationId,
+        expires: current.expires,
+      });
+      return current;
+    }
+    sessions.set(id, value);
+    acceptLoaded("session", id, value);
+    evictExcess(sessions, acceptedSessions, pending?.accepted?.sessions);
+    return value;
+  }
+
+  async function listSessionsForProactiveRefresh({ leadMs = 15 * 60_000, minRemainingMs = 30_000, limit = 20 } = {}) {
+    if (!Number.isFinite(leadMs) || leadMs < 60_000 || leadMs > 3_600_000) throw invalid();
+    if (!Number.isFinite(minRemainingMs) || minRemainingMs < 0 || minRemainingMs > leadMs) throw invalid();
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw invalid();
+    const stamp = now();
+    try {
+      const rows = rowsOf(await db.prepare(SESSION_SELECT_PROACTIVE).bind(stamp, stamp + minRemainingMs, stamp + leadMs, limit).all());
+      return rows.map((row) => ({
+        id: String(row.id),
+        tenantId: typeof row.account_id === "string" ? row.account_id : null,
+        accessExpiresAt: Number(row.access_expires_at),
+      })).filter((row) => HANDLE_PATTERN.test(row.id));
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message ?? error))) return [];
+      throw error;
+    }
+  }
+
+  return Object.freeze({
+    challenges,
+    sessions,
+    persist,
+    hydrate,
+    flush,
+    loadChallenge,
+    loadSession,
+    isSessionActive,
+    loadSessionByTenant,
+    revokeChallenge,
+    readSessionProviderHealth,
+    tryAcquireRefreshLease,
+    releaseRefreshLease,
+    markSessionNeedsReconnect,
+    recordSessionRefreshOutcome,
+    reloadSessionTokens,
+    listSessionsForProactiveRefresh,
+    unreadable: () => ({ ...unreadable }),
+  });
 }
 
 export { WORKING_SET_CAP };

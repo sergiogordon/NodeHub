@@ -669,7 +669,7 @@ test("requireTenantSession leaves cached credentials unchanged when rotated iden
     },
   });
 
-  await assert.rejects(broker.requireTenantSession(tenantId), { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
+  await assert.rejects(broker.requireTenantSession(tenantId), { code: "PROVIDER_SESSION_RECONNECT_REQUIRED", status: 503 });
   assert.equal(store.sessions.get(handle), session);
   assert.deepEqual({
     accessToken: session.accessToken,
@@ -820,7 +820,7 @@ test("requireTenantSession fails closed when refresh is rejected", async () => {
       throw new Error(`unexpected request ${path}`);
     },
   });
-  await assert.rejects(broker.requireTenantSession(tenantId), { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
+  await assert.rejects(broker.requireTenantSession(tenantId), { code: "PROVIDER_SESSION_RECONNECT_REQUIRED", status: 503 });
   assert.equal(store.sessions.has(handle), true, "tenant refresh failure leaves the browser session for requireSession to revoke");
 });
 

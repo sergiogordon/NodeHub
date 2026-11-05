@@ -11,7 +11,14 @@ export type AccountEntitlements = {
   limits: { monthlyAiRuns: number | null; monthlyMessageAssist: number | null; maxMembers: number };
 };
 export type AccountAiRunUsage = { period: string; used: number; limit: number; remaining: number; resetsAt: string };
-export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; aiRunUsage?: AccountAiRunUsage | null; lunaSettingsAvailable?: boolean; communityAvailable?: boolean };
+export type ProviderSessionHealth = {
+  status: "connected" | "reconnect_required";
+  accessExpiresAt: string | null;
+  lastRefreshAt: string | null;
+  lastRefreshOutcome: string | null;
+  reconnectReason: string | null;
+};
+export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; aiRunUsage?: AccountAiRunUsage | null; lunaSettingsAvailable?: boolean; communityAvailable?: boolean; providerSession?: ProviderSessionHealth | null };
 export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
 
 export const authMessage = (code: string) => ({
@@ -111,6 +118,14 @@ export async function getAccountSession(signal?: AbortSignal): Promise<AccountSe
   }
   if (session.communityAvailable !== undefined && typeof session.communityAvailable !== "boolean") throw new SignInError("AUTH_INVALID_RESPONSE");
   if (session.lunaSettingsAvailable !== undefined && typeof session.lunaSettingsAvailable !== "boolean") throw new SignInError("AUTH_INVALID_RESPONSE");
+  if (session.providerSession !== undefined && session.providerSession !== null) {
+    const health = session.providerSession;
+    if (!health || (health.status !== "connected" && health.status !== "reconnect_required")) throw new SignInError("AUTH_INVALID_RESPONSE");
+    if (health.accessExpiresAt !== null && (typeof health.accessExpiresAt !== "string" || !Number.isFinite(Date.parse(health.accessExpiresAt)))) throw new SignInError("AUTH_INVALID_RESPONSE");
+    if (health.lastRefreshAt !== null && (typeof health.lastRefreshAt !== "string" || !Number.isFinite(Date.parse(health.lastRefreshAt)))) throw new SignInError("AUTH_INVALID_RESPONSE");
+    if (health.lastRefreshOutcome !== null && typeof health.lastRefreshOutcome !== "string") throw new SignInError("AUTH_INVALID_RESPONSE");
+    if (health.reconnectReason !== null && typeof health.reconnectReason !== "string") throw new SignInError("AUTH_INVALID_RESPONSE");
+  }
   if (session.demo && session.source !== "synthetic-fixture") throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   return session;
