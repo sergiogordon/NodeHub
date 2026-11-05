@@ -59,7 +59,7 @@ async function mapLimit(values, limit, fn) {
 }
 
 function isReconnectError(error) {
-  return error?.status === 401 || error?.status === 403 || ["SIGN_IN_REQUIRED", "PROVIDER_SESSION_UNAVAILABLE", "UPSTREAM_SUBJECT_MISMATCH", "LICENSE_NOT_AVAILABLE"].includes(error?.code);
+  return error?.status === 401 || error?.status === 403 || ["SIGN_IN_REQUIRED", "PROVIDER_SESSION_UNAVAILABLE", "PROVIDER_SESSION_RECONNECT_REQUIRED", "UPSTREAM_SUBJECT_MISMATCH", "LICENSE_NOT_AVAILABLE"].includes(error?.code);
 }
 
 function isRateLimited(error) { return error?.status === 429 || error?.code === "UPSTREAM_RATE_LIMITED"; }

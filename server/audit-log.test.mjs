@@ -91,6 +91,7 @@ describe("audit boundary", () => {
       "login_success",
       "login_failed",
       "session_refreshed",
+      "session_refresh_failed",
       "logout",
       "subscription_changed",
       "fleet_scan_started",
@@ -131,7 +132,7 @@ describe("audit boundary", () => {
     ]);
     // A name nobody writes is still refused, so the list above is a boundary and
     // not just a description.
-    for (const foreign of ["session_revoked", "fleet_scan_queued", "session_refresh_failed"]) {
+    for (const foreign of ["session_revoked", "fleet_scan_queued", "session_refresh_rejected"]) {
       assert.equal(AUDIT_EVENT_TYPES.includes(foreign), false);
     }
     // Every event's metadata is a short list of named fields, which is the whole
@@ -224,6 +225,10 @@ describe("audit boundary", () => {
       { origin: ORIGIN },
     );
     assert.deepEqual(
+      normalizeAuditEvent({ eventType: "session_refresh_failed", accountId: null, metadata: { origin: ORIGIN, errorCode: "PROVIDER_HTTP_400", body: "secret" } }).metadata,
+      { origin: ORIGIN, errorCode: "PROVIDER_HTTP_400" },
+    );
+    assert.deepEqual(
       normalizeAuditEvent({ eventType: "fleet_scan_completed", accountId: null, metadata: { status: "failed", durationMs: 120_000 } }).metadata,
       { status: "failed", durationMs: 120_000 },
     );
@@ -262,7 +267,7 @@ describe("audit boundary", () => {
     // kind accepts, in every event, still encodes far inside `MAX_METADATA_BYTES`.
     // Deliberately not hex-only: a 64-character hex string is refused as a key
     // shape, which is the behaviour the case above relies on.
-    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), action: "x".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), purpose: "u".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMonths: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
+    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), errorCode: "G".repeat(64), action: "x".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), purpose: "u".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMonths: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
     for (const eventType of AUDIT_EVENT_TYPES) {
       const metadata = Object.fromEntries(AUDIT_METADATA_FIELDS[eventType].map(field => [field, longest[field]]));
       const normalized = normalizeAuditEvent({ eventType, accountId: ACCOUNT_A, metadata });
@@ -791,16 +796,30 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
 
     // A rotation the upstream refuses extends nothing, so it is not recorded as
     // one — and it is not recorded as `login_failed` either, because the wallet
-    // did not present a credential; the session is simply gone.
+    // did not present a credential. The NodeHub cookie stays so the UI can show
+    // Reconnect Unetwork; the trail records session_refresh_failed.
     const refusing = createBffRequestHandler({ env: envFor(), upstreamFetch: rotatingUpstream({ refreshRefused: true }) });
     const refusalSignIn = await signIn(refusing);
     assert.equal(refusalSignIn.status, 200, await refusalSignIn.clone().text());
     const refused = await call(refusing, "/api/session", { headers: { origin: ORIGIN, cookie: refusalSignIn.headers.getSetCookie()[0].split(";")[0] } });
-    assert.equal(refused.status, 502);
-    assert.equal((await refused.json()).error.code, "UPSTREAM_SESSION_INVALID");
+    // Hard refresh refusal now marks needs-reconnect and keeps the NodeHub
+    // cookie so the UI can show Reconnect Unetwork instead of a bare 502.
+    assert.equal(refused.status, 200, await refused.clone().text());
+    const refusedBody = await refused.json();
+    assert.equal(refusedBody.data.authenticated, true);
+    assert.equal(refusedBody.data.providerSession?.status, "reconnect_required");
     const after = await auditRows();
     assert.equal(countOf(after, "session_refreshed"), 1, "a refused rotation is not an extended session");
+    assert.ok(countOf(after, "session_refresh_failed") >= 1, "a refused rotation records session_refresh_failed");
     assert.equal(countOf(after, "login_failed"), 0, "a spent refresh token is not a failed sign-in");
+    const failedRows = after.filter(row => row.event_type === "session_refresh_failed");
+    for (const row of failedRows) {
+      const meta = JSON.parse(row.metadata);
+      assert.equal(meta.origin, ORIGIN);
+      assert.equal(typeof meta.errorCode, "string");
+      assert.equal(meta.errorCode.includes("access-"), false);
+      assert.equal(meta.errorCode.includes("refresh-"), false);
+    }
   });
 
   it("records a sign-out against the account it removed, and keeps the reply anonymous", async () => {
@@ -846,6 +865,7 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
       walletAddress: null,
       chainId: null,
       expiresAt: null,
+      providerSession: null,
       upstreamRevoked: true,
     });
     assert.equal("accountId" in body, false);

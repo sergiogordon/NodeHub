@@ -413,7 +413,17 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       });
       const currentSession = await sessions.requireSession(context);
       if (currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase() || currentSession.subjectId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
-      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "rewards.pending-allocations", state: "ok" }] });
+      // Access-token health only. Never include token material.
+      const providerSession = typeof sessions.providerSessionForSession === "function"
+        ? await sessions.providerSessionForSession(currentSession)
+        : {
+          status: "connected",
+          accessExpiresAt: Number.isFinite(currentSession.accessExpires) ? new Date(currentSession.accessExpires).toISOString() : null,
+          lastRefreshAt: null,
+          lastRefreshOutcome: null,
+          reconnectReason: null,
+        };
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { ...data, providerSession }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "rewards.pending-allocations", state: "ok" }] });
     }
     if (pathname === TASK_REPORT_ROUTE || pathname === TASK_ALLOCATIONS_ROUTE) {
       const windowId = pathname === TASK_REPORT_ROUTE ? parseTaskReportQuery(params) : null;

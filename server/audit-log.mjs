@@ -42,7 +42,7 @@
  * All events this deployment writes are here, and each one is written by the code
  * path that owns the fact rather than by a caller that can only guess at it:
  * `server/bff.mjs` writes the eight request events, `server/wallet-session.mjs`
- * writes `session_refreshed` when a rotation lands, and
+ * writes `session_refreshed` when a rotation lands and `session_refresh_failed` when a hard upstream refresh is refused, and
  * `server/fleet-scan-service.mjs` writes `fleet_scan_started` and
  * `fleet_scan_completed` as a scan job starts and reaches a terminal state.
  */
@@ -55,6 +55,9 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   // before it rotates anything, so the origin is attested rather than copied
   // from the caller. The account is the same session's tenant.
   session_refreshed: Object.freeze(["origin"]),
+  // Hard refresh failures name only a stable enum code. Never the upstream
+  // body, refresh token, or access token.
+  session_refresh_failed: Object.freeze(["origin", "errorCode"]),
   logout: Object.freeze(["upstreamRevoked"]),
   subscription_changed: Object.freeze(["eventId", "planId", "status"]),
   // A scan's status and elapsed time, never its payload, a license id or an
@@ -183,6 +186,7 @@ const FIELD_KINDS = Object.freeze({
   chainId: "chain",
   origin: "origin",
   reason: "code",
+  errorCode: "code",
   durationMs: "duration",
   upstreamRevoked: "flag",
   eventId: "identifier",

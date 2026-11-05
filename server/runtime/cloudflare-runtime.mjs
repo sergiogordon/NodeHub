@@ -222,6 +222,14 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
         else message.ack();
       } catch (error) {
         const code = typeof error?.code === "string" && /^[A-Z0-9_:-]{1,96}$/.test(error.code) ? error.code : "AUTOMATION_QUEUE_PROCESS_FAILED";
+        // A hard provider reconnect requirement must not retry-loop the queue.
+        // Reward-review already returns { state: "paused" }; this catches any
+        // other automation path that still throws the reconnect code.
+        if (code === "PROVIDER_SESSION_RECONNECT_REQUIRED") {
+          console.error(JSON.stringify({ event: "automation_queue_paused_reconnect", code }));
+          message.ack();
+          continue;
+        }
         console.error(JSON.stringify({ event: "automation_queue_process_failed", code }));
         message.retry({ delaySeconds: 60 });
       }

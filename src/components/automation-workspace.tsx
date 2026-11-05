@@ -229,7 +229,7 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
       <Button variant="outline" size="sm" onClick={() => { setLoading(true); void refresh().catch(cause => setError(cause instanceof Error ? cause.message : "Refresh failed.")).finally(() => setLoading(false)); }} disabled={loading || busy}><RefreshCw size={14} aria-hidden="true" />Refresh</Button>
     </CardHeader>
     <CardContent className="automation-workspace-content">
-      {disconnected && <div className="automation-callout" role="status"><AlertCircle size={16} aria-hidden="true" /><span><strong>Reconnect to continue.</strong> Expired or revoked authorization pauses queued work. NodeHub does not extend this session or refresh credentials unattended.</span></div>}
+      {disconnected && <div className="automation-callout" role="status"><AlertCircle size={16} aria-hidden="true" /><span><strong>Reconnect Unetwork.</strong> The provider session was revoked or rejected a refresh. Queued automation is paused until you sign in again with your wallet.</span></div>}
       {providerPaused && <div className="automation-callout automation-callout-warning" role="status"><AlertCircle size={16} aria-hidden="true" /><span><strong>Reward review is paused pending provider verification.</strong> The daily endpoint’s owner-share, UTC boundary, and pending-reward semantics have not been confirmed. The reward opt-in stays unavailable until that evidence is reviewed.</span></div>}
 
       <section className="automation-settings" aria-labelledby="automation-settings-heading">

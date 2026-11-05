@@ -4436,6 +4436,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       await guideStore?.purgeExpired();
       await storage.hydrate();
       try {
+        // Proactive provider refresh through the same per-session D1 lease used
+        // by interactive traffic. Keeps access tokens warm without racing.
+        const providerRefresh = typeof walletSessions.refreshSessionsNearingExpiry === "function"
+          ? await walletSessions.refreshSessionsNearingExpiry()
+          : { considered: 0, refreshed: 0, reconnect: 0, failed: 0 };
         const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });
         await communityPlanner.scheduled();
         const uloReply = uloReplyAutomation
@@ -4447,7 +4452,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           earlyMatch,
           scheduledTime: controller.scheduledTime ?? Date.now(),
         });
-        return { ...result, uloReply, ...isolated };
+        return { ...result, uloReply, ...isolated, providerRefresh };
       }
       finally { await flushStorage(); }
     },
