@@ -1,0 +1,44 @@
+{
+  "allocations": {
+    "request": {
+      "skip": 0,
+      "take": 20
+    },
+    "responseShape": [
+      {
+        "id": "string",
+        "userId": "string",
+        "type": "string",
+        "description": "null",
+        "nodeId": "string",
+        "licenseId": "string",
+        "licenseLeaseId": "string",
+        "taskKey": "null",
+        "taskMetadata": "null",
+        "completedAt": "string",
+        "createdAt": "string",
+        "amountMicros": "number",
+        "availableAt": "string"
+      }
+    ]
+  },
+  "balance": {
+    "responseShape": "number"
+  },
+  "summary": {
+    "responseShape": [
+      {
+        "totalAmountMicros": "number",
+        "last7DaysAmountMicros": "number",
+        "thisWeekAmountMicros": "number",
+        "todayAmountMicros": "number",
+        "pendingAmountMicros": "number"
+      }
+    ]
+  },
+  "observedAllocationType": "license_owner",
+  "exampleTimestamps": {
+    "completedAt": "2026-11-14T00:00:00+00:00",
+    "availableAt": "2026-11-17T00:00:00+00:00"
+  }
+}

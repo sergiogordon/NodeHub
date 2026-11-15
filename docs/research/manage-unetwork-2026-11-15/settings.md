@@ -1,0 +1,9 @@
+# Settings
+
+Observed sections: Wallet Settings, Email, License Activation Credits, Notifications, Communication, Banned ULOs, Identity Verification, Accounting, Support, Legal and Manage account. Accounting included invoice identity, optional tax ID, billing address, save and regeneration controls. No values changed. No official developer key, scopes or webhooks were established; absence from this top-level view is not proof they do not exist elsewhere.
+
+Wallet Settings read-only dialog showed 50% UNO / 50% ULO, 12 months, 55% minimum uptime, marketplace visible. The editor was not opened. No labeled API key or webhook section appeared on the top-level Settings screen; a case-sensitive search of the loaded main bundle for common API Key/Webhook labels found none. This is not proof that an official developer interface does not exist elsewhere.
+
+Notifications dialog exposed Email, News and Promotion switches and Save Changes; it was closed unchanged. Communication exposed sharing an email or Telegram with ULOs, Allow Messages and Runner opportunity notifications; it was closed unchanged. Activation Credits showed a balance and history; no purchase was made. The Change Email dialog said verification codes go to both the old and new addresses; no address was entered and Continue was disabled. License Management offered network selection and Licenses, Nodes, Groups; it did not expose a developer credential or webhook interface in the inspected view.
+
+On a device-bound active lease, Customize License Settings opened with UNO 45% / ULO 55%, duration 12 months, minimum uptime 60%, marketplace hidden and Save. The settled Lease tab separately displayed a two-year current window; the settings duration should not be assumed to describe that window. The form gave no visible explanation of effects on the active lease and was closed without saving. See screenshot 23 and lease-lifecycle.md.

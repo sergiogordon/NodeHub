@@ -1,0 +1,28 @@
+{
+  "path": "/rest/v1/rpc/messaging_conversations_list",
+  "method": "POST",
+  "requestShape": {},
+  "status": 200,
+  "responseShape": [
+    {
+      "id": "string",
+      "leaseId": "string",
+      "unoUserId": "string",
+      "uloUserId": "string",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "unoBlockedAt": "null",
+      "uloBlockedAt": "null",
+      "isArchived": "boolean",
+      "lastMessageBody": "string",
+      "lastMessageAt": "string",
+      "lastMessageSenderUserId": "string",
+      "leaseStartAt": "string",
+      "leaseEndAt": "string",
+      "licenseId": "string",
+      "licenseAlias": "null",
+      "unreadCount": "number"
+    }
+  ],
+  "arrayCount": 3988
+}

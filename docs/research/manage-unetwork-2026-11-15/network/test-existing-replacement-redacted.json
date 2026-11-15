@@ -1,0 +1,66 @@
+{
+  "license": "0x01…2b42",
+  "oldLease": {
+    "startAt": "2026-06-22T15:59:01.496085+00:00",
+    "endAt": "2028-06-22T15:59:01.496085+00:00",
+    "sharePercentage": 45,
+    "minUptimePercentage": 60,
+    "leaseCode": "<REDACTED:lease_code>"
+  },
+  "revoke": {
+    "status": 200,
+    "response": "unavailable",
+    "afterRead": null
+  },
+  "calls": [
+    {
+      "path": "/rest/v1/rpc/licenses_save_license_settings",
+      "request": {
+        "leaseDefaultDurationMonths": 12,
+        "leaseDefaultMinUptimePercentage": 60,
+        "leaseDefaultSharePercentage": 45,
+        "licenseId": "<REDACTED:license>",
+        "marketplaceOn": false
+      },
+      "status": 200,
+      "response": true
+    },
+    {
+      "path": "/rest/v1/rpc/licenses_create_license_lease",
+      "request": {
+        "durationMonths": 12,
+        "licenseId": "<REDACTED:license>",
+        "minUptimePercentage": 60,
+        "sharePercentage": 45
+      },
+      "status": 200,
+      "response": {
+        "shape": "object",
+        "fields": [
+          "id",
+          "licenseId",
+          "userId",
+          "sharePercentage",
+          "minUptimePercentage",
+          "startAt",
+          "endAt"
+        ]
+      }
+    },
+    {
+      "path": "/rest/v1/rpc/get_lease_id_by_license",
+      "request": {
+        "licenseid": "<REDACTED:license>"
+      },
+      "status": 200,
+      "response": {
+        "startAt": "2026-11-15T21:00:08.114714+00:00",
+        "endAt": "2027-11-15T21:00:08.114714+00:00",
+        "sharePercentage": 45,
+        "minUptimePercentage": 60,
+        "leaseCode": "<REDACTED:lease_code>"
+      }
+    }
+  ],
+  "codeChanged": true
+}

@@ -1,0 +1,18 @@
+{
+  "path": "/rest/v1/rpc/statistics_incentives_by_hour",
+  "method": "POST",
+  "requestShape": {
+    "startDate": "string",
+    "endDate": "string",
+    "scope": "string"
+  },
+  "status": 200,
+  "responseShape": [
+    {
+      "hourUtc": "number",
+      "sumMicros": "number",
+      "allocationCount": "number"
+    }
+  ],
+  "arrayCount": 24
+}

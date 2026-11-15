@@ -1,0 +1,14 @@
+{
+  "path": "/rest/v1/rpc/rewards_get_allocations_summary",
+  "method": "POST",
+  "status": 200,
+  "responseShape": [
+    {
+      "totalAmountMicros": "number",
+      "last7DaysAmountMicros": "number",
+      "thisWeekAmountMicros": "number",
+      "todayAmountMicros": "number",
+      "pendingAmountMicros": "number"
+    }
+  ]
+}

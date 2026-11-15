@@ -1,0 +1,55 @@
+{
+  "path": "/functions/v1/license_groups_get_all",
+  "method": "POST",
+  "requestShape": null,
+  "status": 200,
+  "responseShape": [
+    {
+      "id": "string",
+      "name": "string",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "licenseCount": "number",
+      "licenseIds": [
+        "string"
+      ],
+      "licenses": [
+        {
+          "id": "string",
+          "nodeId": "string",
+          "ownerWalletAddress": "string",
+          "alias": "string",
+          "deviceId": "string",
+          "deviceName": "string",
+          "activationStartAt": "null",
+          "activationEndAt": "null",
+          "activationBy": "null",
+          "activationPostponedMs": "null",
+          "leaseUserId": "string",
+          "leaseSharePercentage": "number",
+          "leaseMinUptimePercentage": "number",
+          "leaseFrom": "string",
+          "leaseTo": "string",
+          "validationLastSuccessAt": "string",
+          "uptime": "number",
+          "settings": "object",
+          "attestationTier": "null",
+          "attested": "null",
+          "chainId": "number",
+          "inTransit": "boolean",
+          "flagged": "boolean",
+          "flagReason": "null",
+          "flagAnswer": "null",
+          "flaggedAt": "null",
+          "extensionRequestId": "null",
+          "extensionRequestedBy": "null",
+          "extensionDurationMonths": "null",
+          "extensionRequestedAt": "null",
+          "totalCount": "number",
+          "isOnline": "boolean"
+        }
+      ]
+    }
+  ],
+  "arrayCount": 4
+}

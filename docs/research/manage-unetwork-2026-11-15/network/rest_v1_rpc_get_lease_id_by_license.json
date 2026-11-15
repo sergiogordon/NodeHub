@@ -1,0 +1,16 @@
+{
+  "path": "/rest/v1/rpc/get_lease_id_by_license",
+  "method": "POST",
+  "status": 200,
+  "request": {
+    "licenseid": "<REDACTED:license_id>"
+  },
+  "responseShape": {
+    "endAt": "string",
+    "startAt": "string",
+    "leaseCode": "string",
+    "sharePercentage": "number",
+    "minUptimePercentage": "number"
+  },
+  "note": "One unclaimed lease; an unleased selection separately returned JSON null. No code retained."
+}

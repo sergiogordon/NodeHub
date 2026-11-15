@@ -1,0 +1,8 @@
+{
+  "path": "/rest/v1/rpc/licenses_get_license_settings",
+  "method": "POST",
+  "status": 200,
+  "request": {"licenseId": "<REDACTED:license_id>"},
+  "response": [],
+  "context": "One wallet-inherited license; the Settings tab showed wallet defaults while the generation form showed literal defaults. This empty result does not establish the schema for customized licenses."
+}

@@ -1,0 +1,41 @@
+{
+  "path": "/rest/v1/rpc/rewards_get_withdrawals",
+  "method": "POST",
+  "requestShape": {
+    "isCompleted": "boolean",
+    "skip": "number",
+    "take": "number"
+  },
+  "status": 200,
+  "responseShape": [
+    {
+      "id": "string",
+      "externalId": "null",
+      "userId": "string",
+      "request": {
+        "type": "string",
+        "chain": "string",
+        "quote": {
+          "id": "string",
+          "asset": "string",
+          "expiresAt": "number",
+          "assetAmount": "string",
+          "exchangeFeeMicros": "number",
+          "originalAmountMicros": "number"
+        },
+        "walletAddress": "string"
+      },
+      "settlement": {
+        "asset": "string",
+        "status": "string",
+        "assetAmount": "string"
+      },
+      "completedAt": "string",
+      "failedAt": "null",
+      "createdAt": "string",
+      "amountMicros": "number",
+      "bypassedMinimum": "boolean"
+    }
+  ],
+  "arrayCount": 9
+}

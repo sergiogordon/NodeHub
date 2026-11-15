@@ -1,0 +1,17 @@
+{
+  "path": "/rest/v1/rpc/statistics_incentives_daily",
+  "method": "POST",
+  "requestShape": {
+    "scope": "string"
+  },
+  "status": 200,
+  "responseShape": [
+    {
+      "date": "string",
+      "bucket": "string",
+      "sumMicros": "number",
+      "allocationCount": "number"
+    }
+  ],
+  "arrayCount": 559
+}

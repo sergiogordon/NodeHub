@@ -1,0 +1,19 @@
+# Incentives and withdrawals
+
+The incentives page displayed Total Available, Pending, Total Earned and history. History entries identified License Owner Incentive, date, shortened recipient identifier, amount and available-from date. Calculation and settlement rules were not established.
+
+The withdrawal page showed redeemable incentives and the text `1 UPS = 1 USD`. The claim entry offered Crypto wallet (ETH, USDC, BTC etc. across multiple chains), Bank account (USD, EUR or GBP), and PayPal temporarily unavailable. No method was selected and no withdrawal submitted. Fees, minimums, history statuses, processing times and delay notices were not verified.
+
+## Additional read-only form inspection
+
+Crypto choices shown were Ethereum, Binance Chain, Solana, Ripple XRP and Cardano. Ethereum offered ETH, USDT, USDC and SHIB. Selecting Ethereum/USDC showed an approximate 1.00 UPs network fee and a 5.00 UPs minimum; entering 1 displayed a minimum validation message. It required a wallet address and a checkbox attesting personal control before Continue. No address was entered and nothing submitted.
+
+The bank form showed identity, business/account type, business name, optional tax ID, locked verified residence/address, bank name/address, account number, BIC/SWIFT, optional ABA routing, a save-details checkbox, amount and destination currency. The save-details checkbox was already selected; it was not submitted or changed. Entering 1 displayed a 200.00 UPs minimum. The form was left via Back. The history showed `completed` and `failed` labels; no exhaustive status list or processing time was established. The Account statistics tab's last withdrawal date differed from the first history entry observed; ordering and scope were not investigated enough to explain the difference.
+
+On the incentives page, `rewards_get_allocations` was observed with `{skip:0,take:20}` and returned 20 rows. The first-row shape included identifiers, type, node and lease references, `completedAt`, `createdAt`, `amountMicros`, and `availableAt`; only `license_owner` appeared in this sample. The summary returned total, today, last-seven-day, this-week and pending amount fields in micros; balance was numeric. See `network/incentives-shapes.json` for types only. One underlying UTC completion at 00:00 on 14 November displayed as 18:00 on 13 November in the browser; its 17 November UTC availability displayed as 16 November. This is consistent with local timezone rendering and warns against comparing date-only UI labels as UTC dates. It does not establish a general settlement guarantee. The page screenshot reflects the visible viewport, not the entire internally scrollable history.
+
+Current crypto form code limits the entered amount to the smaller of the available balance and 150 UPs per withdrawal; this was source-inspected and not separately validated with a large form entry. Submission and bank/PayPal function names are in the API inventory. No real withdrawal, payout change or challenge was performed.
+
+Screenshots `29-withdrawal-methods.png` and `30-crypto-minimum.png` record the method choices and Ethereum/USDC minimum validation on 15 November. A synthetic amount of 1 was entered, the address remained empty, the ownership checkbox remained unchecked, and Continue was disabled. The form was exited without submission.
+
+Unetwork's [April 2026 user guide](https://storage.googleapis.com/unetwork-io/UNETWORK%20USER%20GUIDE%20APR%202026.pdf), page 24, illustrates an Average Uptime view stating that uptime is computed in UTC. The guide does not explain missing daily rows, retention, or how to determine a last-active date; it does not establish that a missing row means measured zero. Its illustrated mobile view should not be treated as proof of current portal computation or of any candidate's dormancy.

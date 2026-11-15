@@ -1,0 +1,26 @@
+{
+  "path": "/rest/v1/rpc/rewards_get_allocations",
+  "method": "POST",
+  "status": 200,
+  "request": {
+    "skip": 0,
+    "take": 20
+  },
+  "responseShape": [
+    {
+      "id": "string",
+      "userId": "string",
+      "type": "string",
+      "description": "null",
+      "nodeId": "string",
+      "licenseId": "string",
+      "licenseLeaseId": "string",
+      "taskKey": "null",
+      "taskMetadata": "null",
+      "completedAt": "string",
+      "createdAt": "string",
+      "amountMicros": "number",
+      "availableAt": "string"
+    }
+  ]
+}
