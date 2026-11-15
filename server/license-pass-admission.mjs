@@ -2,15 +2,27 @@
 // Origin headers and caller-chosen emails/keys are never relay authentication.
 export const CCV_ADMISSION_ORIGIN = 'https://unetwork.crowncapitalventures.us';
 export const CCV_ADMISSION_URL = `${CCV_ADMISSION_ORIGIN}/api/public/nodehub-admission`;
+// Revoke uses the same callback model: the site's admin records a short-lived
+// revoke intent, and NodeHub asks the site to confirm it. Nothing the caller
+// presents to NodeHub authorizes the revoke on its own.
+export const CCV_REVOCATION_URL = `${CCV_ADMISSION_ORIGIN}/api/public/nodehub-revocation`;
 export const requiresCCVAdmission = config => Array.isArray(config?.allowedOrigins) && config.allowedOrigins.includes(CCV_ADMISSION_ORIGIN);
 
-export async function verifyCCVAdmission({ requestKey, email, tokenHash }, fetchImpl = globalThis.fetch) {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey ?? '')
+const CCV_REQUEST_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * One pinned, bounded, fail-closed proof request. Only HTTP 200 with a JSON body
+ * of at most 1 KiB, received within 5 seconds and without following a redirect,
+ * can be accepted, and only when `accept(proof)` says so. Every other outcome,
+ * including a malformed key that never dispatches, is `false`.
+ */
+async function requestCCVProof(url, { requestKey, email, tokenHash }, accept, fetchImpl) {
+  if (!CCV_REQUEST_KEY.test(requestKey ?? '')
     || typeof email !== 'string' || email.length > 320 || !/^[a-f0-9]{64}$/.test(tokenHash ?? '')) return false;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetchImpl(CCV_ADMISSION_URL, { method: 'POST', headers: { 'content-type':'application/json', accept:'application/json' },
+    const response = await fetchImpl(url, { method: 'POST', headers: { 'content-type':'application/json', accept:'application/json' },
       body: JSON.stringify({ requestKey, email }), redirect:'manual', credentials:'omit', cache:'no-store', signal:controller.signal });
     if (response.status !== 200 || !response.body) return false;
     const reader = response.body.getReader();
@@ -25,8 +37,24 @@ export async function verifyCCVAdmission({ requestKey, email, tokenHash }, fetch
         text += decoder.decode(value, { stream:true });
       }
     } finally { reader.releaseLock(); }
-    const proof = JSON.parse(text + decoder.decode());
-    return proof?.version === 1 && proof?.admitted === true && proof?.widgetTokenHash === tokenHash;
+    return accept(JSON.parse(text + decoder.decode()), tokenHash) === true;
   } catch { return false; }
   finally { clearTimeout(timer); controller.abort(); }
+}
+
+export async function verifyCCVAdmission(demand, fetchImpl = globalThis.fetch) {
+  return requestCCVProof(CCV_ADMISSION_URL, demand ?? {},
+    (proof, tokenHash) => proof?.version === 1 && proof?.admitted === true && proof?.widgetTokenHash === tokenHash, fetchImpl);
+}
+
+/**
+ * The revoke attestation. The body must be exactly
+ * `{"version":1,"revoked":true,"widgetTokenHash":<config.tokenHash>}`: an extra
+ * key, a `revoked` that is not literally `true`, or another widget's hash is a
+ * refusal, so a site answer that was not written for this contract cannot be
+ * read as consent to end a lease.
+ */
+export async function verifyCCVRevocation(demand, fetchImpl = globalThis.fetch) {
+  return requestCCVProof(CCV_REVOCATION_URL, demand ?? {}, (proof, tokenHash) => proof !== null && typeof proof === 'object' && !Array.isArray(proof)
+    && Object.keys(proof).length === 3 && proof.version === 1 && proof.revoked === true && proof.widgetTokenHash === tokenHash, fetchImpl);
 }

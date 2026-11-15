@@ -1,4 +1,5 @@
-import { verifyCCVAdmission } from './license-pass-admission.mjs';
+import { verifyCCVAdmission, verifyCCVRevocation } from './license-pass-admission.mjs';
+import { LICENSE_PASS_REVOKE_ROUTE, licensePassRevokeEnabledFromEnv } from './license-pass-revoke.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
@@ -478,6 +479,7 @@ function isPublicLicensePassRequest(pathname) {
     || pathname === LICENSE_PASS_CLAIM_ROUTE
     || pathname === LICENSE_PASS_REQUEST_ROUTE
     || pathname === LICENSE_PASS_REPLAY_ROUTE
+    || pathname === LICENSE_PASS_REVOKE_ROUTE
     || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
     || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX)
     || pathname.startsWith(LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX);
@@ -1667,6 +1669,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     store: licensePassStoreFromEnv(env),
     sendReadyQueue: typeof env.AUTOMATION_QUEUE?.send === 'function' ? message => env.AUTOMATION_QUEUE.send(message) : null,
     verifyReadyAdmission: demand => verifyCCVAdmission(demand, upstreamFetch),
+    verifyRevocation: demand => verifyCCVRevocation(demand, upstreamFetch),
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
     readLicenseIdentities: liveData.readLicenseIdentities,
@@ -4069,6 +4072,28 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    // Admin-confirmed revoke. Off by default; while off or frozen it answers
+    // before reading the body, so neither state has a side effect. The same
+    // JSON, query-string and size gates as the request route apply. The
+    // fixture instance never serves it.
+    if (url.pathname === LICENSE_PASS_REVOKE_ROUTE) {
+      const revokeJson = (status, body) => publicWidgetJson(res, status, body, requestId);
+      try {
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!licensePassRevokeEnabledFromEnv(env) || fixtureRequest) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
+        if (licensePassWritesFrozen) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        const result = await licensePass.revoke(body, { origin: requestOrigin, clientKey: publicLicensePassClientKey(req) });
+        revokeJson(200, { status: result.status, revokedAt: result.revokedAt });
+      } catch (error) {
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "LICENSE_PASS_REQUEST_FAILED";
+        revokeJson(Number.isInteger(error?.status) ? error.status : 502, { error: code });
+      }
+      return;
+    }
+
     if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
       || url.pathname === LICENSE_PASS_REQUEST_ROUTE
       || url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
@@ -4379,7 +4404,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // lifecycle here; dashboard reports and scan queues are not dependencies.
     const publicPassRequest = isPublicLicensePassRequest(pathname);
     const scopedStorageRequest = authenticationRequest || publicPassRequest;
-    const timedPassRequest = [LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_REPLAY_ROUTE].includes(pathname);
+    const timedPassRequest = [LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REVOKE_ROUTE].includes(pathname);
     const startedAt = performance.now();
     try {
       await (scopedStorageRequest ? authStorage : storage).hydrate();

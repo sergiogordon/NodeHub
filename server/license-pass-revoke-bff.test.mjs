@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createBffRequestHandler } from "./bff.mjs";
+import { runNodeHandler } from "./runtime/http-bridge.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
+import { LICENSE_PASS_REVOKE_ROUTE } from "./license-pass.mjs";
+
+const ORIGIN = "http://localhost:5173";
+const CCV = "https://unetwork.crowncapitalventures.us";
+const BODY = { token: "synthetic-unknown-token-000000000", requestKey: "11111111-1111-4111-8111-111111111111", email: "synthetic@example.com", reason: "ADMIN" };
+
+function app(t, envPatch = {}) {
+  t.mock.method(console, "log", () => {});
+  const db = createSqliteD1();
+  t.after(() => db.close());
+  db.exec(readMigrationSql());
+  const upstream = [];
+  const handler = createBffRequestHandler({
+    env: { DB: db, NODEHUB_STORAGE_KEY: "6e".repeat(32), NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: ORIGIN,
+      NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0", UNETWORK_LIVE_MUTATIONS: "1", ...envPatch },
+    upstreamFetch: async url => { upstream.push(String(url)); throw new Error("no upstream permitted"); },
+  });
+  const call = ({ body = BODY, path = LICENSE_PASS_REVOKE_ROUTE, type = "application/json", method = "POST", origin = CCV } = {}) => runNodeHandler(handler, new Request(ORIGIN + path, {
+    method, headers: { host: "localhost:5173", origin, ...(type ? { "content-type": type } : {}) }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
+  }));
+  const writes = async () => (await db.prepare("select total_changes() as writes").first()).writes;
+  return { call, upstream, writes };
+}
+
+async function expectError(response, status, code) {
+  const text = await response.text();
+  assert.equal(response.status, status, text);
+  const body = JSON.parse(text);
+  assert.equal(body.error, code);
+  assert.deepEqual(Object.keys(body).sort(), ["error", "requestId"]);
+  assert.equal(response.headers.get("access-control-allow-origin"), "*");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  for (const secret of [BODY.token, BODY.email, BODY.requestKey]) assert.equal(text.includes(secret), false);
+}
+
+test("revoke route is disabled by default and answers before reading the body", async t => {
+  const { call, upstream, writes } = app(t);
+  const before = await writes();
+  await expectError(await call(), 503, "LICENSE_PASS_REVOKE_DISABLED");
+  await expectError(await call({ body: "{not json", type: "text/plain" }), 503, "LICENSE_PASS_REVOKE_DISABLED");
+  await expectError(await call({ method: "GET", type: null }), 405, "METHOD_NOT_ALLOWED");
+  assert.equal(await writes(), before);
+  assert.deepEqual(upstream, []);
+});
+
+test("writes freeze wins over an enabled revoke", async t => {
+  const { call, upstream } = app(t, { NODEHUB_LICENSE_PASS_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1" });
+  await expectError(await call(), 503, "LICENSE_PASS_WRITES_FROZEN");
+  assert.deepEqual(upstream, []);
+});
+
+test("enabled revoke keeps the request route's JSON, query, size and token gates without upstream calls", async t => {
+  const { call, upstream, writes } = app(t, { NODEHUB_LICENSE_PASS_REVOKE_ENABLED: "1" });
+  const before = await writes();
+  await expectError(await call({ type: "text/plain" }), 415, "JSON_CONTENT_TYPE_REQUIRED");
+  await expectError(await call({ path: `${LICENSE_PASS_REVOKE_ROUTE}?reason=ADMIN` }), 400, "LICENSE_PASS_REQUEST_INVALID");
+  const large = await call({ body: { ...BODY, padding: "x".repeat(40000) } });
+  assert.equal(large.status, 413);
+  await expectError(await call(), 401, "LICENSE_PASS_TOKEN_INVALID");
+  await expectError(await call({ body: { ...BODY, reason: "free text" } }), 400, "LICENSE_PASS_REVOKE_REASON_INVALID");
+  // Public partner route: a foreign Origin is not rejected by the allowlist.
+  await expectError(await call({ origin: "https://partner.example" }), 401, "LICENSE_PASS_TOKEN_INVALID");
+  assert.equal(await writes(), before);
+  assert.deepEqual(upstream, []);
+});
+
+test("revoke preflight is public and credential-free", async t => {
+  const { call } = app(t, { NODEHUB_LICENSE_PASS_REVOKE_ENABLED: "1" });
+  const response = await call({ method: "OPTIONS", type: null, origin: "https://partner.example" });
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("access-control-allow-origin"), "*");
+  assert.equal(response.headers.get("access-control-allow-credentials"), null);
+});
