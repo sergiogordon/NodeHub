@@ -45,8 +45,9 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
       metrics.admissionChecks++;
       if (faults.admission) throw new Error('SYNTHETIC_ADMISSION_UNAVAILABLE');
       const accepted = admissions.get(demand.requestKey);
-      return !!accepted && accepted.email === demand.email && accepted.tokenHash === demand.tokenHash
+      const admitted = !!accepted && accepted.email === demand.email && accepted.tokenHash === demand.tokenHash
         && accepted.tenantId === demand.tenantId && accepted.widgetId === demand.widgetId;
+      return admitted && faults.attestedLeadId ? { admitted: true, leadId: faults.attestedLeadId } : admitted;
     },
     env: { ...READY_POOL_ENV, ...envPatch },
     now: () => clock,

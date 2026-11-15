@@ -1,5 +1,5 @@
-import { verifyCCVAdmission, verifyCCVRevocation } from './license-pass-admission.mjs';
-import { LICENSE_PASS_REVOKE_ROUTE, licensePassRevokeEnabledFromEnv } from './license-pass-revoke.mjs';
+import { verifyCCVAdmission, verifyCCVAdmissionWithLead, verifyCCVRevocation } from './license-pass-admission.mjs';
+import { LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, authenticateOperatorRevoke, licensePassRevokeEnabledFromEnv } from './license-pass-revoke.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
@@ -1668,7 +1668,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
     sendReadyQueue: typeof env.AUTOMATION_QUEUE?.send === 'function' ? message => env.AUTOMATION_QUEUE.send(message) : null,
-    verifyReadyAdmission: demand => verifyCCVAdmission(demand, upstreamFetch),
+    verifyReadyAdmission: demand => env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED === "1" ? verifyCCVAdmissionWithLead(demand, upstreamFetch) : verifyCCVAdmission(demand, upstreamFetch),
     verifyRevocation: demand => verifyCCVRevocation(demand, upstreamFetch),
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
@@ -4068,6 +4068,25 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         publicWidgetJson(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId);
       } catch (error) {
         publicWidgetJson(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId);
+      }
+      return;
+    }
+
+    if (url.pathname === LICENSE_PASS_OPERATOR_REVOKE_ROUTE) {
+      const reply = (status, body) => json(res, status, { old_code_rejection: "unverified", ...body }, requestId, allowedOrigin);
+      try {
+        if (req.method !== "POST") { reply(405, { status: "refused", reasonCode: "METHOD_NOT_ALLOWED" }); return; }
+        const auth = await authenticateOperatorRevoke(req.headers.authorization, env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256);
+        if (auth === "disabled") { reply(503, { status: "refused", reasonCode: "OPERATOR_REVOKE_DISABLED" }); return; }
+        if (auth !== "authorized") { reply(401, { status: "refused", reasonCode: "OPERATOR_REVOKE_UNAUTHORIZED" }); return; }
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "") || [...url.searchParams.keys()].length) { reply(400, { status: "refused", reasonCode: "INVALID_REQUEST" }); return; }
+        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        if (fixtureRequest) { reply(503, { status: "refused", reasonCode: "OPERATOR_REVOKE_DISABLED" }); return; }
+        if (licensePassWritesFrozen && body?.dryRun === false) { reply(503, { status: "refused", reasonCode: "LICENSE_PASS_WRITES_FROZEN" }); return; }
+        const result = await licensePass.operatorRevoke(body);
+        reply(result.status === "unknown_retry" ? 202 : 200, result);
+      } catch {
+        reply(503, { status: "unknown_retry" });
       }
       return;
     }

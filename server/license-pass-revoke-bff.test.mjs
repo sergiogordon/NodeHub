@@ -21,8 +21,8 @@ function app(t, envPatch = {}) {
       NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0", UNETWORK_LIVE_MUTATIONS: "1", ...envPatch },
     upstreamFetch: async url => { upstream.push(String(url)); throw new Error("no upstream permitted"); },
   });
-  const call = ({ body = BODY, path = LICENSE_PASS_REVOKE_ROUTE, type = "application/json", method = "POST", origin = CCV } = {}) => runNodeHandler(handler, new Request(ORIGIN + path, {
-    method, headers: { host: "localhost:5173", origin, ...(type ? { "content-type": type } : {}) }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
+  const call = ({ body = BODY, path = LICENSE_PASS_REVOKE_ROUTE, type = "application/json", method = "POST", origin = CCV, authorization = null } = {}) => runNodeHandler(handler, new Request(ORIGIN + path, {
+    method, headers: { host: "localhost:5173", origin, ...(type ? { "content-type": type } : {}), ...(authorization ? { authorization } : {}) }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
   }));
   const writes = async () => (await db.prepare("select total_changes() as writes").first()).writes;
   return { call, upstream, writes };
@@ -76,4 +76,29 @@ test("revoke preflight is public and credential-free", async t => {
   assert.equal(response.status, 204);
   assert.equal(response.headers.get("access-control-allow-origin"), "*");
   assert.equal(response.headers.get("access-control-allow-credentials"), null);
+});
+
+
+test("operator credential is scoped to revoke and absent configuration disables it", async t => {
+  const path = "/api/operator/license-pass/revoke";
+  const body = { licenseId: "synthetic-license-123", reason: "ADMIN" };
+  const credential = "synthetic-only-operator-credential-0001";
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(credential)));
+  const hash = Array.from(digest, x => x.toString(16).padStart(2, "0")).join("");
+  const off = app(t);
+  let response = await off.call({ path, body, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).reasonCode, "OPERATOR_REVOKE_DISABLED");
+  const enabled = app(t, { NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256: hash });
+  response = await enabled.call({ path, body, origin: ORIGIN });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).reasonCode, "OPERATOR_REVOKE_UNAUTHORIZED");
+  response = await enabled.call({ path, body, origin: ORIGIN, authorization: "Bearer synthetic-only-operator-credential-0002" });
+  assert.equal(response.status, 401);
+  response = await enabled.call({ path, body, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).reasonCode, "LICENSE_PASS_NOT_FOUND");
+  response = await enabled.call({ path: "/api/license-pass/config", body: {}, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal(response.status, 401);
+  assert.deepEqual(enabled.upstream, []);
 });
