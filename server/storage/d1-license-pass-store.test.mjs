@@ -1168,7 +1168,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
 it("explicit frozen reads preserve populated legacy rows and switch after 0016 without hiding failures", { skip: sqliteUnavailable }, async () => {
   const db = createSqliteD1();
   try {
-    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_") && !row.name.startsWith("0040_") && !row.name.startsWith("0049_") && !row.name.startsWith("0051_") && !row.name.startsWith("0052_") && !row.name.startsWith("0053_") && !row.name.startsWith("0056_")).map(row => row.sql).join("\n"));
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_") && !row.name.startsWith("0040_") && !row.name.startsWith("0049_") && !row.name.startsWith("0051_") && !row.name.startsWith("0052_") && !row.name.startsWith("0053_") && !row.name.startsWith("0056_") && !row.name.startsWith("0058_")).map(row => row.sql).join("\n"));
     const store = createD1LicensePassStore({ db, storageKey: STORAGE_KEY, allowLegacyFrozenReads: true });
     const strict = createD1LicensePassStore({ db, storageKey: STORAGE_KEY });
     const config = configOf(TENANT_A, "widget_legacy_freeze");

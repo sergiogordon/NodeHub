@@ -532,6 +532,7 @@ export function createInMemoryLicensePassStore() {
   const walletFacts = new Map();
   const readyCreateCooldowns = new Map();
   const revocations = new Map();
+  const quarantineScheduler = { owner: null, until: null, nextAt: "1970-01-01T00:00:00.000Z" };
 
   const poolKey = (tenantId, entryId) => `${tenantId}\u0000${entryId}`;
   const claimKey = (tenantId, widgetId, claimHash) => `${tenantId}\u0000${widgetId}\u0000${claimHash}`;
@@ -860,6 +861,37 @@ export function createInMemoryLicensePassStore() {
       for (const job of jobs.values()) if (job.tenantId === tenantId && job.reservationId === reservationId && job.status === "queued") Object.assign(job, { status: "refused", reason, updatedAt });
       return true;
     },
+    async acquireQuarantineSweep({ owner, nowAt, until }) {
+      if ((quarantineScheduler.owner && quarantineScheduler.until > nowAt) || quarantineScheduler.nextAt > nowAt) return false;
+      Object.assign(quarantineScheduler, { owner, until }); return true;
+    },
+    async releaseQuarantineSweep({ owner }) { if (quarantineScheduler.owner === owner) Object.assign(quarantineScheduler, { owner: null, until: null }); },
+    async reserveQuarantineRead({ owner, nowAt, nextAt }) {
+      if (quarantineScheduler.owner !== owner || quarantineScheduler.until <= nowAt || quarantineScheduler.nextAt > nowAt) return false;
+      quarantineScheduler.nextAt = nextAt; return true;
+    },
+    async deferQuarantineRead({ owner, nextAt }) { if (quarantineScheduler.owner === owner && nextAt > quarantineScheduler.nextAt) quarantineScheduler.nextAt = nextAt; },
+    async listQuarantineDue({ nowAt, initialCutoff, limit }) {
+      return [...pool.values()].filter(row => row.state === "quarantined_uncertain_create"
+        ? !["FOREIGN_LEASE", "ADOPTED_PENDING_ADMIN"].includes(row.quarantineReason) && (row.reconcileNextAt ? row.reconcileNextAt <= nowAt : row.quarantinedAt && row.quarantinedAt <= initialCutoff)
+        : row.state === "cooldown" && row.cooldownUntil && row.cooldownUntil <= nowAt && (!row.reconcileNextAt || row.reconcileNextAt <= nowAt))
+        .sort((a,b) => (a.reconcileNextAt ?? a.quarantinedAt ?? a.cooldownUntil).localeCompare(b.reconcileNextAt ?? b.quarantinedAt ?? b.cooldownUntil) || a.entryId.localeCompare(b.entryId))
+        .slice(0,limit).map(row => ({ ...clone(row), reason: row.quarantineReason, nullReads: row.reconcileNullReads ?? 0, firstNullAt: row.reconcileFirstNullAt ?? null, lastReadAt: row.reconcileLastReadAt ?? null, nextAt: row.reconcileNextAt ?? null }));
+    },
+    async settleQuarantineRead({ owner, entry, nowAt, state, reason, nullReads, firstNullAt, nextAt, lease }) {
+      const row = pool.get(poolKey(entry.tenantId, entry.entryId));
+      if (quarantineScheduler.owner !== owner || quarantineScheduler.until <= nowAt || !row || row.state !== entry.state || row.updatedAt !== entry.updatedAt) return false;
+      Object.assign(row, { state, quarantineReason: reason, reconcileNullReads: nullReads, reconcileFirstNullAt: firstNullAt, reconcileLastReadAt: nowAt, reconcileNextAt: nextAt, updatedAt: nowAt });
+      if (state === "available") Object.assign(row, { leaseState: "not_leased", reconcileNullReads: 0, reconcileFirstNullAt: null, reconcileLastReadAt: null, reconcileNextAt: null });
+      if (entry.state === "cooldown" && state === "quarantined_uncertain_create") Object.assign(row, { quarantinedAt: nowAt, createStartAt: null, createLeaseIdHash: null, createDispatchedAt: null, createEndAt: null });
+      else if (state === "quarantined_uncertain_create") row.quarantinedAt ??= nowAt;
+      if (["FOREIGN_LEASE", "ADOPTED_PENDING_ADMIN"].includes(reason) || (state === "available" && entry.state === "quarantined_uncertain_create")) {
+        const reservation = [...reservations.values()].filter(r => r.tenantId === entry.tenantId && r.entryId === entry.entryId && allocations.get(r.reservationId)?.state === "ambiguous").sort((a,b) => b.createdAt.localeCompare(a.createdAt) || b.reservationId.localeCompare(a.reservationId))[0];
+        const allocation = reservation && allocations.get(reservation.reservationId);
+        if (allocation) Object.assign(allocation, state === "available" ? { state: "released", reason: "RECONCILE_CONFIRMED_ABSENT", updatedAt: nowAt, reconciledAt: nowAt } : { reason, leaseStartAt: lease?.startAt ?? null, leaseEndAt: lease?.endAt ?? null, updatedAt: nowAt, reconciledAt: nowAt });
+      }
+      return true;
+    },
     async recordCreateFacts({ tenantId, entryId, reservationId, ...facts }) {
       const entry = pool.get(poolKey(tenantId, entryId));
       if (!entry || !((entry.state === "reserved" && entry.reservationId === reservationId) || (entry.state === "available" && reservationId == null))) return false;
@@ -869,7 +901,7 @@ export function createInMemoryLicensePassStore() {
     async quarantineUncertainCreate({ tenantId, entryId, reservationId, updatedAt }) {
       const entry = pool.get(poolKey(tenantId, entryId));
       if (!entry || !((entry.state === "reserved" && entry.reservationId === reservationId) || (entry.state === "available" && reservationId == null))) return false;
-      Object.assign(entry, { state: "quarantined_uncertain_create", reservationId: null, reservedUntil: null, quarantinedAt: updatedAt, quarantineReason: "UNCERTAIN_CREATE", updatedAt });
+      Object.assign(entry, { state: "quarantined_uncertain_create", reservationId: null, reservedUntil: null, quarantinedAt: updatedAt, quarantineReason: "UNCERTAIN_CREATE", reconcileNullReads: 0, reconcileFirstNullAt: null, reconcileLastReadAt: null, reconcileNextAt: null, updatedAt });
       return true;
     },
     async isUncertainCreateQuarantined({ tenantId, entryId }) {
@@ -1215,6 +1247,9 @@ export function createLicensePass({
   readWalletPassOptions = null,
   validateWalletSelection = null,
   readLeaseCode = null,
+  readQuarantineLease = null,
+  readQuarantineListRow = null,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   readLicenseIdentities = null,
   rateLimit = null,
   createToken = createLicensePassToken,
@@ -2217,7 +2252,7 @@ export function createLicensePass({
   async function settleObservedLease({ tenantId, reservation, lease, at, occupancy = null }) {
     const reservationId = reservation.reservationId;
     // Quarantine survives flag changes; a later release requires the delayed reconciliation workflow.
-    if (createHardeningEnabled() && await store.isUncertainCreateQuarantined?.({ tenantId, entryId: reservation.entryId })) {
+    if ((createHardeningEnabled() || env.NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE === "1") && await store.isUncertainCreateQuarantined?.({ tenantId, entryId: reservation.entryId })) {
       return { state: "ambiguous", leasePresent: Boolean(lease), data: { reservationId, state: "ambiguous", reconciledAt: at } };
     }
     const leaseCode = typeof lease?.leaseCode === "string" && lease.leaseCode.length > 0 ? lease.leaseCode : null;
@@ -4185,6 +4220,85 @@ export function createLicensePass({
       if (!savedLimit) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
       const saved = await currentConfig(tenantId, widget.widgetId);
       return { widgetId: saved.widgetId, widgetName: saved.name, readyLeaseLimit: saved.readyLeaseLimit ?? LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT, revision: saved.revision };
+    },
+
+    async scheduledQuarantineReconcile() {
+      if (env.NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE !== "1") return { skipped: true, processed: 0 };
+      if (typeof store.acquireQuarantineSweep !== "function" || typeof readQuarantineLease !== "function" || typeof readQuarantineListRow !== "function") throw invalid("LICENSE_PASS_QUARANTINE_UNAVAILABLE", 503);
+      const configured = String(env.NODEHUB_LICENSE_PASS_QUARANTINE_OFFSETS_MINUTES ?? "2,10,60").split(",").map(Number);
+      const offsets = configured.length === 3 && configured.every((n, i) => Number.isFinite(n) && n >= 0 && n <= 10080 && (i === 0 || n > configured[i - 1])) ? configured.map(n => n * 60000) : [120000, 600000, 3600000];
+      const owner = crypto.randomUUID();
+      const start = now();
+      if (!await store.acquireQuarantineSweep({ owner, nowAt: new Date(start).toISOString(), until: new Date(start + 600000).toISOString() })) return { skipped: true, processed: 0 };
+      let processed = 0;
+      try {
+        const entries = await store.listQuarantineDue({ nowAt: stamp(), initialCutoff: new Date(now() - offsets[0]).toISOString(), limit: 10 });
+        for (const entry of entries) {
+          if (processed > 0) await sleep(2000);
+          processed += 1;
+          if (entry.state === "quarantined_uncertain_create" && !entry.lastReadAt) console.warn(JSON.stringify({ event: "license_pass_ops_alert", kind: "quarantined_uncertain", tenantId: entry.tenantId, entryId: entry.entryId }));
+          let lease;
+          let row = null;
+          try {
+            const session = await getProviderSession(entry.tenantId);
+            const readAt = now();
+            if (!await store.reserveQuarantineRead({ owner, nowAt: new Date(readAt).toISOString(), nextAt: new Date(readAt + 2000).toISOString() })) break;
+            lease = await readQuarantineLease(session, entry.licenseId);
+            if (lease === undefined) throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
+            if (lease === null) row = await readQuarantineListRow(session, entry.licenseId);
+          } catch (error) {
+            if (error?.status === 429 || error?.code === "PROVIDER_HTTP_429") {
+              await store.deferQuarantineRead({ owner, nextAt: new Date(now() + Math.max(2000, Number(error.retryAfterMs) || 0)).toISOString() });
+              break;
+            }
+            // A failed read contributes no evidence and does not erase earlier nulls.
+            if (entry.state === "cooldown") {
+              const at = stamp();
+              const settled = await store.settleQuarantineRead({ owner, entry, nowAt: at, state: "quarantined_uncertain_create", reason: "COOLDOWN_UNCONFIRMED", nullReads: 0, firstNullAt: null, nextAt: new Date(now() + offsets[0]).toISOString(), lease: null });
+              if (settled) console.warn(JSON.stringify({ event: "license_pass_ops_alert", kind: "quarantined_uncertain", tenantId: entry.tenantId, entryId: entry.entryId }));
+            }
+            continue;
+          }
+          const at = stamp();
+          const explicitEmpty = row?.isLeased === false && row?.isBound === false && (!Object.hasOwn(row, "leaseState") || row.leaseState === "not_leased");
+          let state = entry.state;
+          let reason = entry.reason ?? "UNCERTAIN_CREATE";
+          let nullReads = entry.nullReads ?? 0;
+          let firstNullAt = entry.firstNullAt ?? null;
+          let nextAt = null;
+          let outcome = null;
+          if (entry.state === "cooldown") {
+            state = lease === null && explicitEmpty ? "available" : "quarantined_uncertain_create";
+            reason = state === "available" ? null : "COOLDOWN_UNCONFIRMED";
+            if (state !== "available") { nextAt = new Date(now() + offsets[0]).toISOString(); outcome = "quarantined_uncertain"; }
+            nullReads = 0; firstNullAt = null;
+          } else if (lease === null) {
+            nullReads += 1;
+            firstNullAt ??= at;
+            const span = now() - Date.parse(firstNullAt);
+            if (nullReads >= 3 && span >= 900000 && explicitEmpty) { state = "available"; reason = null; }
+            else {
+              const anchor = Date.parse(entry.quarantinedAt);
+              const scheduled = anchor + offsets[Math.min(nullReads, offsets.length - 1)];
+              nextAt = new Date(Math.max(now() + 2000, scheduled, nullReads >= 3 ? Date.parse(firstNullAt) + 900000 : 0)).toISOString();
+            }
+          } else {
+            const validObject = lease && typeof lease === "object" && !Array.isArray(lease);
+            const start = validObject && typeof lease.startAt === "string" ? Date.parse(lease.startAt) : NaN;
+            const expected = entry.createStartAt ? Date.parse(entry.createStartAt) : NaN;
+            const timeMatch = Number.isFinite(start) && Number.isFinite(expected) && Math.abs(start - expected) <= 5000;
+            const codeMatch = validObject && typeof lease.leaseCode === "string" && lease.leaseCode.length > 0 && lease.leaseCode.length <= 512 && entry.createLeaseIdHash && await hashLicensePassToken(lease.leaseCode) === entry.createLeaseIdHash;
+            reason = timeMatch || codeMatch ? "ADOPTED_PENDING_ADMIN" : "FOREIGN_LEASE";
+            outcome = reason === "FOREIGN_LEASE" ? "foreign_lease" : "adopted_pending_admin";
+            nullReads = 0; firstNullAt = null;
+          }
+          const safeInstant = value => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+          const safeLease = lease && typeof lease === "object" ? { startAt: safeInstant(lease.startAt), endAt: safeInstant(lease.endAt) } : null;
+          const settled = await store.settleQuarantineRead({ owner, entry, nowAt: at, state, reason, nullReads, firstNullAt, nextAt, lease: safeLease });
+          if (settled && outcome) console.warn(JSON.stringify({ event: "license_pass_ops_alert", kind: outcome, tenantId: entry.tenantId, entryId: entry.entryId }));
+        }
+        return { skipped: false, processed };
+      } finally { await store.releaseQuarantineSweep({ owner }); }
     },
 
     async scheduledWalletInventoryRefresh() {

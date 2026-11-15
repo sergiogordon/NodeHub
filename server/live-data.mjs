@@ -188,6 +188,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       body: built?.body === undefined ? undefined : JSON.parse(built.body),
       ...(timeoutMs ? { timeoutMs } : {}),
       ...(id === "lease.id-by-license" && requestOptions?.requireJsonBody === true ? { requireJsonBody: true } : {}),
+      ...(requestOptions?.captureRetryAfter === true ? { captureRetryAfter: true } : {}),
+      ...(id === "lease.id-by-license" && requestOptions?.requireStatus200 === true ? { requireStatus200: true } : {}),
       ...(Number.isInteger(maxBytes) && maxBytes > 0 ? { maxBytes } : {}),
     });
     // The live zero-license RPC returns JSON null (an empty SQL aggregate).
@@ -199,7 +201,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       data = data[0] ?? null;
     }
     try {
-      const validated = contract.validate(data);
+      const validated = id === "lease.id-by-license" && requestOptions?.quarantineRaw === true ? data : contract.validate(data);
       if (id === "messaging.conversation-for-lease") data = validated;
     } catch (error) { reportShape(id, data, error?.message); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
     if (id === "messaging.massMessageRecipients" && Array.isArray(data) && data.length > (contract.maxRows ?? 10_000)) {
@@ -1026,6 +1028,16 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    * pre-write eligibility read and must never be answered from a cached row or
    * expose a bearer code to the caller that only needs inventory facts.
    */
+  // Keep literal JSON null distinct from every other provider response.
+  async function readQuarantineLease(session, licenseId) {
+    return readSource("lease.id-by-license", session, undefined, { licenseId }, { requireJsonBody: true, requireStatus200: true, captureRetryAfter: true, quarantineRaw: true });
+  }
+
+  async function readQuarantineListRow(session, licenseId) {
+    const rows = await readSource("licenses.list", session, undefined, { licenseId }, { captureRetryAfter: true });
+    return assertOwnedLicenseRow(session, licenseId, rows);
+  }
+
   async function readLicensePassLease(session, licenseId, requestOptions = {}) {
     // Ownership and the code are independent. Neither read is the account
     // catalog: the code RPC is one license, and the row read is the same
@@ -1180,5 +1192,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.massMessageRecipients", session);
   }
 
-  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, readAuthenticatedSource: (session, source, pagination, extra) => readSource(source, session, pagination, extra), invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readQuarantineLease, readQuarantineListRow, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, readAuthenticatedSource: (session, source, pagination, extra) => readSource(source, session, pagination, extra), invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

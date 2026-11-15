@@ -105,6 +105,9 @@ function harness(kind, options = {}) {
         if (options.hardenedCreate) return { id: lease.leaseCode, startAt: lease.startAt, endAt: lease.endAt };
       }
     },
+    readQuarantineLease: options.quarantineRead ?? (async (_session, id) => leases.get(id) ?? null),
+    readQuarantineListRow: options.quarantineRow ?? (async (_session, id) => rows.get(id)),
+    sleep: async ms => { clock += ms; },
     readLeaseCode: options.readLeaseCode ?? (async (_session, id, readOptions) => {
       if (options.uncertain === "throw") throw Object.assign(new Error("synthetic readback unavailable"), { code: "PROVIDER_TIMEOUT" });
       if (options.seenRead) options.seenRead.push(readOptions ?? null);
@@ -125,7 +128,7 @@ function harness(kind, options = {}) {
   const feature = makeFeature(store);
   const secondStore = db ? makeStore() : store;
   const second = makeFeature(secondStore);
-  return { feature, second, makeFeature, store, secondStore, rows, writes, leases, db, env, advance: ms => { clock += ms; }, close: () => db?.close() };
+  return { feature, second, makeFeature, store, secondStore, rows, writes, leases, db, env, now: () => clock, advance: ms => { clock += ms; }, close: () => db?.close() };
 }
 
 async function change(h, widget, action, body = {}, feature = h.feature) {
@@ -2469,5 +2472,202 @@ for (const state of ["cooldown", "quarantined_uncertain_create"]) test(`d1: ${st
     await assert.rejects(request(h, { widgetId: p.widget.widgetId, token: p.token }, `locked-${state}`));
     assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 }))[0].state, state);
     assert.equal(creates(h).length, 0);
+  } finally { h.close(); }
+});
+
+async function quarantineFixture(kind, options = {}) {
+  const h = harness(kind, { licenseCount: 1, ...options,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: "1", NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE: "1", ...options.env },
+    beforeCreate: async () => { throw Object.assign(new Error("synthetic timeout"), { code: "PROVIDER_TIMEOUT" }); },
+  });
+  const p = await walletPass(h, { inventoryLimit: 1 });
+  await assert.rejects(request(h, { widgetId: p.widget.widgetId, token: p.token }, "reconcile-fixture"), { code: "LICENSE_PASS_GENERATION_UNCONFIRMED" });
+  const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+  h.advance(1);
+  return { h, reservation, pool: async () => (await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 }))[0] };
+}
+
+for (const kind of ["memory", "d1"]) {
+  test(`${kind}: scheduled quarantine needs three nulls spanning fifteen minutes and explicit list proof`, async () => {
+    const { h, reservation, pool } = await quarantineFixture(kind);
+    try {
+      h.advance(120000); await h.feature.scheduledQuarantineReconcile();
+      h.advance(8 * 60000); await h.feature.scheduledQuarantineReconcile();
+      h.advance(50 * 60000); h.rows.get(reservation.licenseId).isBound = null;
+      await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "quarantined_uncertain_create");
+      h.rows.get(reservation.licenseId).isBound = false;
+      h.advance(15000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "available");
+      assert.equal((await h.store.readAllocation(reservation.reservationId)).state, "released");
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: three rapid nulls cannot release before fifteen minutes`, async () => {
+    const { h, pool } = await quarantineFixture(kind, { env: { NODEHUB_LICENSE_PASS_QUARANTINE_OFFSETS_MINUTES: "0,1,2" } });
+    try {
+      await h.feature.scheduledQuarantineReconcile();
+      h.advance(60000); await h.feature.scheduledQuarantineReconcile();
+      h.advance(60000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "quarantined_uncertain_create");
+      h.advance(13 * 60000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "available");
+    } finally { h.close(); }
+  });
+
+  if (kind === "d1") test(`${kind}: matching create fact adopts for admin without exposing a code`, async () => {
+    const { h, reservation, pool } = await quarantineFixture(kind);
+    try {
+      const entry = await pool();
+      await h.db.prepare("UPDATE license_pass_pool SET create_start_at=? WHERE entry_id=?").bind(new Date(START).toISOString(), entry.entryId).run();
+      h.leases.set(reservation.licenseId, { leaseCode: "SYNTHETIC-ADOPT", startAt: new Date(START + 1000).toISOString(), endAt: "2027-10-01T00:00:00.000Z" });
+      h.advance(120000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "quarantined_uncertain_create");
+      const allocation = await h.store.readAllocation(reservation.reservationId);
+      assert.equal(allocation.state, "ambiguous"); assert.equal(allocation.reason, "ADOPTED_PENDING_ADMIN");
+      assert.equal((await h.store.readReservationById(reservation.reservationId)).leaseCode, null);
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: foreign lease stays quarantined`, async () => {
+    const { h, reservation, pool } = await quarantineFixture(kind);
+    try {
+      h.leases.set(reservation.licenseId, { leaseCode: "SYNTHETIC-FOREIGN", startAt: "2020-01-01T00:00:00.000Z" });
+      h.advance(120000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "quarantined_uncertain_create");
+      assert.equal((await h.store.readAllocation(reservation.reservationId)).reason, "FOREIGN_LEASE");
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: thrown read preserves prior null evidence`, async () => {
+    let fail = false;
+    const { h, pool } = await quarantineFixture(kind, { quarantineRead: async () => { if (fail) throw new Error("synthetic failure"); return null; } });
+    try {
+      h.advance(120000); await h.feature.scheduledQuarantineReconcile();
+      fail = true; h.advance(8 * 60000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "quarantined_uncertain_create");
+      fail = false; h.advance(2000); await h.feature.scheduledQuarantineReconcile();
+      h.advance(50 * 60000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "available");
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: 429 defers the next scheduled read`, async () => {
+    let calls = 0;
+    const { h, pool } = await quarantineFixture(kind, { quarantineRead: async () => { calls++; if (calls === 1) throw Object.assign(new Error("rate limited"), { status: 429, retryAfterMs: 300000 }); return null; } });
+    try {
+      h.advance(120000); await h.feature.scheduledQuarantineReconcile();
+      h.advance(299000); await h.second.scheduledQuarantineReconcile(); assert.equal(calls, 1);
+      h.advance(1000); await h.second.scheduledQuarantineReconcile(); assert.equal(calls, 2);
+      assert.equal((await pool()).state, "quarantined_uncertain_create");
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: disabled flag makes the job a no-op`, async () => {
+    let calls = 0;
+    const { h, pool } = await quarantineFixture(kind, { env: { NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE: "0" }, quarantineRead: async () => { calls++; return null; } });
+    try { h.advance(86400000); assert.equal((await h.feature.scheduledQuarantineReconcile()).skipped, true); assert.equal(calls, 0); assert.equal((await pool()).state, "quarantined_uncertain_create"); }
+    finally { h.close(); }
+  });
+}
+
+for (const present of [false, true]) test(`d1: expired cooldown ${present ? "with lease quarantines" : "promotes on null and explicit false"}`, async () => {
+  const { h, reservation, pool } = await quarantineFixture("d1");
+  try {
+    const entry = await pool();
+    await h.db.prepare("UPDATE license_pass_pool SET state='cooldown', cooldown_until=?, quarantine_reason=NULL, quarantined_at=NULL WHERE entry_id=?").bind(new Date(START).toISOString(), entry.entryId).run();
+    if (present) h.leases.set(reservation.licenseId, { leaseCode: "SYNTHETIC-COOLDOWN", startAt: new Date(START).toISOString() });
+    h.advance(2000); await h.feature.scheduledQuarantineReconcile();
+    assert.equal((await pool()).state, present ? "quarantined_uncertain_create" : "available");
+  } finally { h.close(); }
+});
+
+test("d1: overlapping sweeps serialize and pace at most ten lease reads", async () => {
+  let release;
+  let entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const reads = [];
+  let h;
+  const fixture = await quarantineFixture("d1", { quarantineRead: async () => { reads.push(h.now()); if (reads.length === 1) { entered(); await gate; } return null; }, quarantineRow: async () => ({ isLeased: false, isBound: false }) });
+  h = fixture.h;
+  try {
+    const entry = await fixture.pool();
+    await h.db.prepare("UPDATE license_pass_pool SET state='cooldown', cooldown_until=?, quarantined_at=NULL, quarantine_reason=NULL WHERE entry_id=?").bind(new Date(START).toISOString(), entry.entryId).run();
+    for (let i = 0; i < 11; i++) await h.db.prepare(`INSERT INTO license_pass_pool (tenant_id,entry_id,license_id,alias,lease_state,state,reservation_id,reserved_until,added_at,updated_at,widget_id,owner_subject_id,owner_wallet_address,cooldown_until)
+      SELECT tenant_id,?, ?,alias,lease_state,'cooldown',NULL,NULL,added_at,updated_at,widget_id,owner_subject_id,owner_wallet_address,? FROM license_pass_pool WHERE entry_id=?`).bind(`lpe_synthetic_${String(i).padStart(4,"0")}`, `synthetic-extra-${i}`, new Date(START).toISOString(), entry.entryId).run();
+    const first = h.feature.scheduledQuarantineReconcile();
+    await started;
+    assert.equal((await h.second.scheduledQuarantineReconcile()).skipped, true);
+    release();
+    assert.equal((await first).processed, 10);
+    assert.equal(reads.length, 10);
+    for (let i = 1; i < reads.length; i++) assert.ok(reads[i] - reads[i - 1] >= 2000);
+  } finally { release(); h.close(); }
+});
+
+test("d1: a stored create identity hash adopts a matching lease", async () => {
+  const { h, reservation, pool } = await quarantineFixture("d1");
+  try {
+    const entry = await pool();
+    await h.db.prepare("UPDATE license_pass_pool SET create_lease_id_hash=? WHERE entry_id=?").bind(await hashLicensePassToken("SYNTHETIC-HASH-MATCH"), entry.entryId).run();
+    h.leases.set(reservation.licenseId, { leaseCode: "SYNTHETIC-HASH-MATCH", startAt: "2020-01-01T00:00:00.000Z" });
+    h.advance(120000); await h.feature.scheduledQuarantineReconcile();
+    assert.equal((await h.store.readAllocation(reservation.reservationId)).reason, "ADOPTED_PENDING_ADMIN");
+    assert.equal((await pool()).state, "quarantined_uncertain_create");
+  } finally { h.close(); }
+});
+
+test("d1: re-quarantining an available entry clears old absence evidence", async () => {
+  const { h, pool } = await quarantineFixture("d1");
+  try {
+    const entry = await pool();
+    await h.db.prepare("UPDATE license_pass_pool SET state='available', reconcile_null_reads=9, reconcile_first_null_at=?, reconcile_last_read_at=?, reconcile_next_at=? WHERE entry_id=?").bind(new Date(START - 86400000).toISOString(), new Date(START).toISOString(), new Date(START).toISOString(), entry.entryId).run();
+    assert.equal(await h.store.quarantineUncertainCreate({ tenantId: ACCOUNT, entryId: entry.entryId, reservationId: null, updatedAt: new Date(START + 1).toISOString() }), true);
+    const history = await h.db.prepare("SELECT reconcile_null_reads, reconcile_first_null_at, reconcile_last_read_at, reconcile_next_at FROM license_pass_pool WHERE entry_id=?").bind(entry.entryId).first();
+    assert.deepEqual({ ...history }, { reconcile_null_reads: 0, reconcile_first_null_at: null, reconcile_last_read_at: null, reconcile_next_at: null });
+    h.advance(120000); await h.feature.scheduledQuarantineReconcile();
+    assert.equal((await pool()).state, "quarantined_uncertain_create");
+  } finally { h.close(); }
+});
+
+for (const listRow of [{ isLeased: false }, { isLeased: false, isBound: false, leaseState: null }, { isLeased: false, isBound: false, leaseState: "awaiting_claim" }]) {
+  test(`d1: cooldown requires explicit list proof ${JSON.stringify(listRow)}`, async () => {
+    const { h, pool } = await quarantineFixture("d1", { quarantineRow: async () => listRow });
+    try {
+      const entry = await pool();
+      await h.db.prepare("UPDATE license_pass_pool SET state='cooldown', cooldown_until=?, quarantined_at=NULL, quarantine_reason=NULL WHERE entry_id=?").bind(new Date(START).toISOString(), entry.entryId).run();
+      h.advance(2000); await h.feature.scheduledQuarantineReconcile();
+      assert.equal((await pool()).state, "quarantined_uncertain_create");
+    } finally { h.close(); }
+  });
+}
+
+test("quarantine provider adapter preserves raw non-null lease and selected-row fields", async () => {
+  const session = sessionFor(ACCOUNT);
+  const seen = [];
+  const row = { id: "synthetic-point", ownerWalletAddress: session.walletAddress, isLeased: false, isBound: false, flagged: false };
+  const live = createLiveData({ request: async (path, options) => {
+    seen.push({ path, options });
+    if (path.endsWith("get_lease_id_by_license")) return { unexpected: true };
+    if (path.endsWith("licenses_get_licenses")) return [row];
+    throw new Error("unexpected synthetic route");
+  } });
+  assert.deepEqual(await live.readQuarantineLease(session, row.id), { unexpected: true });
+  assert.deepEqual(await live.readQuarantineListRow(session, row.id), row);
+  assert.equal(seen[0].options.requireJsonBody, true);
+  assert.equal(seen[0].options.requireStatus200, true);
+  assert.equal(seen[0].options.captureRetryAfter, true);
+  assert.equal(seen[1].options.captureRetryAfter, true);
+});
+
+test("d1: a failed cooldown read discards evidence from a previous quarantine", async () => {
+  const { h, pool } = await quarantineFixture("d1", { quarantineRead: async () => { throw new Error("synthetic failure"); } });
+  try {
+    const entry = await pool();
+    await h.db.prepare("UPDATE license_pass_pool SET state='cooldown', cooldown_until=?, reconcile_null_reads=3, reconcile_first_null_at=? WHERE entry_id=?").bind(new Date(START).toISOString(), new Date(START - 86400000).toISOString(), entry.entryId).run();
+    h.advance(2000); await h.feature.scheduledQuarantineReconcile();
+    const history = await h.db.prepare("SELECT state, reconcile_null_reads, reconcile_first_null_at FROM license_pass_pool WHERE entry_id=?").bind(entry.entryId).first();
+    assert.deepEqual({ ...history }, { state: "quarantined_uncertain_create", reconcile_null_reads: 0, reconcile_first_null_at: null });
   } finally { h.close(); }
 });

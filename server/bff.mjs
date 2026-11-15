@@ -1692,6 +1692,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return { tenantId: tenant.accountId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress.toLowerCase() };
     },
     readLeaseCode: liveData.readLicensePassLease,
+    readQuarantineLease: liveData.readQuarantineLease,
+    readQuarantineListRow: liveData.readQuarantineListRow,
     readPublishedInventory: tenantId => earlyMatchInventory.readPublishedPassCandidates(tenantId),
     // D1 claims join the published snapshot instead of loading every unleased
     // id into the Worker. The memory profile has no shared table to join, so
@@ -4468,6 +4470,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           : { considered: 0, refreshed: 0, reconnect: 0, failed: 0 };
         const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });
         await communityPlanner.scheduled();
+        let quarantineReconcile = null;
+        if (env.NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE === "1") {
+          try { quarantineReconcile = await licensePass.scheduledQuarantineReconcile(); }
+          catch { console.error(JSON.stringify({ event: "license_pass_quarantine_schedule_failed" })); quarantineReconcile = { error: "LICENSE_PASS_QUARANTINE_UNAVAILABLE" }; }
+        }
         const uloReply = uloReplyAutomation
           ? await uloReplyAutomation.dispatchScheduledPoll({ scheduledTime: controller.scheduledTime ?? Date.now() })
           : null;
@@ -4477,7 +4484,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           earlyMatch,
           scheduledTime: controller.scheduledTime ?? Date.now(),
         });
-        return { ...result, uloReply, ...isolated, providerRefresh };
+        return { ...result, uloReply, ...isolated, providerRefresh, ...(quarantineReconcile ? { quarantineReconcile } : {}) };
       }
       finally { await flushStorage(); }
     },

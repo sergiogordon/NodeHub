@@ -255,3 +255,17 @@ test("strict JSON reads distinguish an empty response from JSON null", async () 
   await assert.rejects(empty("/test", { requireJsonBody: true }), { code: "PROVIDER_INVALID_JSON" });
   assert.equal(await jsonNull("/test", { requireJsonBody: true }), null);
 });
+
+test("quarantine reads retain Retry-After even for a non-JSON 429 body", async () => {
+  const request = createProviderHttp({ fetchImpl: async () => new Response("rate limited", { status: 429, headers: { "retry-after": "123" } }) });
+  await assert.rejects(() => request("/test", { captureRetryAfter: true }), { code: "PROVIDER_HTTP_429", status: 429, retryAfterMs: 123000 });
+});
+
+test("strict quarantine reads require a completed 200 with JSON", async () => {
+  for (const response of [new Response(null, { status: 204 }), new Response("", { status: 200 }), new Response("invalid", { status: 200 })]) {
+    const request = createProviderHttp({ fetchImpl: async () => response });
+    await assert.rejects(() => request("/test", { requireStatus200: true, requireJsonBody: true }));
+  }
+  const request = createProviderHttp({ fetchImpl: async () => new Response("null", { status: 200 }) });
+  assert.equal(await request("/test", { requireStatus200: true, requireJsonBody: true }), null);
+});
