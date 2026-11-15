@@ -82,6 +82,9 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   license_pass_generation_refused: Object.freeze(["reason"]),
   license_pass_generation_completed: Object.freeze(["state"]),
   license_pass_claimed: Object.freeze(["state"]),
+  // Admin-confirmed revoke settled by provider readback and one D1 batch. The
+  // reason is the fixed enum code; no license id, email, key or lease code.
+  license_pass_revoked: Object.freeze(["state", "reason"]),
   // Owner revoke settled by readback. No license id and no lease code: both
   // can carry a holder secret, and the pool row is the place the license lives.
   lease_revoke_verified: Object.freeze(["state", "quantity"]),

@@ -71,6 +71,7 @@ import { deriveStorageKey, deriveHmacKey, openString, parseStorageKey, sealStrin
 import { normalizePassPolicy, normalizeWalletInventoryPolicy, validatedPassTerms, normalizedWalletAddress } from "../license-pass-policy.mjs";
 import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT } from "../license-pass-inventory.mjs";
 import { ProviderError } from "../provider-http.mjs";
+import { LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKED_REASONS } from "../license-pass-revoke.mjs";
 
 const INVALID = "LICENSE_PASS_STORAGE_INVALID";
 
@@ -2566,6 +2567,121 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     }
   }
 
+  // Admin-confirmed revoke (migration 0055). The ledger row is the
+  // cross-isolate fence: only its current holder may send the provider end
+  // call or run the release batch. A missing table throws, so the route fails
+  // closed before any provider or local write.
+  const REVOKE_LOCK_OWNER = /^[0-9a-f]{32}$/;
+  const REVOKE_POOL_LEASE_STATES = new Set(["not_leased", "unknown"]);
+  let revocationSchemaMemo = false;
+  async function revocationSchemaAvailable() {
+    if (revocationSchemaMemo === true) return true;
+    const table = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'license_pass_revocations'").all();
+    const ready = rowsOf(table).length === 1;
+    if (ready) revocationSchemaMemo = true;
+    return ready;
+  }
+
+  function revokeReasonCode(value) {
+    if (!LICENSE_PASS_REVOKE_REASONS.includes(value)) throw invalid();
+    return value;
+  }
+
+  async function readRevocation({ tenantId, reservationId } = {}) {
+    if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
+    const row = await db.prepare("SELECT state, reason_code, revoked_at, lock_until, attempt_count FROM license_pass_revocations WHERE tenant_id = ? AND reservation_id = ? LIMIT 1")
+      .bind(assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID)).first();
+    if (!row) return null;
+    return { state: row.state, reasonCode: row.reason_code, revokedAt: row.revoked_at ?? null, lockUntil: row.lock_until ?? null, attemptCount: row.attempt_count };
+  }
+
+  async function acquireRevocationLock({ tenantId, reservationId, reasonCode, lockOwner, lockUntil, nowAt } = {}) {
+    if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const owner = assertPattern(lockOwner, REVOKE_LOCK_OWNER);
+    const reason = revokeReasonCode(reasonCode);
+    const now = stamp(nowAt);
+    const until = stamp(lockUntil);
+    if (until <= now) throw invalid();
+    // Only an issued reservation can open a revoke, and an expired lock is the
+    // only one a new request may take over. A terminal row is never reopened.
+    const row = await db.prepare(`INSERT INTO license_pass_revocations (
+        tenant_id, reservation_id, reason_code, state, lock_owner, lock_until, attempt_count, provider_attempted_at, revoked_at, created_at, updated_at
+      )
+      SELECT r.tenant_id, r.reservation_id, ?, 'pending', ?, ?, 1, NULL, NULL, ?, ?
+      FROM license_pass_reservations r
+      WHERE r.tenant_id = ? AND r.reservation_id = ? AND r.state = 'assigned' AND r.lease_code IS NOT NULL
+      ON CONFLICT (tenant_id, reservation_id) DO UPDATE SET
+        reason_code = excluded.reason_code, lock_owner = excluded.lock_owner, lock_until = excluded.lock_until,
+        attempt_count = MIN(license_pass_revocations.attempt_count + 1, 1000000), updated_at = excluded.updated_at
+      WHERE license_pass_revocations.state = 'pending' AND license_pass_revocations.lock_until <= excluded.updated_at
+      RETURNING lock_owner`).bind(reason, owner, until, now, now, tenant, id).first();
+    return row?.lock_owner === owner;
+  }
+
+  async function noteRevocationProviderAttempt({ tenantId, reservationId, lockOwner, attemptedAt } = {}) {
+    if (!(await revocationSchemaAvailable())) return false;
+    const at = stamp(attemptedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_revocations SET provider_attempted_at = ?, updated_at = ?
+      WHERE tenant_id = ? AND reservation_id = ? AND state = 'pending' AND lock_owner = ?`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+
+  async function releaseRevocationLock({ tenantId, reservationId, lockOwner, updatedAt } = {}) {
+    if (!(await revocationSchemaAvailable())) return false;
+    const at = stamp(updatedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_revocations SET lock_until = ?, updated_at = ?
+      WHERE tenant_id = ? AND reservation_id = ? AND state = 'pending' AND lock_owner = ?`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+
+  /**
+   * The single release batch. Statement one carries every precondition (the
+   * held lock, the assigned reservation with its code, the issued allocation,
+   * the assigned pool row for the same license). Every later statement is
+   * conditioned on statement one having landed at this exact stamp, so the
+   * batch either moves all rows or none. `claim_hash` is not touched: the same
+   * request key can never be admitted again.
+   */
+  async function revokeIssuedReservation({ tenantId, entryId, reservationId, licenseId, reason, poolLeaseState, lockOwner, updatedAt } = {}) {
+    if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const entry = assertPattern(entryId, ENTRY_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const license = assertPattern(licenseId, LICENSE_ID);
+    const owner = assertPattern(lockOwner, REVOKE_LOCK_OWNER);
+    if (!LICENSE_PASS_REVOKED_REASONS.includes(reason) || !REVOKE_POOL_LEASE_STATES.has(poolLeaseState)) throw invalid();
+    const at = stamp(updatedAt);
+    const released = `SELECT 1 FROM license_pass_reservations r
+      WHERE r.tenant_id = ? AND r.reservation_id = ? AND r.state = 'released' AND r.lease_code IS NULL AND r.updated_at = ?`;
+    const statements = [
+      db.prepare(`UPDATE license_pass_reservations SET state = 'released', lease_code = NULL, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND lease_code IS NOT NULL
+          AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_reservations.tenant_id AND a.reservation_id = license_pass_reservations.reservation_id AND a.state = 'issued')
+          AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.license_id = license_pass_reservations.license_id AND p.state = 'assigned' AND p.reservation_id IS NULL)
+          AND EXISTS (SELECT 1 FROM license_pass_revocations v WHERE v.tenant_id = license_pass_reservations.tenant_id AND v.reservation_id = license_pass_reservations.reservation_id AND v.state = 'pending' AND v.lock_owner = ?)`)
+        .bind(at, tenant, id, entry, license, owner),
+      db.prepare(`UPDATE license_pass_allocations SET state = 'released', reason = ?, updated_at = ?, reconciled_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'issued' AND EXISTS (${released})`)
+        .bind(reason, at, at, tenant, id, tenant, id, at),
+      db.prepare(`UPDATE license_pass_pool SET state = 'available', lease_state = ?, reservation_id = NULL, reserved_until = NULL, updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND reservation_id IS NULL AND EXISTS (${released})`)
+        .bind(poolLeaseState, at, tenant, entry, license, tenant, id, at),
+      db.prepare(`UPDATE license_pass_revocations SET state = 'revoked', revoked_at = ?, lock_owner = NULL, lock_until = NULL, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'pending' AND lock_owner = ? AND EXISTS (${released})`)
+        .bind(at, at, tenant, id, owner, tenant, id, at),
+    ];
+    if (await readyLeaseSchemaAvailable()) {
+      statements.push(db.prepare(`UPDATE license_pass_ready_leases SET state = 'expired', reservation_id = NULL, updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND state = 'claimed' AND reservation_id = ? AND EXISTS (${released})`)
+        .bind(at, tenant, entry, id, tenant, id, at));
+    }
+    const results = await db.batch(statements);
+    const moved = changesOf(results[0]) === 1 && changesOf(results[1]) === 1 && changesOf(results[2]) === 1 && changesOf(results[3]) === 1;
+    return moved ? { revoked: true, revokedAt: at } : { revoked: false, revokedAt: null };
+  }
+
   async function markPoolOccupancy({ tenantId, widgetId, updatedAt, boundLicenseIds = [], availableLicenseIds = [] } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
     const widget = assertPattern(widgetId, WIDGET_ID);
@@ -3187,6 +3303,11 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     reconcileReservation,
     confirmLeaseAbsent,
     releaseForeignLease,
+    readRevocation,
+    acquireRevocationLock,
+    noteRevocationProviderAttempt,
+    releaseRevocationLock,
+    revokeIssuedReservation,
     markPoolOccupancy,
     quarantineInterruptedReservation,
     retirePoolEntry,

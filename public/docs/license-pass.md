@@ -119,7 +119,39 @@ That page collects an email and calls the same request endpoint. The token is in
 ## Do not
 
 - Do not rotate the token, create another dispenser, or change lease terms from the site.
-- Do not extend, revoke, or otherwise mutate a lease.
+- Do not extend, revoke, or otherwise mutate a lease from the site or the visitor flow.
 - Do not hardcode an operator name, a wallet address, or another tenant's token.
+
+## Admin-confirmed revoke (partner back office only)
+
+This endpoint is not part of the visitor flow and must never be called from a browser or from the dispenser integration above. It is off unless the NodeHub deployment sets `NODEHUB_LICENSE_PASS_REVOKE_ENABLED=1`, and it applies only to wallet-inventory passes whose allowed origins include `https://unetwork.crowncapitalventures.us`.
+
+`POST https://manage.unetworknodes.io/api/public/license-pass/revoke` with `content-type: application/json`, no query string, a body of at most 16 KiB, and an `Origin` from the pass's allowed origins:
+
+```json
+{ "token": "<pass token>", "requestKey": "<uuid of the original request>", "email": "<email of the original request>", "reason": "TEST_LEAD" }
+```
+
+`reason` is one of `TEST_LEAD`, `REFUND`, `FRAUD`, `ADMIN`. Free text is refused.
+
+The token, key, email and Origin do not authorize a revoke. After they match an issued pass, NodeHub calls the site back at `POST https://unetwork.crowncapitalventures.us/api/public/nodehub-revocation` with `{ "requestKey", "email" }`, and continues only on HTTP 200 with exactly `{ "version": 1, "revoked": true, "widgetTokenHash": "<sha-256 of the pass token>" }` (at most 1 KiB, within 5 seconds, no redirects). The site answers that only for an open revoke intent its admin recorded in the last 10 minutes for that exact key and email. No new shared secret is involved.
+
+NodeHub then ends the provider lease once, reads the license back until the lease is gone, and only then releases the pass and returns the license to the pool in one database batch. The original request key is never admitted again.
+
+| Response | HTTP | Meaning |
+| --- | --- | --- |
+| `{ "status": "revoked", "revokedAt": "ISO-8601" }` | 200 | Lease ended and confirmed; license returned to the pool. |
+| `{ "status": "already_revoked", "revokedAt": "ISO-8601" }` | 200 | Idempotent repeat. `revokedAt` is the original time. |
+| `{ "error": "LICENSE_PASS_PASS_NOT_FOUND" }` | 404 | No issued pass for that key and email. Same answer for a wrong key or a wrong email. |
+| `{ "error": "LICENSE_PASS_TOKEN_INVALID" }` | 401 | The token does not match a pass. |
+| `{ "error": "LICENSE_PASS_DOMAIN_NOT_ALLOWED" }` | 403 | The Origin is not allowed for this pass. |
+| `{ "error": "LICENSE_PASS_REVOKE_NOT_AUTHORIZED" }` | 403 | The site did not confirm the revoke, or the pass is not eligible for revoke. Nothing changed. |
+| `{ "error": "LICENSE_PASS_REVOKE_AMBIGUOUS" }` | 409 | The pass is still issuing, unconfirmed, or the live lease cannot be attributed to it. Nothing changed. |
+| `{ "error": "LICENSE_PASS_RATE_LIMITED" }` | 429 | Back off, then retry. |
+| `{ "error": "LICENSE_PASS_REVOKE_UNCONFIRMED" }` | 503 | The provider did not confirm the end, or another revoke of this pass is running. Local state is unchanged; retrying is safe. |
+| `{ "error": "LICENSE_PASS_WRITES_FROZEN" }` | 503 | Writes are paused. Nothing changed. |
+| `{ "error": "LICENSE_PASS_REVOKE_DISABLED" }` | 503 | Revoke is not enabled on this deployment. Nothing changed. |
+
+Every response also carries a `requestId`. NodeHub never returns or logs the token, email, request key, lease code or license id.
 
 The filled prompt from the operator console replaces `$NODEHUB_LICENSE_PASS_TOKEN` with the live dispenser token and replaces the hosted URL and embed with that same token.

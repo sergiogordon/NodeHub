@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { d1ReadyHarness, openWalletPass, SITE } from "./test-fixtures/license-pass-burst.mjs";
+import { createInMemoryLicensePassStore, LICENSE_PASS_ROUTE_INVENTORY, LICENSE_PASS_REVOKE_ROUTE } from "./license-pass.mjs";
+import { licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
+import { getLeaseWriteCommand } from "./lease-actions.mjs";
+
+const END_PATH = getLeaseWriteCommand("licenses.end-lease").path;
+const options = { origin: SITE, clientKey: "synthetic-revoke-client" };
+const ENABLED = { NODEHUB_LICENSE_PASS_REVOKE_ENABLED: "1" };
+
+function key(index) {
+  return `${String(index).padStart(8, "0")}-1111-4111-8111-111111111111`;
+}
+
+/**
+ * A D1-backed harness with one prepared code issued to one visitor. The
+ * provider license row carries the issued lease window, and the synthetic end
+ * call clears it unless `provider.ignoreEnd` is set.
+ */
+async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseCount = 2 } = {}) {
+  t.mock.method(console, "log", () => {});
+  const attestations = [];
+  const provider = { endCalls: [], ignoreEnd: false, failEndRequest: false };
+  const h = d1ReadyHarness({
+    licenseCount,
+    envPatch,
+    verifyRevocation: async demand => { attestations.push(demand); return attest(demand); },
+  });
+  t.after(h.close);
+  h.faults.request = async (path, request) => {
+    if (path !== END_PATH) return null;
+    provider.endCalls.push(structuredClone(request.body));
+    if (!provider.ignoreEnd) Object.assign(h.rows.get(request.body.licenseId), { isLeased: false, leaseTo: null, leaseFrom: null });
+    if (provider.failEndRequest) throw new Error("SYNTHETIC_LOST_RESPONSE");
+    return { value: null };
+  };
+  const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: licenseCount });
+  await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: 50, expectedRevision: pass.widget.revision });
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  const pool = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 100 });
+  for (const entry of pool) {
+    const lease = { licenseId: entry.licenseId, leaseCode: `SYNTHETIC-REVOKE-CODE-${entry.licenseId}`, startAt: new Date(h.now()).toISOString(), endAt: new Date(h.now() + 365.25 * 86400000).toISOString(), sharePercentage: 45, minUptimePercentage: 50 };
+    h.leases.set(entry.licenseId, lease);
+    // An issued but unredeemed code: not leased yet, but the window is open.
+    Object.assign(h.rows.get(entry.licenseId), { leaseFrom: lease.startAt, leaseTo: lease.endAt });
+    assert.equal(await h.store.importReadyLease({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, entryId: entry.entryId, licenseId: entry.licenseId, leaseCode: lease.leaseCode, leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: 45, minUptimePercentage: 50, durationMonths: 12, marketplaceOn: false, verifiedAt: new Date(h.now()).toISOString() }), true);
+  }
+  const email = "synthetic-revoke@example.com";
+  const requestKey = key(1);
+  h.admissions.set(requestKey, { email, tenantId: h.tenantId, widgetId: pass.widget.widgetId, tokenHash: config.tokenHash });
+  const issued = await h.feature.request({ widgetId: pass.widget.widgetId, token: pass.token, requestKey, email }, options);
+  assert.ok(issued.data.leaseCode);
+  const revokeBody = (patch = {}) => ({ token: pass.token, requestKey, email, reason: "REFUND", ...patch });
+  const reservation = await h.db.prepare("SELECT reservation_id, entry_id, license_id, claim_hash FROM license_pass_reservations").first();
+  return { h, pass, config, email, requestKey, issued, revokeBody, reservation, attestations, provider };
+}
+
+async function snapshot(h) {
+  const all = async sql => (await h.db.prepare(sql).all()).results.map(row => ({ ...row }));
+  return {
+    reservations: await all("SELECT reservation_id, state, lease_code, claim_hash, updated_at FROM license_pass_reservations ORDER BY reservation_id"),
+    allocations: await all("SELECT reservation_id, state, reason, updated_at, reconciled_at FROM license_pass_allocations ORDER BY reservation_id"),
+    pool: await all("SELECT entry_id, state, lease_state, reservation_id FROM license_pass_pool ORDER BY entry_id"),
+    ready: await all("SELECT entry_id, state, reservation_id FROM license_pass_ready_leases ORDER BY entry_id"),
+  };
+}
+
+const rejectsWith = (code, status) => error => error?.code === code && error?.status === status;
+
+test("revoke route is inventoried as a public write and the flag is off unless exactly 1", () => {
+  assert.equal(LICENSE_PASS_REVOKE_ROUTE, "/api/public/license-pass/revoke");
+  assert.deepEqual({ ...LICENSE_PASS_ROUTE_INVENTORY[LICENSE_PASS_REVOKE_ROUTE] }, { method: "POST", scope: "public", readOnly: false });
+  assert.equal(licensePassRevokeEnabledFromEnv({}), false);
+  for (const value of ["0", "true", "yes", " 1", 1, true]) assert.equal(licensePassRevokeEnabledFromEnv({ NODEHUB_LICENSE_PASS_REVOKE_ENABLED: value }), false);
+  assert.equal(licensePassRevokeEnabledFromEnv({ NODEHUB_LICENSE_PASS_REVOKE_ENABLED: "1" }), true);
+});
+
+test("lease-ended proof does not accept an open unredeemed window", () => {
+  const now = Date.parse("2026-10-01T00:00:00.000Z");
+  assert.equal(licenseLeaseEnded({ isLeased: false, leaseTo: "2027-10-01T00:00:00.000Z" }, now), false);
+  assert.equal(licenseLeaseEnded({ isLeased: true, leaseTo: null }, now), false);
+  assert.equal(licenseLeaseEnded({ isLeased: false, leaseTo: null }, now), true);
+  assert.equal(licenseLeaseEnded({ isLeased: true, leaseTo: "2027-10-01T00:00:00.000Z", revoked: true }, now), true);
+  assert.equal(licenseLeaseEnded({ isLeased: true, leaseTo: "2026-09-01T00:00:00.000Z" }, now), true);
+  assert.equal(licenseLeaseEnded(null, now), false);
+  assert.equal(licenseLeaseMatchesAllocation({ leaseTo: "2027-10-01T00:00:00+00:00" }, { leaseEndAt: "2027-10-01T00:00:00.000Z" }), true);
+  assert.equal(licenseLeaseMatchesAllocation({ leaseTo: "2027-10-02T00:00:00.000Z" }, { leaseEndAt: "2027-10-01T00:00:00.000Z" }), false);
+  assert.equal(licenseLeaseMatchesAllocation({ leaseTo: "2027-10-01T00:00:00.000Z" }, { leaseEndAt: null }), false);
+  assert.equal(revokedPoolLeaseState({ isBound: false, isLeased: false, leaseTo: null }), "not_leased");
+  assert.equal(revokedPoolLeaseState({ isBound: true, isLeased: false, leaseTo: null }), "unknown");
+  assert.equal(revokedPoolLeaseState({ isLeased: false, leaseTo: null }), "unknown");
+});
+
+test("flag off: refused before any callback, provider call or write", async t => {
+  const s = await issuedPass(t, { envPatch: {} });
+  const before = await snapshot(s.h);
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), options), rejectsWith("LICENSE_PASS_REVOKE_DISABLED", 503));
+  assert.deepEqual(await snapshot(s.h), before);
+  assert.equal(s.attestations.length, 0);
+  assert.equal(s.provider.endCalls.length, 0);
+});
+
+test("success: provider lease ended and confirmed, then one batch releases every row; repeat is already_revoked", async t => {
+  const s = await issuedPass(t);
+  s.h.advance(5000);
+  const result = await s.h.feature.revoke(s.revokeBody(), options);
+  assert.equal(result.status, "revoked");
+  assert.equal(result.revokedAt, new Date(s.h.now()).toISOString());
+  assert.deepEqual(Object.keys(result).sort(), ["revokedAt", "status"]);
+  const text = JSON.stringify(result);
+  for (const secret of [s.issued.data.leaseCode, s.email, s.requestKey, s.pass.token, s.reservation.license_id]) assert.equal(text.includes(secret), false);
+  assert.deepEqual(s.provider.endCalls, [{ licenseId: s.reservation.license_id }]);
+  assert.equal(s.attestations.length, 1);
+  assert.deepEqual({ ...s.attestations[0], tenantId: undefined, widgetId: undefined }, { requestKey: s.requestKey, email: s.email, tokenHash: s.config.tokenHash, tenantId: undefined, widgetId: undefined });
+
+  const after = await snapshot(s.h);
+  const reservation = after.reservations.find(row => row.reservation_id === s.reservation.reservation_id);
+  assert.equal(reservation.state, "released");
+  assert.equal(reservation.lease_code, null);
+  assert.equal(reservation.claim_hash, s.reservation.claim_hash, "the request key can never be admitted again");
+  const allocation = after.allocations.find(row => row.reservation_id === s.reservation.reservation_id);
+  assert.deepEqual({ state: allocation.state, reason: allocation.reason, reconciled_at: allocation.reconciled_at }, { state: "released", reason: "REVOKED_REFUND", reconciled_at: result.revokedAt });
+  assert.deepEqual(after.pool.find(row => row.entry_id === s.reservation.entry_id), { entry_id: s.reservation.entry_id, state: "available", lease_state: "not_leased", reservation_id: null });
+  assert.deepEqual(after.ready.find(row => row.entry_id === s.reservation.entry_id), { entry_id: s.reservation.entry_id, state: "expired", reservation_id: null });
+  const ledger = await s.h.db.prepare("SELECT * FROM license_pass_revocations").first();
+  assert.equal(ledger.state, "revoked");
+  assert.equal(ledger.reason_code, "REFUND");
+  assert.equal(ledger.revoked_at, result.revokedAt);
+  assert.equal(ledger.lock_owner, null);
+  assert.ok(!JSON.stringify(ledger).includes(s.email) && !JSON.stringify(ledger).includes(s.reservation.license_id));
+
+  s.h.advance(60_000);
+  const repeat = await s.h.feature.revoke(s.revokeBody({ reason: "FRAUD" }), options);
+  assert.deepEqual(repeat, { status: "already_revoked", revokedAt: result.revokedAt });
+  assert.equal(s.provider.endCalls.length, 1, "an idempotent repeat never calls the provider");
+  assert.equal(s.attestations.length, 1, "an idempotent repeat has no side effect to authorize");
+  assert.equal((await snapshot(s.h)).allocations.find(row => row.reservation_id === s.reservation.reservation_id).reason, "REVOKED_REFUND");
+
+  // The same visitor request cannot mint another code.
+  await assert.rejects(() => s.h.feature.request({ widgetId: s.pass.widget.widgetId, token: s.pass.token, requestKey: s.requestKey, email: s.email }, options));
+  assert.equal((await s.h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_reservations").first()).n, 1);
+  assert.equal((await s.h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_allocations WHERE state = 'issued'").first()).n, 0);
+});
+
+test("not found: a wrong key or wrong email gets the same 404 and no callback", async t => {
+  const s = await issuedPass(t);
+  const before = await snapshot(s.h);
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody({ email: "someone-else@example.com" }), options), rejectsWith("LICENSE_PASS_PASS_NOT_FOUND", 404));
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody({ requestKey: key(9) }), options), rejectsWith("LICENSE_PASS_PASS_NOT_FOUND", 404));
+  assert.deepEqual(await snapshot(s.h), before);
+  assert.equal(s.attestations.length, 0);
+  assert.equal(s.provider.endCalls.length, 0);
+});
+
+test("bad token, origin and body shape are refused before any callback", async t => {
+  const s = await issuedPass(t);
+  const before = await snapshot(s.h);
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody({ token: "synthetic-wrong-token-0000000000" }), options), rejectsWith("LICENSE_PASS_TOKEN_INVALID", 401));
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody({ token: "short" }), options), rejectsWith("LICENSE_PASS_TOKEN_INVALID", 401));
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), { ...options, origin: "https://other.example" }), rejectsWith("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403));
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), { ...options, origin: undefined }), rejectsWith("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403));
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody({ reason: "because" }), options), rejectsWith("LICENSE_PASS_REVOKE_REASON_INVALID", 400));
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody({ requestKey: "not-a-uuid-request-key" }), options), rejectsWith("LICENSE_PASS_REQUEST_KEY_REQUIRED", 400));
+  await assert.rejects(() => s.h.feature.revoke({ ...s.revokeBody(), extra: true }, options), rejectsWith("LICENSE_PASS_REQUEST_INVALID", 400));
+  const { reason: _reason, ...missing } = s.revokeBody();
+  await assert.rejects(() => s.h.feature.revoke(missing, options), rejectsWith("LICENSE_PASS_REQUEST_INVALID", 400));
+  assert.deepEqual(await snapshot(s.h), before);
+  assert.equal(s.attestations.length, 0);
+  assert.equal(s.provider.endCalls.length, 0);
+});
+
+for (const [name, attest] of [["refuses", () => false], ["is unavailable", () => { throw new Error("SYNTHETIC_CCV_DOWN"); }], ["answers truthy non-true", () => "true"]]) {
+  test(`CCV callback ${name}: 403 with no provider call and no local change`, async t => {
+    const s = await issuedPass(t, { attest });
+    const before = await snapshot(s.h);
+    await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), options), rejectsWith("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403));
+    assert.equal(s.attestations.length, 1);
+    assert.equal(s.provider.endCalls.length, 0);
+    assert.deepEqual(await snapshot(s.h), before);
+    assert.equal((await s.h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_revocations").first()).n, 0);
+  });
+}
+
+test("provider unconfirmed: 503 and no local change; a retry re-reads and then settles", async t => {
+  const s = await issuedPass(t);
+  s.provider.ignoreEnd = true;
+  s.provider.failEndRequest = true;
+  const before = await snapshot(s.h);
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), options), rejectsWith("LICENSE_PASS_REVOKE_UNCONFIRMED", 503));
+  assert.equal(s.provider.endCalls.length, 1);
+  assert.deepEqual(await snapshot(s.h), before, "reservation, allocation, ready lease and pool are untouched");
+  const ledger = await s.h.db.prepare("SELECT state, provider_attempted_at, lock_until FROM license_pass_revocations").first();
+  assert.equal(ledger.state, "pending");
+  assert.ok(ledger.provider_attempted_at);
+  assert.ok(ledger.lock_until <= new Date(s.h.now()).toISOString(), "the failed request released its lock");
+
+  // The lease is still the one this pass issued, so the retry may end it.
+  s.provider.ignoreEnd = false;
+  s.provider.failEndRequest = false;
+  s.h.advance(1000);
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "revoked");
+  assert.equal(s.provider.endCalls.length, 2);
+  assert.equal((await s.h.db.prepare("SELECT attempt_count FROM license_pass_revocations").first()).attempt_count, 2);
+});
+
+test("retry safety: provider ended but local batch failed; the retry skips the provider call", async t => {
+  const s = await issuedPass(t);
+  const original = s.h.store.revokeIssuedReservation;
+  s.h.store.revokeIssuedReservation = async () => { throw new Error("SYNTHETIC_D1_UNAVAILABLE"); };
+  const before = await snapshot(s.h);
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), options), rejectsWith("LICENSE_PASS_REVOKE_UNCONFIRMED", 503));
+  assert.deepEqual(await snapshot(s.h), before);
+  assert.equal(s.provider.endCalls.length, 1);
+  s.h.store.revokeIssuedReservation = original;
+  s.h.advance(1000);
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "revoked");
+  assert.equal(s.provider.endCalls.length, 1, "the readback showed the lease gone, so no second end call");
+});
+
+test("a live lease this pass cannot be shown to own is never ended", async t => {
+  const s = await issuedPass(t);
+  Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: true, leaseTo: "2030-01-01T00:00:00.000Z", leaseUserId: "synthetic-other-holder" });
+  const before = await snapshot(s.h);
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), options), rejectsWith("LICENSE_PASS_REVOKE_AMBIGUOUS", 409));
+  assert.equal(s.provider.endCalls.length, 0);
+  assert.deepEqual(await snapshot(s.h), before);
+});
+
+test("live mutations off: the revoke is disabled before the lock or provider", async t => {
+  const s = await issuedPass(t, { envPatch: { ...ENABLED, UNETWORK_LIVE_MUTATIONS: "0" } });
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), options), rejectsWith("LICENSE_PASS_REVOKE_DISABLED", 503));
+  assert.equal(s.provider.endCalls.length, 0);
+  assert.equal((await s.h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_revocations").first()).n, 0);
+});
+
+test("concurrent revokes across isolates end the lease once", async t => {
+  const s = await issuedPass(t);
+  const results = await Promise.allSettled([s.h.newIsolate().revoke(s.revokeBody(), options), s.h.newIsolate().revoke(s.revokeBody(), options), s.h.newIsolate().revoke(s.revokeBody(), options)]);
+  const statuses = results.map(result => result.status === "fulfilled" ? result.value.status : result.reason.code);
+  assert.equal(statuses.filter(status => status === "revoked").length, 1, JSON.stringify(statuses));
+  assert.ok(statuses.every(status => ["revoked", "already_revoked", "LICENSE_PASS_REVOKE_UNCONFIRMED"].includes(status)), JSON.stringify(statuses));
+  assert.equal(s.provider.endCalls.length, 1);
+});
+
+test("generic allocation updates still refuse issued -> released", async t => {
+  const s = await issuedPass(t);
+  assert.equal(await s.h.store.updateAllocation({ tenantId: s.h.tenantId, reservationId: s.reservation.reservation_id, state: "released", reason: "REVOKED_ADMIN", updatedAt: new Date(s.h.now()).toISOString() }), false);
+  const memory = createInMemoryLicensePassStore();
+  assert.equal(await memory.acquireRevocationLock({ tenantId: "acct_x", reservationId: "lpr_missing0", reasonCode: "ADMIN", lockOwner: "a".repeat(32), lockUntil: "2026-10-01T00:02:00.000Z", nowAt: "2026-10-01T00:00:00.000Z" }), false);
+  assert.deepEqual(await memory.revokeIssuedReservation({ tenantId: "acct_x", entryId: "lpe_missing0", reservationId: "lpr_missing0", licenseId: "x", reason: "REVOKED_ADMIN", poolLeaseState: "unknown", lockOwner: "a".repeat(32), updatedAt: "2026-10-01T00:00:00.000Z" }), { revoked: false, revokedAt: null });
+});
