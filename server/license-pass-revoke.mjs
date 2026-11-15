@@ -12,6 +12,18 @@
  */
 
 export const LICENSE_PASS_REVOKE_ROUTE = "/api/public/license-pass/revoke";
+export const LICENSE_PASS_OPERATOR_REVOKE_ROUTE = "/api/operator/license-pass/revoke";
+
+/** Authenticate only the operator revoke capability. Missing configuration disables it. */
+export async function authenticateOperatorRevoke(authorization, configuredHash) {
+  if (typeof configuredHash !== "string" || !/^[a-f0-9]{64}$/i.test(configuredHash)) return "disabled";
+  const match = typeof authorization === "string" ? /^Bearer ([A-Za-z0-9._~-]{32,256})$/i.exec(authorization) : null;
+  // Hash a fixed value for malformed headers too, and always compare all digest bytes.
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(match?.[1] ?? "invalid-operator-credential")));
+  let difference = 0;
+  for (let i = 0; i < digest.length; i += 1) difference |= digest[i] ^ Number.parseInt(configuredHash.slice(i * 2, i * 2 + 2), 16);
+  return match && difference === 0 ? "authorized" : "unauthorized";
+}
 
 /** Off unless the deployment sets exactly "1". Any other value is off. */
 export function licensePassRevokeEnabledFromEnv(env = {}) {
@@ -85,4 +97,30 @@ export function licenseLeaseMatchesAllocation(row, allocation) {
 export function revokedPoolLeaseState(row) {
   if (row?.isBound === true || row?.isLeased === true || row?.leaseTo != null) return "unknown";
   return row?.isBound === false && row?.isLeased === false ? "not_leased" : "unknown";
+}
+
+/** The list side of a hardened confirmation; the lease RPC is checked separately. */
+export function strictRevokeListProof(row) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+  if (row.isLeased !== false || row.isBound !== false) return false;
+  if (row.leaseState != null && row.leaseState !== "not_leased") return false;
+  // A missing projection must not be mistaken for a confirmed empty lease.
+  if (!Object.hasOwn(row, "leaseTo") || typeof row.leaseTo !== "string" || !row.leaseTo.trim()) return false;
+  return instant(row.leaseTo) !== null;
+}
+
+/** Compare a provider read with the stored code without exposing either value. */
+export async function strictRevokeAttribution(lease, reservation, allocation) {
+  if (!lease || typeof lease !== "object" || Array.isArray(lease)) return false;
+  const live = typeof lease.leaseCode === "string" && lease.leaseCode.length > 0 ? lease.leaseCode : null;
+  const stored = typeof reservation?.leaseCode === "string" && reservation.leaseCode.length > 0 ? reservation.leaseCode : null;
+  if (live && stored) {
+    const [a, b] = await Promise.all([live, stored].map(value => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
+    const left = new Uint8Array(a), right = new Uint8Array(b);
+    let difference = 0;
+    for (let i = 0; i < left.length; i += 1) difference |= left[i] ^ right[i];
+    return difference === 0;
+  }
+  const end = instant(lease.endAt), issued = instant(allocation?.leaseEndAt);
+  return end !== null && issued !== null && Math.abs(end - issued) <= 1000;
 }
