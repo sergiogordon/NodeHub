@@ -187,6 +187,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       accessToken: route.origin === "api" ? session.accessToken : undefined,
       body: built?.body === undefined ? undefined : JSON.parse(built.body),
       ...(timeoutMs ? { timeoutMs } : {}),
+      ...(id === "lease.id-by-license" && requestOptions?.requireJsonBody === true ? { requireJsonBody: true } : {}),
       ...(Number.isInteger(maxBytes) && maxBytes > 0 ? { maxBytes } : {}),
     });
     // The live zero-license RPC returns JSON null (an empty SQL aggregate).

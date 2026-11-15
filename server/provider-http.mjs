@@ -75,7 +75,7 @@ function failProvider(path, code, status, upstreamStatus) {
 }
 
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
-  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes } = {}) {
+  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
@@ -109,6 +109,7 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         chunks.push(Buffer.from(chunk));
       }
       const text = Buffer.concat(chunks).toString("utf8");
+      if (requireJsonBody && response.ok && !text.trim()) failProvider(path, "PROVIDER_INVALID_JSON", 502, response.status);
       let result;
       try { result = text ? JSON.parse(text) : null; } catch { failProvider(path, "PROVIDER_INVALID_JSON", 502, response.status); }
       if (!response.ok) {

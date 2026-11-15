@@ -531,6 +531,8 @@ export async function issueLeaseCode({
   command = LICENSE_PASS_CREATE_LEASE_COMMAND,
   readbackCommand = LICENSE_PASS_LEASE_READ_COMMAND,
   propagateCreateClientErrors = false,
+  createHardening = false,
+  onCreateFacts = async () => {},
   now = Date.now,
 } = {}) {
   assertLicensePassWriteEnabled({ enabled, commands: [settingsCommand, command] });
@@ -550,6 +552,15 @@ export async function issueLeaseCode({
   const settingsBody = buildLicensePassSettingsBody({ ...selection, ...terms });
   const createBody = buildLicensePassCreateLeaseBody({ ...selection, ...terms });
   const issuanceTimeout = { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS };
+  if (createHardening) {
+    let existing;
+    try {
+      existing = await readback({ licenseId, session, command: readbackCommand, body: { licenseid: licenseId }, ...issuanceTimeout });
+    } catch {
+      throw new ProviderError("LICENSE_PASS_PRECREATE_GUARD_FAILED", 502);
+    }
+    if (existing !== null) throw new ProviderError("LICENSE_PASS_PRECREATE_GUARD_FAILED", 409);
+  }
   try {
     await request(settingsCommand.path, { method: settingsCommand.method, accessToken: session.accessToken, body: settingsBody, ...issuanceTimeout });
   } catch {
@@ -557,9 +568,18 @@ export async function issueLeaseCode({
   }
 
   let createFailed = false;
+  let createResponse;
+  const dispatchedAt = createHardening ? now() : null;
+  const hash = async value => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (createHardening) await onCreateFacts({ createDispatchedAt: new Date(dispatchedAt).toISOString() });
   try {
-    await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody, ...issuanceTimeout });
+    createResponse = await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody, ...issuanceTimeout });
   } catch (error) {
+    if (createHardening && error instanceof ProviderError && error.code !== "PROVIDER_HTTP_429" && error.status !== 429 && (/^PROVIDER_HTTP_4\d\d$/.test(error.code) || (Number.isInteger(error.status) && error.status >= 400 && error.status < 500))) {
+      console.error(JSON.stringify({ event: "SETTINGS_WRITTEN_CREATE_REFUSED" }));
+      error.createOutcome = "refused";
+      throw error;
+    }
     if (propagateCreateClientErrors && error instanceof ProviderError
       && error.code !== "PROVIDER_HTTP_429"
       && (error.code === "PROVIDER_HTTP_400"
@@ -569,6 +589,11 @@ export async function issueLeaseCode({
     createFailed = true;
   }
 
+  let createFacts;
+  if (createHardening) {
+    createFacts = { createOutcome: createFailed ? "unknown" : "ok", createDispatchedAt: new Date(dispatchedAt).toISOString(), createLeaseIdHash: typeof createResponse?.id === "string" && createResponse.id ? await hash(createResponse.id) : null, createStartAt: isTimestamp(createResponse?.startAt) ? new Date(createResponse.startAt).toISOString() : null, createEndAt: isTimestamp(createResponse?.endAt) ? new Date(createResponse.endAt).toISOString() : null };
+    await onCreateFacts(createFacts);
+  }
   let readbackValue;
   try {
     readbackValue = await readback({
@@ -580,13 +605,38 @@ export async function issueLeaseCode({
     });
   } catch (error) {
     const wrapped = new ProviderError(createFailed ? "LEASE_CODE_GENERATION_UNCONFIRMED" : "LEASE_CODE_READBACK_FAILED", 502);
+    if (createHardening) wrapped.createOutcome = createFailed ? "unknown" : "ok";
     if (typeof error?.code === "string" && /^[A-Z0-9_]{1,80}$/.test(error.code)) wrapped.providerCode = error.code;
     throw wrapped;
   }
   // A completed `get_lease_id_by_license` returns JSON null when that license
   // has no lease. That is a confirmed absence, distinct from a thrown read.
-  if (readbackValue == null) throw new ProviderError("LEASE_CODE_NOT_PRESENT", 409);
+  if (createHardening && readbackValue === undefined) {
+    const error = new ProviderError("LEASE_CODE_READBACK_FAILED", 502);
+    error.createOutcome = createFailed ? "unknown" : "ok";
+    throw error;
+  }
+  if (readbackValue == null) {
+    const error = new ProviderError(createHardening && createFailed ? "LEASE_CODE_UNCONFIRMED_ABSENT" : "LEASE_CODE_NOT_PRESENT", 409);
+    if (createHardening) error.createOutcome = createFailed ? "unknown" : "ok";
+    throw error;
+  }
   const lease = normalizeIssuedLeaseReadback(readbackValue, licenseId, terms);
+  if (createHardening) {
+    const start = Date.parse(lease.startAt);
+    const expectedEnd = new Date(start);
+    const day = expectedEnd.getUTCDate();
+    expectedEnd.setUTCDate(1);
+    expectedEnd.setUTCMonth(expectedEnd.getUTCMonth() + terms.durationMonths);
+    const lastDay = new Date(Date.UTC(expectedEnd.getUTCFullYear(), expectedEnd.getUTCMonth() + 1, 0)).getUTCDate();
+    expectedEnd.setUTCDate(Math.min(day, lastDay));
+    if (start < dispatchedAt - 5000 || Math.abs(Date.parse(lease.endAt) - expectedEnd.getTime()) > 86400000) {
+      const error = new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
+      error.createOutcome = createFailed ? "unknown" : "ok";
+      throw error;
+    }
+    if (createFacts.createLeaseIdHash) console.info(JSON.stringify({ event: "license_pass_create_id_comparison", matches: createFacts.createLeaseIdHash === await hash(lease.code) }));
+  }
   return Object.freeze({
     licenseId,
     code: lease.code,
@@ -595,5 +645,6 @@ export async function issueLeaseCode({
     sharePercentage: lease.sharePercentage,
     minUptimePercentage: lease.minUptimePercentage,
     issuedAt: new Date(now()).toISOString(),
+    ...(createFacts ?? {}),
   });
 }
