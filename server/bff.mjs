@@ -4080,7 +4080,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (auth === "disabled") { reply(503, { status: "refused", reasonCode: "OPERATOR_REVOKE_DISABLED" }); return; }
         if (auth !== "authorized") { reply(401, { status: "refused", reasonCode: "OPERATOR_REVOKE_UNAUTHORIZED" }); return; }
         if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "") || [...url.searchParams.keys()].length) { reply(400, { status: "refused", reasonCode: "INVALID_REQUEST" }); return; }
-        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        let body;
+        try { body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES); }
+        catch (error) { reply(error?.status === 413 ? 413 : 400, { status: "refused", reasonCode: "INVALID_REQUEST" }); return; }
         if (fixtureRequest) { reply(503, { status: "refused", reasonCode: "OPERATOR_REVOKE_DISABLED" }); return; }
         if (licensePassWritesFrozen && body?.dryRun === false) { reply(503, { status: "refused", reasonCode: "LICENSE_PASS_WRITES_FROZEN" }); return; }
         const result = await licensePass.operatorRevoke(body);

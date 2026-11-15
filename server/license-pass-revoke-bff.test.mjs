@@ -98,6 +98,9 @@ test("operator credential is scoped to revoke and absent configuration disables 
   response = await enabled.call({ path, body, origin: ORIGIN, authorization: `Bearer ${credential}` });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).reasonCode, "LICENSE_PASS_NOT_FOUND");
+  response = await enabled.call({ path, body: "{invalid", origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).reasonCode, "INVALID_REQUEST");
   response = await enabled.call({ path: "/api/license-pass/config", body: {}, origin: ORIGIN, authorization: `Bearer ${credential}` });
   assert.equal(response.status, 401);
   assert.deepEqual(enabled.upstream, []);
