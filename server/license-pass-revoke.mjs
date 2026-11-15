@@ -73,7 +73,8 @@ function instant(value) {
  * code that nobody has redeemed yet also reads `isLeased: false` while its
  * window is still open.
  */
-export function licenseLeaseEnded(row, nowMs = Date.now()) {
+export function licenseLeaseEnded(row, nowMs = Date.now(), { safeReadback = false } = {}) {
+  if (safeReadback) return strictRevokeListProof(row);
   if (!row || typeof row !== "object" || Array.isArray(row)) return false;
   if (row.revoked === true || row.leaseRevoked === true) return true;
   const end = instant(row.leaseTo);
@@ -103,7 +104,7 @@ export function revokedPoolLeaseState(row) {
 export function strictRevokeListProof(row) {
   if (!row || typeof row !== "object" || Array.isArray(row)) return false;
   if (row.isLeased !== false || row.isBound !== false) return false;
-  if (row.leaseState != null && row.leaseState !== "not_leased") return false;
+  if (Object.hasOwn(row, "leaseState") && row.leaseState !== "not_leased") return false;
   // A missing projection must not be mistaken for a confirmed empty lease.
   if (!Object.hasOwn(row, "leaseTo") || typeof row.leaseTo !== "string" || !row.leaseTo.trim()) return false;
   return instant(row.leaseTo) !== null;

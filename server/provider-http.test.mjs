@@ -255,3 +255,13 @@ test("strict JSON reads distinguish an empty response from JSON null", async () 
   await assert.rejects(empty("/test", { requireJsonBody: true }), { code: "PROVIDER_INVALID_JSON" });
   assert.equal(await jsonNull("/test", { requireJsonBody: true }), null);
 });
+
+test("strict confirmation accepts only status 200 with a JSON body", async () => {
+  const null200 = createProviderHttp({ fetchImpl: async () => json(null) });
+  const null202 = createProviderHttp({ fetchImpl: async () => json(null, { status: 202 }) });
+  const empty200 = createProviderHttp({ fetchImpl: async () => new Response("", { status: 200 }) });
+  const options = { requireJsonBody: true, requireStatus200: true };
+  assert.equal(await null200("/test", options), null);
+  await assert.rejects(() => null202("/test", options), { code: "PROVIDER_UNEXPECTED_STATUS" });
+  await assert.rejects(() => empty200("/test", options), { code: "PROVIDER_INVALID_JSON" });
+});

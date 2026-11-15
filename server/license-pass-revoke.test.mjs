@@ -18,12 +18,13 @@ function key(index) {
  * provider license row carries the issued lease window, and the synthetic end
  * call clears it unless `provider.ignoreEnd` is set.
  */
-async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseCount = 2 } = {}) {
+async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseCount = 2, safe = false } = {}) {
   t.mock.method(console, "log", () => {});
   const attestations = [];
   const provider = { endCalls: [], ignoreEnd: false, failEndRequest: false };
   const h = d1ReadyHarness({
     licenseCount,
+    fakeSleep: safe,
     envPatch,
     verifyRevocation: async demand => { attestations.push(demand); return attest(demand); },
   });
@@ -31,9 +32,12 @@ async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseC
   h.faults.request = async (path, request) => {
     if (path !== END_PATH) return null;
     provider.endCalls.push(structuredClone(request.body));
-    if (!provider.ignoreEnd) Object.assign(h.rows.get(request.body.licenseId), { isLeased: false, leaseTo: null, leaseFrom: null });
+    if (!provider.ignoreEnd) {
+      if (safe) h.leases.delete(request.body.licenseId);
+      Object.assign(h.rows.get(request.body.licenseId), safe ? { isLeased: false, isBound: false, leaseState: "not_leased" } : { isLeased: false, leaseTo: null, leaseFrom: null });
+    }
     if (provider.failEndRequest) throw new Error("SYNTHETIC_LOST_RESPONSE");
-    return { value: null };
+    return { value: safe ? true : null };
   };
   const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: licenseCount });
   await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: 50, expectedRevision: pass.widget.revision });
@@ -249,4 +253,94 @@ test("generic allocation updates still refuse issued -> released", async t => {
   const memory = createInMemoryLicensePassStore();
   assert.equal(await memory.acquireRevocationLock({ tenantId: "acct_x", reservationId: "lpr_missing0", reasonCode: "ADMIN", lockOwner: "a".repeat(32), lockUntil: "2026-10-01T00:02:00.000Z", nowAt: "2026-10-01T00:00:00.000Z" }), false);
   assert.deepEqual(await memory.revokeIssuedReservation({ tenantId: "acct_x", entryId: "lpe_missing0", reservationId: "lpr_missing0", licenseId: "x", reason: "REVOKED_ADMIN", poolLeaseState: "unknown", lockOwner: "a".repeat(32), updatedAt: "2026-10-01T00:00:00.000Z" }), { revoked: false, revokedAt: null });
+});
+
+const SAFE = { ...ENABLED, NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK: "1" };
+
+test("safe revoke confirms twice after thirty seconds and enters cooldown", async t => {
+  const s = await issuedPass(t, { envPatch: SAFE, safe: true });
+  const start = s.h.now();
+  const result = await s.h.feature.revoke(s.revokeBody(), options);
+  assert.equal(result.status, "revoked");
+  assert.equal(s.h.now() - start, 30000);
+  const pool = await s.h.db.prepare("SELECT state, cooldown_until FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+  assert.deepEqual({ ...pool }, { state: "cooldown", cooldown_until: new Date(s.h.now() + 15 * 60000).toISOString() });
+  assert.equal(s.provider.endCalls.length, 1);
+});
+
+test("safe revoke quarantines a timed-out end and never repeats it", async t => {
+  const s = await issuedPass(t, { envPatch: SAFE, safe: true });
+  s.provider.failEndRequest = true;
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "unknown_retry");
+  s.provider.failEndRequest = false;
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "unknown_retry");
+  assert.equal(s.provider.endCalls.length, 1);
+  const pool = await s.h.db.prepare("SELECT state, quarantine_reason FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+  assert.deepEqual({ ...pool }, { state: "quarantined_uncertain_create", quarantine_reason: "UNCERTAIN_REVOKE" });
+});
+
+test("safe revoke retries local settlement without another end", async t => {
+  const s = await issuedPass(t, { envPatch: SAFE, safe: true });
+  const original = s.h.store.revokeIssuedReservation;
+  s.h.store.revokeIssuedReservation = async () => { throw new Error("SYNTHETIC_FAILURE"); };
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "unknown_retry");
+  s.h.store.revokeIssuedReservation = original;
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "revoked");
+  assert.equal(s.provider.endCalls.length, 1);
+});
+
+test("safe revoke fails closed for incomplete list rows and uncertain lease reads", async t => {
+  for (const leaseTo of [undefined, null, ""]) {
+    for (const isLeased of [null, false]) {
+      for (const mode of ["null", "object", "throw", "stale"]) {
+        await t.test(`${String(leaseTo)} / ${String(isLeased)} / ${mode}`, async t => {
+          const s = await issuedPass(t, { envPatch: SAFE, safe: true });
+          const live = structuredClone(s.h.leases.get(s.reservation.license_id));
+          let reads = 0;
+          s.h.faults.leaseReadOverride = () => {
+            reads += 1;
+            if (reads === 1) return live;
+            Object.assign(s.h.rows.get(s.reservation.license_id), { leaseTo, isLeased });
+            if (leaseTo === undefined) delete s.h.rows.get(s.reservation.license_id).leaseTo;
+            if (mode === "throw") throw new Error("SYNTHETIC_READ_FAILURE");
+            if (mode === "object" || (mode === "stale" && reads === 2)) return live;
+            return null;
+          };
+          assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "unknown_retry");
+          const pool = await s.h.db.prepare("SELECT state, quarantine_reason FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+          assert.deepEqual({ ...pool }, { state: "quarantined_uncertain_create", quarantine_reason: "UNCERTAIN_REVOKE" });
+          const reservation = await s.h.db.prepare("SELECT state FROM license_pass_reservations WHERE reservation_id = ?").bind(s.reservation.reservation_id).first();
+          assert.equal(reservation.state, "assigned");
+        });
+      }
+    }
+  }
+});
+
+test("safe revoke quarantines a stale second lease read", async t => {
+  const s = await issuedPass(t, { envPatch: SAFE, safe: true });
+  const live = structuredClone(s.h.leases.get(s.reservation.license_id));
+  let reads = 0;
+  s.h.faults.leaseReadOverride = () => (++reads === 2 ? null : live);
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "unknown_retry");
+  assert.equal(reads, 3);
+  const pool = await s.h.db.prepare("SELECT state FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+  assert.equal(pool.state, "quarantined_uncertain_create");
+});
+
+test("safe occupancy puts a bound device or holder ahead of expiration", async () => {
+  const { classifyLicenseOccupancy } = await import("./license-pass-provider.mjs");
+  const row = { isBound: false, isLeased: false, leaseTo: "2020-01-01T00:00:00.000Z" };
+  assert.equal(classifyLicenseOccupancy({ row: { ...row, isBound: true }, safeReadback: true }).occupancy, "bound");
+  assert.equal(classifyLicenseOccupancy({ row: { ...row, leaseUserId: "synthetic-holder" }, safeReadback: true }).occupancy, "bound");
+  assert.equal(classifyLicenseOccupancy({ row: { ...row, isBound: true }, safeReadback: false }).occupancy, "available");
+});
+
+test("safe revoke refuses a different lease code even when the end window matches", async t => {
+  const s = await issuedPass(t, { envPatch: SAFE, safe: true });
+  s.h.leases.get(s.reservation.license_id).leaseCode = "SYNTHETIC-DIFFERENT-CODE";
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "unknown_retry");
+  assert.equal(s.provider.endCalls.length, 0);
+  const pool = await s.h.db.prepare("SELECT state FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+  assert.equal(pool.state, "quarantined_uncertain_create");
 });

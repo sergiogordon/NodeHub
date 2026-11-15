@@ -1650,8 +1650,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
    * than through the cached directory so a readback after a write cannot be
    * answered by a row this isolate cached before that write.
    */
-  async function liveLicensePassTargets(session, licenseIds) {
-    return liveData.readLicensePassTargets(session, licenseIds);
+  async function liveLicensePassTargets(session, licenseIds, requestOptions) {
+    return liveData.readLicensePassTargets(session, licenseIds, requestOptions);
   }
   const licensePassIssuingEnabled = licensePassIssuingEnabledFromEnv(env);
   const walletInventoryWrite = walletInventoryLicensePassWriteCommands({ env });

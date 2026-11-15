@@ -2595,6 +2595,25 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return { state: row.state, reasonCode: row.reason_code, revokedAt: row.revoked_at ?? null, lockUntil: row.lock_until ?? null, attemptCount: row.attempt_count };
   }
 
+  async function readSafeRevocation({ tenantId, reservationId } = {}) {
+    return db.prepare(`SELECT provider_attempted_at, provider_succeeded_at FROM license_pass_revocations WHERE tenant_id = ? AND reservation_id = ?`)
+      .bind(assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID)).first();
+  }
+
+  async function noteRevocationProviderSuccess({ tenantId, reservationId, lockOwner, succeededAt } = {}) {
+    const at = stamp(succeededAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_revocations SET provider_succeeded_at = ?, updated_at = ? WHERE tenant_id = ? AND reservation_id = ? AND lock_owner = ? AND state = 'pending' AND provider_attempted_at IS NOT NULL`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+
+  async function quarantineUncertainRevoke({ tenantId, entryId, reservationId, lockOwner, updatedAt } = {}) {
+    const at = stamp(updatedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', quarantine_reason = 'UNCERTAIN_REVOKE', quarantined_at = ?, updated_at = ?
+      WHERE tenant_id = ? AND entry_id = ? AND (state = 'assigned' OR (state = 'quarantined_uncertain_create' AND quarantine_reason = 'UNCERTAIN_REVOKE')) AND reservation_id IS NULL
+      AND EXISTS (SELECT 1 FROM license_pass_revocations WHERE tenant_id = ? AND reservation_id = ? AND lock_owner = ? AND state = 'pending')`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+
   async function acquireRevocationLock({ tenantId, reservationId, reasonCode, lockOwner, lockUntil, nowAt } = {}) {
     if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
     const tenant = assertPattern(tenantId, TENANT_ID);
@@ -2644,7 +2663,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
    * batch either moves all rows or none. `claim_hash` is not touched: the same
    * request key can never be admitted again.
    */
-  async function revokeIssuedReservation({ tenantId, entryId, reservationId, licenseId, reason, poolLeaseState, lockOwner, updatedAt } = {}) {
+  async function revokeIssuedReservation({ tenantId, entryId, reservationId, licenseId, reason, poolLeaseState, lockOwner, updatedAt, safeReadback = false, cooldownUntil = null } = {}) {
     if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
     const tenant = assertPattern(tenantId, TENANT_ID);
     const entry = assertPattern(entryId, ENTRY_ID);
@@ -2659,15 +2678,19 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       db.prepare(`UPDATE license_pass_reservations SET state = 'released', lease_code = NULL, updated_at = ?
         WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND lease_code IS NOT NULL
           AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_reservations.tenant_id AND a.reservation_id = license_pass_reservations.reservation_id AND a.state = 'issued')
-          AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.license_id = license_pass_reservations.license_id AND p.state = 'assigned' AND p.reservation_id IS NULL)
-          AND EXISTS (SELECT 1 FROM license_pass_revocations v WHERE v.tenant_id = license_pass_reservations.tenant_id AND v.reservation_id = license_pass_reservations.reservation_id AND v.state = 'pending' AND v.lock_owner = ?)`)
+          AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.license_id = license_pass_reservations.license_id AND ${safeReadback ? "(p.state = 'assigned' OR (p.state = 'quarantined_uncertain_create' AND p.quarantine_reason = 'UNCERTAIN_REVOKE'))" : "p.state = 'assigned'"} AND p.reservation_id IS NULL)
+          AND EXISTS (SELECT 1 FROM license_pass_revocations v WHERE v.tenant_id = license_pass_reservations.tenant_id AND v.reservation_id = license_pass_reservations.reservation_id AND v.state = 'pending' AND v.lock_owner = ? ${safeReadback ? "AND v.provider_succeeded_at IS NOT NULL" : ""})`)
         .bind(at, tenant, id, entry, license, owner),
       db.prepare(`UPDATE license_pass_allocations SET state = 'released', reason = ?, updated_at = ?, reconciled_at = ?
         WHERE tenant_id = ? AND reservation_id = ? AND state = 'issued' AND EXISTS (${released})`)
         .bind(reason, at, at, tenant, id, tenant, id, at),
-      db.prepare(`UPDATE license_pass_pool SET state = 'available', lease_state = ?, reservation_id = NULL, reserved_until = NULL, updated_at = ?
-        WHERE tenant_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND reservation_id IS NULL AND EXISTS (${released})`)
-        .bind(poolLeaseState, at, tenant, entry, license, tenant, id, at),
+      safeReadback
+        ? db.prepare(`UPDATE license_pass_pool SET state = 'cooldown', cooldown_until = ?, quarantine_reason = NULL, quarantined_at = NULL, lease_state = ?, reservation_id = NULL, reserved_until = NULL, updated_at = ?
+            WHERE tenant_id = ? AND entry_id = ? AND license_id = ? AND (state = 'assigned' OR (state = 'quarantined_uncertain_create' AND quarantine_reason = 'UNCERTAIN_REVOKE')) AND reservation_id IS NULL AND EXISTS (${released})`)
+          .bind(stamp(cooldownUntil), poolLeaseState, at, tenant, entry, license, tenant, id, at)
+        : db.prepare(`UPDATE license_pass_pool SET state = 'available', lease_state = ?, reservation_id = NULL, reserved_until = NULL, updated_at = ?
+            WHERE tenant_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND reservation_id IS NULL AND EXISTS (${released})`)
+          .bind(poolLeaseState, at, tenant, entry, license, tenant, id, at),
       db.prepare(`UPDATE license_pass_revocations SET state = 'revoked', revoked_at = ?, lock_owner = NULL, lock_until = NULL, updated_at = ?
         WHERE tenant_id = ? AND reservation_id = ? AND state = 'pending' AND lock_owner = ? AND EXISTS (${released})`)
         .bind(at, at, tenant, id, owner, tenant, id, at),
@@ -3320,6 +3343,9 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     releaseForeignLease,
     readRevocation,
     acquireRevocationLock,
+    readSafeRevocation,
+    noteRevocationProviderSuccess,
+    quarantineUncertainRevoke,
     noteRevocationProviderAttempt,
     releaseRevocationLock,
     revokeIssuedReservation,

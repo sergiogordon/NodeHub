@@ -22,6 +22,9 @@ test('strict list proof rejects incomplete or contradictory observations', () =>
   }
   assert.equal(strictRevokeListProof({ ...complete, isBound: null }), false);
   assert.equal(strictRevokeListProof({ ...complete, leaseState: 'awaiting_claim' }), false);
+  assert.equal(strictRevokeListProof({ ...complete, leaseState: null }), false);
+  const { leaseState: _ignored, ...withoutState } = complete;
+  assert.equal(strictRevokeListProof(withoutState), true);
 });
 
 test('strict attribution uses code before the end-window fallback', async () => {
