@@ -48,6 +48,30 @@ test('a failed revalidation is uncertain and a null end response confirms nothin
   assert.deepEqual(results.map(row => row.outcome), ['unknown', 'unknown']);
 });
 
+test('different create terms use separate paced provider writes', async () => {
+  let clock = 0, next = 0; const calls = [];
+  const pacedWrite = createBulkWritePacer({ now: () => clock, reserve: async at => { if (at < next) return false; next = at + 2000; return true; },
+    defer: async until => { next = Math.max(next, until); }, sleep: async ms => { clock += ms; } });
+  const batch = createLockedBulkRpcBatch({ action: 'create', ids: ['a', 'b', 'c'], pacedWrite,
+    send: async (ids, key) => { calls.push([ids, key, clock]); return ids.map(license_id => ({ license_id, success: true, lease_id: `synthetic-${license_id}`, error: null })); } });
+  const results = await Promise.all([batch.submit('a', async () => true, 'terms-a'), batch.submit('b', async () => true, 'terms-b'), batch.submit('c', async () => true, 'terms-a')]);
+  assert.deepEqual(results.map(row => row.outcome), ['success', 'success', 'success']);
+  assert.deepEqual(calls, [[['a', 'c'], 'terms-a', 0], [['b'], 'terms-b', 2000]]);
+});
+
+test('item results wait for the durable pacing receipt and become unknown if it fails', async () => {
+  let entered, release, resolved = false;
+  const waiting = new Promise(resolve => { entered = resolve; }), gate = new Promise(resolve => { release = resolve; });
+  const batch = createLockedBulkRpcBatch({ action: 'revoke', ids: ['a'],
+    pacedWrite: async write => { await write(); entered(); await gate; throw new Error('lost receipt'); },
+    send: async () => [{ license_id: 'a', success: true, error: null }] });
+  const result = batch.submit('a', async () => true).then(value => { resolved = true; return value; });
+  await waiting;
+  assert.equal(resolved, false);
+  release();
+  assert.equal((await result).outcome, 'unknown');
+});
+
 test('429 defers the next batch and every dispatched item is unknown', async () => {
   let now = 0, next = 0; const calls = [];
   const pacedWrite = createBulkWritePacer({ now: () => now, reserve: async at => { if (at < next) return false; next = at + 2000; return true; },

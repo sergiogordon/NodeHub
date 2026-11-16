@@ -46,10 +46,10 @@ export async function executeOperatorBulkSingles({ env = {}, action, targets, ru
 }
 
 // The supplied factory coordinates one tenant's lock-owning operations. Each
-// item signals an early exit so its peers can dispatch without it. The small
-// revoke group leaves time for the mandatory delayed confirmation.
+// item signals an early exit so its peers can dispatch without it. Small groups
+// respect the create RPC contract and leave time for revoke confirmation.
 export async function executeOperatorBulkCoordinated({ env = {}, action, targets, runSingle, quarantine, pacedWrite, batchFactory } = {}) {
-  if (action !== 'revoke' || !Array.isArray(targets) || typeof runSingle !== 'function'
+  if (!['create', 'revoke'].includes(action) || !Array.isArray(targets) || typeof runSingle !== 'function'
     || typeof quarantine !== 'function' || typeof pacedWrite !== 'function' || typeof batchFactory !== 'function') throw new TypeError('BULK_EXECUTOR_INVALID');
   if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') return targets.map(({ id }) => ({ id, status: 'refused', reason: 'bulk_disabled' }));
   const output = [], size = Math.min(3, operatorBulkBatchSize(env));
@@ -77,7 +77,7 @@ export async function executeOperatorBulkCoordinated({ env = {}, action, targets
       if (target?.status !== 'eligible') { output.push({ id: target?.id, status: 'skipped', reason: target?.reason ?? 'ineligible' }); continue; }
       if (haltedBeforeGroup) { output.push({ id: target.id, status: 'skipped', reason: 'quarantine_unavailable' }); continue; }
       const result = outcomes.get(target);
-      if (result?.status === 'revoked') output.push({ id: target.id, status: 'revoked' });
+      if (result?.status === (action === 'create' ? 'created' : 'revoked')) output.push({ id: target.id, status: result.status });
       else if (result?.status === 'refused' && result?.httpStatus !== 429 && result?.code !== 'PROVIDER_HTTP_429') output.push({ id: target.id, status: 'refused' });
       else {
         try { if (await quarantine({ action, licenseId: target.licenseId }) !== true) halted = true; }

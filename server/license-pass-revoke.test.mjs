@@ -822,6 +822,30 @@ test('coordinated revoke defers the next batch after an HTTP-style 429', async t
   assert.ok(calls[1][1] - calls[0][1] >= 7000);
 });
 
+test('null multi-revoke response quarantines every dispatched item even after provider side effects', async t => {
+  const { executeBoundBulkRevokes } = await import('./license-pass-operator-bulk-revoke.mjs');
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1', NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED: '1' }, safe: true, licenseCount: 2 });
+  const requestKey = key(2), email = 'synthetic-null@example.com';
+  s.h.admissions.set(requestKey, { email, tenantId: s.h.tenantId, widgetId: s.pass.widget.widgetId, tokenHash: s.config.tokenHash });
+  await s.h.feature.request({ widgetId: s.pass.widget.widgetId, token: s.pass.token, requestKey, email }, options);
+  const ids = (await s.h.db.prepare('SELECT license_id FROM license_pass_reservations ORDER BY license_id').all()).results.map(row => row.license_id);
+  let calls = 0;
+  s.h.faults.request = async (path, req) => {
+    if (path !== '/rest/v1/rpc/licenses_bulk_end_license_leases') return null;
+    calls++;
+    for (const id of req.body.license_ids) s.h.leases.delete(id);
+    return { value: null };
+  };
+  const result = await executeBoundBulkRevokes({ env: s.h.env, ids, tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet,
+    store: s.h.store, feature: s.h.feature, reason: 'ADMIN', idempotencyKey: 'synthetic-null-bulk-revoke', dryRun: false, now: s.h.now,
+    getProviderSession: async () => ({ tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: async (_session, id) => ({ ...s.h.rows.get(id), inTransit: false }),
+    readLeaseCode: async (_session, id) => s.h.leases.get(id) ?? null, pacedWrite: async write => write() });
+  assert.deepEqual(result.map(row => row.status), ['unknown_retry', 'unknown_retry']);
+  assert.equal(calls, 1);
+  assert.ok((await s.h.store.listPool(s.h.tenantId, { limit: 10 })).every(row => row.state === 'quarantined_uncertain_create'));
+});
+
 test('audited bulk revoke records dry run, skips and replay without a second write', async t => {
   const { executeAuditedBulkRevokes } = await import('./license-pass-operator-bulk-audited-revoke.mjs');
   const { createD1BulkItemLedger } = await import('./storage/d1-license-pass-bulk-ledger.mjs');

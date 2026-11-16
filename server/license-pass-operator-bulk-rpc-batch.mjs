@@ -1,7 +1,8 @@
 import { classifyBulkEndResponse, classifyBulkResponse, LICENSE_PASS_BULK_MAX } from './license-pass-bulk.mjs';
 
-// Internal rendezvous for a single provider account and one set of create
-// terms. Every participant must already hold its durable mutation fence and
+// Internal rendezvous for a single provider account. Participants with
+// different group keys are dispatched separately. Every participant must
+// already hold its durable mutation fence and
 // retain it until its submit promise settles. Its revalidate callback must
 // repeat the action's ownership, eligibility, attribution and feature gates.
 // The caller must call done(id) in a finally block when a participant exits
@@ -17,39 +18,46 @@ export function createLockedBulkRpcBatch({ action, ids, pacedWrite, send } = {})
   const flush = async () => {
     if (started || pending.size + finished.size !== expected.size) return;
     started = true;
-    const active = [...pending.entries()], valid = [];
+    const active = [...pending.entries()];
     if (!active.length) return;
-    try {
-      await pacedWrite(async () => {
-        for (const [id, item] of active) {
-          try {
-            if (await item.revalidate() === true) valid.push(id);
-            else complete(id, { outcome: 'excluded' });
-          } catch { complete(id, { outcome: 'unknown' }); }
-        }
-        if (!valid.length) return;
-        // send must make exactly one non-retrying RPC. The caller binds its
-        // own session, action-specific body, timeout and homogeneous terms.
-        const value = await send(valid);
-        const rows = action === 'create' ? classifyBulkResponse(value, valid) : classifyBulkEndResponse(value, valid);
-        for (const row of rows) complete(row.licenseId, row);
-      });
-    } catch {
-      for (const id of valid) complete(id, { outcome: 'unknown' });
-      // A pacing failure before validation cannot prove any item dispatched.
-      // Treat those conservatively as unknown too, leaving settlement to the
-      // lock-owning caller.
-      for (const [id] of active) complete(id, { outcome: 'unknown' });
+    const groups = new Map();
+    for (const pair of active) {
+      const key = pair[1].groupKey;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(pair);
+    }
+    for (const [groupKey, group] of groups) {
+      const valid = [], outcomes = new Map();
+      try {
+        await pacedWrite(async () => {
+          for (const [id, item] of group) {
+            try {
+              if (await item.revalidate() === true) valid.push(id);
+              else outcomes.set(id, { outcome: 'excluded' });
+            } catch { outcomes.set(id, { outcome: 'unknown' }); }
+          }
+          if (!valid.length) return;
+          // send makes exactly one non-retrying RPC for this terms group.
+          const value = await send(valid, groupKey);
+          const rows = action === 'create' ? classifyBulkResponse(value, valid) : classifyBulkEndResponse(value, valid);
+          for (const row of rows) outcomes.set(row.licenseId, row);
+        });
+        // Do not release the per-item fences until the shared write fence has
+        // durably settled. A lost pacing receipt leaves every item uncertain.
+        for (const [id] of group) complete(id, outcomes.get(id) ?? { outcome: 'unknown' });
+      } catch {
+        for (const [id] of group) complete(id, { outcome: 'unknown' });
+      }
     }
   };
   const check = id => {
     if (!expected.has(id) || pending.has(id) || finished.has(id) || started) throw new TypeError('BULK_RPC_PARTICIPANT_INVALID');
   };
   return Object.freeze({
-    submit(id, revalidate) {
+    submit(id, revalidate, groupKey = '') {
       check(id);
-      if (typeof revalidate !== 'function') throw new TypeError('BULK_RPC_PARTICIPANT_INVALID');
-      const promise = new Promise(resolve => pending.set(id, { revalidate, resolve }));
+      if (typeof revalidate !== 'function' || typeof groupKey !== 'string') throw new TypeError('BULK_RPC_PARTICIPANT_INVALID');
+      const promise = new Promise(resolve => pending.set(id, { revalidate, groupKey, resolve }));
       void flush();
       return promise;
     },

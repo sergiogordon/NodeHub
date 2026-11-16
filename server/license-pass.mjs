@@ -2862,23 +2862,35 @@ export function createLicensePass({
         selection: { licenseId: candidate.licenseId, ...terms },
         request: async (path, options) => {
           const dispatch = async () => {
-            const latestSession = await getProviderSession(config.tenantId);
-            if (!readyPoolEnabled() || (bulkExecution && (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1" || !createHardeningEnabled()))) throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
-            const current = await currentConfig(config.tenantId, config.widgetId);
-            if (current?.state !== 'open' || current.revision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
-            if (bulkExecution) {
-              await validateWalletTarget(latestSession, config.tenantId, { licenseId: candidate.licenseId, selectedGroupId: candidate.selectedGroupId,
-                ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot }, current, null, { pointOnly: true });
-              const row = await bulkExecution.readPoint(latestSession, candidate.licenseId);
-              assertExplicitTarget(row, candidate.licenseId, normalizedWallet(config.ownerWalletAddress));
-              if (row.leaseUserId || row.nodeId || row.deviceId) throw invalid('LICENSE_PASS_TARGET_NOT_ELIGIBLE', 409);
-              if (await readLeaseCode(latestSession, candidate.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, requireJsonBody: true, requireLiteralNull: true }) !== null) throw invalid('LICENSE_PASS_PRECREATE_GUARD_FAILED', 409);
+            const revalidate = async () => {
+              const latestSession = await getProviderSession(config.tenantId);
+              if (!readyPoolEnabled() || (bulkExecution && (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1" || !createHardeningEnabled()))) throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
+              if (bulkExecution?.rpcBatch && env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED !== '1') throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
+              const current = await currentConfig(config.tenantId, config.widgetId);
+              if (current?.state !== 'open' || current.revision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
+              if (bulkExecution) {
+                await validateWalletTarget(latestSession, config.tenantId, { licenseId: candidate.licenseId, selectedGroupId: candidate.selectedGroupId,
+                  ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot }, current, null, { pointOnly: true });
+                const row = await bulkExecution.readPoint(latestSession, candidate.licenseId);
+                assertExplicitTarget(row, candidate.licenseId, normalizedWallet(config.ownerWalletAddress));
+                if (row.leaseUserId || row.nodeId || row.deviceId) throw invalid('LICENSE_PASS_TARGET_NOT_ELIGIBLE', 409);
+                if (await readLeaseCode(latestSession, candidate.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, requireJsonBody: true, requireLiteralNull: true }) !== null) throw invalid('LICENSE_PASS_PRECREATE_GUARD_FAILED', 409);
+              }
+              if (path === commands.command.path) {
+                if (operation && !await store.beginReadyLeaseCreate({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY', 429);
+                createDispatched = true;
+              }
+              if (bulkExecution) bulkWriteDispatched = true;
+              return latestSession;
+            };
+            if (bulkExecution?.rpcBatch && path === commands.command.path) {
+              if (env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED !== '1') throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
+              const result = await bulkExecution.rpcBatch.submit(candidate.licenseId, async () => { await revalidate(); return true; }, JSON.stringify({ revision: config.revision, terms }));
+              if (result.outcome !== 'success') { bulkAmbiguousCreate = true; return null; }
+              bulkResponseCode = result.code;
+              return { id: result.code };
             }
-            if (path === commands.command.path) {
-              if (operation && !await store.beginReadyLeaseCreate({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY', 429);
-              createDispatched = true;
-            }
-            if (bulkExecution) bulkWriteDispatched = true;
+            const latestSession = await revalidate();
             let response;
             if (bulkExecution && path === commands.command.path && env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED === '1') {
               const raw = await request(LICENSE_PASS_BULK_COMMAND.path, { method: LICENSE_PASS_BULK_COMMAND.method,
@@ -2892,7 +2904,7 @@ export function createLicensePass({
             if (bulkExecution && path === commands.command.path && (!response || typeof response !== 'object' || Array.isArray(response) || typeof response.id !== 'string' || !response.id)) bulkAmbiguousCreate = true;
             return response;
           };
-          try { return bulkExecution ? await bulkExecution.pacedWrite(dispatch) : await dispatch(); }
+          try { return bulkExecution && !(bulkExecution.rpcBatch && path === commands.command.path) ? await bulkExecution.pacedWrite(dispatch) : await dispatch(); }
           catch (error) {
             // A lost create response is uncertain even if an immediate
             // readback happens to find an attributable lease. Keep it out of
@@ -3191,6 +3203,20 @@ export function createLicensePass({
   }
 
   const feature = {
+    createOperatorCreateBatch({ tenantId, subjectId, walletAddress, widgetId, ids, pacedWrite }) {
+      if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1' || env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED !== '1') throw invalid('BULK_DISABLED', 503);
+      return createLockedBulkRpcBatch({ action: 'create', ids, pacedWrite, send: async (licenseIds, groupKey) => {
+        if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1' || env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED !== '1'
+          || !readyPoolEnabled() || !createHardeningEnabled() || existingCodesOnly() || store.durable !== true) throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
+        const { revision, terms } = JSON.parse(groupKey);
+        const current = await currentConfig(tenantId, widgetId);
+        if (current?.state !== 'open' || current.revision !== revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
+        const session = await getProviderSession(tenantId);
+        if (session.subjectId !== subjectId || normalizedWallet(session.walletAddress) !== normalizedWallet(walletAddress)) throw invalid('LICENSE_PASS_OWNER_REQUIRED', 403);
+        return request(LICENSE_PASS_BULK_COMMAND.path, { method: LICENSE_PASS_BULK_COMMAND.method, accessToken: session.accessToken,
+          timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, body: buildBulkLeaseBody(licenseIds, terms) });
+      } });
+    },
     // Only the internal bound runner can supply a batch to operatorRevoke.
     // It keeps each individual revocation lock until its item settles.
     createOperatorRevokeBatch({ tenantId, subjectId, walletAddress, ids, pacedWrite }) {

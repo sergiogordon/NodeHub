@@ -41,6 +41,7 @@ test('bulk RPC batch skips flagged targets and honors mid-batch Retry-After', as
   const { ProviderError } = await import('./provider-http.mjs');
   const { h, pass, bulkExecution } = await setup(t, 4);
   h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  h.env.NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE = '1';
   const entries = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 });
   const ids = entries.map(row => row.licenseId);
   h.rows.get(ids[3]).flagged = true;
@@ -60,6 +61,45 @@ test('bulk RPC batch skips flagged targets and honors mid-batch Retry-After', as
   assert.deepEqual(calls.map(call => call[0]), ids.slice(0, 3));
   assert.ok(calls[2][1] - calls[1][1] >= 7000);
   assert.equal((await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entries[1].entryId).first()).state, 'quarantined_uncertain_create');
+});
+
+test('coordinated create classifies mixed results and excludes a flagged target', async t => {
+  const { h, pass, bulkExecution } = await setup(t, 4);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  const entries = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 });
+  const ids = entries.map(row => row.licenseId), calls = [];
+  h.rows.get(ids[3]).flagged = true;
+  h.faults.beforeBulk = async req => {
+    calls.push([...req.body.license_ids].sort());
+    const operations = (await h.db.prepare("SELECT license_id FROM license_pass_ready_operations WHERE state='creating'").all()).results;
+    assert.equal(operations.length, 3);
+  };
+  h.faults.bulkResponse = rows => [rows.find(row => row.license_id === ids[0]), { license_id: ids[1], success: false, lease_id: null, error: 'rejected' }];
+  const result = await executeAuditedBulkCreates({ env: h.env, context: { tenantId: h.tenantId }, ids, widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature,
+    now: h.now, dryRun: false, idempotencyKey: 'synthetic-mixed-create-key', ledger: createD1BulkItemLedger(h.db),
+    getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: bulkExecution.readPoint, readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite });
+  assert.deepEqual(result.map(row => row.status), ['created', 'unknown_retry', 'unknown_retry', 'skipped']);
+  assert.equal(result[3].reason, 'ineligible');
+  assert.deepEqual(calls, [ids.slice(0, 3).sort()]);
+  const pool = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 });
+  assert.ok(pool.filter(row => [ids[1], ids[2]].includes(row.licenseId)).every(row => row.state === 'quarantined_uncertain_create'));
+});
+
+test('null multi-create response quarantines every dispatched item', async t => {
+  const { executeBoundBulkCreates } = await import('./license-pass-operator-bulk-create.mjs');
+  const { h, pass, bulkExecution } = await setup(t, 2);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  h.faults.bulkResponse = () => null;
+  const ids = (await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 })).map(row => row.licenseId);
+  const results = await executeBoundBulkCreates({ env: h.env, context: { tenantId: h.tenantId }, ids, widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature,
+    now: h.now, dryRun: false, getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: bulkExecution.readPoint, readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite });
+  assert.deepEqual(results.map(row => row.status), ['unknown_retry', 'unknown_retry']);
+  assert.equal(h.metrics.bulkCalls, 1);
+  assert.ok((await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 })).every(row => row.state === 'quarantined_uncertain_create'));
 });
 
 test('bulk RPC flag selects a guarded singleton bulk create with readback', async t => {

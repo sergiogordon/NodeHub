@@ -13,8 +13,10 @@ export async function executeAuditedBulkRevokes({ ids, idempotencyKey, targetKin
     || ['beginAudit', 'reserve', 'finish', 'finishAudit'].some(name => typeof ledger[name] !== 'function')) throw new TypeError('BULK_AUDIT_UNAVAILABLE');
   const entries = [], seen = new Set(), at = () => new Date(now()).toISOString();
   for (const id of ids) {
+    const valid = typeof id === 'string' && ID.test(id), duplicate = valid && seen.has(id);
+    if (valid && !duplicate) seen.add(id);
     let owner = null, resolutionFailed = false;
-    if (typeof id === 'string' && ID.test(id) && !seen.has(id)
+    if (valid && !duplicate
       && (dryRun || options.env?.NODEHUB_LICENSE_PASS_BULK_ENABLED === '1')) {
       try { owner = await resolveOwner({ id, targetKind }); } catch { resolutionFailed = true; }
     }
@@ -26,10 +28,9 @@ export async function executeAuditedBulkRevokes({ ids, idempotencyKey, targetKin
     try {
       entry.started = await ledger.beginAudit({ auditId: entry.auditId, keyHash, targetHash, dryRun, at: at() });
       if (!entry.started) continue;
-      if (typeof id !== 'string' || !ID.test(id)) entry.result = { id, status: 'skipped', reason: 'invalid_id' };
-      else if (seen.has(id)) entry.result = { id, status: 'skipped', reason: 'duplicate' };
+      if (!valid) entry.result = { id, status: 'skipped', reason: 'invalid_id' };
+      else if (duplicate) entry.result = { id, status: 'skipped', reason: 'duplicate' };
       else {
-        seen.add(id);
         if (!dryRun && options.env?.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') entry.result = { id, status: 'refused' };
         else if (resolutionFailed) entry.result = { id, status: 'unknown_retry' };
         else {
