@@ -73,6 +73,8 @@ const rpcMutations = [
   ["lease.extension.cancel", "lease_extension_cancel"],
   ["lease.extension.decline", "lease_extension_decline"],
   ["lease.extension.extend", "lease_extension_extend"],
+  ["license-pass.extension.extend", "lease_extension_extend"],
+  ["license-pass.extension.bulk-extend", "lease_extension_bulk_extend"],
   ["lease.extension.request", "lease_extension_request"],
   ["license.group-members.add-bulk", "license_group_members_add_bulk"],
   ["license.group-members.toggle", "license_group_members_toggle"],
