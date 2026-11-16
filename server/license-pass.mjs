@@ -2816,7 +2816,10 @@ export function createLicensePass({
     return true;
   }
 
-  async function issueReadyCandidate(session, config, candidate) {
+  async function issueReadyCandidate(session, config, candidate, bulkExecution = null) {
+    if (bulkExecution && (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1" || !createHardeningEnabled()
+      || !readyPoolEnabled() || existingCodesOnly() || store.durable !== true
+      || typeof bulkExecution.pacedWrite !== "function" || typeof bulkExecution.readPoint !== "function")) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
     const claimOverride = candidate.selectedGroupId && Array.isArray(config.groupOverrides)
       ? config.groupOverrides.find(row => row?.groupId === candidate.selectedGroupId)
       : null;
@@ -2832,12 +2835,14 @@ export function createLicensePass({
       : null;
     if (store.durable === true && !operation) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY', 429);
     let createDispatched = false;
+    let bulkWriteDispatched = false;
+    let bulkAmbiguousCreate = false;
     let rateLimited = false;
     try {
       const verified = await validateWalletTarget(session, config.tenantId, {
         licenseId: candidate.licenseId, selectedGroupId: candidate.selectedGroupId,
         ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot,
-      }, config);
+      }, config, null, { pointOnly: Boolean(bulkExecution) });
       const terms = verified.terms, commands = writeCommandsFor({ scalable: true });
       // Preserve an existing redeemable code until explicit exclusive-stock
       // review. An unbound license does not establish another issuer is absent.
@@ -2852,28 +2857,42 @@ export function createLicensePass({
         session, ownerWalletAddress: session.walletAddress, row: verified.target,
         selection: { licenseId: candidate.licenseId, ...terms },
         request: async (path, options) => {
-          const latestSession = await getProviderSession(config.tenantId);
-          if (!readyPoolEnabled()) throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
-          const current = await currentConfig(config.tenantId, config.widgetId);
-          if (current?.state !== 'open' || current.revision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
-          if (path === commands.command.path) {
-            if (operation && !await store.beginReadyLeaseCreate({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY', 429);
-            createDispatched = true;
-          }
-          try {
-            return await request(path, { ...options, accessToken: latestSession.accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
-          } catch (error) {
+          const dispatch = async () => {
+            const latestSession = await getProviderSession(config.tenantId);
+            if (!readyPoolEnabled() || (bulkExecution && (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1" || !createHardeningEnabled()))) throw invalid('LICENSE_PASS_GENERATION_DISABLED', 503);
+            const current = await currentConfig(config.tenantId, config.widgetId);
+            if (current?.state !== 'open' || current.revision !== config.revision) throw invalid('LICENSE_PASS_EDIT_CONFLICT', 409);
+            if (bulkExecution) {
+              await validateWalletTarget(latestSession, config.tenantId, { licenseId: candidate.licenseId, selectedGroupId: candidate.selectedGroupId,
+                ownerSubjectId: config.ownerSubjectId, ownerWalletAddress: config.ownerWalletAddress, termsSnapshot }, current, null, { pointOnly: true });
+              const row = await bulkExecution.readPoint(latestSession, candidate.licenseId);
+              assertExplicitTarget(row, candidate.licenseId, normalizedWallet(config.ownerWalletAddress));
+              if (row.leaseUserId || row.nodeId || row.deviceId) throw invalid('LICENSE_PASS_TARGET_NOT_ELIGIBLE', 409);
+              if (await readLeaseCode(latestSession, candidate.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, requireJsonBody: true, requireLiteralNull: true }) !== null) throw invalid('LICENSE_PASS_PRECREATE_GUARD_FAILED', 409);
+            }
+            if (path === commands.command.path) {
+              if (operation && !await store.beginReadyLeaseCreate({ tenantId: config.tenantId, operationId: operation.operationId, updatedAt: stamp() })) throw invalid('LICENSE_PASS_READY_CAPACITY_BUSY', 429);
+              createDispatched = true;
+            }
+            if (bulkExecution) bulkWriteDispatched = true;
+            const response = await request(path, { ...options, accessToken: latestSession.accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+            if (bulkExecution && path === commands.command.path && (response == null || (Array.isArray(response) && response.length === 0))) bulkAmbiguousCreate = true;
+            return response;
+          };
+          try { return bulkExecution ? await bulkExecution.pacedWrite(dispatch) : await dispatch(); }
+          catch (error) {
             if (error?.status === 429 || error?.code === 'PROVIDER_HTTP_429') rateLimited = true;
             throw error;
           }
         },
-        readback: async ({ licenseId }) => (typeof readLeaseCode === 'function' ? readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, ...(createHardeningEnabled() ? { requireJsonBody: true } : {}) }) : null),
+        readback: async ({ licenseId }) => (typeof readLeaseCode === 'function' ? readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, ...(createHardeningEnabled() ? { requireJsonBody: true, ...(bulkExecution ? { requireLiteralNull: true } : {}) } : {}) }) : null),
         enabled: true, settingsCommand: commands.settingsCommand, command: commands.command,
         propagateCreateClientErrors: true, createHardening: createHardeningEnabled(),
         onCreateFacts: async facts => {
           if (!await store.recordCreateFacts?.({ tenantId: config.tenantId, entryId: candidate.entryId, reservationId: null, ...facts })) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
         }, now,
       });
+      if (bulkExecution && (bulkAmbiguousCreate || rateLimited)) throw invalid('LICENSE_PASS_GENERATION_UNCONFIRMED', 502);
       const stored = await store.putReadyLease({
         tenantId: config.tenantId, widgetId: config.widgetId, entryId: candidate.entryId, licenseId: candidate.licenseId,
         leaseCode: outcome.code, leaseStartAt: outcome.startAt, leaseEndAt: outcome.endAt,
@@ -2887,7 +2906,7 @@ export function createLicensePass({
       if (rateLimited) throw invalid('PROVIDER_HTTP_429', 429);
       return true;
     } catch (error) {
-      if (createHardeningEnabled() && (createDispatched || error?.code === "LICENSE_PASS_PRECREATE_GUARD_FAILED")) {
+      if (createHardeningEnabled() && (createDispatched || bulkWriteDispatched || error?.code === "LICENSE_PASS_PRECREATE_GUARD_FAILED")) {
         await store.quarantineUncertainCreate?.({ tenantId: config.tenantId, entryId: candidate.entryId, reservationId: null, updatedAt: stamp() });
       }
       if (operation) {
@@ -3551,6 +3570,28 @@ export function createLicensePass({
      * same helper serves the legacy owner action and the public Request License
      * path; only the public path receives the bearer code in its response.
      */
+    // Internal entry point for the bulk runner. It is not an HTTP route.
+    // The caller must add per-item audit/idempotency before exposing it.
+    async ownerBulkCreateCandidate(context, body, { bulkExecution } = {}) {
+      if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1") return { status: "refused", reasonCode: "BULK_DISABLED" };
+      const { session, tenantId } = await requireSession(context);
+      await assertWalletOwnerSession(session, tenantId);
+      const widgetId = assertPattern(body?.widgetId, WIDGET_ID, "LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+      const licenseId = assertPattern(body?.licenseId, LICENSE_ID, "LICENSE_PASS_TARGET_NOT_ELIGIBLE", 409);
+      const config = await currentConfig(tenantId, widgetId);
+      const rows = await store.listPool(tenantId, { widgetId, limit: 10000 });
+      const matches = rows.filter(row => row.licenseId === licenseId && row.state === "available");
+      const cooldown = typeof store.listReadyCreateCooldownLicenseIds === "function"
+        ? await store.listReadyCreateCooldownLicenseIds(tenantId, { licenseIds: [licenseId], nowAt: stamp() }) : null;
+      if (!config || !Array.isArray(cooldown) || cooldown.includes(licenseId) || matches.length !== 1) return { status: "refused", reasonCode: "TARGET_INELIGIBLE" };
+      if (body?.dryRun !== false) return { status: "skipped", reason: "dry_run" };
+      if (!bulkExecution || !readyPoolEnabled() || existingCodesOnly() || !createHardeningEnabled() || store.durable !== true) return { status: "refused", reasonCode: "BULK_DISABLED" };
+      try {
+        await issueReadyCandidate(session, config, matches[0], bulkExecution);
+        return { status: "created" };
+      } catch { return { status: "unknown_retry" }; }
+    },
+
     async ownerActivate(context, body) {
       const { session, tenantId } = await requireSession(context);
       const reservationId = assertPattern(body?.reservationId, ID, "LICENSE_PASS_PASS_NOT_FOUND", 404);
