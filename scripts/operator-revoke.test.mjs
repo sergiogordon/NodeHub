@@ -23,9 +23,45 @@ test('operator client defaults to dry run and explicitly requests execution', as
     await assert.rejects(operatorRevoke(['--lead', 'fake-lead', '--reason', 'ADMIN', '--idempotency-key', 'short'], config));
     assert.equal(requests[0].redirect, 'manual');
     assert.equal(requests[0].url, 'https://manage.unetworknodes.io/api/operator/license-pass/revoke');
+    await operatorRevoke(['--lead', 'fake-lead', '--reason', 'ADMIN', '--base-url', 'http://127.0.0.1:8787'], config);
+    assert.equal(requests[2].url, 'http://127.0.0.1:8787/api/operator/license-pass/revoke');
+    await assert.rejects(operatorRevoke(['--lead', 'fake-lead', '--reason', 'ADMIN', '--base-url', 'http://external.invalid'], config));
     await chmod(file, 0o644);
     await assert.rejects(operatorRevoke(['--lead', 'fake-lead', '--reason', 'ADMIN'], config), /permissions/);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
     await assert.rejects(operatorRevoke(['--lead', 'a', '--license', 'b', '--reason', 'ADMIN'], config));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('CLI prints JSON and returns a distinct exit code for each outcome', async () => {
+  const { runOperatorRevokeCli, OPERATOR_EXIT_CODES } = await import('./operator-revoke.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'operator-revoke-status-'));
+  const file = join(dir, 'token');
+  try {
+    await writeFile(file, 'obviously-fake-token\n', { mode: 0o600 });
+    for (const [status, expected] of [['revoked', 0], ['dry_run', 2], ['unknown_retry', 3], ['refused', 4]]) {
+      let output = '', errors = '';
+      const result = { status, old_code_rejection: 'unverified' };
+      const code = await runOperatorRevokeCli(['--lead', 'fake-lead', '--reason', 'ADMIN'], {
+        env: { NODEHUB_OPERATOR_TOKEN_FILE: file },
+        fetchImpl: async () => ({ ok: status !== 'refused', json: async () => result }),
+        stdout: { write: value => { output += value; } }, stderr: { write: value => { errors += value; } },
+      });
+      assert.equal(code, expected);
+      assert.deepEqual(JSON.parse(output), result);
+      assert.equal(errors, '');
+      assert.ok(!output.includes('obviously-fake-token'));
+    }
+    let output = '', errors = '';
+    const io = { env: { NODEHUB_OPERATOR_TOKEN_FILE: file }, stdout: { write: value => { output += value; } }, stderr: { write: value => { errors += value; } } };
+    assert.equal(await runOperatorRevokeCli(['--license', 'fake-id', '--reason', 'ADMIN'], { ...io, fetchImpl: async () => { throw new Error('obviously-fake-token'); } }), OPERATOR_EXIT_CODES.error);
+    assert.equal(output, '');
+    assert.ok(!errors.includes('obviously-fake-token'));
+    errors = '';
+    assert.equal(await runOperatorRevokeCli(['--license', 'fake-id', '--reason', 'ADMIN'], { ...io, fetchImpl: async () => ({ ok: true, json: async () => ({ status: 'refused', echoed: 'obviously-fake-token' }) }) }), OPERATOR_EXIT_CODES.error);
+    assert.equal(output, '');
+    assert.ok(!errors.includes('obviously-fake-token'));
+    await chmod(file, 0o644);
+    assert.equal(await runOperatorRevokeCli(['--license', 'fake-id', '--reason', 'ADMIN'], { ...io, fetchImpl: async () => { throw new Error('unexpected fetch'); } }), OPERATOR_EXIT_CODES.error);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

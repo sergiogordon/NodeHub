@@ -116,3 +116,15 @@ test("operator credential is scoped to revoke and absent configuration disables 
   assert.ok(!JSON.stringify(audit).includes(credential) && !JSON.stringify(audit).includes(hash));
   assert.deepEqual(enabled.upstream, []);
 });
+
+test("operator route never grants CORS to browser origins", async t => {
+  const path = "/api/operator/license-pass/revoke";
+  const { call } = app(t);
+  for (const method of ["POST", "OPTIONS"]) {
+    const response = await call({ path, method, origin: ORIGIN, body: {} });
+    assert.equal(response.status, method === "POST" ? 503 : 405);
+    for (const header of ["access-control-allow-origin", "access-control-allow-credentials", "access-control-allow-methods", "access-control-allow-headers"]) {
+      assert.equal(response.headers.get(header), null, `${method} ${header}`);
+    }
+  }
+});

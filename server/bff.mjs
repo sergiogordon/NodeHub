@@ -2416,6 +2416,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    // This bearer-only endpoint does not participate in browser CORS.
+    if (url.pathname === LICENSE_PASS_OPERATOR_REVOKE_ROUTE && req.method === "OPTIONS") {
+      json(res, 405, { status: "refused", reasonCode: "METHOD_NOT_ALLOWED", old_code_rejection: "unverified" }, requestId);
+      return;
+    }
+
     if (req.method === "OPTIONS") {
       res.statusCode = 204;
       res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
@@ -4073,7 +4079,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     if (url.pathname === LICENSE_PASS_OPERATOR_REVOKE_ROUTE) {
-      const reply = (status, body) => json(res, status, { old_code_rejection: "unverified", ...body }, requestId, allowedOrigin);
+      const reply = (status, body) => json(res, status, { old_code_rejection: "unverified", ...body }, requestId);
       try {
         if (req.method !== "POST") { reply(405, { status: "refused", reasonCode: "METHOD_NOT_ALLOWED" }); return; }
         const auth = await authenticateOperatorRevoke(req.headers.authorization, env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256);

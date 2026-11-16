@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 const DEFAULT_URL = 'https://manage.unetworknodes.io';
 const DEFAULT_TOKEN_FILE = '/home/box/.secrets/nodehub-operator-revoke-token';
 const REASONS = new Set(['TEST_LEAD', 'REFUND', 'FRAUD', 'ADMIN']);
+export const OPERATOR_EXIT_CODES = Object.freeze({ revoked: 0, dry_run: 2, unknown_retry: 3, refused: 4, error: 5 });
 
 export async function operatorRevoke(args, { env = process.env, fetchImpl = fetch } = {}) {
   const values = {};
@@ -49,14 +50,20 @@ export async function operatorRevoke(args, { env = process.env, fetchImpl = fetc
   return { ok: response.ok, result };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+export async function runOperatorRevokeCli(args, { env = process.env, fetchImpl = fetch, stdout = process.stdout, stderr = process.stderr } = {}) {
   try {
-    const { ok, result } = await operatorRevoke(process.argv.slice(2));
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    if (!ok) process.exitCode = 1;
+    const { ok, result } = await operatorRevoke(args, { env, fetchImpl });
+    stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    if (!result || !Object.hasOwn(OPERATOR_EXIT_CODES, result.status) || result.status === 'error'
+      || (!ok && (result.status === 'revoked' || result.status === 'dry_run'))) return OPERATOR_EXIT_CODES.error;
+    return OPERATOR_EXIT_CODES[result.status];
   } catch {
-    // Do not print errors from fetch or the filesystem: they can contain sensitive input.
-    process.stderr.write('Operator revoke request failed; check arguments, token file permissions, and endpoint.\n');
-    process.exitCode = 1;
+    // Transport and filesystem errors can include sensitive input.
+    stderr.write('Operator revoke request failed; check arguments, token file permissions, and endpoint.\n');
+    return OPERATOR_EXIT_CODES.error;
   }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await runOperatorRevokeCli(process.argv.slice(2));
 }
