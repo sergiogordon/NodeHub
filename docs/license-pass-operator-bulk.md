@@ -40,7 +40,8 @@ source-observed bulk-end body contains `license_ids`, and its rows contain
 and has not been live-tested. Missing, empty, malformed, null, or timed-out
 responses do not establish success. Ambiguous writes remain quarantined and are
 not retried automatically. A 429 honors Retry-After and quarantines affected
-items before subsequent work.
+items before subsequent work. Revoke confirmation does not establish that a
+previous code will be rejected by the provider's claim endpoint.
 
 Results preserve submission order and include an `id` and one of `created`,
 `revoked`, `refused`, `unknown_retry`, or `skipped` with a reason. Provider
