@@ -52,6 +52,11 @@ export async function runReissue({ env = {}, store, tenantId, entryId, reservati
       if (!result?.acquired) return { status: "refused", reasonCode: "REISSUE_BUSY" };
       hold = await held();
     }
+    if (hold?.state === "assigned" && hold.oldAllocationId === reservationId && typeof store.readCompletedReissue === "function") {
+      const term = await store.readCompletedReissue(scope);
+      if (!term) return unknown;
+      return { status: "reissued", delivery: "pending_owner_approval", newTerm: term, deviceMustReclaim: true, old_code_rejection: "unverified" };
+    }
     if (hold?.state === "quarantined_uncertain_create") {
       const resume = hold.phase === "end_dispatched" ? store.resumeUncertainReissueEnd : hold.phase === "create_dispatched" ? store.resumeUncertainReissueCreate : null;
       if (typeof resume !== "function" || await resume({ ...scope, updatedAt: at() }) !== true) return unknown;

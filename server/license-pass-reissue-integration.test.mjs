@@ -64,6 +64,9 @@ for (const mode of ["happy", "end_unknown", "create_unknown", "create_refused"])
     const next = await f.store.readReservationById("reservation-new");
     const digest = async value => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toString("hex");
     assert.notEqual(await digest(next.leaseCode), await digest(f.args.reservation.leaseCode));
+    const replay = await runBoundReissue(f.args);
+    assert.deepEqual(replay, result);
+    assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 1 });
   }
 });
 

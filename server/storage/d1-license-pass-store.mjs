@@ -2596,6 +2596,19 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return row ? { state: row.state, phase: row.reissue_phase, lockUntil: row.reissue_lock_until, oldAllocationId: row.reissue_old_allocation_id, oldCodeHash: row.reissue_old_code_hash, createOutcome: row.reissue_create_outcome, createLeaseIdHash: row.create_lease_id_hash, createStartAt: row.create_start_at, createEndAt: row.create_end_at, createDispatchedAt: row.create_dispatched_at } : null;
   }
 
+  // Recover a settled response after a crash between settlement and saving the
+  // operator key result. Only the original hold identity can read this result.
+  async function readCompletedReissue({ tenantId, entryId, reservationId, reissueId } = {}) {
+    const rows = rowsOf(await db.prepare(`SELECT a.lease_start_at, a.lease_end_at FROM license_pass_pool p
+      JOIN license_pass_reservations r ON r.tenant_id = p.tenant_id AND r.entry_id = p.entry_id AND r.license_id = p.license_id AND r.state = 'assigned'
+      JOIN license_pass_allocations a ON a.tenant_id = r.tenant_id AND a.reservation_id = r.reservation_id AND a.state = 'issued'
+      WHERE p.tenant_id = ? AND p.entry_id = ? AND p.state = 'assigned' AND p.reissue_id = ? AND p.reissue_phase = 'create_dispatched'
+        AND p.reissue_old_allocation_id = ? AND a.reissued_from = p.reissue_old_allocation_id LIMIT 2`)
+      .bind(assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(reservationId, RESERVATION_ID)).all());
+    if (rows.length !== 1 || !rows[0].lease_start_at || !rows[0].lease_end_at) return null;
+    return { startAt: stamp(rows[0].lease_start_at), endAt: stamp(rows[0].lease_end_at) };
+  }
+
   async function acquireReissueHold({ tenantId, entryId, reservationId, reissueId, nowAt, lockUntil } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
     const entry = assertPattern(entryId, ENTRY_ID);
@@ -3626,6 +3639,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     releaseForeignLease,
     readRevocation,
     readReissueHold,
+    readCompletedReissue,
     acquireReissueHold,
     ownsReissueMutationLock,
     dispatchReissueEnd,
