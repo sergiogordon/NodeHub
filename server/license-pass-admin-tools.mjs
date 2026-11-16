@@ -67,3 +67,8 @@ export async function changePassTerms({ env = {}, confirm, previewId, consumePre
 export function settingsDefaultsOnlyResult(result) {
   return { ...result, scope: "future defaults only" };
 }
+
+export function refusePassExtension(env = {}) {
+  if (!licensePassAdminToolsEnabledFromEnv(env)) return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
+  return { status: "refused", reasonCode: "EXTEND_REVIEW_ONLY" };
+}

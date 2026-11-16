@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changePassTerms, licensePassAdminToolsEnabledFromEnv, previewPassTerms, settingsDefaultsOnlyResult, TERMS_CHANGE_WARNING, updatePassAlias } from "./license-pass-admin-tools.mjs";
+import { changePassTerms, licensePassAdminToolsEnabledFromEnv, previewPassTerms, refusePassExtension, settingsDefaultsOnlyResult, TERMS_CHANGE_WARNING, updatePassAlias } from "./license-pass-admin-tools.mjs";
+import { getLeaseWriteCommand } from "./lease-actions.mjs";
 
 test("License Pass admin tools are off unless the flag is exactly the string 1", () => {
   assert.equal(licensePassAdminToolsEnabledFromEnv(), false);
@@ -89,6 +90,12 @@ test("terms change requires an enabled flag, explicit confirmation and consumed 
 
 test("settings response identifies future defaults only", () => {
   assert.deepEqual(settingsDefaultsOnlyResult({ status: "saved" }), { status: "saved", scope: "future defaults only" });
+});
+
+test("pass extensions stay review-only regardless of the admin flag", () => {
+  assert.equal(refusePassExtension().reasonCode, "ADMIN_TOOLS_DISABLED");
+  assert.equal(refusePassExtension({ NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" }).reasonCode, "EXTEND_REVIEW_ONLY");
+  for (const id of ["license-pass.extension.extend", "license-pass.extension.bulk-extend"]) assert.equal(getLeaseWriteCommand(id).liveAccepted, false);
 });
 
 test("terms preview validates and records the terms before returning its warning", async () => {

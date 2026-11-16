@@ -48,6 +48,22 @@ export const LEASE_WRITE_COMMANDS = Object.freeze([
     // price; this gate does not assert free operation or unknown RLS behavior.
     liveAccepted: true,
   }),
+  // License Pass extensions are distinct from the existing account command:
+  // their effects on issued passes have not been validated.
+  command({
+    id: "license-pass.extension.extend",
+    path: "/rest/v1/rpc/lease_extension_extend",
+    method: "POST",
+    bodyKeys: ["p_licenseId", "p_durationMonths"],
+    effect: "Review only; in-place extension of an issued pass is unverified.",
+  }),
+  command({
+    id: "license-pass.extension.bulk-extend",
+    path: "/rest/v1/rpc/lease_extension_bulk_extend",
+    method: "POST",
+    bodyKeys: ["licenseIds", "durationMonths"],
+    effect: "Review only; bulk extension of issued passes is unverified.",
+  }),
   command({
     id: "lease.extension.request",
     path: "/rest/v1/rpc/lease_extension_request",
