@@ -31,7 +31,7 @@ export async function executeOperatorBulkSingles({ env = {}, action, targets, ru
       catch { outcome = null; }
       if (outcome?.status === (action === 'create' ? 'created' : 'revoked')) {
         output.push({ id: target.id, status: outcome.status });
-      } else if (outcome?.status === 'refused') {
+      } else if (outcome?.status === 'refused' && outcome?.httpStatus !== 429 && outcome?.code !== 'PROVIDER_HTTP_429') {
         output.push({ id: target.id, status: 'refused' });
       } else {
         // A write may have landed even when the response was lost. Never retry

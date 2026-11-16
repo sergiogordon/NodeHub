@@ -19,3 +19,14 @@ test('bulk writers share the durable owner pacing schedule and defer on 429', as
   assert.equal(clock, 10000);
   assert.equal(await reserveAdminAliasWrite(db, 'tenant', clock), false);
 });
+
+test('lost durable pacing row blocks further writes after a rate limit', async t => {
+  const db = createSqliteD1(); t.after(() => db.close());
+  db.exec('CREATE TABLE license_pass_admin_write_pacing (tenant_id TEXT PRIMARY KEY, next_write_at INTEGER NOT NULL)');
+  const paced = createD1OperatorBulkWritePacer({ db, tenantId: 'tenant', now: () => 0, sleep: async () => {} });
+  await assert.rejects(paced(async () => {
+    db.exec('DELETE FROM license_pass_admin_write_pacing');
+    throw Object.assign(new Error(), { status: 429 });
+  }), /BULK_PACER_UNAVAILABLE/);
+  await assert.rejects(paced(async () => {}), /BULK_PACER_UNAVAILABLE/);
+});

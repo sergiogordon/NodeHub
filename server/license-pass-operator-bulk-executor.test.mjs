@@ -39,3 +39,13 @@ test('batch size is bounded', () => {
   assert.equal(operatorBulkBatchSize({ NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE: '999' }), 10);
   assert.equal(operatorBulkBatchSize({ NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE: '0' }), 10);
 });
+
+test('a returned rate-limit result is uncertain and cannot be a final refusal', async () => {
+  const quarantined = [];
+  const result = await executeOperatorBulkSingles({ env: { NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, action: 'revoke', targets: targets.slice(0, 1),
+    pacedWrite: async fn => fn(), runSingle: async () => ({ status: 'refused', code: 'PROVIDER_HTTP_429' }),
+    quarantine: async ({ licenseId }) => { quarantined.push(licenseId); return true; },
+  });
+  assert.deepEqual(result, [{ id: 'a', status: 'unknown_retry' }]);
+  assert.deepEqual(quarantined, ['a']);
+});
