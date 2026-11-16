@@ -2726,6 +2726,62 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       .bind(reason, at, outcome, hash, start, end, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
   }
 
+  async function resumeUncertainReissueCreate({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {
+    const at = stamp(updatedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'reissuing', updated_at = ?
+      WHERE tenant_id = ? AND entry_id = ? AND state = 'quarantined_uncertain_create' AND quarantine_reason = 'UNCERTAIN_CREATE'
+        AND reissue_id = ? AND reissue_phase = 'create_dispatched' AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k
+          WHERE k.key_hash = license_pass_pool.reissue_id AND k.tenant_id = license_pass_pool.tenant_id
+            AND k.reservation_id = license_pass_pool.reissue_old_allocation_id AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)`)
+      .bind(at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
+  }
+
+  // The caller has attributed the readback to the dispatched create. Move the
+  // claim and optional operator lead in the same batch as the new allocation.
+  async function settleReissueCreate({ tenantId, entryId, reservationId, newReservationId, reissueId, lockOwner, updatedAt, leaseCode, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, attributionConfirmed } = {}) {
+    if (attributionConfirmed !== true) return false;
+    const tenant = assertPattern(tenantId, TENANT_ID), entry = assertPattern(entryId, ENTRY_ID);
+    const oldId = assertPattern(reservationId, RESERVATION_ID), newId = assertPattern(newReservationId, RESERVATION_ID);
+    const id = assertPattern(reissueId, HEX_64), owner = assertPattern(lockOwner, REVOKE_LOCK_OWNER);
+    const at = stamp(updatedAt), start = stamp(leaseStartAt), end = stamp(leaseEndAt);
+    const code = assertPattern(leaseCode, LEASE_CODE);
+    const share = integer(sharePercentage, 0, 100), uptime = integer(minUptimePercentage, 0, 100);
+    const latest = new Date(at); latest.setUTCFullYear(latest.getUTCFullYear() + 1);
+    if (newId === oldId || end <= at || end > latest.toISOString() || start > at) return false;
+    const old = await db.prepare(`SELECT claim_hash FROM license_pass_reservations WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'released' AND lease_code IS NULL`).bind(tenant, entry, oldId).first();
+    if (!old) return false;
+    const hashText = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, '0')).join('');
+    const codeHash = await hashText(code);
+    const retiredHash = await hashText(`license-pass-reissue-retired:${tenant}:${oldId}:${newId}`);
+    const envelope = await encryptReservationLeaseCode(tenant, newId, code);
+    const guard = `SELECT 1 FROM license_pass_pool p JOIN license_pass_operator_revoke_keys k ON k.key_hash = p.reissue_id
+      WHERE p.tenant_id = ? AND p.entry_id = ? AND p.state = 'reissuing' AND p.reissue_phase = 'create_dispatched'
+        AND p.reissue_id = ? AND p.reissue_old_allocation_id = ? AND p.reissue_old_code_hash IS NOT NULL AND p.reissue_old_code_hash <> ?
+        AND (p.reissue_create_outcome IS NULL OR p.reissue_create_outcome IN ('ok', 'unknown')) AND k.tenant_id = p.tenant_id AND k.reservation_id = p.reissue_old_allocation_id
+        AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL`;
+    const guardArgs = [tenant, entry, id, oldId, codeHash, owner, at];
+    const results = await db.batch([
+      db.prepare(`UPDATE license_pass_reservations SET claim_hash = ? WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'released' AND claim_hash = ?
+        AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = ? AND a.reservation_id = ? AND a.state = 'released' AND a.reason = 'REVOKED_REISSUE')
+        AND EXISTS (${guard})`).bind(retiredHash, tenant, entry, oldId, old.claim_hash, tenant, oldId, ...guardArgs),
+      db.prepare(`INSERT INTO license_pass_reservations (tenant_id, reservation_id, widget_id, entry_id, license_id, alias, claim_hash, state, lease_code, created_at, expires_at, updated_at, terms_json, owner_subject_id, owner_wallet_address, selected_group_id, scalable_mode, config_revision, inventory_revision)
+        SELECT tenant_id, ?, widget_id, entry_id, license_id, alias, ?, 'assigned', ?, ?, ?, ?, terms_json, owner_subject_id, owner_wallet_address, selected_group_id, scalable_mode, config_revision, inventory_revision
+        FROM license_pass_reservations WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'released' AND claim_hash = ? AND EXISTS (${guard})`)
+        .bind(newId, old.claim_hash, envelope, at, end, at, tenant, entry, oldId, retiredHash, ...guardArgs),
+      db.prepare(`INSERT INTO license_pass_allocations (tenant_id, reservation_id, state, reason, lease_start_at, lease_end_at, share_percentage, min_uptime_percentage, created_at, updated_at, owner_subject_id, owner_wallet_address, reissued_from)
+        SELECT tenant_id, reservation_id, 'issued', 'READBACK_CONFIRMED', ?, ?, ?, ?, ?, ?, owner_subject_id, owner_wallet_address, ?
+        FROM license_pass_reservations WHERE tenant_id = ? AND reservation_id = ? AND state = 'assigned' AND EXISTS (${guard})`)
+        .bind(start, end, share, uptime, at, at, oldId, tenant, newId, ...guardArgs),
+      db.prepare(`UPDATE license_pass_operator_leads SET reservation_id = ? WHERE tenant_id = ? AND reservation_id = ?
+        AND EXISTS (SELECT 1 FROM license_pass_allocations WHERE tenant_id = ? AND reservation_id = ? AND reissued_from = ?) AND EXISTS (${guard})`)
+        .bind(newId, tenant, oldId, tenant, newId, oldId, ...guardArgs),
+      db.prepare(`UPDATE license_pass_pool SET state = 'assigned', lease_state = 'awaiting_claim', quarantine_reason = NULL, quarantined_at = NULL, updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND EXISTS (${guard}) AND EXISTS (SELECT 1 FROM license_pass_allocations WHERE tenant_id = ? AND reservation_id = ? AND reissued_from = ? AND state = 'issued')`)
+        .bind(at, tenant, entry, ...guardArgs, tenant, newId, oldId),
+    ]);
+    return [0, 1, 2, 4].every(index => changesOf(results[index]) === 1);
+  }
+
   async function readRevocation({ tenantId, reservationId } = {}) {
     if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
     const row = await db.prepare("SELECT state, reason_code, revoked_at, lock_until, attempt_count FROM license_pass_revocations WHERE tenant_id = ? AND reservation_id = ? LIMIT 1")
@@ -3565,6 +3621,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     dispatchReissueCreate,
     recordReissueCreateFacts,
     quarantineReissueCreate,
+    resumeUncertainReissueCreate,
+    settleReissueCreate,
     acquireRevocationLock,
     readSafeRevocation,
     resolveOperatorRevoke,
