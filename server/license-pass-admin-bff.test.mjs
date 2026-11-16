@@ -17,7 +17,7 @@ test("admin tool routes are disabled by default and require an owner session whe
       upstreamFetch: async () => { upstreamCalls++; throw new Error("unexpected upstream"); } });
     return runNodeHandler(handler, new Request(origin + path, { method: "POST", headers: { host: "localhost:5173", origin, "content-type": "application/json", ...(authorization ? { authorization } : {}) }, body: "{}" }));
   };
-  for (const path of ["/api/license-pass/admin/alias", "/api/license-pass/admin/terms/preview", "/api/license-pass/admin/terms/confirm", "/api/license-pass/admin/extend", "/api/license-pass/admin/bulk-extend"]) {
+  for (const path of ["/api/license-pass/admin/alias", "/api/license-pass/admin/terms/preview", "/api/license-pass/admin/terms/confirm", "/api/license-pass/admin/extend", "/api/license-pass/admin/bulk-extend", "/api/license-pass/admin/bulk-create"]) {
     assert.equal((await call(false, path)).status, 404);
     assert.equal((await call(true, path)).status, 401);
     assert.equal((await call(true, path, `Bearer ${randomBytes(32).toString("hex")}`)).status, 401);
@@ -32,7 +32,7 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const wallet = activeWallet;
   let alias = "old", writes = 0, mode = "normal", endCalls = 0, createCalls = 0, currentLease = null;
   const paths = [];
-  const env = { DB: db, NODEHUB_STORAGE_KEY: randomBytes(32).toString("hex"), NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1", UNETWORK_LIVE_MUTATIONS: "1" };
+  const env = { DB: db, NODEHUB_STORAGE_KEY: randomBytes(32).toString("hex"), NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_ISSUING: '1', NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: '1', NODEHUB_LICENSE_PASS_CREATE_HARDENING: '1', NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: '0', NODEHUB_GROK_LICENSE_PASS_READY_POOL: '1' };
   const upstreamFetch = async (input, options) => {
       const url = new URL(input); paths.push(url.pathname);
       if (url.searchParams.has("grant_type")) return Response.json({ access_token: randomBytes(32).toString("hex"), refresh_token: randomBytes(32).toString("hex"), expires_in: 3600, token_type: "bearer", user: { id: subject } });
@@ -46,6 +46,12 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
       if (url.pathname.endsWith("get_lease_id_by_license")) return Response.json(currentLease);
       if (url.pathname.endsWith("licenses_end_license_lease")) { endCalls++; return Response.json(true); }
       if (url.pathname.endsWith("licenses_save_license_settings")) return Response.json(true);
+      if (url.pathname.endsWith('licenses_bulk_create_license_leases')) {
+        createCalls++;
+        const body = JSON.parse(options.body), start = new Date(), end = new Date(start.getTime() + body.durationMonths * 365.25 / 12 * 86400000);
+        currentLease = { leaseCode: 'synthetic-private-code', startAt: start.toISOString(), endAt: end.toISOString(), sharePercentage: body.sharePercentage, minUptimePercentage: body.minUptimePercentage };
+        return Response.json([{ license_id: body.license_ids[0], success: true, lease_id: currentLease.leaseCode, error: null }]);
+      }
       if (url.pathname.endsWith("licenses_create_license_lease")) {
         createCalls++;
         const body = JSON.parse(options.body), start = new Date(Date.now()), end = new Date(start);
@@ -62,6 +68,12 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const verified = await call("/api/auth/verify", { message: challenge.message, signature: await account.signMessage({ message: challenge.message }) }, challengeResponse.headers.getSetCookie()[0].split(";")[0]);
   assert.equal(verified.status, 200);
   const cookie = verified.headers.getSetCookie()[0].split(";")[0];
+  const ownerAccount = (await db.prepare('SELECT account_id FROM organization_members WHERE subject_id = ?').bind(subject).first()).account_id;
+  await db.prepare('INSERT INTO license_pass_admin_write_pacing (tenant_id, next_write_at) VALUES (?, ?)').bind(ownerAccount, Number.MAX_SAFE_INTEGER).run();
+  const fencedAlias = await call('/api/license-pass/admin/alias', { licenseId: 'license-one', alias: 'blocked' }, cookie);
+  assert.equal((await fencedAlias.json()).reasonCode, 'ALIAS_RATE_LIMITED');
+  assert.equal(writes, 0);
+  await db.prepare('DELETE FROM license_pass_admin_write_pacing WHERE tenant_id = ?').bind(ownerAccount).run();
   const response = await call("/api/license-pass/admin/alias", { licenseId: "license-one", alias: " new " }, cookie);
   assert.equal(response.status, 200);
   const result = await response.json();
@@ -108,6 +120,28 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const h = d1ReadyHarness({ dbOverride: db, preMigrated: true, storageKey: env.NODEHUB_STORAGE_KEY, tenantId, ownerSubjectId: subject, ownerWallet: wallet });
   h.advance(Date.now() - START);
   const pass = await openWalletPass(h.feature, { tenantId, inventoryLimit: 4 });
+  const [bulkEntry] = await h.store.listPool(tenantId, { widgetId: pass.widget.widgetId, limit: 10 });
+  const bulkPreview = await call('/api/license-pass/admin/bulk-create', { ids: [bulkEntry.licenseId], widgetId: pass.widget.widgetId,
+    idempotencyKey: 'synthetic-bulk-create-route' }, cookie);
+  assert.equal(bulkPreview.status, 200);
+  assert.deepEqual((await bulkPreview.json()).results, [{ id: bulkEntry.licenseId, status: 'skipped', reason: 'dry_run' }]);
+  const disabledBulk = await call('/api/license-pass/admin/bulk-create', { ids: [bulkEntry.licenseId], widgetId: pass.widget.widgetId,
+    idempotencyKey: 'synthetic-bulk-create-route', dryRun: false }, cookie);
+  assert.deepEqual((await disabledBulk.json()).results, [{ id: bulkEntry.licenseId, status: 'refused' }]);
+  await h.feature.setReadyLeaseLimitAutomation({ tenantId, widgetName: pass.widget.name, readyLeaseLimit: 1, expectedRevision: pass.widget.revision });
+  env.NODEHUB_LICENSE_PASS_BULK_ENABLED = '1';
+  env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  const createBody = { ids: [bulkEntry.licenseId], widgetId: pass.widget.widgetId, idempotencyKey: 'synthetic-bulk-create-execute', dryRun: false };
+  const created = await call('/api/license-pass/admin/bulk-create', createBody, cookie);
+  const createdText = await created.text();
+  assert.equal(created.status, 200, createdText);
+  assert.deepEqual(JSON.parse(createdText).results, [{ id: bulkEntry.licenseId, status: 'created' }]);
+  assert.equal(createdText.includes('synthetic-private-code'), false);
+  const replay = await call('/api/license-pass/admin/bulk-create', createBody, cookie);
+  assert.deepEqual((await replay.json()).results, [{ id: bulkEntry.licenseId, status: 'created' }]);
+  assert.equal(createCalls, 1);
+  currentLease = null;
+  createCalls = 0;
   const config = await h.store.readConfigByWidget(pass.widget.widgetId);
   const originalTerms = { sharePercentage: config.sharePercentage, durationMonths: config.durationMonths, minUptimePercentage: config.minUptimePercentage, marketplaceOn: config.marketplaceOn };
   await db.prepare("UPDATE license_pass_reservations SET widget_id = ?, scalable_mode = 1, config_revision = ?, inventory_revision = ?, terms_json = ? WHERE tenant_id = ? AND reservation_id = ?")

@@ -1,8 +1,12 @@
 import { verifyCCVAdmission, verifyCCVAdmissionWithLead, verifyCCVRevocation } from './license-pass-admission.mjs';
 import { licensePassAdminToolsEnabledFromEnv, refusePassExtension, updatePassAlias } from './license-pass-admin-tools.mjs';
 import { createAdminTermsCommands } from './license-pass-admin-terms.mjs';
-import { createD1AdminTermsPreviews, deferAdminAliasWrites, reserveAdminAliasWrite } from './storage/d1-license-pass-admin-terms.mjs';
-import { LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, authenticateOperatorRevoke, licensePassRevokeEnabledFromEnv } from './license-pass-revoke.mjs';
+import { createD1AdminTermsPreviews } from './storage/d1-license-pass-admin-terms.mjs';
+import { createD1OperatorBulkWritePacer } from './storage/d1-license-pass-operator-bulk-pacing.mjs';
+import { createD1BulkItemLedger } from './storage/d1-license-pass-bulk-ledger.mjs';
+import { executeAuditedBulkCreates } from './license-pass-operator-bulk-audited-create.mjs';
+import { executeAuditedBulkRevokes } from './license-pass-operator-bulk-audited-revoke.mjs';
+import { LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, LICENSE_PASS_REVOKE_REASONS, authenticateOperatorRevoke, licensePassRevokeEnabledFromEnv } from './license-pass-revoke.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
@@ -2423,7 +2427,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     // This bearer-only endpoint does not participate in browser CORS.
-    if (url.pathname === LICENSE_PASS_OPERATOR_REVOKE_ROUTE && req.method === "OPTIONS") {
+    if ([LICENSE_PASS_OPERATOR_REVOKE_ROUTE, '/api/operator/license-pass/bulk-revoke'].includes(url.pathname) && req.method === "OPTIONS") {
       json(res, 405, { status: "refused", reasonCode: "METHOD_NOT_ALLOWED", old_code_rejection: "unverified" }, requestId);
       return;
     }
@@ -4084,6 +4088,68 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === '/api/license-pass/admin/bulk-create' || url.pathname === '/api/operator/license-pass/bulk-revoke') {
+      const isCreate = url.pathname.endsWith('/bulk-create');
+      try {
+        if (req.method !== 'POST') throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        let ownerSession;
+        if (isCreate) {
+          if (!licensePassAdminToolsEnabledFromEnv(env) || fixtureRequest) throw new ProviderError('ADMIN_TOOLS_DISABLED', 404);
+          if (runtimeConfig.mode !== 'live') throw new ProviderError('LIVE_MODE_REQUIRED', 503);
+          if (!hostOrigin || requestOrigin !== hostOrigin || req.headers['sec-fetch-site'] === 'cross-site') throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+          ownerSession = await accountSessions.requireSession(sessionContext);
+          assertTenantOwner(ownerSession);
+        } else {
+          const auth = await authenticateOperatorRevoke(req.headers.authorization, env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256);
+          if (auth !== 'authorized') throw new ProviderError(auth === 'disabled' ? 'OPERATOR_REVOKE_DISABLED' : 'OPERATOR_REVOKE_UNAUTHORIZED', auth === 'disabled' ? 503 : 401);
+          if (fixtureRequest) throw new ProviderError('OPERATOR_REVOKE_DISABLED', 503);
+        }
+        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '') || [...url.searchParams.keys()].length) throw new ProviderError('LICENSE_PASS_REQUEST_INVALID', 400);
+        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        const allowed = new Set(isCreate ? ['ids', 'widgetId', 'idempotencyKey', 'dryRun'] : ['ids', 'targetKind', 'reason', 'idempotencyKey', 'dryRun']);
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowed.has(key))
+          || !Array.isArray(body.ids) || !body.ids.length || typeof body.idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)
+          || (body.dryRun !== undefined && typeof body.dryRun !== 'boolean')
+          || (isCreate ? typeof body.widgetId !== 'string' || !body.widgetId : !LICENSE_PASS_REVOKE_REASONS.includes(body.reason) || (body.targetKind !== undefined && !['license', 'lead'].includes(body.targetKind)))) throw new ProviderError('LICENSE_PASS_REQUEST_INVALID', 400);
+        const db = d1DatabaseFromEnv(env);
+        if (!db) throw new ProviderError('ADMIN_TOOLS_STORAGE_UNAVAILABLE', 503);
+        const store = licensePassStoreFromEnv(env), ledger = createD1BulkItemLedger(db);
+        const dryRun = body.dryRun !== false;
+        const activeEnv = licensePassWritesFrozen && !dryRun ? { ...env, NODEHUB_LICENSE_PASS_BULK_ENABLED: '0' } : env;
+        const pacedWriteForTenant = tenantId => createD1OperatorBulkWritePacer({ db, tenantId, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
+        const common = { env: activeEnv, ids: body.ids, idempotencyKey: body.idempotencyKey, dryRun, ledger, store, feature: licensePass,
+          readLicensePassBulkTarget: liveData.readLicensePassBulkTarget, readLeaseCode: liveData.readLicensePassLease };
+        let results;
+        if (isCreate) {
+          const session = ownerSession;
+          const getProviderSession = async tenantId => {
+            const current = await accountSessions.requireSession(sessionContext);
+            assertTenantOwner(current);
+            if (current.tenantId !== tenantId || current.subjectId !== session.subjectId || current.walletAddress !== session.walletAddress) throw new ProviderError('SIGN_IN_REQUIRED', 401);
+            return accountSessions.requireTenantSession(tenantId);
+          };
+          results = await executeAuditedBulkCreates({ ...common, context: sessionContext, widgetId: body.widgetId,
+            tenantId: session.tenantId, subjectId: session.subjectId, walletAddress: session.walletAddress,
+            getProviderSession, pacedWrite: pacedWriteForTenant(session.tenantId) });
+        } else {
+          const resolveOwner = async ({ id, targetKind }) => {
+            const resolved = await store.resolveOperatorRevoke(targetKind === 'lead' ? { leadId: id } : { licenseId: id });
+            if (!resolved?.tenantId) return null;
+            if (typeof tenantDirectory.loadTenant === 'function' && !await tenantDirectory.loadTenant(resolved.tenantId)) return null;
+            const tenant = tenantDirectory.getTenant(resolved.tenantId);
+            return { tenantId: resolved.tenantId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress };
+          };
+          results = await executeAuditedBulkRevokes({ ...common, reason: body.reason, targetKind: body.targetKind ?? 'license', resolveOwner,
+            getProviderSession: accountSessions.requireTenantSession, pacedWriteForTenant });
+        }
+        json(res, 200, { results }, requestId, isCreate ? allowedOrigin : undefined);
+      } catch (error) {
+        const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : 'BULK_REQUEST_UNAVAILABLE';
+        json(res, Number.isInteger(error?.status) ? error.status : 503, errorBody(code), requestId);
+      }
+      return;
+    }
+
     if (url.pathname === LICENSE_PASS_OPERATOR_REVOKE_ROUTE) {
       const reply = (status, body) => json(res, status, { old_code_rejection: "unverified", ...body }, requestId);
       try {
@@ -4230,8 +4296,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             };
             result = await updatePassAlias({ env, licenseId: body.licenseId, alias: body.alias,
               readOwnedRow: async licenseId => { const rows = await liveLicensePassTargets(await currentOwner(), [licenseId], { requireListAlias: true }); await currentOwner(); return rows.find(row => row.id === licenseId) ?? null; },
-              reserveWrite: async () => reserveAdminAliasWrite(db, session.tenantId, Date.now()),
-              deferWrites: async delay => deferAdminAliasWrites(db, session.tenantId, Date.now() + delay),
+              pacedWrite: createD1OperatorBulkWritePacer({ db, tenantId: session.tenantId, wait: false, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }),
               writeAlias: async aliasBody => providerRequest("/rest/v1/rpc/licenses_update_license_alias", { method: "POST", accessToken: (await currentOwner()).accessToken, body: aliasBody, classifyClientError: true }),
             });
           } else {

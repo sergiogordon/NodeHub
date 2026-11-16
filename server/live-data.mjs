@@ -1019,6 +1019,13 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    * multi-second wait on a 5,005-license account. A row that omits a boolean
    * still merges one fresh membership record, and never guesses the flag.
    */
+  // Bulk target resolution is strictly point-scoped: incomplete list facts
+  // remain unknown and are rejected by the caller, with no catalog fallback.
+  async function readLicensePassBulkTarget(session, licenseId, requestOptions = {}) {
+    const rows = await readSource("licenses.list", session, undefined, { licenseId }, requestOptions);
+    return projectLicensePassTarget(assertOwnedLicenseRow(session, licenseId, rows), null);
+  }
+
   async function readSelectedLicensePassTarget(session, licenseId) {
     const rows = await readSource("licenses.list", session, undefined, { licenseId });
     const row = assertOwnedLicenseRow(session, licenseId, rows);
@@ -1161,7 +1168,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
-  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false, includeWalletSettings = true, onRead = null } = {}) {
+  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false, includeWalletSettings = true, onRead = null, pointOnly = false } = {}) {
     const sessionWallet = normalizedWalletAddress(session?.walletAddress);
     if (!sessionWallet || sessionWallet !== normalizedWalletAddress(ownerWalletAddress)) throw new ProviderError("LICENSE_PASS_OWNER_REQUIRED", 403);
     // Group payloads include every member license. Fetch them only when this
@@ -1185,7 +1192,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       }
     };
     const [target, groups, walletSettings] = await Promise.all([
-      readTimed("target", readSelectedLicensePassTarget(session, licenseId)),
+      readTimed("target", pointOnly ? readLicensePassBulkTarget(session, licenseId) : readSelectedLicensePassTarget(session, licenseId)),
       needsGroups ? readTimed("groups", readSource("licenses.groups", session)) : Promise.resolve([]),
       includeWalletSettings === false ? Promise.resolve(null) : readTimed("wallet", readWalletSettings(session)),
       // The session refresh does not need the license row. Running it beside
@@ -1205,5 +1212,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.massMessageRecipients", session);
   }
 
-  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readQuarantineLease, readQuarantineListRow, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, readAuthenticatedSource: (session, source, pagination, extra) => readSource(source, session, pagination, extra), invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassBulkTarget, readLicensePassLease, readQuarantineLease, readQuarantineListRow, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, readAuthenticatedSource: (session, source, pagination, extra) => readSource(source, session, pagination, extra), invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

@@ -129,6 +129,31 @@ test("operator route never grants CORS to browser origins", async t => {
   }
 });
 
+test('bulk operator route requires its capability and audits every submitted item', async t => {
+  const path = '/api/operator/license-pass/bulk-revoke', credential = 'synthetic-bulk-operator-credential';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(credential));
+  const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  const f = app(t, { NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256: hash });
+  const body = { ids: ['unknown', 'unknown', 'bad id'], reason: 'ADMIN', idempotencyKey: 'synthetic-bulk-request-key' };
+  assert.equal((await f.call({ path, body, origin: ORIGIN })).status, 401);
+  const response = await f.call({ path, body, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).results, [
+    { id: 'unknown', status: 'skipped', reason: 'not_found' },
+    { id: 'unknown', status: 'skipped', reason: 'duplicate' },
+    { id: 'bad id', status: 'skipped', reason: 'invalid_id' },
+  ]);
+  const audit = (await f.db.prepare('SELECT dry_run, status FROM license_pass_bulk_item_audit ORDER BY rowid').all()).results;
+  assert.deepEqual(audit.map(row => [row.dry_run, row.status]), [[1, 'skipped'], [1, 'skipped'], [1, 'skipped']]);
+  const disabled = await f.call({ path, body: { ...body, dryRun: false }, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.deepEqual((await disabled.json()).results, [
+    { id: 'unknown', status: 'refused' }, { id: 'unknown', status: 'skipped', reason: 'duplicate' },
+    { id: 'bad id', status: 'skipped', reason: 'invalid_id' },
+  ]);
+  assert.deepEqual(f.upstream, []);
+  assert.equal((await f.call({ path, method: 'OPTIONS', origin: ORIGIN })).status, 405);
+});
+
 test("reissue action uses the scoped operator credential and defaults off", async t => {
   const path = "/api/operator/license-pass/revoke";
   const credential = "synthetic-operator-reissue-credential";

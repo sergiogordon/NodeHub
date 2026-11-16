@@ -8,6 +8,9 @@ export const LICENSE_PASS_BULK_MAX = 3;
 export const LICENSE_PASS_BULK_COMMAND = Object.freeze({
   path: '/rest/v1/rpc/licenses_bulk_create_license_leases', method: 'POST',
 });
+export const LICENSE_PASS_BULK_END_COMMAND = Object.freeze({
+  path: '/rest/v1/rpc/licenses_bulk_end_license_leases', method: 'POST',
+});
 const CODE = /^[^\x00-\x1f\x7f]{1,256}$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -59,6 +62,24 @@ export function classifyBulkResponse(value, ids) {
       return { licenseId, outcome: 'success', code: row.lease_id, reason: null };
     }
     return { licenseId, outcome: 'unknown', code: null, reason: 'LICENSE_PASS_BULK_RESPONSE_INVALID' };
+  });
+}
+
+// Source-observed shape only; a success still requires the safe revoke
+// path's independent readbacks before it may release local inventory.
+export function classifyBulkEndResponse(value, ids) {
+  const unknown = () => ids.map(licenseId => ({ licenseId, outcome: 'unknown' }));
+  if (!Array.isArray(value) || value.length > ids.length) return unknown();
+  const rows = new Map();
+  for (const row of value) {
+    if (!row || !ids.includes(row.license_id) || rows.has(row.license_id)
+      || typeof row.success !== 'boolean') return unknown();
+    rows.set(row.license_id, row);
+  }
+  return ids.map(licenseId => {
+    const row = rows.get(licenseId);
+    return { licenseId, outcome: !row ? 'missing' : row.success === true && row.error == null
+      ? 'success' : row.success === false ? 'error' : 'unknown' };
   });
 }
 

@@ -9,24 +9,30 @@ export function licensePassAdminToolsEnabledFromEnv(env = {}) {
 
 // The caller binds these callbacks to an authenticated owner, fresh owned-list
 // reads and the deployment's provider-write pacing. No write is retried.
-export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow, writeAlias, reserveWrite, deferWrites } = {}) {
+export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow, writeAlias, reserveWrite, deferWrites, pacedWrite } = {}) {
   if (!licensePassAdminToolsEnabledFromEnv(env)) return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
   if (typeof licenseId !== "string" || !licenseId || typeof alias !== "string") return { status: "refused", reasonCode: "ALIAS_INVALID" };
   const normalized = alias.trim();
   if (normalized.length > 24) return { status: "refused", reasonCode: "ALIAS_INVALID" };
-  if (typeof readOwnedRow !== "function" || typeof writeAlias !== "function" || typeof reserveWrite !== "function") return { status: "refused", reasonCode: "ALIAS_UNAVAILABLE" };
+  if (typeof readOwnedRow !== "function" || typeof writeAlias !== "function" || (typeof reserveWrite !== "function" && typeof pacedWrite !== "function")) return { status: "refused", reasonCode: "ALIAS_UNAVAILABLE" };
   let row;
   try { row = await readOwnedRow(licenseId); } catch { return { status: "refused", reasonCode: "ALIAS_OWNER_UNVERIFIED" }; }
   if (row?.id !== licenseId) return { status: "refused", reasonCode: "ALIAS_OWNER_UNVERIFIED" };
   if (row.alias === normalized || (row.alias === null && normalized === "")) return { status: "unchanged", alias: normalized };
-  try { if (await reserveWrite() !== true) return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
-  catch { return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
-  try { await writeAlias({ alias: normalized, licenseId }); }
+  if (typeof pacedWrite !== "function") {
+    try { if (await reserveWrite() !== true) return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
+    catch { return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
+  }
+  try {
+    const write = () => writeAlias({ alias: normalized, licenseId });
+    if (typeof pacedWrite === "function") await pacedWrite(write); else await write();
+  }
   catch (error) {
     // Provider HTTP errors carry a safe, synthesized status code, not a raw
     // provider body. A 429 remains uncertain, as required for writes.
     const code = typeof error?.code === "string" ? error.code : "";
-    if (code === "PROVIDER_HTTP_429" && error.retryAfterMs > 0 && typeof deferWrites === "function") {
+    if (error?.message === "BULK_PACER_BUSY") return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" };
+    if (typeof pacedWrite !== "function" && code === "PROVIDER_HTTP_429" && error.retryAfterMs > 0 && typeof deferWrites === "function") {
       try { await deferWrites(error.retryAfterMs); } catch { return { status: "unconfirmed" }; }
     }
     if (/^PROVIDER_HTTP_4\d\d$/.test(code) && code !== "PROVIDER_HTTP_429") return { status: "refused", reasonCode: code };
