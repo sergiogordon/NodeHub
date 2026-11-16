@@ -37,8 +37,9 @@ export async function confirmReissueEndReadback({ licenseId, ownerWalletAddress,
  */
 export async function runReissue({ env = {}, store, tenantId, entryId, reservationId, reissueId, lockOwner, licenseId,
   ownerWalletAddress, reservation, allocation, terms, readLease, readOwnedRow, endLease, issue, newReservationId,
-  sleep, now = Date.now } = {}) {
+  adminTermsChange = false, sleep, now = Date.now } = {}) {
   if (!licensePassReissueEnabledFromEnv(env)) return { status: "refused", reasonCode: "REISSUE_DISABLED" };
+  if (adminTermsChange && env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
   const unknown = { status: "unknown_retry" };
   const at = () => new Date(now()).toISOString();
   const scope = { tenantId, entryId, reservationId, reissueId, lockOwner };
@@ -104,7 +105,8 @@ export async function runReissue({ env = {}, store, tenantId, entryId, reservati
     if (!lease || hold?.phase !== "create_dispatched") return unknown;
     const settled = await store.settleReissueCreate({ ...scope, newReservationId: newReservationId(), updatedAt: at(), leaseCode: lease.code,
       leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: lease.sharePercentage,
-      minUptimePercentage: lease.minUptimePercentage, attributionConfirmed: true });
+      minUptimePercentage: lease.minUptimePercentage, attributionConfirmed: true,
+      ...(adminTermsChange ? { termsSnapshot: terms } : {}) });
     if (!settled) { await quarantineCreate("unknown"); return unknown; }
     return { status: "reissued", delivery: "pending_owner_approval", newTerm: { startAt: lease.startAt, endAt: lease.endAt }, deviceMustReclaim: true, old_code_rejection: "unverified" };
   } catch { return unknown; }

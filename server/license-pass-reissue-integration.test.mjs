@@ -77,6 +77,17 @@ test("bound reissue flag off makes no provider writes", async t => {
   assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
 });
 
+test("admin terms reissue records the selected terms in the replacement reservation", async t => {
+  const f = await fixture(t);
+  f.args.adminTermsChange = true;
+  assert.equal((await runBoundReissue(f.args)).reasonCode, "ADMIN_TOOLS_DISABLED");
+  assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
+  f.args.env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED = "1";
+  assert.equal((await runBoundReissue(f.args)).status, "reissued");
+  const next = await f.store.readReservationById("reservation-new");
+  assert.deepEqual(next.termsSnapshot, f.args.terms);
+});
+
 test("bound reissue write gates refuse before acquiring a hold", async t => {
   const f = await fixture(t);
   f.args.env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED = "0";

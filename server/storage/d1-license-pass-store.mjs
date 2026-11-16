@@ -2765,7 +2765,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
 
   // The caller has attributed the readback to the dispatched create. Move the
   // claim and optional operator lead in the same batch as the new allocation.
-  async function settleReissueCreate({ tenantId, entryId, reservationId, newReservationId, reissueId, lockOwner, updatedAt, leaseCode, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, attributionConfirmed } = {}) {
+  async function settleReissueCreate({ tenantId, entryId, reservationId, newReservationId, reissueId, lockOwner, updatedAt, leaseCode, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, attributionConfirmed, termsSnapshot } = {}) {
     if (attributionConfirmed !== true) return false;
     const tenant = assertPattern(tenantId, TENANT_ID), entry = assertPattern(entryId, ENTRY_ID);
     const oldId = assertPattern(reservationId, RESERVATION_ID), newId = assertPattern(newReservationId, RESERVATION_ID);
@@ -2773,6 +2773,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const at = stamp(updatedAt), start = stamp(leaseStartAt), end = stamp(leaseEndAt);
     const code = assertPattern(leaseCode, LEASE_CODE);
     const share = integer(sharePercentage, 0, 100), uptime = integer(minUptimePercentage, 0, 100);
+    const termsJson = termsSnapshot === undefined ? null : JSON.stringify(validatedPassTerms(termsSnapshot));
+    if (termsSnapshot !== undefined && (termsSnapshot.sharePercentage !== share || termsSnapshot.minUptimePercentage !== uptime)) return false;
     const latest = new Date(at); latest.setUTCFullYear(latest.getUTCFullYear() + 1);
     if (newId === oldId || end <= at || end > latest.toISOString() || start > at) return false;
     const old = await db.prepare(`SELECT claim_hash FROM license_pass_reservations WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'released' AND lease_code IS NULL`).bind(tenant, entry, oldId).first();
@@ -2792,9 +2794,9 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
         AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = ? AND a.reservation_id = ? AND a.state = 'released' AND a.reason = 'REVOKED_REISSUE')
         AND EXISTS (${guard})`).bind(retiredHash, tenant, entry, oldId, old.claim_hash, tenant, oldId, ...guardArgs),
       db.prepare(`INSERT INTO license_pass_reservations (tenant_id, reservation_id, widget_id, entry_id, license_id, alias, claim_hash, state, lease_code, created_at, expires_at, updated_at, terms_json, owner_subject_id, owner_wallet_address, selected_group_id, scalable_mode, config_revision, inventory_revision)
-        SELECT tenant_id, ?, widget_id, entry_id, license_id, alias, ?, 'assigned', ?, ?, ?, ?, terms_json, owner_subject_id, owner_wallet_address, selected_group_id, scalable_mode, config_revision, inventory_revision
+        SELECT tenant_id, ?, widget_id, entry_id, license_id, alias, ?, 'assigned', ?, ?, ?, ?, COALESCE(?, terms_json), owner_subject_id, owner_wallet_address, selected_group_id, scalable_mode, config_revision, inventory_revision
         FROM license_pass_reservations WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'released' AND claim_hash = ? AND EXISTS (${guard})`)
-        .bind(newId, old.claim_hash, envelope, at, end, at, tenant, entry, oldId, retiredHash, ...guardArgs),
+        .bind(newId, old.claim_hash, envelope, at, end, at, termsJson, tenant, entry, oldId, retiredHash, ...guardArgs),
       db.prepare(`INSERT INTO license_pass_allocations (tenant_id, reservation_id, state, reason, lease_start_at, lease_end_at, share_percentage, min_uptime_percentage, created_at, updated_at, owner_subject_id, owner_wallet_address, reissued_from)
         SELECT tenant_id, reservation_id, 'issued', 'READBACK_CONFIRMED', ?, ?, ?, ?, ?, ?, owner_subject_id, owner_wallet_address, ?
         FROM license_pass_reservations WHERE tenant_id = ? AND reservation_id = ? AND state = 'assigned' AND EXISTS (${guard})`)
