@@ -30,16 +30,14 @@ export async function executeAuditedBulkCreates({ ids, idempotencyKey, tenantId,
         if (!dryRun) {
           const reservation = await ledger.reserve({ keyHash, targetHash, at: at() });
           acquired = reservation.acquired === true;
-          if (!acquired) result = { id, status: reservation.status };
+          if (!acquired) result = { id, status: reservation.status, ...(reservation.status === 'skipped' ? { reason: reservation.reason } : {}) };
         }
         if (dryRun || acquired) {
           const [item] = await executeBoundBulkCreates({ ...options, ids: [id], tenantId, widgetId, dryRun, now });
           result = item ?? result;
-          // An ineligible target has not dispatched; preserve a conservative
-          // permanent fence rather than retrying without an audit trail.
           if (acquired) {
-            const terminal = ['created', 'refused'].includes(result.status) ? result.status : 'unknown_retry';
-            if (!await ledger.finish({ keyHash, targetHash, status: terminal, at: at() })) result = { id, status: 'unknown_retry' };
+            const terminal = ['created', 'refused', 'skipped'].includes(result.status) ? result.status : 'unknown_retry';
+            if (!await ledger.finish({ keyHash, targetHash, status: terminal, reason: result.reason, at: at() })) result = { id, status: 'unknown_retry' };
           }
         }
       }

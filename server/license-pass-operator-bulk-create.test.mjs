@@ -142,6 +142,21 @@ test('audited bulk create fails closed if the audit cannot start', async t => {
   assert.equal(h.metrics.settings, 0);
 });
 
+test('audited bulk create replays a skipped target without dispatching after it changes', async t => {
+  const { h, pass, entry, bulkExecution } = await setup(t);
+  h.rows.get(entry.licenseId).flagged = true;
+  const args = { env: h.env, context: { tenantId: h.tenantId }, ids: [entry.licenseId], widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature, now: h.now,
+    idempotencyKey: 'synthetic-skipped-key-123', dryRun: false, ledger: createD1BulkItemLedger(h.db),
+    getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: bulkExecution.readPoint, readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite };
+  const expected = [{ id: entry.licenseId, status: 'skipped', reason: 'ineligible' }];
+  assert.deepEqual(await executeAuditedBulkCreates(args), expected);
+  h.rows.get(entry.licenseId).flagged = false;
+  assert.deepEqual(await executeAuditedBulkCreates(args), expected);
+  assert.equal(h.metrics.createAttempts, 0);
+});
+
 test('bulk create honors a create rate limit and keeps the target quarantined', async t => {
   const { ProviderError } = await import('./provider-http.mjs');
   const { h, entry, bulkExecution, body } = await setup(t);

@@ -3,7 +3,8 @@
 CREATE TABLE license_pass_bulk_item_keys (
   key_hash TEXT PRIMARY KEY,
   target_hash TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('pending', 'created', 'revoked', 'refused', 'unknown_retry')),
+  state TEXT NOT NULL CHECK (state IN ('pending', 'created', 'revoked', 'refused', 'unknown_retry', 'skipped')),
+  result_reason TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

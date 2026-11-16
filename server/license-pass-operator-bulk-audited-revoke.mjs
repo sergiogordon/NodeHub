@@ -32,21 +32,28 @@ export async function executeAuditedBulkRevokes({ ids, idempotencyKey, targetKin
         if (!dryRun && options.env?.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') result = { id, status: 'refused' };
         else if (resolutionFailed) result = { id, status: 'unknown_retry' };
         else {
-          if (!owner) result = { id, status: 'skipped', reason: 'not_found' };
+          if (!owner) {
+            result = { id, status: 'skipped', reason: 'not_found' };
+            if (!dryRun) {
+              const reservation = await ledger.reserve({ keyHash, targetHash, at: at() });
+              if (!reservation.acquired) result = { id, status: reservation.status, ...(reservation.status === 'skipped' ? { reason: reservation.reason } : {}) };
+              else if (!await ledger.finish({ keyHash, targetHash, status: 'skipped', reason: 'not_found', at: at() })) result = { id, status: 'unknown_retry' };
+            }
+          }
           else {
             let acquired = false;
             if (!dryRun) {
               const reservation = await ledger.reserve({ keyHash, targetHash, at: at() });
               acquired = reservation.acquired === true;
-              if (!acquired) result = { id, status: reservation.status };
+              if (!acquired) result = { id, status: reservation.status, ...(reservation.status === 'skipped' ? { reason: reservation.reason } : {}) };
             }
             if (dryRun || acquired) {
               const [item] = await executeBoundBulkRevokes({ ...options, ...owner, ids: [id], targetKind, reason, idempotencyKey, dryRun,
                 pacedWrite: await pacedWriteForTenant(owner.tenantId), now });
               result = item ?? result;
               if (acquired) {
-                const terminal = ['revoked', 'refused'].includes(result.status) ? result.status : 'unknown_retry';
-                if (!await ledger.finish({ keyHash, targetHash, status: terminal, at: at() })) result = { id, status: 'unknown_retry' };
+                const terminal = ['revoked', 'refused', 'skipped'].includes(result.status) ? result.status : 'unknown_retry';
+                if (!await ledger.finish({ keyHash, targetHash, status: terminal, reason: result.reason, at: at() })) result = { id, status: 'unknown_retry' };
               }
             }
           }

@@ -29,3 +29,10 @@ test('each audit is started before completion and rejects duplicate settlement',
   assert.equal(await ledger.finishAudit({ ...args, status: 'created' }), false);
   assert.deepEqual({ ...await db.prepare('SELECT dry_run, status FROM license_pass_bulk_item_audit').first() }, { dry_run: 1, status: 'skipped' });
 });
+
+test('a skipped item replays its bounded reason without reopening the key', async t => {
+  const { ledger } = setup(t), args = { keyHash: 'skip-key', targetHash: 'target', at: '2026-01-01' };
+  assert.equal((await ledger.reserve(args)).acquired, true);
+  assert.equal(await ledger.finish({ ...args, status: 'skipped', reason: 'ineligible' }), true);
+  assert.deepEqual(await ledger.reserve(args), { acquired: false, status: 'skipped', reason: 'ineligible' });
+});
