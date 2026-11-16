@@ -5,10 +5,10 @@ import { resolveOperatorBulkTargets } from './license-pass-operator-bulk-targets
 // reservation, never from the submitted request. The mutation path must
 // repeat all checks while holding its durable per-item lock.
 export async function resolveBoundOperatorBulkTargets({ action, ids, targetKind = 'license', tenantId, subjectId, walletAddress,
-  store, getProviderSession, readOwnedLicenses, readLeaseCode, now = Date.now } = {}) {
+  store, getProviderSession, readLicensePassBulkTarget, readLeaseCode, now = Date.now } = {}) {
   const wallet = normalizedWalletAddress(walletAddress);
   if (!tenantId || !subjectId || !wallet || !store || typeof getProviderSession !== 'function'
-    || typeof readOwnedLicenses !== 'function' || typeof readLeaseCode !== 'function'
+    || typeof readLicensePassBulkTarget !== 'function' || typeof readLeaseCode !== 'function'
     || typeof store.listPool !== 'function' || typeof store.listReadyCreateCooldownLicenseIds !== 'function') {
     throw new TypeError('BULK_TARGET_BINDING_UNAVAILABLE');
   }
@@ -38,10 +38,7 @@ export async function resolveBoundOperatorBulkTargets({ action, ids, targetKind 
         && normalizedWalletAddress(matches[0].ownerWalletAddress) === wallet ? matches[0] : null;
     },
     readOwnedRow: async licenseId => {
-      const rows = await readOwnedLicenses(await session(), [licenseId], { timeoutMs: 2500, requireRawRevokeFields: true });
-      if (!Array.isArray(rows)) throw new Error('BULK_READ_UNAVAILABLE');
-      const matches = rows.filter(row => row?.id === licenseId);
-      return matches.length === 1 ? matches[0] : null;
+      return readLicensePassBulkTarget(await session(), licenseId, { timeoutMs: 2500 });
     },
     readLease: async licenseId => readLeaseCode(await session(), licenseId, { timeoutMs: 2500, requireJsonBody: true, requireLiteralNull: true }),
   });
