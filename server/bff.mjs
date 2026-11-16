@@ -4229,7 +4229,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             result = await updatePassAlias({ env, licenseId: body.licenseId, alias: body.alias,
               readOwnedRow: async licenseId => { const rows = await liveLicensePassTargets(await currentOwner(), [licenseId], { requireListAlias: true }); await currentOwner(); return rows.find(row => row.id === licenseId) ?? null; },
               reserveWrite: async () => reserveAdminAliasWrite(db, session.tenantId, Date.now()),
-              writeAlias: async aliasBody => providerRequest("/rest/v1/rpc/licenses_update_license_alias", { method: "POST", accessToken: (await currentOwner()).accessToken, body: aliasBody }),
+              writeAlias: async aliasBody => providerRequest("/rest/v1/rpc/licenses_update_license_alias", { method: "POST", accessToken: (await currentOwner()).accessToken, body: aliasBody, classifyClientError: true }),
             });
           } else {
             if (licensePassWritesFrozen && url.pathname.endsWith("/confirm")) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);

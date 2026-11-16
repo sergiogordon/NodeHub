@@ -75,7 +75,7 @@ function failProvider(path, code, status, upstreamStatus) {
 }
 
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
-  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false } = {}) {
+  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false, classifyClientError = false } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
@@ -100,6 +100,9 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
       });
       if (requireStatus200 && response.status !== 200) failProvider(path, "PROVIDER_UNEXPECTED_STATUS", 502, response.status);
       if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) failProvider(path, "PROVIDER_REDIRECT_BLOCKED", 502);
+      // Some provider refusals are not JSON. The alias adapter needs the
+      // bounded HTTP classification without parsing or exposing the body.
+      if (classifyClientError && response.status >= 400 && response.status < 500) failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502, response.status);
       const responseLimit = responseByteLimit(maxBytes, callMaxBytes);
       if (Number(response.headers.get("content-length") ?? 0) > responseLimit) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
       const chunks = [];

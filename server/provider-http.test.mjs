@@ -4,6 +4,12 @@ import { createProviderHttp, PROVIDER_RESPONSE_BYTE_CEILING, UNETWORK_API, UNETW
 
 const json = (value, init = {}) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" }, ...init });
 
+test("opted-in client errors retain HTTP classification even for non-JSON bodies", async () => {
+  const request = createProviderHttp({ fetchImpl: async () => new Response("refused", { status: 409 }) });
+  await assert.rejects(() => request("/rest/v1/rpc/licenses_update_license_alias", { method: "POST", classifyClientError: true }), { code: "PROVIDER_HTTP_409" });
+  await assert.rejects(() => request("/rest/v1/rpc/licenses_update_license_alias", { method: "POST" }), { code: "PROVIDER_INVALID_JSON" });
+});
+
 // The transport used to pass `redirect: "error"`, which Node accepts and workerd
 // rejects outright:
 //
