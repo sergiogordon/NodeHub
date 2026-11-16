@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { d1ReadyHarness, openWalletPass } from './test-fixtures/license-pass-burst.mjs';
 import { LICENSE_PASS_CREATE_LEASE_COMMAND } from './license-pass-provider.mjs';
 import { createD1OperatorBulkWritePacer } from './storage/d1-license-pass-operator-bulk-pacing.mjs';
+import { createD1BulkItemLedger } from './storage/d1-license-pass-bulk-ledger.mjs';
+import { executeAuditedBulkCreates } from './license-pass-operator-bulk-audited-create.mjs';
 
 async function setup(t) {
   t.mock.method(console, 'log', () => {});
@@ -77,6 +79,22 @@ test('bound bulk create resolves the target before using the hardened issuer', a
   assert.deepEqual(await executeBoundBulkCreates(args), [{ id: entry.licenseId, status: 'skipped', reason: 'dry_run' }]);
   assert.equal(h.metrics.settings, 0);
   assert.deepEqual(await executeBoundBulkCreates({ ...args, dryRun: false }), [{ id: entry.licenseId, status: 'created' }]);
+});
+
+test('audited bulk create records dry runs, fences dispatch and replays without writing', async t => {
+  const { h, pass, entry, bulkExecution } = await setup(t);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  const args = { env: h.env, context: { tenantId: h.tenantId }, ids: [entry.licenseId], widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature, now: h.now,
+    idempotencyKey: 'synthetic-create-key-123', ledger: createD1BulkItemLedger(h.db),
+    getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: bulkExecution.readPoint, readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite };
+  assert.deepEqual(await executeAuditedBulkCreates(args), [{ id: entry.licenseId, status: 'skipped', reason: 'dry_run' }]);
+  assert.deepEqual(await executeAuditedBulkCreates({ ...args, dryRun: false }), [{ id: entry.licenseId, status: 'created' }]);
+  assert.deepEqual(await executeAuditedBulkCreates({ ...args, dryRun: false }), [{ id: entry.licenseId, status: 'created' }]);
+  assert.equal(h.metrics.createAttempts, 1);
+  const audits = (await h.db.prepare('SELECT status FROM license_pass_bulk_item_audit ORDER BY rowid').all()).results;
+  assert.deepEqual(audits.map(row => row.status), ['skipped', 'created', 'created']);
 });
 
 test('bulk create honors a create rate limit and keeps the target quarantined', async t => {
