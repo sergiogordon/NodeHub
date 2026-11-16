@@ -4,6 +4,8 @@ import { createBffRequestHandler } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { randomBytes } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 test("admin tool routes are disabled by default and require an owner session when enabled", async () => {
   const origin = "http://localhost:5173";
@@ -18,6 +20,45 @@ test("admin tool routes are disabled by default and require an owner session whe
     assert.equal((await call(true, path)).status, 401);
   }
   assert.equal(upstreamCalls, 0);
+});
+
+test("owner alias endpoint writes once and confirms the fresh provider list row", async t => {
+  const db = createSqliteD1(); t.after(() => db.close()); db.exec(readMigrationSql());
+  const origin = "http://localhost:5173", account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
+  const subject = "owner-fixture", wallet = account.address.toLowerCase();
+  let alias = "old", writes = 0, mode = "normal";
+  const paths = [];
+  const handler = createBffRequestHandler({ env: { DB: db, NODEHUB_STORAGE_KEY: randomBytes(32).toString("hex"), NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1", UNETWORK_LIVE_MUTATIONS: "1" },
+    upstreamFetch: async (input, options) => {
+      const url = new URL(input); paths.push(url.pathname);
+      if (url.searchParams.has("grant_type")) return Response.json({ access_token: randomBytes(32).toString("hex"), refresh_token: randomBytes(32).toString("hex"), expires_in: 3600, token_type: "bearer", user: { id: subject } });
+      if (url.pathname.endsWith("/user")) return Response.json({ id: subject, identities: [{ id: `web3:ethereum:${wallet}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${wallet}` } }] });
+      if (url.pathname.endsWith("licenses_get_all_ids")) return Response.json([{ id: "license-one", alias, isBound: false, isLeased: false, attested: null }]);
+      if (url.pathname.endsWith("licenses_get_licenses")) return Response.json([{ id: "license-one", alias, ownerWalletAddress: wallet, isBound: false, isLeased: false }]);
+      if (url.pathname.endsWith("licenses_update_license_alias")) { writes++; if (mode === "refused") return new Response("refused", { status: 409 }); if (mode === "normal") alias = JSON.parse(options.body).alias; return Response.json(true); }
+      throw new Error("unexpected provider request");
+    } });
+  const call = (path, body, cookie = "") => runNodeHandler(handler, new Request(origin + path, { method: "POST", headers: { host: "localhost:5173", origin, "content-type": "application/json", cookie }, body: JSON.stringify(body) }));
+  const challengeResponse = await call("/api/auth/challenge", { address: account.address, chainId: 1 });
+  const challenge = await challengeResponse.json();
+  const verified = await call("/api/auth/verify", { message: challenge.message, signature: await account.signMessage({ message: challenge.message }) }, challengeResponse.headers.getSetCookie()[0].split(";")[0]);
+  assert.equal(verified.status, 200);
+  const cookie = verified.headers.getSetCookie()[0].split(";")[0];
+  const response = await call("/api/license-pass/admin/alias", { licenseId: "license-one", alias: " new " }, cookie);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.status, "confirmed", `${result.reasonCode} ${paths.join(",")}`);
+  assert.equal(alias, "new");
+  assert.equal(writes, 1);
+  await db.prepare("UPDATE license_pass_admin_write_pacing SET next_write_at = 0").run();
+  mode = "stale";
+  const mismatch = await call("/api/license-pass/admin/alias", { licenseId: "license-one", alias: "other" }, cookie);
+  assert.equal((await mismatch.json()).status, "unconfirmed");
+  await db.prepare("UPDATE license_pass_admin_write_pacing SET next_write_at = 0").run();
+  mode = "refused";
+  const refused = await call("/api/license-pass/admin/alias", { licenseId: "license-one", alias: "other" }, cookie);
+  assert.equal((await refused.json()).reasonCode, "PROVIDER_HTTP_409");
+  assert.equal(writes, 3);
 });
 
 test("authenticated owner receives review-only extension refusals without provider writes", async () => {
