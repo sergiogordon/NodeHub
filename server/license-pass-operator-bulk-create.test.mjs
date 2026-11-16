@@ -77,3 +77,18 @@ test('bulk create honors a create rate limit and keeps the target quarantined', 
   const pool = await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first();
   assert.equal(pool.state, 'quarantined_uncertain_create');
 });
+
+test('bound bulk create excludes flagged targets and the feature flag defaults off', async t => {
+  const { executeBoundBulkCreates } = await import('./license-pass-operator-bulk-create.mjs');
+  const { h, pass, entry, bulkExecution, body } = await setup(t);
+  const args = { env: h.env, context: { tenantId: h.tenantId }, ids: [entry.licenseId], widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature, now: h.now,
+    getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: async (_session, id) => ({ ...h.rows.get(id), flagged: true }),
+    readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite };
+  assert.deepEqual(await executeBoundBulkCreates({ ...args, dryRun: false }), [{ id: entry.licenseId, status: 'skipped', reason: 'ineligible' }]);
+  assert.equal(h.metrics.settings, 0);
+  h.env.NODEHUB_LICENSE_PASS_BULK_ENABLED = '0';
+  assert.equal((await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution })).status, 'refused');
+  assert.equal(h.metrics.settings, 0);
+});
