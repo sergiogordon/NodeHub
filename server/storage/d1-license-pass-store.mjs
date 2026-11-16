@@ -2587,6 +2587,26 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return value;
   }
 
+  // Bind confirmed terms to the durable request identity before its hold is
+  // acquired. An existing record is immutable, including during recovery.
+  async function bindAdminReissueTerms({ tenantId, entryId, reservationId, reissueId, lockOwner, terms, nowAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID), entry = assertPattern(entryId, ENTRY_ID);
+    const reservation = assertPattern(reservationId, RESERVATION_ID), id = assertPattern(reissueId, HEX_64);
+    const owner = assertPattern(lockOwner, REVOKE_LOCK_OWNER), at = stamp(nowAt);
+    const snapshot = JSON.stringify(validatedPassTerms(terms));
+    await db.prepare(`INSERT INTO license_pass_admin_reissue_terms (reissue_id, tenant_id, entry_id, reservation_id, terms_json, created_at)
+      SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k
+        WHERE k.key_hash = ? AND k.tenant_id = ? AND k.reservation_id = ? AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = ? AND p.entry_id = ? AND p.reissue_id = ?)
+      ON CONFLICT(reissue_id) DO NOTHING`)
+      .bind(id, tenant, entry, reservation, snapshot, at, id, tenant, reservation, owner, at, tenant, entry, id).run();
+    const row = await db.prepare(`SELECT 1 AS matches FROM license_pass_admin_reissue_terms t JOIN license_pass_operator_revoke_keys k ON k.key_hash = t.reissue_id
+      WHERE t.reissue_id = ? AND t.tenant_id = ? AND t.entry_id = ? AND t.reservation_id = ? AND t.terms_json = ?
+        AND k.tenant_id = t.tenant_id AND k.reservation_id = t.reservation_id AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL`)
+      .bind(id, tenant, entry, reservation, snapshot, owner, at).first();
+    return row?.matches === 1;
+  }
+
   // A reissue hold stays unavailable even after its deadline. The caller must
   // separately own the operator idempotency lock before resuming this hold.
   async function readReissueHold({ tenantId, entryId, reissueId } = {}) {
@@ -3641,6 +3661,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     confirmLeaseAbsent,
     releaseForeignLease,
     readRevocation,
+    bindAdminReissueTerms,
     readReissueHold,
     readCompletedReissue,
     acquireReissueHold,

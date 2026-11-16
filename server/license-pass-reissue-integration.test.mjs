@@ -103,6 +103,19 @@ test("confirmed terms preview delegates to the durable reissue runner", async t 
   assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 1 });
 });
 
+test("admin reissue recovery refuses changed terms before any further provider call", async t => {
+  const f = await fixture(t, "end_unknown");
+  f.args.env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED = "1";
+  f.args.adminTermsChange = true;
+  assert.equal((await runBoundReissue(f.args)).status, "unknown_retry");
+  f.settleEnd();
+  const changed = { ...f.args.terms, durationMonths: 3 };
+  assert.equal((await runBoundReissue({ ...f.args, terms: changed })).reasonCode, "REISSUE_TERMS_UNVERIFIED");
+  assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 0 });
+  assert.equal((await runBoundReissue(f.args)).status, "reissued");
+  assert.deepEqual((await f.store.readReservationById("reservation-new")).termsSnapshot, f.args.terms);
+});
+
 test("bound reissue write gates refuse before acquiring a hold", async t => {
   const f = await fixture(t);
   f.args.env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED = "0";

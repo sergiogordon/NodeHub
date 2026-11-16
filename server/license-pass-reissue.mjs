@@ -47,6 +47,8 @@ export async function runReissue({ env = {}, store, tenantId, entryId, reservati
   const quarantineEnd = async (notDispatched = false) => { try { await store.quarantineReissueEnd({ ...scope, updatedAt: at(), notDispatched }); } catch { /* hold remains unavailable */ } };
   const quarantineCreate = async (outcome, facts = {}) => { try { await store.quarantineReissueCreate({ ...scope, updatedAt: at(), outcome, ...facts }); } catch { /* hold remains unavailable */ } };
   try {
+    if (adminTermsChange && (typeof store.bindAdminReissueTerms !== "function"
+      || await store.bindAdminReissueTerms({ ...scope, terms, nowAt: at() }) !== true)) return { status: "refused", reasonCode: "REISSUE_TERMS_UNVERIFIED" };
     let hold = await held();
     if (!hold) {
       const result = await store.acquireReissueHold({ ...scope, nowAt: at(), lockUntil: new Date(now() + 120000).toISOString() });
