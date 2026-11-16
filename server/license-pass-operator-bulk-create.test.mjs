@@ -41,3 +41,39 @@ test('bulk create quarantines an ambiguous provider response', async t => {
   const row = await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first();
   assert.equal(row.state, 'quarantined_uncertain_create');
 });
+
+test('bound bulk create resolves the target before using the hardened issuer', async t => {
+  const { executeBoundBulkCreates } = await import('./license-pass-operator-bulk-create.mjs');
+  const { h, pass, entry, bulkExecution } = await setup(t);
+  h.faults.request = async (path, req) => {
+    if (path !== LICENSE_PASS_CREATE_LEASE_COMMAND.path) return null;
+    const start = new Date(h.now()).toISOString(), end = new Date(h.now() + 365.25 * 86400000).toISOString();
+    h.leases.set(req.body.licenseId, { licenseId: req.body.licenseId, leaseCode: 'synthetic-value', startAt: start, endAt: end, sharePercentage: 45, minUptimePercentage: 50 });
+    return { value: { id: 'synthetic-value', startAt: start, endAt: end } };
+  };
+  const args = { env: h.env, context: { tenantId: h.tenantId }, ids: [entry.licenseId], widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature, now: h.now,
+    getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: bulkExecution.readPoint, readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite };
+  assert.deepEqual(await executeBoundBulkCreates(args), [{ id: entry.licenseId, status: 'skipped', reason: 'dry_run' }]);
+  assert.equal(h.metrics.settings, 0);
+  assert.deepEqual(await executeBoundBulkCreates({ ...args, dryRun: false }), [{ id: entry.licenseId, status: 'created' }]);
+});
+
+test('bulk create honors a create rate limit and keeps the target quarantined', async t => {
+  const { ProviderError } = await import('./provider-http.mjs');
+  const { h, entry, bulkExecution, body } = await setup(t);
+  let attempts = 0;
+  h.faults.request = async path => {
+    if (path !== LICENSE_PASS_CREATE_LEASE_COMMAND.path) return null;
+    attempts++;
+    throw Object.assign(new ProviderError('PROVIDER_HTTP_429', 429), { retryAfterMs: 7000 });
+  };
+  const initial = h.now();
+  assert.deepEqual(await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution }), { status: 'unknown_retry' });
+  assert.equal(attempts, 1);
+  const pacing = await h.db.prepare('SELECT next_write_at FROM license_pass_admin_write_pacing WHERE tenant_id=?').bind(h.tenantId).first();
+  assert.equal(pacing.next_write_at, initial + 9000);
+  const pool = await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first();
+  assert.equal(pool.state, 'quarantined_uncertain_create');
+});
