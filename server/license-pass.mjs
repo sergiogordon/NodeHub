@@ -4043,7 +4043,8 @@ export function createLicensePass({
      * lease code or the license id.
      */
     async operatorRevoke(body, { refusalReason = null, ownerTerms = null } = {}) {
-      const ownerTermsRequest = ownerTerms?.capability === ownerTermsCapability && env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED === "1";
+      const ownerTermsRequest = ownerTerms?.capability === ownerTermsCapability;
+      if (ownerTermsRequest && env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
       const startedAt = stamp();
       const auditId = createId("lpa");
       const isObject = body && typeof body === "object" && !Array.isArray(body);
