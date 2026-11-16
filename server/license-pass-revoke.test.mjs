@@ -22,7 +22,7 @@ function key(index) {
  * provider license row carries the issued lease window, and the synthetic end
  * call clears it unless `provider.ignoreEnd` is set.
  */
-async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseCount = 2, safe = false, attestedLeadId = null } = {}) {
+async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseCount = 2, safe = false, attestedLeadId = null, allowedOrigins = [SITE] } = {}) {
   t.mock.method(console, "log", () => {});
   const attestations = [];
   const provider = { endCalls: [], ignoreEnd: false, failEndRequest: false };
@@ -44,7 +44,7 @@ async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseC
     if (provider.failEndRequest) throw new Error("SYNTHETIC_LOST_RESPONSE");
     return { value: safe ? true : null };
   };
-  const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: licenseCount });
+  const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: licenseCount, allowedOrigins });
   await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: 50, expectedRevision: pass.widget.revision });
   const config = await h.store.readConfigByWidget(pass.widget.widgetId);
   const pool = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 100 });
@@ -57,8 +57,8 @@ async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseC
   }
   const email = "synthetic-revoke@example.com";
   const requestKey = key(1);
-  h.admissions.set(requestKey, { email, tenantId: h.tenantId, widgetId: pass.widget.widgetId, tokenHash: config.tokenHash });
-  const issued = await h.feature.request({ widgetId: pass.widget.widgetId, token: pass.token, requestKey, email }, options);
+  if (allowedOrigins.length) h.admissions.set(requestKey, { email, tenantId: h.tenantId, widgetId: pass.widget.widgetId, tokenHash: config.tokenHash });
+  const issued = await h.feature.request({ widgetId: pass.widget.widgetId, token: pass.token, requestKey, email }, allowedOrigins.length ? options : { ...options, origin: "https://other.example" });
   assert.ok(issued.data.leaseCode);
   const revokeBody = (patch = {}) => ({ token: pass.token, requestKey, email, reason: "REFUND", ...patch });
   const reservation = await h.db.prepare("SELECT reservation_id, entry_id, license_id, claim_hash FROM license_pass_reservations").first();
@@ -176,6 +176,29 @@ test("bad token, origin and body shape are refused before any callback", async t
   await assert.rejects(() => s.h.feature.revoke(missing, options), rejectsWith("LICENSE_PASS_REQUEST_INVALID", 400));
   assert.deepEqual(await snapshot(s.h), before);
   assert.equal(s.attestations.length, 0);
+  assert.equal(s.provider.endCalls.length, 0);
+});
+
+test("empty origin list permits issuance without admission and limits public revoke to CCV with attestation", async t => {
+  const s = await issuedPass(t, { allowedOrigins: [] });
+  assert.equal(s.h.metrics.admissionChecks, 0);
+  const before = await snapshot(s.h);
+  for (const origin of ["https://other.example", undefined]) {
+    await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), { ...options, origin }), rejectsWith("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403));
+  }
+  assert.deepEqual(await snapshot(s.h), before);
+  assert.equal(s.attestations.length, 0);
+  assert.equal(s.provider.endCalls.length, 0);
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "revoked");
+  assert.equal(s.attestations.length, 1);
+  assert.equal(s.provider.endCalls.length, 1);
+});
+
+test("empty origin list still requires a valid token and positive revocation attestation", async t => {
+  const s = await issuedPass(t, { allowedOrigins: [], attest: () => false });
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody({ token: "synthetic-wrong-token-0000000000" }), options), rejectsWith("LICENSE_PASS_TOKEN_INVALID", 401));
+  await assert.rejects(() => s.h.feature.revoke(s.revokeBody(), options), rejectsWith("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403));
+  assert.equal(s.attestations.length, 1);
   assert.equal(s.provider.endCalls.length, 0);
 });
 

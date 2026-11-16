@@ -1,7 +1,7 @@
 import { createLicensePassOpsAlert } from "./license-pass-ops-alert.mjs";
 import { runBoundReissue } from "./license-pass-reissue-provider.mjs";
 import { licensePassReissueEnabledFromEnv } from "./license-pass-reissue.mjs";
-import { requiresCCVAdmission } from './license-pass-admission.mjs';
+import { CCV_ADMISSION_ORIGIN, requiresCCVAdmission } from './license-pass-admission.mjs';
 import { LICENSE_PASS_REVOKE_LOCK_MS, LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, LICENSE_PASS_REVOKE_TRANSITIONS, LICENSE_PASS_REVOKED_REASON_PREFIX, LICENSE_PASS_REVOKED_REASONS, confirmRevokeListProof, createRevokeLockOwner, isRevokedAllocationReason, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState, strictRevokeAttribution } from "./license-pass-revoke.mjs";
 /**
  * License Pass Widget: the claim, the reservation, and the owner's control of it.
@@ -4381,7 +4381,9 @@ export function createLicensePass({
         const tokenHash = await hashLicensePassToken(assertPattern(body.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401));
         config = typeof store.readConfigByTokenHash === "function" ? await store.readConfigByTokenHash(tokenHash) : null;
         if (!config || config.tokenHash === null || !timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
-        if (config.scalableMode !== true || !requiresCCVAdmission(config)) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
+        const emptyOrigins = Array.isArray(config.allowedOrigins) && config.allowedOrigins.length === 0;
+        if (config.scalableMode !== true || (!emptyOrigins && !requiresCCVAdmission(config))) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
+        if (emptyOrigins && requestOrigin !== CCV_ADMISSION_ORIGIN) throw invalid("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
         assertWalletInventoryPolicy(config, { origin: requestOrigin, now: now() });
         owner = await ownerIdentity(config.tenantId);
         if (owner?.subjectId !== config.ownerSubjectId || normalizedWallet(owner?.walletAddress) !== normalizedWallet(config.ownerWalletAddress)) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
