@@ -102,7 +102,18 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
       if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) failProvider(path, "PROVIDER_REDIRECT_BLOCKED", 502);
       // Some provider refusals are not JSON. The alias adapter needs the
       // bounded HTTP classification without parsing or exposing the body.
-      if (classifyClientError && response.status >= 400 && response.status < 500) failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : response.status === 429 ? 429 : 502, response.status);
+      if (classifyClientError && response.status >= 400 && response.status < 500) {
+        if (response.status === 429) {
+          const raw = response.headers.get("retry-after");
+          const seconds = raw && /^\d+$/.test(raw) ? Number(raw) : null;
+          const date = raw && seconds === null ? Date.parse(raw) : NaN;
+          const delay = seconds !== null ? seconds * 1000 : Number.isFinite(date) ? date - Date.now() : 0;
+          const failure = new ProviderError("PROVIDER_HTTP_429", 429);
+          failure.retryAfterMs = Math.max(0, Math.min(86400000, Number.isFinite(delay) ? delay : 0));
+          throw failure;
+        }
+        failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : 502, response.status);
+      }
       const responseLimit = responseByteLimit(maxBytes, callMaxBytes);
       if (Number(response.headers.get("content-length") ?? 0) > responseLimit) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
       const chunks = [];

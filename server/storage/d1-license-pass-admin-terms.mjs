@@ -28,3 +28,7 @@ export async function reserveAdminAliasWrite(db, tenantId, now) {
     .bind(tenantId, now + 2000, now).first();
   return Boolean(row);
 }
+
+export async function deferAdminAliasWrites(db, tenantId, until) {
+  await db.prepare(`UPDATE license_pass_admin_write_pacing SET next_write_at = MAX(next_write_at, ?) WHERE tenant_id = ?`).bind(until, tenantId).run();
+}

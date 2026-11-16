@@ -60,6 +60,11 @@ test("alias returns a safe provider 4xx code and treats 429 as uncertain", async
   assert.deepEqual(await updatePassAlias(f.args), { status: "refused", reasonCode: "UNETWORK_CAPTCHA_REQUIRED" });
   f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "PROVIDER_HTTP_429" }); };
   assert.deepEqual(await updatePassAlias(f.args), { status: "unconfirmed" });
+  let delay = 0;
+  f.args.deferWrites = async value => { delay = value; };
+  f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "PROVIDER_HTTP_429", retryAfterMs: 5000 }); };
+  assert.deepEqual(await updatePassAlias(f.args), { status: "unconfirmed" });
+  assert.equal(delay, 5000);
 });
 
 test("alias fails closed without flag, ownership or pacing", async () => {

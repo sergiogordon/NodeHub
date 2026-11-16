@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSqliteD1 } from "./d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./migration-fixtures.mjs";
-import { createD1AdminTermsPreviews, reserveAdminAliasWrite } from "./d1-license-pass-admin-terms.mjs";
+import { createD1AdminTermsPreviews, deferAdminAliasWrites, reserveAdminAliasWrite } from "./d1-license-pass-admin-terms.mjs";
 
 test("durable terms previews bind identity and permit recovery only after confirmation", async t => {
   const db = createSqliteD1();
@@ -24,4 +24,7 @@ test("alias write pacing is durable and isolated by tenant", async t => {
   assert.equal(await reserveAdminAliasWrite(db, "tenant", 1999), false);
   assert.equal(await reserveAdminAliasWrite(db, "other", 1999), true);
   assert.equal(await reserveAdminAliasWrite(db, "tenant", 2000), true);
+  await deferAdminAliasWrites(db, "tenant", 9000);
+  assert.equal(await reserveAdminAliasWrite(db, "tenant", 8999), false);
+  assert.equal(await reserveAdminAliasWrite(db, "tenant", 9000), true);
 });

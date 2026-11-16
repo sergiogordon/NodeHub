@@ -10,6 +10,11 @@ test("opted-in client errors retain HTTP classification even for non-JSON bodies
   await assert.rejects(() => request("/rest/v1/rpc/licenses_update_license_alias", { method: "POST" }), { code: "PROVIDER_INVALID_JSON" });
 });
 
+test("opted-in rate limit reports a bounded retry delay", async () => {
+  const request = createProviderHttp({ fetchImpl: async () => new Response(null, { status: 429, headers: { "retry-after": "5" } }) });
+  await assert.rejects(() => request("/rest/v1/rpc/licenses_update_license_alias", { classifyClientError: true }), { code: "PROVIDER_HTTP_429", retryAfterMs: 5000 });
+});
+
 // The transport used to pass `redirect: "error"`, which Node accepts and workerd
 // rejects outright:
 //

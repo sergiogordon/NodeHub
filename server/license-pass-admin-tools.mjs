@@ -9,7 +9,7 @@ export function licensePassAdminToolsEnabledFromEnv(env = {}) {
 
 // The caller binds these callbacks to an authenticated owner, fresh owned-list
 // reads and the deployment's provider-write pacing. No write is retried.
-export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow, writeAlias, reserveWrite } = {}) {
+export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow, writeAlias, reserveWrite, deferWrites } = {}) {
   if (!licensePassAdminToolsEnabledFromEnv(env)) return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
   if (typeof licenseId !== "string" || !licenseId || typeof alias !== "string") return { status: "refused", reasonCode: "ALIAS_INVALID" };
   const normalized = alias.trim();
@@ -26,6 +26,9 @@ export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow
     // Provider HTTP errors carry a safe, synthesized status code, not a raw
     // provider body. A 429 remains uncertain, as required for writes.
     const code = typeof error?.code === "string" ? error.code : "";
+    if (code === "PROVIDER_HTTP_429" && error.retryAfterMs > 0 && typeof deferWrites === "function") {
+      try { await deferWrites(error.retryAfterMs); } catch { return { status: "unconfirmed" }; }
+    }
     if (/^PROVIDER_HTTP_4\d\d$/.test(code) && code !== "PROVIDER_HTTP_429") return { status: "refused", reasonCode: code };
     if (["UNETWORK_ORIGIN_NOT_ALLOWED", "UNETWORK_CAPTCHA_REQUIRED"].includes(code) && error?.status === 403) return { status: "refused", reasonCode: code };
   }
