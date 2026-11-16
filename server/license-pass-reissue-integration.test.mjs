@@ -99,3 +99,10 @@ test("bound reissue adopts attributed uncertain create without another create", 
   assert.equal((await runBoundReissue(f.args)).status, "reissued");
   assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 1 });
 });
+
+test("bound reissue does not end a lease if its audit write fails", async t => {
+  const f = await fixture(t);
+  f.args.beforeEnd = async () => false;
+  assert.equal((await runBoundReissue(f.args)).status, "unknown_retry");
+  assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
+});
