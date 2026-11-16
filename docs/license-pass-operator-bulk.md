@@ -43,14 +43,21 @@ inside the paced dispatch, and signal participants that exit before enqueueing.
 Route integration must preserve those guarantees before it can replace the
 current singleton requests.
 
+The current pacing reservation precedes the final provider reads. If those
+reads outlast the reserved interval, another isolate can reserve a later slot
+before the first request reaches the provider. Strict spacing between actual
+egress times under that race is not yet established; coordinated dispatch
+must close that gap as well.
+
 Results preserve submission order and include an `id` and one of `created`,
 `revoked`, `refused`, `unknown_retry`, or `skipped` with a reason. Provider
 lease codes are never returned or logged. The per-item key fence and audit
 record are durable, and an interrupted attempt does not become eligible for a
 second dispatch. The revoke path also uses its existing operator audit and
 replay protections. `NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE` caps runner groups
-at 10. The shared per-tenant durable write schedule enforces at least two
-seconds between provider writes and honors Retry-After on 429 responses.
+at 10. The shared per-tenant durable write schedule reserves slots at least two
+seconds apart and honors Retry-After on 429 responses, subject to the egress
+timing limitation above.
 
 Migration `0062_license_pass_bulk_item_ledger.sql` is additive and has not
 been applied to a deployed database. A deployment must not enable these flags
