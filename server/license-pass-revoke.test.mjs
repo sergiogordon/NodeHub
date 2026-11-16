@@ -658,3 +658,27 @@ for (const mode of ["end_unknown", "create_unknown", "create_refused"]) test(`op
   assert.equal(s.provider.endCalls.length, 1);
   assert.equal(creates, mode === "end_unknown" ? 0 : 1);
 });
+
+test('bulk-bound operator revoke rechecks a point row inside its paced write', async t => {
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });
+  let paced = 0, reads = 0;
+  const body = { licenseId: s.reservation.license_id, reason: 'ADMIN', dryRun: false, idempotencyKey: 'synthetic-bulk-revoke-key' };
+  const bulkExecution = { pacedWrite: async write => { paced++; return write(); },
+    readPoint: async (_session, id) => { reads++; return { ...s.h.rows.get(id), flagged: false, inTransit: false }; } };
+  assert.equal((await s.h.feature.operatorRevoke(body, { bulkExecution })).status, 'revoked');
+  assert.equal(paced, 1);
+  assert.ok(reads >= 2);
+  assert.equal(s.provider.endCalls.length, 1);
+  assert.equal((await s.h.feature.operatorRevoke(body, { bulkExecution })).status, 'revoked');
+  assert.equal(s.provider.endCalls.length, 1);
+});
+
+test('bulk-bound revoke quarantines when the fresh row becomes flagged', async t => {
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });
+  const body = { licenseId: s.reservation.license_id, reason: 'ADMIN', dryRun: false, idempotencyKey: 'synthetic-bulk-flagged-key' };
+  const bulkExecution = { pacedWrite: async write => write(), readPoint: async (_session, id) => ({ ...s.h.rows.get(id), flagged: true, inTransit: false }) };
+  assert.equal((await s.h.feature.operatorRevoke(body, { bulkExecution })).status, 'unknown_retry');
+  assert.equal(s.provider.endCalls.length, 0);
+  const row = await s.h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id = ?').bind(s.reservation.entry_id).first();
+  assert.equal(row.state, 'quarantined_uncertain_create');
+});

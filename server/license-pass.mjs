@@ -4047,7 +4047,7 @@ export function createLicensePass({
      * Nothing here logs or returns the token, the email, the request key, the
      * lease code or the license id.
      */
-    async operatorRevoke(body, { refusalReason = null, ownerTerms = null } = {}) {
+    async operatorRevoke(body, { refusalReason = null, ownerTerms = null, bulkExecution = null } = {}) {
       const ownerTermsRequest = ownerTerms?.capability === ownerTermsCapability;
       if (ownerTermsRequest && env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
       const startedAt = stamp();
@@ -4109,6 +4109,8 @@ export function createLicensePass({
         if (typeof target !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(target)
           || (body.allocationId !== undefined && (typeof body.allocationId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(body.allocationId)))) return refused("INVALID_REQUEST");
         const execute = body.dryRun === false;
+        if (bulkExecution && (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1" || reissue
+          || typeof bulkExecution.pacedWrite !== "function" || typeof bulkExecution.readPoint !== "function")) return refused("BULK_DISABLED");
         if (execute && reissue && !licensePassReissueEnabledFromEnv(env)) return refused("REISSUE_DISABLED");
         if (execute && env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1") return refused("OPERATOR_REVOKE_EXECUTE_DISABLED");
         if (execute && !licensePassRevokeEnabledFromEnv(env)) return refused("LICENSE_PASS_REVOKE_DISABLED");
@@ -4189,7 +4191,7 @@ export function createLicensePass({
               } });
             return { ...common, ...result };
           }
-          const result = await feature.revoke({ reason: body.reason }, { operator: { capability: operatorCapability, config, owner, readState, onProviderEnd: () => store.markOperatorRevokeEnd({ auditId }) } });
+          const result = await feature.revoke({ reason: body.reason }, { operator: { capability: operatorCapability, config, owner, readState, onProviderEnd: () => store.markOperatorRevokeEnd({ auditId }), ...(bulkExecution ? { bulkExecution } : {}) } });
           if (result.status === "already_revoked") { result.status = "revoked"; result.alreadyRevoked = true; }
           return { ...common, ...result };
         } catch { return { ...common, status: "unknown_retry" }; }
@@ -4326,7 +4328,9 @@ export function createLicensePass({
         }
         const readRow = async () => {
           let rows;
-          try { rows = safeReadback ? await boundedRead(() => readOwnedLicenses(session, [reservation.licenseId], { timeoutMs: 2500, requireRawRevokeFields: true })) : await readOwnedLicenses(session, [reservation.licenseId]); } catch { throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503); }
+          try { rows = operatorRequest && operator.bulkExecution
+            ? [await boundedRead(() => operator.bulkExecution.readPoint(session, reservation.licenseId))]
+            : safeReadback ? await boundedRead(() => readOwnedLicenses(session, [reservation.licenseId], { timeoutMs: 2500, requireRawRevokeFields: true })) : await readOwnedLicenses(session, [reservation.licenseId]); } catch { throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503); }
           const row = Array.isArray(rows) ? rows.find(candidate => candidate?.id === reservation.licenseId) ?? null : null;
           if (!row) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
           if (normalizedWallet(row.ownerWalletAddress) !== normalizedWallet(owner.walletAddress)) throw invalid("LICENSE_PASS_REVOKE_AMBIGUOUS", 409);
@@ -4355,7 +4359,22 @@ export function createLicensePass({
               if (performance.now() + 3000 > deadline) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
               if (await store.noteRevocationProviderAttempt({ tenantId: config.tenantId, reservationId: reservation.reservationId, lockOwner, attemptedAt: stamp() }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
               if (operatorRequest && await operator.onProviderEnd?.() !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
-              if (await request(endCommand.path, { method: endCommand.method, accessToken: session.accessToken, timeoutMs: 2500, requireStatus200: true, body: { licenseId: reservation.licenseId } }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              const dispatchEnd = async () => {
+                if (operatorRequest && operator.bulkExecution) {
+                  if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1" || env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1"
+                    || !licensePassRevokeEnabledFromEnv(env) || env.UNETWORK_LIVE_MUTATIONS !== "1") throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+                  if (performance.now() + configuredDelay + 3000 > deadline) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+                  const freshRow = await readRow();
+                  const freshLease = await readLease();
+                  if (freshRow.flagged !== false || freshRow.inTransit !== false || freshRow.isBound !== false
+                    || typeof freshRow.isLeased !== "boolean" || freshRow.leaseState === "awaiting_claim"
+                    || freshRow.leaseUserId || freshRow.nodeId || freshRow.deviceId
+                    || !await strictRevokeAttribution(freshLease, current.reservation, allocation)) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+                }
+                return request(endCommand.path, { method: endCommand.method, accessToken: session.accessToken, timeoutMs: 2500, requireStatus200: true, body: { licenseId: reservation.licenseId } });
+              };
+              const ended = operatorRequest && operator.bulkExecution ? await operator.bulkExecution.pacedWrite(dispatchEnd) : await dispatchEnd();
+              if (ended !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
               if (await store.noteRevocationProviderSuccess({ tenantId: config.tenantId, reservationId: reservation.reservationId, lockOwner, succeededAt: stamp() }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
             } else if (!ledger.provider_succeeded_at && !operatorRequest) {
               throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
