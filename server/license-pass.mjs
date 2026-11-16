@@ -883,14 +883,14 @@ export function createInMemoryLicensePassStore() {
     async deferQuarantineRead({ owner, nextAt }) { if (quarantineScheduler.owner === owner && nextAt > quarantineScheduler.nextAt) quarantineScheduler.nextAt = nextAt; },
     async listQuarantineDue({ nowAt, initialCutoff, limit }) {
       return [...pool.values()].filter(row => row.state === "quarantined_uncertain_create"
-        ? !["FOREIGN_LEASE", "ADOPTED_PENDING_ADMIN"].includes(row.quarantineReason) && (row.reconcileNextAt ? row.reconcileNextAt <= nowAt : row.quarantinedAt && row.quarantinedAt <= initialCutoff)
+        ? !["FOREIGN_LEASE", "ADOPTED_PENDING_ADMIN", "UNCERTAIN_REVOKE"].includes(row.quarantineReason) && (row.reconcileNextAt ? row.reconcileNextAt <= nowAt : row.quarantinedAt && row.quarantinedAt <= initialCutoff)
         : row.state === "cooldown" && row.cooldownUntil && row.cooldownUntil <= nowAt && (!row.reconcileNextAt || row.reconcileNextAt <= nowAt))
         .sort((a,b) => (a.reconcileNextAt ?? a.quarantinedAt ?? a.cooldownUntil).localeCompare(b.reconcileNextAt ?? b.quarantinedAt ?? b.cooldownUntil) || a.entryId.localeCompare(b.entryId))
         .slice(0,limit).map(row => ({ ...clone(row), reason: row.quarantineReason, nullReads: row.reconcileNullReads ?? 0, firstNullAt: row.reconcileFirstNullAt ?? null, lastReadAt: row.reconcileLastReadAt ?? null, nextAt: row.reconcileNextAt ?? null }));
     },
     async settleQuarantineRead({ owner, entry, nowAt, state, reason, nullReads, firstNullAt, nextAt, lease }) {
       const row = pool.get(poolKey(entry.tenantId, entry.entryId));
-      if (quarantineScheduler.owner !== owner || quarantineScheduler.until <= nowAt || !row || row.state !== entry.state || row.updatedAt !== entry.updatedAt) return false;
+      if (quarantineScheduler.owner !== owner || quarantineScheduler.until <= nowAt || !row || row.state !== entry.state || row.updatedAt !== entry.updatedAt || row.quarantineReason === "UNCERTAIN_REVOKE") return false;
       Object.assign(row, { state, quarantineReason: reason, reconcileNullReads: nullReads, reconcileFirstNullAt: firstNullAt, reconcileLastReadAt: nowAt, reconcileNextAt: nextAt, updatedAt: nowAt });
       if (state === "available") Object.assign(row, { leaseState: "not_leased", reconcileNullReads: 0, reconcileFirstNullAt: null, reconcileLastReadAt: null, reconcileNextAt: null });
       if (entry.state === "cooldown" && state === "quarantined_uncertain_create") Object.assign(row, { quarantinedAt: nowAt, createStartAt: null, createLeaseIdHash: null, createDispatchedAt: null, createEndAt: null });
@@ -4346,6 +4346,10 @@ export function createLicensePass({
           if (await store.finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }) !== true) result = { ...common, status: "unknown_retry" };
         } catch { result = { ...common, status: "unknown_retry" }; }
       }
+      if (result.status === "unknown_retry" && !result.reasonCode) {
+        result = { ...result, reasonCode: "REVOKE_CHECK_FAILED" };
+        console.warn(JSON.stringify({ event: "license_pass_revoke_unknown_retry", reasonCode: result.reasonCode }));
+      }
       try {
         if (await store.finishOperatorRevokeAudit({ auditId, status: result.status, reasonCode: result.reasonCode ?? null, finishedAt: stamp() }) !== true) return { ...common, status: "unknown_retry" };
       } catch { return { ...common, status: "unknown_retry" }; }
@@ -4470,7 +4474,8 @@ export function createLicensePass({
         try { session = await (safeReadback ? boundedRead(() => getProviderSession(config.tenantId)) : getProviderSession(config.tenantId)); } catch {
           if (safeReadback) {
             try { await store.quarantineUncertainRevoke?.({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId, lockOwner, updatedAt: stamp() }); } catch { /* assigned stays out of rotation */ }
-            return { status: "unknown_retry" };
+            console.warn(JSON.stringify({ event: "license_pass_revoke_unknown_retry", reasonCode: "PROVIDER_READ_FAILED" }));
+            return { status: "unknown_retry", reasonCode: "PROVIDER_READ_FAILED" };
           }
           throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
         }
@@ -4487,11 +4492,13 @@ export function createLicensePass({
         if (typeof readOwnedLicenses !== "function") {
           if (safeReadback) {
             try { await store.quarantineUncertainRevoke?.({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId, lockOwner, updatedAt: stamp() }); } catch { /* assigned stays out of rotation */ }
-            return { status: "unknown_retry" };
+            console.warn(JSON.stringify({ event: "license_pass_revoke_unknown_retry", reasonCode: "PROVIDER_READ_FAILED" }));
+            return { status: "unknown_retry", reasonCode: "PROVIDER_READ_FAILED" };
           }
           throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
         }
         if (safeReadback) {
+          let reasonCode = "REVOKE_CHECK_FAILED";
           try {
             if (typeof readLeaseCode !== "function" || typeof store.readSafeRevocation !== "function"
               || typeof store.noteRevocationProviderSuccess !== "function" || typeof store.quarantineUncertainRevoke !== "function") throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
@@ -4543,13 +4550,32 @@ export function createLicensePass({
             } else if (!ledger.provider_succeeded_at && !operatorRequest) {
               throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
             }
-            if (await readLease() !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            const waitForConfirm = async () => {
+              reasonCode = "CONFIRM_BUDGET_EXHAUSTED";
+              if (performance.now() + configuredDelay + 3000 > deadline) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              const firstAt = now();
+              await sleep(configuredDelay);
+              if (now() - firstAt < configuredDelay) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            };
+            reasonCode = "PROVIDER_READ_FAILED";
+            let lease = await readLease();
+            if (lease !== null) {
+              await waitForConfirm();
+              reasonCode = "PROVIDER_READ_FAILED";
+              lease = await readLease();
+              reasonCode = "LEASE_STILL_PRESENT";
+              if (lease !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            }
+            reasonCode = "PROVIDER_READ_FAILED";
             const row = await readRow();
+            reasonCode = "LIST_PROOF_FAILED";
             if (!licenseLeaseEnded(row, now(), { safeReadback: true })) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
-            if (performance.now() + configuredDelay + 3000 > deadline) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
-            const firstAt = now();
-            await sleep(configuredDelay);
-            if (now() - firstAt < configuredDelay || await readLease() !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            await waitForConfirm();
+            reasonCode = "PROVIDER_READ_FAILED";
+            lease = await readLease();
+            reasonCode = "LEASE_STILL_PRESENT";
+            if (lease !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            reasonCode = "REVOKE_CHECK_FAILED";
             if (operatorRequest && !ledger.provider_succeeded_at) {
               if (typeof store.noteRevocationReadbackConfirmed !== "function" || await store.noteRevocationReadbackConfirmed({ tenantId: config.tenantId, reservationId: reservation.reservationId, lockOwner, confirmedAt: stamp() }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
             }
@@ -4566,7 +4592,8 @@ export function createLicensePass({
           } catch (error) {
             try { await store.quarantineUncertainRevoke({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId, lockOwner, updatedAt: stamp() }); } catch { /* assigned remains non-allocatable */ }
             if (operatorRequest && error?.code === "LICENSE_PASS_LEASE_NOT_ATTRIBUTABLE") return { status: "refused", reasonCode: "LEASE_NOT_ATTRIBUTABLE" };
-            return { status: "unknown_retry" };
+            console.warn(JSON.stringify({ event: "license_pass_revoke_unknown_retry", reasonCode }));
+            return { status: "unknown_retry", reasonCode };
           }
         }
         let row = await readRow();

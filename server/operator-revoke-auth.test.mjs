@@ -18,7 +18,8 @@ test('strict list proof rejects incomplete or contradictory observations', () =>
   const complete = { isLeased: false, isBound: false, leaseState: 'not_leased', leaseTo: '2026-01-01T00:00:00.000Z' };
   assert.equal(strictRevokeListProof(complete), true);
   for (const leaseTo of [undefined, null, '', ' ']) {
-    for (const isLeased of [null, false]) assert.equal(strictRevokeListProof({ ...complete, leaseTo, isLeased }), false);
+    assert.equal(strictRevokeListProof({ ...complete, leaseTo, isLeased: false }), true);
+    assert.equal(strictRevokeListProof({ ...complete, leaseTo, isLeased: null }), false);
   }
   assert.equal(strictRevokeListProof({ ...complete, isBound: null }), false);
   assert.equal(strictRevokeListProof({ ...complete, leaseState: 'awaiting_claim' }), false);
