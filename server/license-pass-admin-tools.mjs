@@ -33,3 +33,21 @@ export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow
   } catch { /* A failed read cannot confirm the write. */ }
   return { status: "unconfirmed" };
 }
+
+export const TERMS_CHANGE_WARNING = "A new code will be created with a new window of at most 12 months from now. The device will be unbound and must re-claim.";
+
+// The route must bind and consume its preview to the owner and exact target.
+// The reissue callback must be the existing durable, owner-bound reissue path.
+export async function changePassTerms({ env = {}, confirm, previewId, consumePreview, reissue } = {}) {
+  if (!licensePassAdminToolsEnabledFromEnv(env)) return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
+  if (confirm !== true) return { status: "refused", reasonCode: "TERMS_CONFIRM_REQUIRED" };
+  if (typeof previewId !== "string" || !previewId || typeof consumePreview !== "function" || typeof reissue !== "function") return { status: "refused", reasonCode: "TERMS_PREVIEW_REQUIRED" };
+  let preview;
+  try { preview = await consumePreview(previewId); } catch { return { status: "refused", reasonCode: "TERMS_PREVIEW_REQUIRED" }; }
+  if (!preview) return { status: "refused", reasonCode: "TERMS_PREVIEW_REQUIRED" };
+  return reissue(preview);
+}
+
+export function settingsDefaultsOnlyResult(result) {
+  return { ...result, scope: "future defaults only" };
+}

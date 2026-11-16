@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { licensePassAdminToolsEnabledFromEnv, updatePassAlias } from "./license-pass-admin-tools.mjs";
+import { changePassTerms, licensePassAdminToolsEnabledFromEnv, settingsDefaultsOnlyResult, TERMS_CHANGE_WARNING, updatePassAlias } from "./license-pass-admin-tools.mjs";
 
 test("License Pass admin tools are off unless the flag is exactly the string 1", () => {
   assert.equal(licensePassAdminToolsEnabledFromEnv(), false);
@@ -70,4 +70,23 @@ test("alias fails closed without flag, ownership or pacing", async () => {
   f.args.reserveWrite = async () => false;
   assert.equal((await updatePassAlias(f.args)).reasonCode, "ALIAS_RATE_LIMITED");
   assert.equal(f.writes(), 0);
+});
+
+test("terms change requires an enabled flag, explicit confirmation and consumed preview", async () => {
+  let consumed = 0, calls = 0;
+  const preview = { target: "synthetic-target" };
+  const args = { env: { NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" }, previewId: "synthetic-preview", confirm: true,
+    consumePreview: async () => { consumed++; return preview; }, reissue: async value => { calls++; assert.equal(value, preview); return { status: "reissued" }; } };
+  assert.equal((await changePassTerms({ ...args, env: {} })).reasonCode, "ADMIN_TOOLS_DISABLED");
+  assert.equal((await changePassTerms({ ...args, confirm: false })).reasonCode, "TERMS_CONFIRM_REQUIRED");
+  assert.equal((await changePassTerms({ ...args, consumePreview: async () => null })).reasonCode, "TERMS_PREVIEW_REQUIRED");
+  assert.equal(consumed, 0);
+  assert.deepEqual(await changePassTerms(args), { status: "reissued" });
+  assert.equal(consumed, 1);
+  assert.equal(calls, 1);
+  assert.match(TERMS_CHANGE_WARNING, /new code.*12 months.*unbound.*re-claim/i);
+});
+
+test("settings response identifies future defaults only", () => {
+  assert.deepEqual(settingsDefaultsOnlyResult({ status: "saved" }), { status: "saved", scope: "future defaults only" });
 });
