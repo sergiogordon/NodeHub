@@ -15,6 +15,22 @@ test("opted-in rate limit reports a bounded retry delay", async () => {
   await assert.rejects(() => request("/rest/v1/rpc/licenses_update_license_alias", { classifyClientError: true }), { code: "PROVIDER_HTTP_429", retryAfterMs: 5000 });
 });
 
+test('bulk writes retain Retry-After despite exact-status checking or a non-JSON body', async () => {
+  const request = createProviderHttp({ fetchImpl: async () => new Response('untrusted body', { status: 429, headers: { 'retry-after': '7' } }) });
+  for (const [path, options] of [
+    ['/rest/v1/rpc/licenses_bulk_create_license_leases', {}],
+    ['/rest/v1/rpc/licenses_bulk_end_license_leases', { requireStatus200: true }],
+  ]) {
+    await assert.rejects(() => request(path, { method: 'POST', ...options }), error => {
+      assert.equal(error.code, 'PROVIDER_HTTP_429');
+      assert.equal(error.status, 429);
+      assert.equal(error.retryAfterMs, 7000);
+      assert.equal(JSON.stringify(error).includes('untrusted body'), false);
+      return true;
+    });
+  }
+});
+
 // The transport used to pass `redirect: "error"`, which Node accepts and workerd
 // rejects outright:
 //
