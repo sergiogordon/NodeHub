@@ -998,7 +998,7 @@ export function createInMemoryLicensePassStore() {
     async finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }) {
       const row = operatorKeys.get(keyHash);
       if (!row || row.targetHash !== targetHash || row.lockOwner !== lockOwner || row.resultJson) return false;
-      if (["dry_run", "revoked", "refused"].includes(result.status)) row.resultJson = JSON.stringify(result);
+      if (["dry_run", "revoked", "refused", "reissued"].includes(result.status)) row.resultJson = JSON.stringify(result);
       Object.assign(row, { lockOwner: null, lockUntil: null });
       return true;
     },

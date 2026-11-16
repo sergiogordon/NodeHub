@@ -763,6 +763,19 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     }
   });
 
+  it("persists and replays a terminal reissue result and audit", async () => {
+    const { store } = freshStore();
+    const keyHash = hex(98), targetHash = hex(99), lockOwner = "a".repeat(32);
+    assert.equal((await store.reserveOperatorRevokeKey({ keyHash, targetHash, lockOwner, createdAt: fixedStamp(0), lockUntil: fixedStamp(5000) })).acquired, true);
+    const result = { status: "reissued", delivery: "pending_owner_approval" };
+    assert.equal(await store.finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }), true);
+    const replay = await store.reserveOperatorRevokeKey({ keyHash, targetHash, lockOwner: "b".repeat(32), createdAt: fixedStamp(6000), lockUntil: fixedStamp(10000) });
+    assert.equal(replay.acquired, false);
+    assert.deepEqual(JSON.parse(replay.resultJson), result);
+    assert.equal(await store.beginOperatorRevokeAudit({ auditId: "audit-reissue", targetType: "unknown", target: null, reason: null, dryRun: false, keyHash, startedAt: fixedStamp(0) }), true);
+    assert.equal(await store.finishOperatorRevokeAudit({ auditId: "audit-reissue", status: "reissued", reasonCode: null, finishedAt: fixedStamp(1000) }), true);
+  });
+
   it("does not acquire a reissue hold over a pending revoke", async () => {
     const { store } = freshStore();
     await store.addPoolEntries([poolEntry("revoke-fence")]);

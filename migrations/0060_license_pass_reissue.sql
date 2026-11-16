@@ -97,3 +97,41 @@ BEGIN SELECT RAISE(ABORT, 'LICENSE_PASS_OWNER_BINDING_INVALID'); END;
 
 -- Allocation identities are reservation identities in this schema.
 ALTER TABLE license_pass_allocations ADD COLUMN reissued_from TEXT;
+
+-- Preserve the scoped operator ledger while widening its terminal result domain.
+CREATE TABLE license_pass_operator_revoke_keys_rebuild (
+  key_hash TEXT PRIMARY KEY,
+  target_hash TEXT NOT NULL,
+  tenant_id TEXT,
+  reservation_id TEXT,
+  created_at TEXT NOT NULL,
+  result_status TEXT CHECK (result_status IS NULL OR result_status IN ('dry_run', 'revoked', 'refused', 'reissued')),
+  reason_code TEXT,
+  result_json TEXT,
+  lock_owner TEXT,
+  lock_until TEXT,
+  CHECK ((tenant_id IS NULL) = (reservation_id IS NULL)),
+  CHECK ((lock_owner IS NULL) = (lock_until IS NULL)),
+  FOREIGN KEY (tenant_id, reservation_id) REFERENCES license_pass_reservations (tenant_id, reservation_id)
+) STRICT;
+INSERT INTO license_pass_operator_revoke_keys_rebuild SELECT * FROM license_pass_operator_revoke_keys;
+DROP TABLE license_pass_operator_revoke_keys;
+ALTER TABLE license_pass_operator_revoke_keys_rebuild RENAME TO license_pass_operator_revoke_keys;
+
+CREATE TABLE license_pass_operator_revoke_audit_rebuild (
+  audit_id TEXT PRIMARY KEY,
+  actor_label TEXT NOT NULL CHECK (actor_label = 'operator'),
+  target_type TEXT NOT NULL CHECK (target_type IN ('license', 'lead', 'unknown')),
+  target TEXT,
+  reason TEXT,
+  dry_run INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
+  status TEXT NOT NULL CHECK (status IN ('unknown_retry', 'dry_run', 'revoked', 'refused', 'reissued')),
+  reason_code TEXT,
+  idempotency_key_hash TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  provider_end_called INTEGER NOT NULL DEFAULT 0 CHECK (provider_end_called IN (0, 1))
+) STRICT;
+INSERT INTO license_pass_operator_revoke_audit_rebuild SELECT * FROM license_pass_operator_revoke_audit;
+DROP TABLE license_pass_operator_revoke_audit;
+ALTER TABLE license_pass_operator_revoke_audit_rebuild RENAME TO license_pass_operator_revoke_audit;

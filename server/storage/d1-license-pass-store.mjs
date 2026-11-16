@@ -2824,7 +2824,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return changed === 1;
   }
   async function finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }) {
-    const terminal = ['dry_run', 'revoked', 'refused'].includes(result.status);
+    const terminal = ['dry_run', 'revoked', 'refused', 'reissued'].includes(result.status);
     const resultJson = terminal ? JSON.stringify(result) : null;
     return changesOf(await db.prepare(`UPDATE license_pass_operator_revoke_keys SET result_status = ?, reason_code = ?, result_json = ?, lock_owner = NULL, lock_until = NULL
       WHERE key_hash = ? AND target_hash = ? AND lock_owner = ? AND result_json IS NULL`)
