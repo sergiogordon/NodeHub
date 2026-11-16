@@ -596,6 +596,7 @@ export async function issueLeaseCode({
   try {
     createResponse = await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody, ...issuanceTimeout });
   } catch (error) {
+    if (createHardening && error?.writeNotDispatched === true) { error.createOutcome = "refused"; throw error; }
     if (createHardening && error instanceof ProviderError && error.code !== "PROVIDER_HTTP_429" && error.status !== 429 && (/^PROVIDER_HTTP_4\d\d$/.test(error.code) || (Number.isInteger(error.status) && error.status >= 400 && error.status < 500))) {
       console.error(JSON.stringify({ event: "SETTINGS_WRITTEN_CREATE_REFUSED" }));
       error.createOutcome = "refused";

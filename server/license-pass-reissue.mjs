@@ -43,7 +43,7 @@ export async function runReissue({ env = {}, store, tenantId, entryId, reservati
   const at = () => new Date(now()).toISOString();
   const scope = { tenantId, entryId, reservationId, reissueId, lockOwner };
   const held = () => store.readReissueHold(scope);
-  const quarantineEnd = async () => { try { await store.quarantineReissueEnd({ ...scope, updatedAt: at() }); } catch { /* hold remains unavailable */ } };
+  const quarantineEnd = async (notDispatched = false) => { try { await store.quarantineReissueEnd({ ...scope, updatedAt: at(), notDispatched }); } catch { /* hold remains unavailable */ } };
   const quarantineCreate = async (outcome, facts = {}) => { try { await store.quarantineReissueCreate({ ...scope, updatedAt: at(), outcome, ...facts }); } catch { /* hold remains unavailable */ } };
   try {
     let hold = await held();
@@ -67,7 +67,11 @@ export async function runReissue({ env = {}, store, tenantId, entryId, reservati
       const live = await readLease();
       if (!await strictRevokeAttribution(live, reservation, allocation)) return { status: "refused", reasonCode: "LEASE_NOT_ATTRIBUTABLE" };
       if (await store.dispatchReissueEnd({ ...scope, updatedAt: at() }) !== true) return unknown;
-      try { await endLease(); } catch { /* a lost response requires readback, never a second end */ }
+      try { await endLease(); }
+      catch (error) {
+        if (error?.writeNotDispatched === true) { await quarantineEnd(true); return unknown; }
+        // A lost response requires readback, never a second end.
+      }
       hold = await held();
     }
     if (hold?.phase === "end_dispatched") {
@@ -84,7 +88,8 @@ export async function runReissue({ env = {}, store, tenantId, entryId, reservati
           if (await store.recordReissueCreateFacts({ ...scope, updatedAt: at(), ...facts }) !== true) throw new Error("REISSUE_FACTS_UNCONFIRMED");
         } });
       } catch (error) {
-        const outcome = error?.createOutcome === "refused" ? "refused" : "unknown";
+        const definitelyNotCreated = ["LICENSE_PASS_PRECREATE_GUARD_FAILED", "LEASE_CODE_SETTINGS_WRITE_FAILED", "LICENSE_PASS_TARGET_NOT_ELIGIBLE", "LICENSE_PASS_OWNER_UNVERIFIED"].includes(error?.code) || error?.writeNotDispatched === true;
+        const outcome = error?.createOutcome === "refused" || definitelyNotCreated ? "refused" : "unknown";
         await quarantineCreate(outcome);
         return unknown;
       }

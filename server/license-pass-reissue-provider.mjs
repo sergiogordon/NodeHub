@@ -31,28 +31,48 @@ export function bindReissueProvider({ env = {}, tenantId, licenseId, ownerSubjec
     const rows = await readOwnedLicenses(await currentSession(), [licenseId], { timeoutMs: 2500, requireRawRevokeFields: true });
     return Array.isArray(rows) ? rows.find(row => row?.id === licenseId) ?? null : null;
   };
-  const guardedRequest = async (phase, path, options) => {
-    ensureEnabled();
-    const session = await currentSession();
-    if (typeof request !== "function" || typeof ownsMutationLock !== "function" || await ownsMutationLock(phase) !== true) throw new Error("REISSUE_LOCK_UNAVAILABLE");
-    ensureEnabled();
+  const guardedRequest = async (phase, path, options, onDispatch = null) => {
+    let session;
+    try {
+      ensureEnabled();
+      session = await currentSession();
+      if (typeof request !== "function" || typeof ownsMutationLock !== "function" || await ownsMutationLock(phase) !== true) throw new Error("REISSUE_LOCK_UNAVAILABLE");
+      ensureEnabled();
+    } catch (error) {
+      const failure = new Error("REISSUE_WRITE_NOT_DISPATCHED", { cause: error });
+      failure.writeNotDispatched = true;
+      throw failure;
+    }
+    onDispatch?.();
     return request(path, { ...options, accessToken: session.accessToken });
   };
   return Object.freeze({
     readLease,
     readOwnedRow,
     endLease: async () => {
-      if (beforeEnd && await beforeEnd() !== true) throw new Error("REISSUE_AUDIT_UNAVAILABLE");
+      if (beforeEnd) {
+        try { if (await beforeEnd() !== true) throw new Error("REISSUE_AUDIT_UNAVAILABLE"); }
+        catch (error) { const failure = new Error("REISSUE_WRITE_NOT_DISPATCHED", { cause: error }); failure.writeNotDispatched = true; throw failure; }
+      }
       return guardedRequest("end_dispatched", end.path, { method: end.method, timeoutMs: 2500, requireStatus200: true, body: { licenseId } });
     },
     issue: async ({ onCreateFacts }) => {
-      const commands = ensureEnabled();
-      const session = await currentSession();
-      const row = await readOwnedRow();
-      if (row?.flagged !== false || row?.inTransit !== false || row?.isBound !== false || row?.isLeased !== false) throw new Error("REISSUE_TARGET_INELIGIBLE");
-      return issueLeaseCode({ session, ownerWalletAddress, row, selection: { licenseId, ...terms }, enabled: true,
-        settingsCommand: commands.settingsCommand, command: commands.command, createHardening: true, propagateCreateClientErrors: true,
-        request: (path, options) => guardedRequest("create_dispatched", path, options), readback: readLease, onCreateFacts, now });
+      let createSent = false;
+      try {
+        const commands = ensureEnabled();
+        const session = await currentSession();
+        const row = await readOwnedRow();
+        if (row?.flagged !== false || row?.inTransit !== false || row?.isBound !== false || row?.isLeased !== false) throw new Error("REISSUE_TARGET_INELIGIBLE");
+        return await issueLeaseCode({ session, ownerWalletAddress, row, selection: { licenseId, ...terms }, enabled: true,
+          settingsCommand: commands.settingsCommand, command: commands.command, createHardening: true, propagateCreateClientErrors: true,
+          request: (path, options) => guardedRequest("create_dispatched", path, options, path === commands.command.path ? () => { createSent = true; } : null),
+          readback: readLease, onCreateFacts, now });
+      } catch (error) {
+        if (createSent) throw error;
+        const failure = new Error("REISSUE_WRITE_NOT_DISPATCHED", { cause: error });
+        failure.writeNotDispatched = true; failure.createOutcome = "refused";
+        throw failure;
+      }
     },
   });
 }

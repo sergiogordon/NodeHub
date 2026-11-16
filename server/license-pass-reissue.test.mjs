@@ -85,6 +85,10 @@ test("reissue orchestration fails closed and never delivers an uncertain create"
   assert.equal((await runReissue(refused.args)).status, "unknown_retry");
   assert.equal(refused.state().hold.quarantineReason, "refused");
   assert.equal(refused.state().settled, 0);
+  const precreate = orchestrationFixture();
+  precreate.args.issue = async () => { const error = new Error("synthetic"); error.code = "LICENSE_PASS_PRECREATE_GUARD_FAILED"; throw error; };
+  assert.equal((await runReissue(precreate.args)).status, "unknown_retry");
+  assert.equal(precreate.state().hold.quarantineReason, "refused");
   const unconfirmed = orchestrationFixture({ confirmEnd: false });
   assert.equal((await runReissue(unconfirmed.args)).status, "unknown_retry");
   assert.equal(unconfirmed.state().createCalls, 0);

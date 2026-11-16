@@ -2688,14 +2688,15 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return results.slice(0, 3).every(result => changesOf(result) === 1);
   }
 
-  async function quarantineReissueEnd({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {
+  async function quarantineReissueEnd({ tenantId, entryId, reissueId, lockOwner, updatedAt, notDispatched = false } = {}) {
     const at = stamp(updatedAt);
-    return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', quarantine_reason = 'UNCERTAIN_REVOKE',
+    const reason = notDispatched === true ? 'REISSUE_END_NOT_DISPATCHED' : 'UNCERTAIN_REVOKE';
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', quarantine_reason = ?,
       quarantined_at = ?, updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND state = 'reissuing' AND reissue_id = ?
       AND reissue_phase = 'end_dispatched' AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k WHERE k.key_hash = license_pass_pool.reissue_id
         AND k.tenant_id = license_pass_pool.tenant_id AND k.reservation_id = license_pass_pool.reissue_old_allocation_id
         AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)`)
-      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
+      .bind(reason, at, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
   }
 
   async function resumeUncertainReissueEnd({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {

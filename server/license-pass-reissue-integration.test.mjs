@@ -103,6 +103,29 @@ test("bound reissue adopts attributed uncertain create without another create", 
 test("bound reissue does not end a lease if its audit write fails", async t => {
   const f = await fixture(t);
   f.args.beforeEnd = async () => false;
+  let reads = 0;
+  f.args.readLeaseCode = async () => ++reads === 1 ? { leaseCode: f.args.reservation.leaseCode } : null;
+  assert.equal((await runBoundReissue(f.args)).status, "unknown_retry");
+  assert.equal(reads, 1);
+  const pool = await f.db.prepare("SELECT quarantine_reason FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(f.args.tenantId, f.args.entryId).first();
+  assert.equal(pool.quarantine_reason, "REISSUE_END_NOT_DISPATCHED");
   assert.equal((await runBoundReissue(f.args)).status, "unknown_retry");
   assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
+});
+
+test("a pre-create refusal cannot later adopt an unrelated lease", async t => {
+  const f = await fixture(t);
+  const originalRead = f.args.readLeaseCode;
+  let reads = 0;
+  f.args.readLeaseCode = async (...args) => {
+    reads++;
+    if (reads < 4) return originalRead(...args);
+    return { licenseId: f.args.licenseId, leaseCode: "synthetic-other", startAt: new Date(f.args.now()).toISOString(),
+      endAt: new Date(f.args.now() + 60 * 86400000).toISOString(), sharePercentage: 45, minUptimePercentage: 30 };
+  };
+  assert.equal((await runBoundReissue(f.args)).status, "unknown_retry");
+  const pool = await f.db.prepare("SELECT quarantine_reason FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(f.args.tenantId, f.args.entryId).first();
+  assert.equal(pool.quarantine_reason, "REISSUE_CREATE_REFUSED");
+  assert.equal((await runBoundReissue(f.args)).status, "unknown_retry");
+  assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 0 });
 });
