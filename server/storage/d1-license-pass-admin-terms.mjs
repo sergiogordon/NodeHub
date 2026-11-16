@@ -20,3 +20,11 @@ export function createD1AdminTermsPreviews(db) {
     },
   });
 }
+
+export async function reserveAdminAliasWrite(db, tenantId, now) {
+  const row = await db.prepare(`INSERT INTO license_pass_admin_write_pacing (tenant_id, next_write_at) VALUES (?, ?)
+    ON CONFLICT(tenant_id) DO UPDATE SET next_write_at = excluded.next_write_at
+      WHERE license_pass_admin_write_pacing.next_write_at <= ? RETURNING tenant_id`)
+    .bind(tenantId, now + 2000, now).first();
+  return Boolean(row);
+}

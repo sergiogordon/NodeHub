@@ -18,3 +18,8 @@ CREATE TABLE license_pass_admin_terms_previews (
   expires_at INTEGER NOT NULL,
   started_at INTEGER
 );
+
+CREATE TABLE license_pass_admin_write_pacing (
+  tenant_id TEXT PRIMARY KEY,
+  next_write_at INTEGER NOT NULL
+);
