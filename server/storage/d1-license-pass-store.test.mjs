@@ -630,6 +630,48 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.deepEqual(await store.countPool(TENANT_A), { available: 0, reserved: 1, assigned: 0, disabled: 0, total: 1 });
   });
 
+  it("holds one issued allocation across competing reissue acquisitions and inventory claims", async () => {
+    const { db, store } = freshStore();
+    const other = createD1LicensePassStore({ db, storageKey: STORAGE_KEY });
+    await store.addPoolEntries([poolEntry("reissue")]);
+    const reservation = reservationOf(TENANT_A, "reservation_reissue", "widget_alpha_1", { claimHash: hex(83) });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, "job_reissue", reservation.reservationId) });
+    assert.equal(claim.reserved, true);
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      leaseCode: `synthetic-${hex(84)}`, updatedAt: fixedStamp(1000) }), true);
+    const base = { tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      nowAt: fixedStamp(2000), lockUntil: fixedStamp(5000) };
+    const results = await Promise.all([
+      store.acquireReissueHold({ ...base, reissueId: hex(85) }),
+      other.acquireReissueHold({ ...base, reissueId: hex(86) }),
+    ]);
+    assert.equal(results.filter(result => result.acquired).length, 1);
+    assert.deepEqual(results.find(result => !result.acquired), { acquired: false, reasonCode: "REISSUE_BUSY" });
+    const winner = results[0].acquired ? hex(85) : hex(86);
+    assert.deepEqual(await store.readReissueHold({ tenantId: TENANT_A, entryId: claim.entry.entryId, reissueId: winner }),
+      { state: "reissuing", phase: "acquired", lockUntil: fixedStamp(5000), oldAllocationId: reservation.reservationId });
+    assert.equal((await store.listPool(TENANT_A))[0].state, "reissuing");
+    assert.equal(await store.acquireRevocationLock({ tenantId: TENANT_A, reservationId: reservation.reservationId, reasonCode: "REFUND",
+      lockOwner: "a".repeat(32), nowAt: fixedStamp(2000), lockUntil: fixedStamp(5000) }), false);
+    const next = reservationOf(TENANT_A, "reservation_next", "widget_alpha_1", { claimHash: hex(87) });
+    assert.equal((await store.claimReservation({ reservation: next, job: jobOf(TENANT_A, "job_next", next.reservationId) })).reserved, false);
+    assert.deepEqual(await other.acquireReissueHold({ ...base, reissueId: hex(86), nowAt: fixedStamp(6000), lockUntil: fixedStamp(9000) }),
+      { acquired: false, reasonCode: "REISSUE_BUSY" });
+  });
+
+  it("does not acquire a reissue hold over a pending revoke", async () => {
+    const { store } = freshStore();
+    await store.addPoolEntries([poolEntry("revoke-fence")]);
+    const reservation = reservationOf(TENANT_A, "reservation_revoke_fence", "widget_alpha_1", { claimHash: hex(88) });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, "job_revoke_fence", reservation.reservationId) });
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      leaseCode: `synthetic-${hex(89)}`, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.acquireRevocationLock({ tenantId: TENANT_A, reservationId: reservation.reservationId, reasonCode: "REFUND",
+      lockOwner: "a".repeat(32), nowAt: fixedStamp(2000), lockUntil: fixedStamp(5000) }), true);
+    assert.deepEqual(await store.acquireReissueHold({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      reissueId: hex(90), nowAt: fixedStamp(6000), lockUntil: fixedStamp(9000) }), { acquired: false, reasonCode: "REISSUE_BUSY" });
+  });
+
   it("renews and assigns a reservation only while both durable rows are held", async () => {
     const { db, store } = freshStore();
     await store.addPoolEntries([poolEntry("settle")]);
