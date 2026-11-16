@@ -2876,7 +2876,7 @@ export function createLicensePass({
             }
             if (bulkExecution) bulkWriteDispatched = true;
             const response = await request(path, { ...options, accessToken: latestSession.accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
-            if (bulkExecution && path === commands.command.path && (response == null || (Array.isArray(response) && response.length === 0))) bulkAmbiguousCreate = true;
+            if (bulkExecution && path === commands.command.path && (!response || typeof response !== 'object' || Array.isArray(response) || typeof response.id !== 'string' || !response.id)) bulkAmbiguousCreate = true;
             return response;
           };
           try { return bulkExecution ? await bulkExecution.pacedWrite(dispatch) : await dispatch(); }
