@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
+import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 
 test("admin tool routes are disabled by default and require an owner session when enabled", async () => {
   const origin = "http://localhost:5173";
@@ -23,7 +24,7 @@ test("admin tool routes are disabled by default and require an owner session whe
   assert.equal(upstreamCalls, 0);
 });
 
-test("owner alias endpoint writes once and confirms the fresh provider list row", async t => {
+test("owner endpoints enforce alias readback and terms confirmation", async t => {
   const db = createSqliteD1(); t.after(() => db.close()); db.exec(readMigrationSql());
   const origin = "http://localhost:5173", account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
   let subject = "owner-fixture", activeWallet = account.address.toLowerCase();
@@ -66,6 +67,25 @@ test("owner alias endpoint writes once and confirms the fresh provider list row"
   assert.equal((await noConfirmation.json()).reasonCode, "TERMS_CONFIRM_REQUIRED");
   const unknownPreview = await call("/api/license-pass/admin/terms/confirm", { previewId: "a".repeat(64), confirm: true }, cookie);
   assert.equal((await unknownPreview.json()).reasonCode, "TERMS_PREVIEW_REQUIRED");
+  assert.equal(writes, 3);
+  // Seed an issued pass through the real D1 adapter and exercise the HTTP
+  // preview/confirmation boundary. Reissue remains disabled in this fixture.
+  const membership = await db.prepare("SELECT account_id FROM organization_members WHERE subject_id = ?").bind(subject).first();
+  const tenantId = membership.account_id, at = new Date().toISOString(), expiresAt = new Date(Date.now() + 900000).toISOString();
+  const store = createD1LicensePassStore({ db, storageKey: env.NODEHUB_STORAGE_KEY });
+  await store.addPoolEntries([{ tenantId, entryId: "entry-terms", licenseId: "license-terms", alias: null, leaseState: "not_leased", state: "available", addedAt: at, updatedAt: at }]);
+  const claimed = await store.claimReservation({ reservation: { tenantId, reservationId: "reservation-terms", widgetId: "widget-terms", claimHash: "f".repeat(64), state: "reserved", leaseCode: null, createdAt: at, updatedAt: at, expiresAt },
+    job: { tenantId, jobId: "job-terms", reservationId: "reservation-terms", status: "queued", reason: null, createdAt: at, updatedAt: at } });
+  assert.equal(claimed.reserved, true);
+  assert.equal(await store.assignReservation({ tenantId, entryId: "entry-terms", reservationId: "reservation-terms", leaseCode: randomBytes(16).toString("hex"), updatedAt: at }), true);
+  await db.prepare("UPDATE license_pass_reservations SET owner_subject_id = ?, owner_wallet_address = ? WHERE tenant_id = ? AND reservation_id = ?").bind(subject, wallet, tenantId, "reservation-terms").run();
+  const terms = { sharePercentage: 60, durationMonths: 3, minUptimePercentage: 40, marketplaceOn: false };
+  const previewResponse = await call("/api/license-pass/admin/terms/preview", { reservationId: "reservation-terms", terms }, cookie);
+  const preview = await previewResponse.json();
+  assert.equal(preview.status, "preview");
+  assert.match(preview.warning, /new code.*12 months.*unbound.*re-claim/i);
+  const confirmation = await call("/api/license-pass/admin/terms/confirm", { previewId: preview.previewId, confirm: true }, cookie);
+  assert.equal((await confirmation.json()).reasonCode, "REISSUE_DISABLED");
   assert.equal(writes, 3);
   const other = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
   subject = "other-fixture"; activeWallet = other.address.toLowerCase();
