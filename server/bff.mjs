@@ -1,7 +1,7 @@
 import { verifyCCVAdmission, verifyCCVAdmissionWithLead, verifyCCVRevocation } from './license-pass-admission.mjs';
 import { licensePassAdminToolsEnabledFromEnv, refusePassExtension, updatePassAlias } from './license-pass-admin-tools.mjs';
 import { createAdminTermsCommands } from './license-pass-admin-terms.mjs';
-import { createD1AdminTermsPreviews, deferAdminAliasWrites, reserveAdminAliasWrite } from './storage/d1-license-pass-admin-terms.mjs';
+import { createD1AdminTermsPreviews } from './storage/d1-license-pass-admin-terms.mjs';
 import { createD1OperatorBulkWritePacer } from './storage/d1-license-pass-operator-bulk-pacing.mjs';
 import { createD1BulkItemLedger } from './storage/d1-license-pass-bulk-ledger.mjs';
 import { executeAuditedBulkCreates } from './license-pass-operator-bulk-audited-create.mjs';
@@ -4294,8 +4294,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             };
             result = await updatePassAlias({ env, licenseId: body.licenseId, alias: body.alias,
               readOwnedRow: async licenseId => { const rows = await liveLicensePassTargets(await currentOwner(), [licenseId], { requireListAlias: true }); await currentOwner(); return rows.find(row => row.id === licenseId) ?? null; },
-              reserveWrite: async () => reserveAdminAliasWrite(db, session.tenantId, Date.now()),
-              deferWrites: async delay => deferAdminAliasWrites(db, session.tenantId, Date.now() + delay),
+              pacedWrite: createD1OperatorBulkWritePacer({ db, tenantId: session.tenantId, wait: false, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }),
               writeAlias: async aliasBody => providerRequest("/rest/v1/rpc/licenses_update_license_alias", { method: "POST", accessToken: (await currentOwner()).accessToken, body: aliasBody, classifyClientError: true }),
             });
           } else {

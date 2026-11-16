@@ -68,6 +68,12 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const verified = await call("/api/auth/verify", { message: challenge.message, signature: await account.signMessage({ message: challenge.message }) }, challengeResponse.headers.getSetCookie()[0].split(";")[0]);
   assert.equal(verified.status, 200);
   const cookie = verified.headers.getSetCookie()[0].split(";")[0];
+  const ownerAccount = (await db.prepare('SELECT account_id FROM organization_members WHERE subject_id = ?').bind(subject).first()).account_id;
+  await db.prepare('INSERT INTO license_pass_admin_write_pacing (tenant_id, next_write_at) VALUES (?, ?)').bind(ownerAccount, Number.MAX_SAFE_INTEGER).run();
+  const fencedAlias = await call('/api/license-pass/admin/alias', { licenseId: 'license-one', alias: 'blocked' }, cookie);
+  assert.equal((await fencedAlias.json()).reasonCode, 'ALIAS_RATE_LIMITED');
+  assert.equal(writes, 0);
+  await db.prepare('DELETE FROM license_pass_admin_write_pacing WHERE tenant_id = ?').bind(ownerAccount).run();
   const response = await call("/api/license-pass/admin/alias", { licenseId: "license-one", alias: " new " }, cookie);
   assert.equal(response.status, 200);
   const result = await response.json();

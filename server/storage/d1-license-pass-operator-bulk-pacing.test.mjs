@@ -30,3 +30,35 @@ test('lost durable pacing row blocks further writes after a rate limit', async t
   }), /BULK_PACER_UNAVAILABLE/);
   await assert.rejects(paced(async () => {}), /BULK_PACER_UNAVAILABLE/);
 });
+
+test('a slow preflight holds the durable fence until two seconds after the write', async t => {
+  const db = createSqliteD1(); t.after(() => db.close());
+  db.exec('CREATE TABLE license_pass_admin_write_pacing (tenant_id TEXT PRIMARY KEY, next_write_at INTEGER NOT NULL)');
+  let clock = 0, enter, release;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const options = { db, tenantId: 'tenant', now: () => clock, sleep: async ms => { clock += ms; } };
+  const first = createD1OperatorBulkWritePacer(options), second = createD1OperatorBulkWritePacer({ ...options, wait: false });
+  const writes = [];
+  const ongoing = first(async () => { enter(); await gate; writes.push(clock); });
+  await entered;
+  clock = 5000;
+  assert.equal(await reserveAdminAliasWrite(db, 'tenant', clock), false);
+  await assert.rejects(second(async () => { writes.push(clock); }), /BULK_PACER_BUSY/);
+  release(); await ongoing;
+  clock = 6999;
+  await assert.rejects(second(async () => { writes.push(clock); }), /BULK_PACER_BUSY/);
+  clock = 7000;
+  await second(async () => { writes.push(clock); });
+  assert.deepEqual(writes, [5000, 7000]);
+});
+
+test('a stranded fence does not expire or permit another write', async t => {
+  const db = createSqliteD1(); t.after(() => db.close());
+  db.exec('CREATE TABLE license_pass_admin_write_pacing (tenant_id TEXT PRIMARY KEY, next_write_at INTEGER NOT NULL)');
+  await db.prepare('INSERT INTO license_pass_admin_write_pacing VALUES (?, ?)').bind('tenant', Number.MAX_SAFE_INTEGER).run();
+  let called = false;
+  const paced = createD1OperatorBulkWritePacer({ db, tenantId: 'tenant', now: () => Date.now(), sleep: async () => {}, wait: false });
+  await assert.rejects(paced(async () => { called = true; }), /BULK_PACER_BUSY/);
+  assert.equal(called, false);
+});
