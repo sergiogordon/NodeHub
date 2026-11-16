@@ -30,8 +30,8 @@ test("owner alias endpoint writes once and confirms the fresh provider list row"
   const wallet = activeWallet;
   let alias = "old", writes = 0, mode = "normal";
   const paths = [];
-  const handler = createBffRequestHandler({ env: { DB: db, NODEHUB_STORAGE_KEY: randomBytes(32).toString("hex"), NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1", UNETWORK_LIVE_MUTATIONS: "1" },
-    upstreamFetch: async (input, options) => {
+  const env = { DB: db, NODEHUB_STORAGE_KEY: randomBytes(32).toString("hex"), NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1", UNETWORK_LIVE_MUTATIONS: "1" };
+  const upstreamFetch = async (input, options) => {
       const url = new URL(input); paths.push(url.pathname);
       if (url.searchParams.has("grant_type")) return Response.json({ access_token: randomBytes(32).toString("hex"), refresh_token: randomBytes(32).toString("hex"), expires_in: 3600, token_type: "bearer", user: { id: subject } });
       if (url.pathname.endsWith("/user")) return Response.json({ id: subject, identities: [{ id: `web3:ethereum:${activeWallet}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${activeWallet}` } }] });
@@ -39,7 +39,8 @@ test("owner alias endpoint writes once and confirms the fresh provider list row"
       if (url.pathname.endsWith("licenses_get_licenses")) return Response.json([{ id: "license-one", alias, ownerWalletAddress: wallet, isBound: false, isLeased: false }]);
       if (url.pathname.endsWith("licenses_update_license_alias")) { writes++; if (mode === "refused") return new Response("refused", { status: 409 }); if (mode === "normal") alias = JSON.parse(options.body).alias; return Response.json(true); }
       throw new Error("unexpected provider request");
-    } });
+    };
+  const handler = createBffRequestHandler({ env, upstreamFetch });
   const call = (path, body, cookie = "") => runNodeHandler(handler, new Request(origin + path, { method: "POST", headers: { host: "localhost:5173", origin, "content-type": "application/json", cookie }, body: JSON.stringify(body) }));
   const challengeResponse = await call("/api/auth/challenge", { address: account.address, chainId: 1 });
   const challenge = await challengeResponse.json();
@@ -70,6 +71,19 @@ test("owner alias endpoint writes once and confirms the fresh provider list row"
   const otherCookie = otherVerified.headers.getSetCookie()[0].split(";")[0];
   const foreign = await call("/api/license-pass/admin/alias", { licenseId: "license-one", alias: "other" }, otherCookie);
   assert.equal((await foreign.json()).reasonCode, "ALIAS_OWNER_UNVERIFIED");
+  assert.equal(writes, 3);
+  // Model an authenticated organization admin whose tenant has a different
+  // owner, then reload the tenant as a fresh isolate would.
+  const member = await db.prepare("SELECT account_id, organization_id FROM organization_members WHERE subject_id = ?").bind("owner-fixture").first();
+  const newOwner = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`).address.toLowerCase();
+  await db.prepare("UPDATE accounts SET unetwork_subject = ?, wallet_address = ? WHERE id = ?").bind("replacement-owner", newOwner, member.account_id).run();
+  await db.prepare("UPDATE organization_members SET role = 'admin' WHERE account_id = ? AND subject_id = ?").bind(member.account_id, "owner-fixture").run();
+  await db.prepare("INSERT INTO organization_members (organization_id, account_id, subject_id, wallet_address, role, created_at) VALUES (?, ?, ?, ?, 'owner', ?)").bind(member.organization_id, member.account_id, "replacement-owner", newOwner, new Date().toISOString()).run();
+  const freshHandler = createBffRequestHandler({ env, upstreamFetch });
+  for (const path of ["/api/license-pass/admin/alias", "/api/license-pass/admin/terms/preview", "/api/license-pass/admin/terms/confirm", "/api/license-pass/admin/extend", "/api/license-pass/admin/bulk-extend"]) {
+    const denied = await runNodeHandler(freshHandler, new Request(origin + path, { method: "POST", headers: { host: "localhost:5173", origin, "content-type": "application/json", cookie }, body: "{}" }));
+    assert.equal(denied.status, 403, path);
+  }
   assert.equal(writes, 3);
 });
 
