@@ -2622,6 +2622,19 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return changesOf(result) === 1 ? { acquired: true } : { acquired: false, reasonCode: 'REISSUE_BUSY' };
   }
 
+  // Final fence before a provider mutation. The deadline alone never frees
+  // inventory; it only prevents a stale holder from dispatching another write.
+  async function ownsReissueMutationLock({ tenantId, entryId, reservationId, reissueId, lockOwner, phase, nowAt } = {}) {
+    if (!['end_dispatched', 'create_dispatched'].includes(phase)) return false;
+    const row = await db.prepare(`SELECT 1 AS held FROM license_pass_pool p JOIN license_pass_operator_revoke_keys k ON k.key_hash = p.reissue_id
+      WHERE p.tenant_id = ? AND p.entry_id = ? AND p.state = 'reissuing' AND p.reissue_id = ? AND p.reissue_phase = ?
+        AND p.reissue_old_allocation_id = ? AND k.tenant_id = p.tenant_id AND k.reservation_id = p.reissue_old_allocation_id
+        AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL LIMIT 1`)
+      .bind(assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), phase,
+        assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER), stamp(nowAt)).first();
+    return row?.held === 1;
+  }
+
   // Phase transitions are fenced by both the durable hold and the current
   // operator key lock. A stale caller cannot commit after a takeover.
   async function dispatchReissueEnd({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {
@@ -3614,6 +3627,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     readRevocation,
     readReissueHold,
     acquireReissueHold,
+    ownsReissueMutationLock,
     dispatchReissueEnd,
     confirmReissueEnd,
     quarantineReissueEnd,

@@ -683,6 +683,10 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(3000) }), false);
     assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3000) }), true);
     assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3001) }), false);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "end_dispatched", nowAt: fixedStamp(3001) }), true);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner: "b".repeat(32), phase: "end_dispatched", nowAt: fixedStamp(3001) }), false);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "end_dispatched", nowAt: fixedStamp(120000) }), false);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "create_dispatched", nowAt: fixedStamp(3001) }), false);
     if (confirmed) {
       assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(34000) }), true);
       assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(34001) }), false);
@@ -693,6 +697,8 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(35000) }), false);
       assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35000) }), true);
       assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35001) }), false);
+      assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "end_dispatched", nowAt: fixedStamp(35001) }), false);
+      assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "create_dispatched", nowAt: fixedStamp(35001) }), true);
       if (scenario === "happy") {
         assert.equal(await store.recordReissueCreateFacts({ ...hold, lockOwner, createOutcome: "ok", updatedAt: fixedStamp(35500) }), true);
         const settlement = { ...hold, newReservationId: "reservation_reissued", lockOwner, updatedAt: fixedStamp(36000),
