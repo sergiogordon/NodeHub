@@ -97,6 +97,17 @@ test('audited bulk create records dry runs, fences dispatch and replays without 
   assert.deepEqual(audits.map(row => row.status), ['skipped', 'created', 'created']);
 });
 
+test('audited bulk create fails closed if the audit cannot start', async t => {
+  const { h, pass, entry, bulkExecution } = await setup(t);
+  const result = await executeAuditedBulkCreates({ env: h.env, context: { tenantId: h.tenantId }, ids: [entry.licenseId],
+    widgetId: pass.widget.widgetId, tenantId: h.tenantId, idempotencyKey: 'synthetic-create-key-456', dryRun: false,
+    ledger: { beginAudit: async () => { throw new Error('unavailable'); }, reserve: async () => { throw new Error('unexpected'); },
+      finish: async () => false, finishAudit: async () => false }, feature: h.feature, store: h.store, pacedWrite: bulkExecution.pacedWrite });
+  assert.deepEqual(result, [{ id: entry.licenseId, status: 'unknown_retry' }]);
+  assert.equal(h.metrics.createAttempts, 0);
+  assert.equal(h.metrics.settings, 0);
+});
+
 test('bulk create honors a create rate limit and keeps the target quarantined', async t => {
   const { ProviderError } = await import('./provider-http.mjs');
   const { h, entry, bulkExecution, body } = await setup(t);
