@@ -727,3 +727,29 @@ test('bulk-bound revoke defers a provider 429 and quarantines without retry', as
   const pool = await s.h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id = ?').bind(s.reservation.entry_id).first();
   assert.equal(pool.state, 'quarantined_uncertain_create');
 });
+
+test('bound bulk revoke persists provider backoff in the shared D1 schedule', async t => {
+  const { executeBoundBulkRevokes } = await import('./license-pass-operator-bulk-revoke.mjs');
+  const { createD1OperatorBulkWritePacer } = await import('./storage/d1-license-pass-operator-bulk-pacing.mjs');
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });
+  let attempts = 0;
+  s.h.faults.request = async path => {
+    if (path !== END_PATH) return null;
+    attempts++;
+    throw Object.assign(new ProviderError('PROVIDER_HTTP_429', 429), { retryAfterMs: 7000 });
+  };
+  const pacedWrite = createD1OperatorBulkWritePacer({ db: s.h.db, tenantId: s.h.tenantId, now: s.h.now, sleep: async ms => s.h.advance(ms) });
+  const args = { env: s.h.env, ids: [s.reservation.license_id], tenantId: s.h.tenantId,
+    subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, store: s.h.store, feature: s.h.feature,
+    reason: 'ADMIN', idempotencyKey: 'synthetic-durable-bulk-key', dryRun: false, now: s.h.now,
+    getProviderSession: async () => ({ tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: async (_session, id) => ({ ...s.h.rows.get(id), flagged: false, inTransit: false }),
+    readLeaseCode: async (_session, id) => s.h.leases.get(id) ?? null, pacedWrite };
+  const before = s.h.now();
+  assert.deepEqual(await executeBoundBulkRevokes(args), [{ id: s.reservation.license_id, status: 'unknown_retry' }]);
+  assert.equal(attempts, 1);
+  const pacing = await s.h.db.prepare('SELECT next_write_at FROM license_pass_admin_write_pacing WHERE tenant_id = ?').bind(s.h.tenantId).first();
+  assert.equal(pacing.next_write_at, before + 7000);
+  const pool = await s.h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id = ?').bind(s.reservation.entry_id).first();
+  assert.equal(pool.state, 'quarantined_uncertain_create');
+});
