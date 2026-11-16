@@ -47,11 +47,15 @@ export async function executeAuditedBulkRevokes({ ids, idempotencyKey, targetKin
       }
     } catch { entry.result = { id, status: 'unknown_retry' }; }
   }
-  const pending = entries.filter(entry => entry.pending);
-  for (let start = 0; start < pending.length;) {
-    const owner = pending[start].owner, group = [];
-    while (start < pending.length && pending[start].owner.tenantId === owner.tenantId
-      && pending[start].owner.subjectId === owner.subjectId && pending[start].owner.walletAddress === owner.walletAddress) group.push(pending[start++]);
+  const groups = new Map();
+  for (const entry of entries.filter(item => item.pending)) {
+    const { tenantId, subjectId, walletAddress } = entry.owner;
+    const key = JSON.stringify([tenantId, subjectId, walletAddress]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(entry);
+  }
+  for (const group of groups.values()) {
+    const owner = group[0].owner;
     try {
       const rows = await executeBoundBulkRevokes({ ...options, ...owner, ids: group.map(entry => entry.id), targetKind, reason, idempotencyKey, dryRun,
         pacedWrite: await pacedWriteForTenant(owner.tenantId), now });
