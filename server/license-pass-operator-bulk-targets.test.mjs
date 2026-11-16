@@ -19,7 +19,7 @@ test('create resolves each explicit target through fresh point reads and exclude
 });
 
 test('revoke resolves leads to owned licenses without returning provider lease data', async () => {
-  const result = await resolveOperatorBulkTargets({ action: 'revoke', ids: ['lead', 'unknown'], ownerWalletAddress: wallet,
+  const result = await resolveOperatorBulkTargets({ action: 'revoke', targetKind: 'lead', ids: ['lead', 'unknown'], ownerWalletAddress: wallet,
     resolveLead: async id => id === 'lead' ? 'license' : null,
     readLocal: async () => ({ state: 'assigned' }), readOwnedRow: async id => row(id),
     readLease: async () => ({ opaque: 'private' }),
@@ -36,7 +36,7 @@ test('failed and ambiguous reads fail closed', async () => {
 });
 
  test('revoke excludes awaiting claim and duplicate resolved licenses', async () => {
-  const result = await resolveOperatorBulkTargets({ action: 'revoke', ids: ['one', 'two', 'three'], ownerWalletAddress: wallet,
+  const result = await resolveOperatorBulkTargets({ action: 'revoke', targetKind: 'lead', ids: ['one', 'two', 'three'], ownerWalletAddress: wallet,
     resolveLead: async id => id === 'three' ? 'pending' : 'same',
     readLocal: async () => ({ state: 'assigned' }),
     readOwnedRow: async id => ({ ...row(id), ...(id === 'pending' ? { leaseState: 'awaiting_claim' } : {}) }),
@@ -44,4 +44,14 @@ test('failed and ambiguous reads fail closed', async () => {
   });
   assert.deepEqual(result.map(x => x.status), ['eligible', 'skipped', 'skipped']);
   assert.deepEqual(result.slice(1).map(x => x.reason), ['duplicate', 'ineligible']);
+});
+
+test('license targets do not use lead lookup and unknown lease flags fail closed', async () => {
+  const result = await resolveOperatorBulkTargets({ action: 'revoke', ids: ['license:one', 'license.two'], ownerWalletAddress: wallet,
+    resolveLead: async () => { throw new Error('unexpected'); },
+    readLocal: async () => ({ state: 'assigned' }),
+    readOwnedRow: async id => ({ ...row(id), ...(id === 'license.two' ? { isLeased: null } : {}) }),
+    readLease: async () => ({ present: true }),
+  });
+  assert.deepEqual(result.map(x => x.status), ['eligible', 'skipped']);
 });
