@@ -659,6 +659,45 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       { acquired: false, reasonCode: "REISSUE_BUSY" });
   });
 
+  for (const confirmed of [true, false]) it(`reissue end ${confirmed ? "confirmation retains hold" : "uncertainty quarantines hold"}`, async () => {
+    const { db, store } = freshStore();
+    await store.addPoolEntries([poolEntry(`phase-b-${confirmed}`)]);
+    const reservation = reservationOf(TENANT_A, `reservation_phase_b_${confirmed}`, "widget_alpha_1", { claimHash: hex(91) });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, `job_phase_b_${confirmed}`, reservation.reservationId) });
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      leaseCode: `synthetic-${hex(92)}`, updatedAt: fixedStamp(1000) }), true);
+    const keyHash = hex(93), lockOwner = "a".repeat(32);
+    await store.reserveOperatorRevokeKey({ keyHash, targetHash: hex(94), lockOwner, createdAt: fixedStamp(2000), lockUntil: fixedStamp(120000) });
+    assert.equal(await store.bindOperatorRevokeKey({ keyHash, targetHash: hex(94), lockOwner, tenantId: TENANT_A, reservationId: reservation.reservationId }), true);
+    const hold = { tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId, reissueId: keyHash };
+    assert.equal((await store.acquireReissueHold({ ...hold, nowAt: fixedStamp(2000), lockUntil: fixedStamp(120000) })).acquired, true);
+    assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3000) }), false);
+    assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(3000) }), false);
+    assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3000) }), true);
+    assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3001) }), false);
+    if (confirmed) {
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(34000) }), true);
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(34001) }), false);
+      assert.equal((await store.readReservationById(reservation.reservationId)).state, "released");
+      assert.equal((await store.readAllocation(reservation.reservationId)).reason, "REVOKED_REISSUE");
+      assert.equal((await store.readReissueHold(hold)).phase, "end_confirmed");
+      assert.equal((await store.listPool(TENANT_A))[0].state, "reissuing");
+    } else {
+      assert.equal(await store.quarantineReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(4000) }), true);
+      assert.equal((await store.readReservationById(reservation.reservationId)).state, "assigned");
+      const pool = await db.prepare("SELECT state, quarantine_reason FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(TENANT_A, claim.entry.entryId).first();
+      assert.equal(pool.state, "quarantined_uncertain_create");
+      assert.equal(pool.quarantine_reason, "UNCERTAIN_REVOKE");
+      assert.equal(await store.acquireRevocationLock({ tenantId: TENANT_A, reservationId: reservation.reservationId, reasonCode: "REFUND",
+        lockOwner: "c".repeat(32), nowAt: fixedStamp(4000), lockUntil: fixedStamp(9000) }), false);
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(5000) }), false);
+      assert.equal(await store.resumeUncertainReissueEnd({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(5000) }), false);
+      assert.equal(await store.resumeUncertainReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(5000) }), true);
+      assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(5001) }), false);
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(35000) }), true);
+    }
+  });
+
   it("does not acquire a reissue hold over a pending revoke", async () => {
     const { store } = freshStore();
     await store.addPoolEntries([poolEntry("revoke-fence")]);

@@ -2617,6 +2617,66 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return changesOf(result) === 1 ? { acquired: true } : { acquired: false, reasonCode: 'REISSUE_BUSY' };
   }
 
+  // Phase transitions are fenced by both the durable hold and the current
+  // operator key lock. A stale caller cannot commit after a takeover.
+  async function dispatchReissueEnd({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {
+    const at = stamp(updatedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET reissue_phase = 'end_dispatched', updated_at = ?
+      WHERE tenant_id = ? AND entry_id = ? AND state = 'reissuing' AND reissue_id = ? AND reissue_phase = 'acquired'
+        AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k WHERE k.key_hash = license_pass_pool.reissue_id
+          AND k.tenant_id = license_pass_pool.tenant_id AND k.reservation_id = license_pass_pool.reissue_old_allocation_id
+          AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)`)
+      .bind(at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
+  }
+
+  async function confirmReissueEnd({ tenantId, entryId, reservationId, reissueId, lockOwner, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID), entry = assertPattern(entryId, ENTRY_ID);
+    const reservation = assertPattern(reservationId, RESERVATION_ID), id = assertPattern(reissueId, HEX_64);
+    const owner = assertPattern(lockOwner, REVOKE_LOCK_OWNER), at = stamp(updatedAt);
+    const hold = `SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = ? AND p.entry_id = ? AND p.state = 'reissuing'
+      AND p.reissue_id = ? AND p.reissue_phase = 'end_confirmed' AND p.reissue_old_allocation_id = ? AND p.updated_at = ?`;
+    const results = await db.batch([
+      db.prepare(`UPDATE license_pass_pool SET reissue_phase = 'end_confirmed', lease_state = 'not_leased', quarantine_reason = NULL, quarantined_at = NULL, updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND state = 'reissuing' AND reissue_id = ? AND reissue_phase = 'end_dispatched'
+          AND reissue_old_allocation_id = ? AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k WHERE k.key_hash = ?
+            AND k.tenant_id = ? AND k.reservation_id = ? AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)
+          AND EXISTS (SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id = r.tenant_id AND a.reservation_id = r.reservation_id
+            WHERE r.tenant_id = license_pass_pool.tenant_id AND r.entry_id = license_pass_pool.entry_id AND r.license_id = license_pass_pool.license_id
+              AND r.reservation_id = ? AND r.state = 'assigned' AND r.lease_code IS NOT NULL AND a.state = 'issued')`)
+        .bind(at, tenant, entry, id, reservation, id, tenant, reservation, owner, at, reservation),
+      db.prepare(`UPDATE license_pass_reservations SET state = 'released', lease_code = NULL, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'assigned' AND EXISTS (${hold})`)
+        .bind(at, tenant, reservation, entry, tenant, entry, id, reservation, at),
+      db.prepare(`UPDATE license_pass_allocations SET state = 'released', reason = 'REVOKED_REISSUE', updated_at = ?, reconciled_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'issued' AND EXISTS (${hold})`)
+        .bind(at, at, tenant, reservation, tenant, entry, id, reservation, at),
+      db.prepare(`UPDATE license_pass_ready_leases SET state = 'expired', reservation_id = NULL, updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND state = 'claimed' AND reservation_id = ? AND EXISTS (${hold})`)
+        .bind(at, tenant, entry, reservation, tenant, entry, id, reservation, at),
+    ]);
+    return results.slice(0, 3).every(result => changesOf(result) === 1);
+  }
+
+  async function quarantineReissueEnd({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {
+    const at = stamp(updatedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', quarantine_reason = 'UNCERTAIN_REVOKE',
+      quarantined_at = ?, updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND state = 'reissuing' AND reissue_id = ?
+      AND reissue_phase = 'end_dispatched' AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k WHERE k.key_hash = license_pass_pool.reissue_id
+        AND k.tenant_id = license_pass_pool.tenant_id AND k.reservation_id = license_pass_pool.reissue_old_allocation_id
+        AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
+  }
+
+  async function resumeUncertainReissueEnd({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {
+    const at = stamp(updatedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'reissuing', updated_at = ?
+      WHERE tenant_id = ? AND entry_id = ? AND state = 'quarantined_uncertain_create' AND quarantine_reason = 'UNCERTAIN_REVOKE'
+        AND reissue_id = ? AND reissue_phase = 'end_dispatched' AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k
+          WHERE k.key_hash = license_pass_pool.reissue_id AND k.tenant_id = license_pass_pool.tenant_id
+            AND k.reservation_id = license_pass_pool.reissue_old_allocation_id AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)`)
+      .bind(at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
+  }
+
   async function readRevocation({ tenantId, reservationId } = {}) {
     if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
     const row = await db.prepare("SELECT state, reason_code, revoked_at, lock_until, attempt_count FROM license_pass_revocations WHERE tenant_id = ? AND reservation_id = ? LIMIT 1")
@@ -2726,6 +2786,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const now = stamp(nowAt);
     const until = stamp(lockUntil);
     if (until <= now) throw invalid();
+    const reissueSchema = rowsOf(await db.prepare("PRAGMA table_info(license_pass_pool)").all()).some(column => column.name === "reissue_id");
     // Only an issued reservation can open a revoke, and an expired lock is the
     // only one a new request may take over. A terminal row is never reopened.
     const row = await db.prepare(`INSERT INTO license_pass_revocations (
@@ -2734,7 +2795,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       SELECT r.tenant_id, r.reservation_id, ?, 'pending', ?, ?, 1, NULL, NULL, ?, ?
       FROM license_pass_reservations r
       WHERE r.tenant_id = ? AND r.reservation_id = ? AND r.state = 'assigned' AND r.lease_code IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id AND p.state = 'reissuing')
+        AND NOT EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id AND (p.state = 'reissuing' ${reissueSchema ? "OR (p.state = 'quarantined_uncertain_create' AND p.quarantine_reason = 'UNCERTAIN_REVOKE' AND p.reissue_id IS NOT NULL)" : ""}))
       ON CONFLICT (tenant_id, reservation_id) DO UPDATE SET
         reason_code = excluded.reason_code, lock_owner = excluded.lock_owner, lock_until = excluded.lock_until,
         attempt_count = MIN(license_pass_revocations.attempt_count + 1, 1000000), updated_at = excluded.updated_at
@@ -3448,6 +3509,10 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     readRevocation,
     readReissueHold,
     acquireReissueHold,
+    dispatchReissueEnd,
+    confirmReissueEnd,
+    quarantineReissueEnd,
+    resumeUncertainReissueEnd,
     acquireRevocationLock,
     readSafeRevocation,
     resolveOperatorRevoke,
