@@ -23,7 +23,7 @@ export async function executeBoundBulkRevokes({ env = {}, ids, targetKind = 'lic
   const replay = new Map();
   for (let index = 0; index < targets.length; index += 1) {
     const target = targets[index];
-    if (target.status !== 'skipped' || target.reason !== 'local_ineligible') continue;
+    if (target.status !== 'skipped' || !['local_ineligible', 'read_unavailable'].includes(target.reason)) continue;
     let licenseId = targetKind === 'license' ? target.id : null;
     if (!licenseId && targetKind === 'lead') {
       const resolved = await store.resolveOperatorRevoke({ leadId: target.id });

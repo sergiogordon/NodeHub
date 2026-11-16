@@ -700,7 +700,7 @@ test('bound bulk revoke combines fresh target resolution with the audited safe p
   assert.deepEqual(await executeBoundBulkRevokes(args), [{ id: s.reservation.license_id, status: 'revoked' }]);
   assert.equal(paced, 1);
   assert.equal(s.provider.endCalls.length, 1);
-  assert.deepEqual(await executeBoundBulkRevokes(args), [{ id: s.reservation.license_id, status: 'revoked' }]);
+  assert.deepEqual(await executeBoundBulkRevokes({ ...args, getProviderSession: async () => { throw new Error('unavailable'); } }), [{ id: s.reservation.license_id, status: 'revoked' }]);
   assert.equal(paced, 1);
   assert.equal(s.provider.endCalls.length, 1);
   const audit = (await s.h.db.prepare('SELECT status, provider_end_called FROM license_pass_operator_revoke_audit').all()).results;
