@@ -583,6 +583,25 @@ test("operator reissue executes once and replays without exposing the new code",
   assert.deepEqual(audit.results.map(row => [row.status, row.provider_end_called]), [["reissued", 1], ["reissued", 0], ["refused", 0]]);
 });
 
+test("owner terms action delegates to reissue with selected terms", async t => {
+  const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_REISSUE_ENABLED: "1", NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" } });
+  let creates = 0;
+  const originalRequest = s.h.faults.request;
+  s.h.faults.request = async (path, request) => {
+    if (!path.endsWith("licenses_create_license_lease")) return originalRequest(path, request);
+    creates++;
+    const start = new Date(s.h.now()), end = new Date(s.h.now()); end.setUTCMonth(end.getUTCMonth() + request.body.durationMonths);
+    s.h.leases.set(request.body.licenseId, { licenseId: request.body.licenseId, leaseCode: "synthetic-replacement", startAt: start.toISOString(), endAt: end.toISOString(), sharePercentage: request.body.sharePercentage, minUptimePercentage: request.body.minUptimePercentage });
+    return true;
+  };
+  const terms = { durationMonths: 3, sharePercentage: 60, minUptimePercentage: 40, marketplaceOn: false };
+  const result = await s.h.feature.ownerTermsReissue({}, { reservationId: s.reservation.reservation_id, terms, reissueId: "a".repeat(64) });
+  assert.equal(result.status, "reissued");
+  assert.equal(creates, 1);
+  const newAllocation = await s.h.db.prepare("SELECT reservation_id FROM license_pass_allocations WHERE reissued_from = ?").bind(s.reservation.reservation_id).first();
+  assert.deepEqual((await s.h.store.readReservationById(newAllocation.reservation_id)).termsSnapshot, terms);
+});
+
 for (const mode of ["end_unknown", "create_unknown", "create_refused"]) test(`operator reissue safely handles ${mode}`, async t => {
   const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_REISSUE_ENABLED: "1" } });
   if (mode === "end_unknown") s.provider.ignoreEnd = true;
