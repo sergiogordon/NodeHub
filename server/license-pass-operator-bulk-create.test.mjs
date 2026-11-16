@@ -6,13 +6,13 @@ import { createD1OperatorBulkWritePacer } from './storage/d1-license-pass-operat
 import { createD1BulkItemLedger } from './storage/d1-license-pass-bulk-ledger.mjs';
 import { executeAuditedBulkCreates } from './license-pass-operator-bulk-audited-create.mjs';
 
-async function setup(t) {
+async function setup(t, licenseCount = 1) {
   t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'info', () => {});
-  const h = d1ReadyHarness({ licenseCount: 1, envPatch: { NODEHUB_LICENSE_PASS_BULK_ENABLED: '1', NODEHUB_LICENSE_PASS_CREATE_HARDENING: '1' } });
+  const h = d1ReadyHarness({ licenseCount, envPatch: { NODEHUB_LICENSE_PASS_BULK_ENABLED: '1', NODEHUB_LICENSE_PASS_CREATE_HARDENING: '1' } });
   t.after(h.close);
-  const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: 1 });
-  await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: 1, expectedRevision: pass.widget.revision });
+  const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: licenseCount });
+  await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: licenseCount, expectedRevision: pass.widget.revision });
   const [entry] = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 });
   const pacedWrite = createD1OperatorBulkWritePacer({ db: h.db, tenantId: h.tenantId, now: h.now, sleep: async ms => h.advance(ms) });
   const bulkExecution = { pacedWrite, readPoint: async (_session, id) => ({ ...h.rows.get(id) }) };
@@ -36,6 +36,32 @@ test('bulk create uses hardened issuer with paced settings and create', async t 
   assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE entry_id=? AND state='ready'").bind(entry.entryId).first()).n, 1);
 });
 
+test('bulk RPC batch skips flagged targets and honors mid-batch Retry-After', async t => {
+  const { executeBoundBulkCreates } = await import('./license-pass-operator-bulk-create.mjs');
+  const { ProviderError } = await import('./provider-http.mjs');
+  const { h, pass, bulkExecution } = await setup(t, 4);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  const entries = await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 });
+  const ids = entries.map(row => row.licenseId);
+  h.rows.get(ids[3]).flagged = true;
+  const calls = [];
+  h.faults.request = async (path, req) => {
+    if (path !== '/rest/v1/rpc/licenses_bulk_create_license_leases') return null;
+    calls.push([req.body.license_ids[0], h.now()]);
+    if (req.body.license_ids[0] === ids[1]) throw Object.assign(new ProviderError('PROVIDER_HTTP_429', 429), { retryAfterMs: 7000 });
+    return null;
+  };
+  const result = await executeBoundBulkCreates({ env: h.env, context: { tenantId: h.tenantId }, ids, widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature,
+    now: h.now, dryRun: false, getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: bulkExecution.readPoint, readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite });
+  assert.deepEqual(result.map(row => row.status), ['created', 'unknown_retry', 'created', 'skipped']);
+  assert.equal(result[3].reason, 'ineligible');
+  assert.deepEqual(calls.map(call => call[0]), ids.slice(0, 3));
+  assert.ok(calls[2][1] - calls[1][1] >= 7000);
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entries[1].entryId).first()).state, 'quarantined_uncertain_create');
+});
+
 test('bulk RPC flag selects a guarded singleton bulk create with readback', async t => {
   const { h, bulkExecution, body } = await setup(t);
   h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
@@ -54,6 +80,14 @@ for (const response of [null, [], [{ license_id: 'synthetic-0', success: false, 
     assert.equal((await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first()).state, 'quarantined_uncertain_create');
   });
 }
+
+test('bulk RPC create quarantines when response and readback codes differ', async t => {
+  const { h, entry, bulkExecution, body } = await setup(t);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  h.faults.bulkResponse = rows => rows.map(row => ({ ...row, lease_id: 'different-synthetic-code' }));
+  assert.equal((await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution })).status, 'unknown_retry');
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first()).state, 'quarantined_uncertain_create');
+});
 
 test('bulk create quarantines an ambiguous provider response', async t => {
   const { h, entry, bulkExecution, body } = await setup(t);

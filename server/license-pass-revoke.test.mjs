@@ -673,7 +673,7 @@ test('bulk-bound operator revoke rechecks a point row inside its paced write', a
   assert.equal(s.provider.endCalls.length, 1);
 });
 
-for (const outcome of ['success', 'error', 'missing', 'null']) {
+for (const outcome of ['success', 'error', 'missing', 'null', 'timeout']) {
   test(`bulk end RPC ${outcome} retains safe revoke confirmation`, async t => {
     const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1', NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED: '1' }, safe: true });
     let calls = 0;
@@ -681,6 +681,7 @@ for (const outcome of ['success', 'error', 'missing', 'null']) {
       if (path !== '/rest/v1/rpc/licenses_bulk_end_license_leases') return null;
       calls++;
       assert.deepEqual(req.body, { license_ids: [s.reservation.license_id] });
+      if (outcome === 'timeout') throw new Error('SYNTHETIC_TIMEOUT');
       if (outcome === 'success') {
         s.h.leases.delete(s.reservation.license_id);
         Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: false, isBound: false, leaseState: 'not_leased' });
