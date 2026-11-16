@@ -16,7 +16,31 @@ export async function executeBoundBulkRevokes({ env = {}, ids, targetKind = 'lic
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input)));
     return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
   };
-  return executeOperatorBulkSingles({ env, action: 'revoke', targets, pacedWrite,
+  // A confirmed revoke moves its pool row to cooldown. Recover the prior
+  // per-item result before eligibility filtering treats that row as a skip.
+  // The existing operator path revalidates the target hash and records the
+  // replay audit; this lookup alone never authorizes a provider write.
+  const replay = new Map();
+  for (let index = 0; index < targets.length; index += 1) {
+    const target = targets[index];
+    if (target.status !== 'skipped' || target.reason !== 'local_ineligible') continue;
+    let licenseId = targetKind === 'license' ? target.id : null;
+    if (!licenseId && targetKind === 'lead') {
+      const resolved = await store.resolveOperatorRevoke({ leadId: target.id });
+      if (resolved?.tenantId !== tenantId) continue;
+      licenseId = (await store.readReservationByIdForTenant({ tenantId, reservationId: resolved.reservationId }))?.licenseId;
+    }
+    if (!licenseId || typeof store.operatorRevokeKey !== 'function') continue;
+    const key = await itemKey(licenseId);
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
+    const keyHash = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    const prior = await store.operatorRevokeKey({ keyHash });
+    if (!prior?.resultJson || prior.tenantId !== tenantId) continue;
+    const result = await feature.operatorRevoke({ licenseId, reason, dryRun: false, idempotencyKey: key },
+      { bulkExecution: { pacedWrite, readPoint: readLicensePassBulkTarget } });
+    replay.set(index, { id: target.id, status: result.status === 'revoked' ? 'revoked' : result.status === 'refused' ? 'refused' : 'unknown_retry' });
+  }
+  const results = await executeOperatorBulkSingles({ env, action: 'revoke', targets, pacedWrite,
     runSingle: async ({ licenseId, pacedWrite: pace }) => feature.operatorRevoke({ licenseId, reason, dryRun: false, idempotencyKey: await itemKey(licenseId) },
       { bulkExecution: { pacedWrite: pace, readPoint: readLicensePassBulkTarget } }),
     quarantine: async ({ licenseId }) => {
@@ -26,4 +50,5 @@ export async function executeBoundBulkRevokes({ env = {}, ids, targetKind = 'lic
       return rows.some(row => row.licenseId === licenseId && row.state === 'quarantined_uncertain_create');
     },
   });
+  return results.map((result, index) => replay.get(index) ?? result);
 }

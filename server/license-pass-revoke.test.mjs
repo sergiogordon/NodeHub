@@ -700,8 +700,11 @@ test('bound bulk revoke combines fresh target resolution with the audited safe p
   assert.deepEqual(await executeBoundBulkRevokes(args), [{ id: s.reservation.license_id, status: 'revoked' }]);
   assert.equal(paced, 1);
   assert.equal(s.provider.endCalls.length, 1);
+  assert.deepEqual(await executeBoundBulkRevokes(args), [{ id: s.reservation.license_id, status: 'revoked' }]);
+  assert.equal(paced, 1);
+  assert.equal(s.provider.endCalls.length, 1);
   const audit = (await s.h.db.prepare('SELECT status, provider_end_called FROM license_pass_operator_revoke_audit').all()).results;
-  assert.deepEqual(audit.map(row => ({ ...row })), [{ status: 'revoked', provider_end_called: 1 }]);
+  assert.deepEqual(audit.map(row => ({ ...row })), [{ status: 'revoked', provider_end_called: 1 }, { status: 'revoked', provider_end_called: 0 }]);
 });
 
 test('bulk-bound revoke defers a provider 429 and quarantines without retry', async t => {
