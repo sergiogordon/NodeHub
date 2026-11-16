@@ -5,7 +5,7 @@ import { licensePassRevokeEnabledFromEnv } from "./license-pass-revoke.mjs";
 
 /** Bind the phase runner to bounded reads and the existing hardened issuer. */
 export function bindReissueProvider({ env = {}, tenantId, licenseId, ownerSubjectId, ownerWalletAddress, terms, getSession,
-  readLeaseCode, readOwnedLicenses, request, ownsMutationLock, beforeEnd = null, now = Date.now } = {}) {
+  readLeaseCode, readOwnedLicenses, request, ownsMutationLock, beforeEnd = null, validateTarget = null, now = Date.now } = {}) {
   const end = getLeaseWriteCommand("licenses.end-lease");
   const currentSession = async () => {
     if (typeof getSession !== "function") throw new Error("REISSUE_SESSION_UNAVAILABLE");
@@ -36,6 +36,7 @@ export function bindReissueProvider({ env = {}, tenantId, licenseId, ownerSubjec
     try {
       ensureEnabled();
       session = await currentSession();
+      if (phase === "create_dispatched" && validateTarget && await validateTarget(session) !== true) throw new Error("REISSUE_TARGET_INELIGIBLE");
       if (typeof request !== "function" || typeof ownsMutationLock !== "function" || await ownsMutationLock(phase) !== true) throw new Error("REISSUE_LOCK_UNAVAILABLE");
       ensureEnabled();
     } catch (error) {
@@ -80,14 +81,14 @@ export function bindReissueProvider({ env = {}, tenantId, licenseId, ownerSubjec
 /** Join the runner to its owner-bound provider and phase-specific durable fence. */
 export async function runBoundReissue({ store, env = {}, tenantId, entryId, reservationId, reissueId, lockOwner, licenseId,
   ownerSubjectId, ownerWalletAddress, reservation, allocation, terms, getSession, readLeaseCode, readOwnedLicenses,
-  request, newReservationId, sleep, beforeEnd = null, now = Date.now } = {}) {
+  request, newReservationId, sleep, beforeEnd = null, validateTarget = null, now = Date.now } = {}) {
   if (!licensePassReissueEnabledFromEnv(env)) return { status: "refused", reasonCode: "REISSUE_DISABLED" };
   if (!licensePassRevokeEnabledFromEnv(env) || env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1"
     || env.UNETWORK_LIVE_MUTATIONS !== "1" || walletInventoryLicensePassWriteCommands({ env }).gate.enabled !== true
     || getLeaseWriteCommand("licenses.end-lease")?.liveAccepted !== true) return { status: "refused", reasonCode: "REISSUE_WRITE_DISABLED" };
   const { runReissue } = await import("./license-pass-reissue.mjs");
   const provider = bindReissueProvider({ env, tenantId, licenseId, ownerSubjectId, ownerWalletAddress, terms, getSession, readLeaseCode,
-    readOwnedLicenses, request, beforeEnd, now, ownsMutationLock: phase => store.ownsReissueMutationLock({ tenantId, entryId, reservationId, reissueId, lockOwner, phase, nowAt: new Date(now()).toISOString() }) });
+    readOwnedLicenses, request, beforeEnd, validateTarget, now, ownsMutationLock: phase => store.ownsReissueMutationLock({ tenantId, entryId, reservationId, reissueId, lockOwner, phase, nowAt: new Date(now()).toISOString() }) });
   return runReissue({ env, store, tenantId, entryId, reservationId, reissueId, lockOwner, licenseId, ownerWalletAddress,
     reservation, allocation, terms, newReservationId, sleep, now, ...provider });
 }

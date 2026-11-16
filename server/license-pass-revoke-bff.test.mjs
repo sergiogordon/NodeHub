@@ -128,3 +128,19 @@ test("operator route never grants CORS to browser origins", async t => {
     }
   }
 });
+
+test("reissue action uses the scoped operator credential and defaults off", async t => {
+  const path = "/api/operator/license-pass/revoke";
+  const credential = "synthetic-operator-reissue-credential";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(credential));
+  const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  const f = app(t, { NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256: hash, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_REVOKE_ENABLED: "1" });
+  const body = { action: "reissue", licenseId: "synthetic-license", reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-reissue-route-key" };
+  assert.equal((await f.call({ path, body, origin: ORIGIN })).status, 401);
+  const response = await f.call({ path, body, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).reasonCode, "REISSUE_DISABLED");
+  assert.deepEqual(f.upstream, []);
+  const audit = await f.db.prepare("SELECT status, provider_end_called FROM license_pass_operator_revoke_audit ORDER BY rowid").all();
+  assert.deepEqual(audit.results.map(row => [row.status, row.provider_end_called]), [["refused", 0], ["refused", 0]]);
+});
