@@ -65,13 +65,14 @@ function memoryExtensionStore({ now = () => 0 } = {}) {
   };
 }
 
-function harness(data = baseData) {
+function harness(data = baseData, options = {}) {
   const state = { session, now: 0, reads: 0 };
   const commands = createLeaseActionPreviews({
     now: () => state.now,
     sessions: { requireSession: async () => state.session },
     extensionStore: memoryExtensionStore({ now: () => state.now }),
     readManagement: async () => { state.reads++; return { state: "ok", data }; },
+    ...options,
   });
   return { state, run: body => commands.run({}, body) };
 }
@@ -80,7 +81,7 @@ function endConfirm(confirmationId, acknowledgement = END_LEASE_ACKNOWLEDGEMENT)
   return { confirmationId, acknowledgement };
 }
 
-function executionHarness({ liveAccepted = true, endLeaseLiveAccepted = false, data = structuredClone(baseData), writeMode = "ok", onLeaseEnded = null, assertTenantOwner = async identity => {
+function executionHarness({ liveAccepted = true, endLeaseLiveAccepted = false, settingsDefaultsLabel = false, data = structuredClone(baseData), writeMode = "ok", onLeaseEnded = null, assertTenantOwner = async identity => {
   if (identity.subjectId !== session.subjectId || identity.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) {
     throw Object.assign(new Error("LEASE_OWNER_REQUIRED"), { code: "LEASE_OWNER_REQUIRED", status: 403 });
   }
@@ -90,6 +91,7 @@ function executionHarness({ liveAccepted = true, endLeaseLiveAccepted = false, d
     now: () => state.now,
     liveAccepted,
     endLeaseLiveAccepted,
+    settingsDefaultsLabel,
     assertTenantOwner,
     onLeaseEnded,
     extensionStore: memoryExtensionStore({ now: () => state.now }),
@@ -155,6 +157,12 @@ test("end and settings previews preserve the distinction between active terms an
   assert.equal(settings.proposed.marketplaceOn, false);
 });
 
+test("settings preview explicitly labels future defaults only when enabled", async () => {
+  const body = { action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 60, leaseDefaultSharePercentage: 45, marketplaceOn: false };
+  assert.equal((await harness().run(body)).scope, undefined);
+  assert.equal((await harness(baseData, { settingsDefaultsLabel: true }).run(body)).scope, "future defaults only");
+});
+
 test("extension-request previews preserve pending semantics without inventing a lease end", async () => {
   const request = await harness().run({ action: "request", licenseId: "owned-license", page: 1, durationMonths: 2 });
   assert.equal(request.proposed.operation, "request-lease-extension");
@@ -209,6 +217,16 @@ test("the approved settings command uses its exact source body once and verifies
   assert.equal(h.state.bodies[0].options.accessToken, "secret-token");
   await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LEASE_ACTION_CONFIRMATION_INVALID" });
   assert.equal(h.state.writes, 1);
+});
+
+test("settings write results label future defaults whether verified or unconfirmed", async () => {
+  for (const writeMode of ["ok", "no-change"]) {
+    const h = executionHarness({ settingsDefaultsLabel: true, writeMode });
+    const preview = await h.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
+    const result = await h.confirm({ confirmationId: preview.confirmationId });
+    assert.equal(result.state, writeMode === "ok" ? "verified" : "unconfirmed");
+    assert.equal(result.scope, "future defaults only");
+  }
 });
 
 test("extension requests stay review-only even when the deployment opts in", async () => {

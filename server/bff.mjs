@@ -1842,6 +1842,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // End-lease is the one production action: the deployment flag, the tenant
     // owner wallet, a preview id, and the typed acknowledgement all have to hold.
     liveAccepted: runtimeConfig.providerWritesOptedIn,
+    settingsDefaultsLabel: env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED === "1",
     endLeaseLiveAccepted: env.UNETWORK_LIVE_MUTATIONS === "1",
     assertTenantOwner: session => {
       const tenant = tenantDirectory.resolveSession(session);
