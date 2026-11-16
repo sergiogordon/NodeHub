@@ -26,10 +26,10 @@ export function createD1OperatorBulkWritePacer({ db, tenantId, sleep, now = Date
       await sleep(MIN_INTERVAL_MS);
       waited += MIN_INTERVAL_MS;
     }
-    let outcome, failure, retryAfter = 0;
+    let outcome, failure, failed = false, retryAfter = 0;
     try { outcome = await write(); }
     catch (error) {
-      failure = error;
+      failed = true; failure = error;
       if (error?.status === 429 || error?.code === 'PROVIDER_HTTP_429') {
         retryAfter = Number.isFinite(error.retryAfterMs) ? Math.max(0, Math.min(86400000, error.retryAfterMs)) : 0;
       }
@@ -40,7 +40,7 @@ export function createD1OperatorBulkWritePacer({ db, tenantId, sleep, now = Date
         .bind(now() + Math.max(MIN_INTERVAL_MS, retryAfter), tenantId, IN_FLIGHT).first();
       if (!row) throw new Error('BULK_PACER_UNAVAILABLE');
     } catch { blocked = true; throw new Error('BULK_PACER_UNAVAILABLE'); }
-    if (failure) throw failure;
+    if (failed) throw failure;
     return outcome;
   };
 }

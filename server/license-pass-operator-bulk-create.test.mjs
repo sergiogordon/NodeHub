@@ -6,10 +6,10 @@ import { createD1OperatorBulkWritePacer } from './storage/d1-license-pass-operat
 import { createD1BulkItemLedger } from './storage/d1-license-pass-bulk-ledger.mjs';
 import { executeAuditedBulkCreates } from './license-pass-operator-bulk-audited-create.mjs';
 
-async function setup(t, licenseCount = 1) {
+async function setup(t, licenseCount = 1, groupData = []) {
   t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'info', () => {});
-  const h = d1ReadyHarness({ licenseCount, envPatch: { NODEHUB_LICENSE_PASS_BULK_ENABLED: '1', NODEHUB_LICENSE_PASS_CREATE_HARDENING: '1' } });
+  const h = d1ReadyHarness({ licenseCount, groupData, envPatch: { NODEHUB_LICENSE_PASS_BULK_ENABLED: '1', NODEHUB_LICENSE_PASS_CREATE_HARDENING: '1' } });
   t.after(h.close);
   const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: licenseCount });
   await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: licenseCount, expectedRevision: pass.widget.revision });
@@ -100,6 +100,28 @@ test('null multi-create response quarantines every dispatched item', async t => 
   assert.deepEqual(results.map(row => row.status), ['unknown_retry', 'unknown_retry']);
   assert.equal(h.metrics.bulkCalls, 1);
   assert.ok((await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 })).every(row => row.state === 'quarantined_uncertain_create'));
+});
+
+test('coordinated create separates different saved group terms', async t => {
+  const { executeBoundBulkCreates } = await import('./license-pass-operator-bulk-create.mjs');
+  const { h, pass, bulkExecution } = await setup(t, 2, [{ id: 'synthetic-group', name: 'Synthetic group', licenseIds: ['synthetic-0'] }]);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  await h.feature.ownerPassUpdate({ tenantId: h.tenantId }, { action: 'wallet-configure', widgetId: config.widgetId, expectedRevision: config.revision,
+    explicitOptIn: true, inventoryLimit: 2, readyLeaseLimit: 2, groupOverrides: [{ groupId: 'synthetic-group', leaseTerms: { sharePercentage: 60 } }], name: config.name });
+  const current = await h.store.readConfigByWidget(config.widgetId);
+  await h.feature.ownerPassUpdate({ tenantId: h.tenantId }, { action: 'refresh-pool', widgetId: config.widgetId, expectedRevision: current.revision });
+  const ids = (await h.store.listPool(h.tenantId, { widgetId: pass.widget.widgetId, limit: 10 })).map(row => row.licenseId), calls = [];
+  h.faults.beforeBulk = async req => calls.push({ ids: req.body.license_ids, share: req.body.sharePercentage, at: h.now() });
+  const results = await executeBoundBulkCreates({ env: h.env, context: { tenantId: h.tenantId }, ids, widgetId: pass.widget.widgetId,
+    tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, store: h.store, feature: h.feature,
+    now: h.now, dryRun: false, getProviderSession: async () => ({ tenantId: h.tenantId, subjectId: `owner-${h.tenantId}`, walletAddress: h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: bulkExecution.readPoint, readLeaseCode: async (_session, id) => h.leases.get(id) ?? null, pacedWrite: bulkExecution.pacedWrite });
+  assert.deepEqual(results.map(row => row.status), ['created', 'created']);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(call => call.share).sort(), [45, 60]);
+  assert.ok(calls.every(call => call.ids.length === 1));
+  assert.ok(calls[1].at - calls[0].at >= 2000);
 });
 
 test('bulk RPC flag selects a guarded singleton bulk create with readback', async t => {

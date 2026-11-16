@@ -62,3 +62,13 @@ test('a stranded fence does not expire or permit another write', async t => {
   await assert.rejects(paced(async () => { called = true; }), /BULK_PACER_BUSY/);
   assert.equal(called, false);
 });
+
+test('a falsy thrown value remains a failed write and still advances pacing', async t => {
+  const db = createSqliteD1(); t.after(() => db.close());
+  db.exec('CREATE TABLE license_pass_admin_write_pacing (tenant_id TEXT PRIMARY KEY, next_write_at INTEGER NOT NULL)');
+  const paced = createD1OperatorBulkWritePacer({ db, tenantId: 'tenant', now: () => 100, sleep: async () => {} });
+  let caught = false;
+  try { await paced(async () => { throw null; }); } catch (error) { caught = true; assert.equal(error, null); }
+  assert.equal(caught, true);
+  assert.equal((await db.prepare('SELECT next_write_at FROM license_pass_admin_write_pacing WHERE tenant_id = ?').bind('tenant').first()).next_write_at, 2100);
+});
