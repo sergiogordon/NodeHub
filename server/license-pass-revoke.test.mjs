@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { d1ReadyHarness, openWalletPass, SITE } from "./test-fixtures/license-pass-burst.mjs";
 import { createInMemoryLicensePassStore, LICENSE_PASS_ROUTE_INVENTORY, LICENSE_PASS_REVOKE_ROUTE } from "./license-pass.mjs";
-import { licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
+import { confirmRevokeListProof, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
 import { getLeaseWriteCommand } from "./lease-actions.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { createAdminTermsCommands } from "./license-pass-admin-terms.mjs";
@@ -38,7 +38,7 @@ async function issuedPass(t, { envPatch = ENABLED, attest = () => true, licenseC
     provider.endCalls.push(structuredClone(request.body));
     if (!provider.ignoreEnd) {
       if (safe) h.leases.delete(request.body.licenseId);
-      Object.assign(h.rows.get(request.body.licenseId), safe ? { isLeased: false, isBound: false, leaseState: "not_leased" } : { isLeased: false, leaseTo: null, leaseFrom: null });
+      Object.assign(h.rows.get(request.body.licenseId), safe ? { isLeased: false, isBound: false, leaseState: "not_leased", leaseTo: null } : { isLeased: false, leaseTo: null, leaseFrom: null });
     }
     if (provider.failEndRequest) throw new Error("SYNTHETIC_LOST_RESPONSE");
     return { value: safe ? true : null };
@@ -734,7 +734,7 @@ for (const outcome of ['success', 'error', 'missing', 'null', 'timeout']) {
       assert.deepEqual(req.body, { license_ids: [s.reservation.license_id] });
       if (outcome === 'success' || outcome === 'timeout') {
         s.h.leases.delete(s.reservation.license_id);
-        Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: false, isBound: false, leaseState: 'not_leased' });
+        Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: false, isBound: false, leaseState: 'not_leased', leaseTo: null });
       }
       if (outcome === 'timeout') throw new Error('SYNTHETIC_TIMEOUT');
       return { value: outcome === 'null' ? null : outcome === 'missing' ? [] : [{ license_id: s.reservation.license_id, success: outcome === 'success', error: outcome === 'success' ? null : 'rejected' }] };
@@ -796,7 +796,7 @@ test('bound bulk revoke batches locked items and confirms each fake-provider res
     assert.equal(locked.length, 2);
     for (const id of req.body.license_ids) {
       s.h.leases.delete(id);
-      Object.assign(s.h.rows.get(id), { isLeased: false, isBound: false, leaseState: 'not_leased' });
+      Object.assign(s.h.rows.get(id), { isLeased: false, isBound: false, leaseState: 'not_leased', leaseTo: null });
     }
     return { value: req.body.license_ids.map(license_id => ({ license_id, success: true, error: null })) };
   };
@@ -826,7 +826,7 @@ test('coordinated revoke quarantines error and missing rows and excludes a flagg
     if (path !== '/rest/v1/rpc/licenses_bulk_end_license_leases') return null;
     calls.push(req.body.license_ids);
     s.h.leases.delete(ids[0]);
-    Object.assign(s.h.rows.get(ids[0]), { isLeased: false, isBound: false, leaseState: 'not_leased' });
+    Object.assign(s.h.rows.get(ids[0]), { isLeased: false, isBound: false, leaseState: 'not_leased', leaseTo: null });
     return { value: [{ license_id: ids[0], success: true, error: null }, { license_id: ids[1], success: false, error: 'rejected' }] };
   };
   const args = { env: s.h.env, ids, tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet,
@@ -858,7 +858,7 @@ test('coordinated revoke defers the next batch after an HTTP-style 429', async t
     if (calls.length === 1) throw Object.assign(new ProviderError('PROVIDER_HTTP_429', 429), { retryAfterMs: 7000 });
     for (const id of req.body.license_ids) {
       s.h.leases.delete(id);
-      Object.assign(s.h.rows.get(id), { isLeased: false, isBound: false, leaseState: 'not_leased' });
+      Object.assign(s.h.rows.get(id), { isLeased: false, isBound: false, leaseState: 'not_leased', leaseTo: null });
     }
     return { value: req.body.license_ids.map(license_id => ({ license_id, success: true, error: null })) };
   };
@@ -963,4 +963,68 @@ test('bound bulk revoke persists provider backoff in the shared D1 schedule', as
   assert.equal(pacing.next_write_at, before + 7000);
   const pool = await s.h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id = ?').bind(s.reservation.entry_id).first();
   assert.equal(pool.state, 'quarantined_uncertain_create');
+});
+
+
+test("confirm list proof accepts unleased rows and rejects contradictions", () => {
+  for (const leaseTo of [undefined, null, "", " ", "2030-01-01"]) for (const leaseState of [undefined, null, "", " ", "not_leased"]) {
+    assert.equal(confirmRevokeListProof({ isLeased: false, isBound: true, leaseTo, leaseState }), true);
+  }
+  assert.equal(confirmRevokeListProof({ isLeased: false, leaseTo: "2030-01-01" }), true);
+  for (const leaseState of ["leased", "awaiting_claim", "leased_device", "leased_no_device"]) assert.equal(confirmRevokeListProof({ isLeased: false, leaseState }), false);
+  for (const row of [null, {}, { isLeased: true }]) assert.equal(confirmRevokeListProof(row), false);
+});
+
+test("operator confirms a bound unleased row and retains unknown pool lease state", async t => {
+  const s = await issuedPass(t, { envPatch: OPERATOR_ENABLED, safe: true });
+  const live = structuredClone(s.h.leases.get(s.reservation.license_id));
+  let reads = 0;
+  s.h.faults.leaseReadOverride = () => {
+    if (++reads === 1) return live;
+    Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: false, isBound: true, leaseState: null, leaseTo: "2030-01-01" });
+    return null;
+  };
+  const result = await s.h.feature.operatorRevoke({ licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-bound-confirm" });
+  assert.equal(result.status, "revoked");
+  assert.equal((await s.h.db.prepare("SELECT lease_state FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first()).lease_state, "unknown");
+});
+
+test("operator retries a failed list proof and records bounded observations", async t => {
+  const s = await issuedPass(t, { envPatch: OPERATOR_ENABLED, safe: true });
+  const live = structuredClone(s.h.leases.get(s.reservation.license_id));
+  let reads = 0;
+  s.h.faults.leaseReadOverride = () => {
+    if (++reads === 1) return live;
+    Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: false, isBound: true, leaseState: "awaiting_claim", leaseTo: null });
+    return null;
+  };
+  const warnings = [];
+  t.mock.method(console, "warn", line => warnings.push(JSON.parse(line)));
+  const start = s.h.now();
+  const result = await s.h.feature.operatorRevoke({ licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-failed-list" });
+  assert.equal(result.reasonCode, "LIST_PROOF_FAILED");
+  assert.equal(s.h.now() - start, 30000);
+  assert.equal(reads, 3);
+  assert.deepEqual(warnings.find(x => x.reasonCode === "LIST_PROOF_FAILED" && "isLeased" in x), { event: "license_pass_revoke_unknown_retry", reasonCode: "LIST_PROOF_FAILED", isLeased: false, isBound: true, leaseStatePresent: true, leaseState: "awaiting_claim", leaseToPresent: true, leaseToNonEmpty: false });
+  assert.equal((await s.h.db.prepare("SELECT reason_code FROM license_pass_operator_revoke_audit ORDER BY rowid DESC LIMIT 1").first()).reason_code, "LIST_PROOF_FAILED");
+});
+
+test("operator retries list proof and accepts recovery only with another null lease", async t => {
+  for (const secondLeasePresent of [false, true]) await t.test(String(secondLeasePresent), async t => {
+    const s = await issuedPass(t, { envPatch: OPERATOR_ENABLED, safe: true });
+    const live = structuredClone(s.h.leases.get(s.reservation.license_id));
+    let reads = 0;
+    s.h.faults.leaseReadOverride = () => {
+      reads++;
+      if (reads === 1) return live;
+      Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: reads === 2, isBound: true, leaseState: null, leaseTo: null });
+      return reads === 3 && secondLeasePresent ? live : null;
+    };
+    const start = s.h.now();
+    const result = await s.h.feature.operatorRevoke({ licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-retry-recovery" });
+    assert.equal(result.status, secondLeasePresent ? "unknown_retry" : "revoked");
+    if (secondLeasePresent) assert.equal(result.reasonCode, "LEASE_STILL_PRESENT");
+    assert.equal(s.h.now() - start, 30000);
+    assert.equal(reads, 3);
+  });
 });

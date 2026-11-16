@@ -2,7 +2,7 @@ import { createLicensePassOpsAlert } from "./license-pass-ops-alert.mjs";
 import { runBoundReissue } from "./license-pass-reissue-provider.mjs";
 import { licensePassReissueEnabledFromEnv } from "./license-pass-reissue.mjs";
 import { requiresCCVAdmission } from './license-pass-admission.mjs';
-import { LICENSE_PASS_REVOKE_LOCK_MS, LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, LICENSE_PASS_REVOKE_TRANSITIONS, LICENSE_PASS_REVOKED_REASON_PREFIX, LICENSE_PASS_REVOKED_REASONS, createRevokeLockOwner, isRevokedAllocationReason, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState, strictRevokeAttribution } from "./license-pass-revoke.mjs";
+import { LICENSE_PASS_REVOKE_LOCK_MS, LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, LICENSE_PASS_REVOKE_TRANSITIONS, LICENSE_PASS_REVOKED_REASON_PREFIX, LICENSE_PASS_REVOKED_REASONS, confirmRevokeListProof, createRevokeLockOwner, isRevokedAllocationReason, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState, strictRevokeAttribution } from "./license-pass-revoke.mjs";
 /**
  * License Pass Widget: the claim, the reservation, and the owner's control of it.
  *
@@ -4499,6 +4499,7 @@ export function createLicensePass({
         }
         if (safeReadback) {
           let reasonCode = "REVOKE_CHECK_FAILED";
+          let failedListObservation = null;
           try {
             if (typeof readLeaseCode !== "function" || typeof store.readSafeRevocation !== "function"
               || typeof store.noteRevocationProviderSuccess !== "function" || typeof store.quarantineUncertainRevoke !== "function") throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
@@ -4567,14 +4568,31 @@ export function createLicensePass({
               if (lease !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
             }
             reasonCode = "PROVIDER_READ_FAILED";
-            const row = await readRow();
-            reasonCode = "LIST_PROOF_FAILED";
-            if (!licenseLeaseEnded(row, now(), { safeReadback: true })) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
-            await waitForConfirm();
-            reasonCode = "PROVIDER_READ_FAILED";
-            lease = await readLease();
-            reasonCode = "LEASE_STILL_PRESENT";
-            if (lease !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            let row = await readRow();
+            let delayedProof = false;
+            if (!confirmRevokeListProof(row)) {
+              failedListObservation = row;
+              await waitForConfirm();
+              delayedProof = true;
+              reasonCode = "PROVIDER_READ_FAILED";
+              lease = await readLease();
+              reasonCode = "LEASE_STILL_PRESENT";
+              if (lease !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              reasonCode = "PROVIDER_READ_FAILED";
+              row = await readRow();
+              reasonCode = "LIST_PROOF_FAILED";
+              if (!confirmRevokeListProof(row)) {
+                failedListObservation = row;
+                throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              }
+            }
+            if (!delayedProof) {
+              await waitForConfirm();
+              reasonCode = "PROVIDER_READ_FAILED";
+              lease = await readLease();
+              reasonCode = "LEASE_STILL_PRESENT";
+              if (lease !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            }
             reasonCode = "REVOKE_CHECK_FAILED";
             if (operatorRequest && !ledger.provider_succeeded_at) {
               if (typeof store.noteRevocationReadbackConfirmed !== "function" || await store.noteRevocationReadbackConfirmed({ tenantId: config.tenantId, reservationId: reservation.reservationId, lockOwner, confirmedAt: stamp() }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
@@ -4583,7 +4601,7 @@ export function createLicensePass({
             if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 10080) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
             const updatedAt = stamp();
             const outcome = await store.revokeIssuedReservation({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId,
-              licenseId: reservation.licenseId, reason: `${LICENSE_PASS_REVOKED_REASON_PREFIX}${body.reason}`, poolLeaseState: "not_leased", lockOwner, updatedAt,
+              licenseId: reservation.licenseId, reason: `${LICENSE_PASS_REVOKED_REASON_PREFIX}${body.reason}`, poolLeaseState: revokedPoolLeaseState(row), lockOwner, updatedAt,
               safeReadback: true, cooldownUntil: new Date(now() + minutes * 60000).toISOString() });
             if (!outcome?.revoked) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
             settled = true;
@@ -4592,7 +4610,16 @@ export function createLicensePass({
           } catch (error) {
             try { await store.quarantineUncertainRevoke({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId, lockOwner, updatedAt: stamp() }); } catch { /* assigned remains non-allocatable */ }
             if (operatorRequest && error?.code === "LICENSE_PASS_LEASE_NOT_ATTRIBUTABLE") return { status: "refused", reasonCode: "LEASE_NOT_ATTRIBUTABLE" };
-            console.warn(JSON.stringify({ event: "license_pass_revoke_unknown_retry", reasonCode }));
+            const observation = failedListObservation ? {
+              isLeased: typeof failedListObservation.isLeased === "boolean" ? failedListObservation.isLeased : null,
+              isBound: typeof failedListObservation.isBound === "boolean" ? failedListObservation.isBound : null,
+              leaseStatePresent: Object.hasOwn(failedListObservation, "leaseState"),
+              ...(typeof failedListObservation.leaseState === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(failedListObservation.leaseState)
+                ? { leaseState: failedListObservation.leaseState } : {}),
+              leaseToPresent: Object.hasOwn(failedListObservation, "leaseTo"),
+              leaseToNonEmpty: typeof failedListObservation.leaseTo === "string" && failedListObservation.leaseTo.trim().length > 0,
+            } : {};
+            console.warn(JSON.stringify({ event: "license_pass_revoke_unknown_retry", reasonCode, ...observation }));
             return { status: "unknown_retry", reasonCode };
           }
         }
