@@ -1,37 +1,51 @@
-# License Pass operator bulk work (not yet exposed)
+# License Pass bulk create and revoke
 
-The operator bulk runners are internal and are not HTTP endpoints. Do not
-merge or deploy this work until route authentication, per-item audit and
-idempotency, and end-to-end tests are complete.
+The server exposes two POST routes:
 
-`NODEHUB_LICENSE_PASS_BULK_ENABLED` defaults off. Execution also requires the
-existing create or revoke gates. `NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED` defaults
-off; with it off the runners use the existing single-license provider RPCs.
-With it on, the hardened create and safe revoke paths currently send a
-single license in each bulk RPC. The create contract is documented in
-`license-pass-bulk-prepared.md`. The source-observed bulk-end request uses
-`license_ids` and returns rows with `license_id`, `success`, and `error`;
-independent safe-revoke readbacks remain required. Missing, malformed, or null
-responses do not establish success. The RPC adapter does not yet combine
-multiple independently locked targets into one request.
+- `/api/license-pass/admin/bulk-create` uses the existing admin-tools owner
+  session and same-origin checks. Its JSON body contains `ids`, `widgetId`,
+  `idempotencyKey`, and optional `dryRun`.
+- `/api/operator/license-pass/bulk-revoke` uses the scoped operator revoke
+  capability from the existing operator route. Its JSON body contains `ids`,
+  `reason`, `idempotencyKey`, optional `targetKind` (`license` or `lead`), and
+  optional `dryRun`. The server resolves the tenant and owner from durable
+  reservation data; the request does not choose an owner.
 
-The write pacer shares the durable per-tenant schedule with admin alias
-writes, with at least two seconds between writes and Retry-After deferral on
-429. `NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE` is capped at 10; this limits
-runner groups, not a multi-license RPC. No response or audit should contain a
-lease code. An ambiguous write stays quarantined and is not automatically
-retried.
+Create follows the browser owner boundary because it adds stock to an owner's
+pass. Revoke follows the operator boundary because an operator can address
+reservations independently of a browser session. The operator endpoint does
+not grant browser CORS access. IDs are explicitly supplied and checked using
+fresh per-license reads; the bulk paths do not enumerate `licenses_get_all_ids`.
 
-Migration `0062_license_pass_bulk_item_ledger.sql` adds the item ledger; it
-has not been applied to a deployed database. Pending keys are permanent fences
-because a process can fail after dispatch. The internal audited-create wrapper
-uses the ledger, but route integration and complete replay coverage remain
-unfinished. Revoke already uses the operator revoke audit and idempotency path;
-a bulk route must also audit skipped and refused items.
+`dryRun` defaults to true. Execution requires `dryRun: false` and
+`NODEHUB_LICENSE_PASS_BULK_ENABLED=1`, in addition to the existing issuing or
+operator-revoke gates, live mutation gate, freeze, owner checks, and durable
+storage. Both `NODEHUB_LICENSE_PASS_BULK_ENABLED` and
+`NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED` default off. Neither is set by the
+repository's production configuration.
 
-The planned create route must use the same authenticated owner and same-origin
-checks as the existing admin tools. The planned revoke route must use the
-operator revoke token and route boundary, because it can resolve operator
-requests independently of a browser owner session. Neither route has been
-implemented yet. Both must default to dry-run and require `dryRun: false`, the
-bulk execution flag, and all existing action-specific write gates to execute.
+With the RPC flag off, the runners use the existing single-license RPCs. With
+it on, guarded create and revoke use the corresponding bulk RPC with one
+license per call. This deliberately retains the existing per-item locks,
+attribution, fresh pre-dispatch checks, and readbacks; it does not combine
+multiple independently locked items into one provider request. The create
+contract is documented in `license-pass-bulk-prepared.md`. The source-observed
+bulk-end body contains `license_ids`, and its rows contain `license_id`,
+`success`, and `error`. The bulk-end contract is bundle-derived and has not
+been live-tested. Missing, empty, malformed, null, or timed-out responses do
+not establish success; ambiguous writes remain quarantined and are not
+retried automatically.
+
+Results preserve submission order and include an `id` and one of `created`,
+`revoked`, `refused`, `unknown_retry`, or `skipped` with a reason. Provider
+lease codes are never returned or logged. The per-item key fence and audit
+record are durable, and an interrupted attempt does not become eligible for a
+second dispatch. The revoke path also uses its existing operator audit and
+replay protections. `NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE` caps runner groups
+at 10. The shared per-tenant durable write schedule enforces at least two
+seconds between provider writes and honors Retry-After on 429 responses.
+
+Migration `0062_license_pass_bulk_item_ledger.sql` is additive and has not
+been applied to a deployed database. A deployment must not enable these flags
+until the migration, provider behavior, and operational rollout have been
+separately reviewed. **DO NOT MERGE/DEPLOY.**
