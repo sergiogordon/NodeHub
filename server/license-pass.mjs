@@ -4362,8 +4362,10 @@ export function createLicensePass({
               const dispatchEnd = async () => {
                 if (operatorRequest && operator.bulkExecution) {
                   if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== "1" || env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1"
-                    || !licensePassRevokeEnabledFromEnv(env) || env.UNETWORK_LIVE_MUTATIONS !== "1") throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+                    || !licensePassRevokeEnabledFromEnv(env) || env.UNETWORK_LIVE_MUTATIONS !== "1"
+                    || env.NODEHUB_LICENSE_PASS_WRITES_FROZEN === "1") throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
                   if (performance.now() + configuredDelay + 3000 > deadline) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+                  session = await boundedRead(() => getProviderSession(config.tenantId));
                   const freshRow = await readRow();
                   const freshLease = await readLease();
                   if (freshRow.flagged !== false || freshRow.inTransit !== false || freshRow.isBound !== false

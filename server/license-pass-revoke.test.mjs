@@ -682,3 +682,21 @@ test('bulk-bound revoke quarantines when the fresh row becomes flagged', async t
   const row = await s.h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id = ?').bind(s.reservation.entry_id).first();
   assert.equal(row.state, 'quarantined_uncertain_create');
 });
+
+test('bound bulk revoke combines fresh target resolution with the audited safe path', async t => {
+  const { executeBoundBulkRevokes } = await import('./license-pass-operator-bulk-revoke.mjs');
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });
+  let paced = 0;
+  const args = { env: s.h.env, ids: [s.reservation.license_id], tenantId: s.h.tenantId,
+    subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, store: s.h.store, feature: s.h.feature,
+    reason: 'ADMIN', idempotencyKey: 'synthetic-bulk-revoke-batch', now: s.h.now,
+    getProviderSession: async () => ({ tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: async (_session, id) => ({ ...s.h.rows.get(id), flagged: false, inTransit: false }),
+    readLeaseCode: async (_session, id) => s.h.leases.get(id) ?? null,
+    pacedWrite: async write => { paced++; return write(); } };
+  assert.deepEqual(await executeBoundBulkRevokes(args), [{ id: s.reservation.license_id, status: 'revoked' }]);
+  assert.equal(paced, 1);
+  assert.equal(s.provider.endCalls.length, 1);
+  const audit = (await s.h.db.prepare('SELECT status, provider_end_called FROM license_pass_operator_revoke_audit').all()).results;
+  assert.deepEqual(audit.map(row => ({ ...row })), [{ status: 'revoked', provider_end_called: 1 }]);
+});
