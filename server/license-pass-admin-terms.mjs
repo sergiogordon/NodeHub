@@ -10,8 +10,8 @@ export function createAdminTermsCommands({ env = {}, sessions, assertOwner, read
     await assertOwner(session);
     return session;
   }
-  async function currentTarget(context, session, reservationId) {
-    const target = await readTarget(session, reservationId);
+  async function currentTarget(context, session, reservationId, allowRecovery = false) {
+    const target = await readTarget(session, reservationId, { allowRecovery });
     if (!target || target.reservationId !== reservationId || target.tenantId !== session.tenantId) return null;
     if (await sessions.requireSession(context) !== session) return null;
     await assertOwner(session);
@@ -38,7 +38,7 @@ export function createAdminTermsCommands({ env = {}, sessions, assertOwner, read
       const session = await owner(context);
       const preview = await previews.read({ id: previewId, tenantId: session.tenantId, subjectId: session.subjectId, walletAddress: session.walletAddress.toLowerCase() });
       if (!preview || (!preview.started && preview.expiresAt <= now())) return refused("TERMS_PREVIEW_REQUIRED");
-      const target = await currentTarget(context, session, preview.reservationId);
+      const target = await currentTarget(context, session, preview.reservationId, true);
       if (!target) return refused("TERMS_TARGET_UNAVAILABLE");
       const claimed = await previews.claim({ id: previewId, tenantId: session.tenantId, subjectId: session.subjectId, walletAddress: session.walletAddress.toLowerCase(), now: now() });
       if (!claimed || claimed.reservationId !== preview.reservationId) return refused("TERMS_PREVIEW_REQUIRED");

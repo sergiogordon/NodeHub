@@ -3150,18 +3150,22 @@ export function createLicensePass({
   }
 
   const feature = {
-    async ownerTermsTarget(context, reservationId) {
+    async ownerTermsTarget(context, reservationId, { allowRecovery = false } = {}) {
       if (env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") throw invalid("ADMIN_TOOLS_DISABLED", 404);
       assertPattern(reservationId, /^[A-Za-z0-9_-]{8,64}$/, "LICENSE_PASS_PASS_NOT_FOUND", 404);
       const { session, tenantId } = await requireSession(context);
       const reservation = await readReservation(tenantId, reservationId);
       if (!reservation || reservation.ownerSubjectId !== session.subjectId || normalizedWallet(reservation.ownerWalletAddress) !== normalizedWallet(session.walletAddress)) return null;
+      const allocation = await readAllocation(tenantId, reservationId);
+      const issued = reservation.state === "assigned" && allocation?.state === "issued";
+      const recovering = allowRecovery && reservation.state === "released" && allocation?.state === "released" && allocation.reason === "REVOKED_REISSUE";
+      if (!issued && !recovering) return null;
       return { tenantId, reservationId, licenseId: reservation.licenseId };
     },
     async ownerTermsReissue(context, { reservationId, terms, reissueId } = {}) {
       if (env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
       if (typeof reissueId !== "string" || !/^[0-9a-f]{64}$/.test(reissueId)) return { status: "refused", reasonCode: "TERMS_PREVIEW_REQUIRED" };
-      const target = await feature.ownerTermsTarget(context, reservationId);
+      const target = await feature.ownerTermsTarget(context, reservationId, { allowRecovery: true });
       if (!target) return { status: "refused", reasonCode: "TERMS_TARGET_UNAVAILABLE" };
       const validated = validatedPassTerms(terms);
       return feature.operatorRevoke({ action: "reissue", licenseId: target.licenseId, allocationId: reservationId, reason: "ADMIN", dryRun: false, idempotencyKey: reissueId },

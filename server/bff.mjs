@@ -4235,7 +4235,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           } else {
             if (licensePassWritesFrozen && url.pathname.endsWith("/confirm")) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
             const commands = createAdminTermsCommands({ env, sessions: accountSessions, assertOwner: assertTenantOwner,
-              readTarget: async (_session, reservationId) => licensePass.ownerTermsTarget(sessionContext, reservationId),
+              readTarget: async (_session, reservationId, options) => licensePass.ownerTermsTarget(sessionContext, reservationId, options),
               previews: createD1AdminTermsPreviews(db),
               reissue: async ({ target, terms, reissueId }) => licensePass.ownerTermsReissue(sessionContext, { reservationId: target.reservationId, terms, reissueId }) });
             if (url.pathname.endsWith("/preview")) {

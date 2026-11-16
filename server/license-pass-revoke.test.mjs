@@ -599,7 +599,7 @@ test("owner terms action delegates to reissue with selected terms", async t => {
   const terms = { durationMonths: 3, sharePercentage: 60, minUptimePercentage: 40, marketplaceOn: false };
   const session = { tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet };
   const commands = createAdminTermsCommands({ env: s.h.env, now: s.h.now, sessions: { requireSession: async () => session }, assertOwner: async () => {},
-    readTarget: async (_session, id) => s.h.feature.ownerTermsTarget({}, id), previews: createD1AdminTermsPreviews(s.h.db),
+    readTarget: async (_session, id, options) => s.h.feature.ownerTermsTarget({}, id, options), previews: createD1AdminTermsPreviews(s.h.db),
     reissue: async ({ target, terms: selected, reissueId }) => s.h.feature.ownerTermsReissue({}, { reservationId: target.reservationId, terms: selected, reissueId }) });
   const preview = await commands.preview({}, { reservationId: s.reservation.reservation_id, terms });
   assert.equal(preview.status, "preview");
@@ -609,6 +609,9 @@ test("owner terms action delegates to reissue with selected terms", async t => {
   const result = await commands.confirm({}, { previewId: preview.previewId, confirm: true });
   assert.equal(result.status, "reissued");
   assert.equal(creates, 1);
+  assert.deepEqual(await commands.confirm({}, { previewId: preview.previewId, confirm: true }), result);
+  assert.equal(creates, 1);
+  assert.equal((await commands.preview({}, { reservationId: s.reservation.reservation_id, terms })).reasonCode, "TERMS_TARGET_UNAVAILABLE");
   const newAllocation = await s.h.db.prepare("SELECT reservation_id FROM license_pass_allocations WHERE reissued_from = ?").bind(s.reservation.reservation_id).first();
   assert.deepEqual((await s.h.store.readReservationById(newAllocation.reservation_id)).termsSnapshot, terms);
 });
