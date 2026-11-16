@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changePassTerms, licensePassAdminToolsEnabledFromEnv, settingsDefaultsOnlyResult, TERMS_CHANGE_WARNING, updatePassAlias } from "./license-pass-admin-tools.mjs";
+import { changePassTerms, licensePassAdminToolsEnabledFromEnv, previewPassTerms, settingsDefaultsOnlyResult, TERMS_CHANGE_WARNING, updatePassAlias } from "./license-pass-admin-tools.mjs";
 
 test("License Pass admin tools are off unless the flag is exactly the string 1", () => {
   assert.equal(licensePassAdminToolsEnabledFromEnv(), false);
@@ -89,4 +89,16 @@ test("terms change requires an enabled flag, explicit confirmation and consumed 
 
 test("settings response identifies future defaults only", () => {
   assert.deepEqual(settingsDefaultsOnlyResult({ status: "saved" }), { status: "saved", scope: "future defaults only" });
+});
+
+test("terms preview validates and records the terms before returning its warning", async () => {
+  const terms = { sharePercentage: 50, durationMonths: 12, minUptimePercentage: 30, marketplaceOn: false };
+  let stored;
+  const args = { env: { NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" }, terms, savePreview: async value => { stored = value; return "preview"; } };
+  const result = await previewPassTerms(args);
+  assert.equal(result.status, "preview");
+  assert.deepEqual(stored, terms);
+  assert.equal(result.warning, TERMS_CHANGE_WARNING);
+  assert.equal((await previewPassTerms({ ...args, terms: { ...terms, durationMonths: 13 } })).reasonCode, "TERMS_INVALID");
+  assert.equal((await previewPassTerms({ ...args, env: {} })).reasonCode, "ADMIN_TOOLS_DISABLED");
 });

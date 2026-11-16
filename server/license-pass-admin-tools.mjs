@@ -1,3 +1,5 @@
+import { validatedPassTerms } from "./license-pass-policy.mjs";
+
 // License Pass admin tools are unavailable unless explicitly enabled.
 // Routes using this flag must also require the existing owner session and
 // verify ownership of the selected license; the flag is not authorization.
@@ -35,6 +37,20 @@ export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow
 }
 
 export const TERMS_CHANGE_WARNING = "A new code will be created with a new window of at most 12 months from now. The device will be unbound and must re-claim.";
+
+export async function previewPassTerms({ env = {}, terms, savePreview } = {}) {
+  if (!licensePassAdminToolsEnabledFromEnv(env)) return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
+  if (!terms || typeof terms !== "object" || Array.isArray(terms)
+    || !["sharePercentage", "durationMonths", "minUptimePercentage", "marketplaceOn"].every(key => Object.hasOwn(terms, key))
+    || Object.keys(terms).some(key => !["sharePercentage", "durationMonths", "minUptimePercentage", "marketplaceOn"].includes(key))) return { status: "refused", reasonCode: "TERMS_INVALID" };
+  let validated;
+  try { validated = validatedPassTerms(terms); } catch { return { status: "refused", reasonCode: "TERMS_INVALID" }; }
+  if (typeof savePreview !== "function") return { status: "refused", reasonCode: "TERMS_PREVIEW_UNAVAILABLE" };
+  let previewId;
+  try { previewId = await savePreview(validated); } catch { return { status: "refused", reasonCode: "TERMS_PREVIEW_UNAVAILABLE" }; }
+  if (typeof previewId !== "string" || !previewId) return { status: "refused", reasonCode: "TERMS_PREVIEW_UNAVAILABLE" };
+  return { status: "preview", previewId, terms: validated, warning: TERMS_CHANGE_WARNING };
+}
 
 // The route must bind and consume its preview to the owner and exact target.
 // The reissue callback must be the existing durable, owner-bound reissue path.
