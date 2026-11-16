@@ -36,6 +36,13 @@ been live-tested. Missing, empty, malformed, null, or timed-out responses do
 not establish success; ambiguous writes remain quarantined and are not
 retried automatically.
 
+`createLockedBulkRpcBatch` is an internal coordination building block tested
+with fake multi-row responses. It is not connected to either route. Its caller
+must retain each item's durable fence until settlement, revalidate every item
+inside the paced dispatch, and signal participants that exit before enqueueing.
+Route integration must preserve those guarantees before it can replace the
+current singleton requests.
+
 Results preserve submission order and include an `id` and one of `created`,
 `revoked`, `refused`, `unknown_retry`, or `skipped` with a reason. Provider
 lease codes are never returned or logged. The per-item key fence and audit
