@@ -5,6 +5,7 @@ import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { runBoundReissue } from "./license-pass-reissue-provider.mjs";
+import { changePassTerms, previewPassTerms } from "./license-pass-admin-tools.mjs";
 
 async function fixture(t, mode = "happy") {
   const db = createSqliteD1(); t.after(() => db.close()); db.exec(readMigrationSql());
@@ -86,6 +87,20 @@ test("admin terms reissue records the selected terms in the replacement reservat
   assert.equal((await runBoundReissue(f.args)).status, "reissued");
   const next = await f.store.readReservationById("reservation-new");
   assert.deepEqual(next.termsSnapshot, f.args.terms);
+});
+
+test("confirmed terms preview delegates to the durable reissue runner", async t => {
+  const f = await fixture(t);
+  f.args.env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED = "1";
+  const previews = new Map();
+  const preview = await previewPassTerms({ env: f.args.env, terms: f.args.terms, savePreview: async terms => { previews.set("preview", terms); return "preview"; } });
+  const args = { env: f.args.env, previewId: preview.previewId, consumePreview: async id => { const value = previews.get(id); previews.delete(id); return value; },
+    reissue: async terms => runBoundReissue({ ...f.args, adminTermsChange: true, terms }) };
+  assert.equal((await changePassTerms({ ...args, confirm: false })).reasonCode, "TERMS_CONFIRM_REQUIRED");
+  assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
+  assert.equal((await changePassTerms({ ...args, confirm: true })).status, "reissued");
+  assert.equal((await changePassTerms({ ...args, confirm: true })).reasonCode, "TERMS_PREVIEW_REQUIRED");
+  assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 1 });
 });
 
 test("bound reissue write gates refuse before acquiring a hold", async t => {
