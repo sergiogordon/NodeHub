@@ -9,7 +9,7 @@ test("reissue pool rebuild preserves data and every pool index and trigger", () 
     const migrations = readMigrations();
     db.exec(migrations.filter(row => row.name < "0060_").map(row => row.sql).join("\n"));
     const before = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'license_pass_pool' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY name").all();
-    assert.equal(before.length, 7);
+    assert.equal(before.length, 8);
     db.prepare(`INSERT INTO license_pass_pool (tenant_id, entry_id, license_id, lease_state, state, added_at, updated_at,
       cooldown_until, quarantined_at, quarantine_reason, create_dispatched_at, create_lease_id_hash, create_start_at, create_end_at,
       reconcile_null_reads, reconcile_first_null_at, reconcile_last_read_at, reconcile_next_at)
