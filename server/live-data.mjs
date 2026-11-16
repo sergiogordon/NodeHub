@@ -1002,8 +1002,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       }
       if (requestOptions.requireRawRevokeFields) {
         if (!Object.hasOwn(row, "leaseState")) delete target.leaseState;
-        if (freshIdentity.isBound === true && row.isBound !== false) target.isBound = true;
-        if (freshIdentity.isLeased === true && row.isLeased !== false) target.isLeased = true;
+        if (typeof row.isBound !== "boolean" && typeof freshIdentity.isBound === "boolean") target.isBound = freshIdentity.isBound;
+        if (typeof row.isLeased !== "boolean" && typeof freshIdentity.isLeased === "boolean") target.isLeased = freshIdentity.isLeased;
       }
       targets.push(target);
     }

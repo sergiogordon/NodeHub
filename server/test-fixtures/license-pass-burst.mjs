@@ -53,7 +53,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     now: () => clock,
     ...(fakeSleep ? { sleep: async ms => { clock += ms; } } : {}),
     sessions: { requireSession: async () => ({ tenantId: tenantId, subjectId: ownerSubjectId, walletAddress: ownerWallet, accessToken: "tok" }) },
-    readOwnedLicenses: async (_session, ids) => ids.map(id => rows.get(id)).filter(Boolean),
+    readOwnedLicenses: async (session, ids, options) => faults.readOwnedLicenses ? faults.readOwnedLicenses(session, ids, options) : ids.map(id => rows.get(id)).filter(Boolean),
     readWalletPassOptions: async session => ({
       owner: { subjectId: session.subjectId, walletAddress: ownerWallet },
       groups: groupData,
