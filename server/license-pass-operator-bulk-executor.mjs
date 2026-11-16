@@ -44,3 +44,47 @@ export async function executeOperatorBulkSingles({ env = {}, action, targets, ru
   }
   return output;
 }
+
+// The supplied factory coordinates one tenant's lock-owning operations. Each
+// item signals an early exit so its peers can dispatch without it. The small
+// revoke group leaves time for the mandatory delayed confirmation.
+export async function executeOperatorBulkCoordinated({ env = {}, action, targets, runSingle, quarantine, pacedWrite, batchFactory } = {}) {
+  if (action !== 'revoke' || !Array.isArray(targets) || typeof runSingle !== 'function'
+    || typeof quarantine !== 'function' || typeof pacedWrite !== 'function' || typeof batchFactory !== 'function') throw new TypeError('BULK_EXECUTOR_INVALID');
+  if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') return targets.map(({ id }) => ({ id, status: 'refused', reason: 'bulk_disabled' }));
+  const output = [], size = Math.min(3, operatorBulkBatchSize(env));
+  let halted = false;
+  for (let start = 0; start < targets.length; start += size) {
+    const haltedBeforeGroup = halted;
+    const group = targets.slice(start, start + size), eligible = group.filter(item => item?.status === 'eligible');
+    let outcomes = new Map();
+    if (!halted && eligible.length) {
+      let batch;
+      try { batch = batchFactory({ ids: eligible.map(item => item.licenseId), pacedWrite }); }
+      catch { batch = null; }
+      if (batch) {
+        const settled = await Promise.all(eligible.map(async target => {
+          let submitted = false;
+          const rpcBatch = { submit: (...args) => { submitted = true; return batch.submit(...args); } };
+          try { return [target, await runSingle({ action, licenseId: target.licenseId, pacedWrite, rpcBatch })]; }
+          catch { return [target, null]; }
+          finally { if (!submitted) batch.done(target.licenseId); }
+        }));
+        outcomes = new Map(settled);
+      }
+    }
+    for (const target of group) {
+      if (target?.status !== 'eligible') { output.push({ id: target?.id, status: 'skipped', reason: target?.reason ?? 'ineligible' }); continue; }
+      if (haltedBeforeGroup) { output.push({ id: target.id, status: 'skipped', reason: 'quarantine_unavailable' }); continue; }
+      const result = outcomes.get(target);
+      if (result?.status === 'revoked') output.push({ id: target.id, status: 'revoked' });
+      else if (result?.status === 'refused' && result?.httpStatus !== 429 && result?.code !== 'PROVIDER_HTTP_429') output.push({ id: target.id, status: 'refused' });
+      else {
+        try { if (await quarantine({ action, licenseId: target.licenseId }) !== true) halted = true; }
+        catch { halted = true; }
+        output.push({ id: target.id, status: 'unknown_retry' });
+      }
+    }
+  }
+  return output;
+}

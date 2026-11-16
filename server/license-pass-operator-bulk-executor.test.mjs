@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeOperatorBulkSingles, operatorBulkBatchSize } from './license-pass-operator-bulk-executor.mjs';
+import { executeOperatorBulkSingles, executeOperatorBulkCoordinated, operatorBulkBatchSize } from './license-pass-operator-bulk-executor.mjs';
 import { createBulkWritePacer } from './license-pass-operator-bulk-pacing.mjs';
 import { createProviderHttp } from './provider-http.mjs';
+import { createLockedBulkRpcBatch } from './license-pass-operator-bulk-rpc-batch.mjs';
 const targets = ['a', 'b', 'c', 'd'].map(id => ({ id, licenseId: id, status: 'eligible' }));
 
 test('single operations preserve per-item outcomes and quarantine uncertainty', async () => {
@@ -73,3 +74,17 @@ for (const action of ['create', 'revoke']) {
     assert.deepEqual(calls, [['a', 0], ['b', 2000], ['c', 10000]]);
   });
 }
+
+test('coordinated executor retains outcomes for a dispatched group if quarantine fails', async () => {
+  const sent = [];
+  const result = await executeOperatorBulkCoordinated({ env: { NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, action: 'revoke', targets,
+    pacedWrite: async write => write(), quarantine: async () => false,
+    batchFactory: ({ ids, pacedWrite }) => createLockedBulkRpcBatch({ action: 'revoke', ids, pacedWrite,
+      send: async licenseIds => { sent.push(licenseIds); return licenseIds.map(license_id => ({ license_id, success: true, error: null })); } }),
+    runSingle: async ({ licenseId, rpcBatch }) => {
+      if (licenseId === 'a') throw new Error('preflight failed');
+      return { status: (await rpcBatch.submit(licenseId, async () => true)).outcome === 'success' ? 'revoked' : 'unknown_retry' };
+    } });
+  assert.deepEqual(result.map(row => row.status), ['unknown_retry', 'revoked', 'revoked', 'skipped']);
+  assert.deepEqual(sent, [['b', 'c']]);
+});

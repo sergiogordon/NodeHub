@@ -1,5 +1,5 @@
 import { resolveBoundOperatorBulkTargets } from './license-pass-operator-bulk-bind-targets.mjs';
-import { executeOperatorBulkSingles } from './license-pass-operator-bulk-executor.mjs';
+import { executeOperatorBulkSingles, executeOperatorBulkCoordinated } from './license-pass-operator-bulk-executor.mjs';
 
 // Internal binding; authentication and request-level audit remain the caller's
 // responsibility. All provider writes enter the existing operator revoke path.
@@ -40,9 +40,11 @@ export async function executeBoundBulkRevokes({ env = {}, ids, targetKind = 'lic
       { bulkExecution: { pacedWrite, readPoint: readLicensePassBulkTarget } });
     replay.set(index, { id: target.id, status: result.status === 'revoked' ? 'revoked' : result.status === 'refused' ? 'refused' : 'unknown_retry' });
   }
-  const results = await executeOperatorBulkSingles({ env, action: 'revoke', targets, pacedWrite,
-    runSingle: async ({ licenseId, pacedWrite: pace }) => feature.operatorRevoke({ licenseId, reason, dryRun: false, idempotencyKey: await itemKey(licenseId) },
-      { bulkExecution: { pacedWrite: pace, readPoint: readLicensePassBulkTarget } }),
+  const coordinated = env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED === '1' && typeof feature.createOperatorRevokeBatch === 'function';
+  const results = await (coordinated ? executeOperatorBulkCoordinated : executeOperatorBulkSingles)({ env, action: 'revoke', targets, pacedWrite,
+    ...(coordinated ? { batchFactory: ({ ids: licenseIds, pacedWrite: pace }) => feature.createOperatorRevokeBatch({ tenantId, subjectId, walletAddress, ids: licenseIds, pacedWrite: pace }) } : {}),
+    runSingle: async ({ licenseId, pacedWrite: pace, rpcBatch }) => feature.operatorRevoke({ licenseId, reason, dryRun: false, idempotencyKey: await itemKey(licenseId) },
+      { bulkExecution: { pacedWrite: pace, readPoint: readLicensePassBulkTarget, ...(rpcBatch ? { rpcBatch } : {}) } }),
     quarantine: async ({ licenseId }) => {
       // Safe revoke owns the quarantine transition under its revocation lock.
       // If it could not establish that transition, stop the batch.
