@@ -1365,7 +1365,7 @@ export function createLicensePass({
     return session;
   }
 
-  const createHardeningEnabled = () => ["1", "true"].includes(String(env.NODEHUB_LICENSE_PASS_CREATE_HARDENING ?? "").toLowerCase());
+  const createHardeningEnabled = () => !["0", "false", "off"].includes(String(env.NODEHUB_LICENSE_PASS_CREATE_HARDENING ?? "").trim().toLowerCase());
 
   function scalableModeEnabled() {
     return env.NODEHUB_LICENSE_PASS_SCALABLE_ENABLED === "1";

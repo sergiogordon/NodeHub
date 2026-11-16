@@ -29,7 +29,7 @@ function harness(kind, options = {}) {
   const writes = [];
   const leases = new Map();
   let clock = START;
-  const env = { NODEHUB_LICENSE_PASS_PILOT_TENANT: ACCOUNT, ...options.env };
+  const env = { NODEHUB_LICENSE_PASS_PILOT_TENANT: ACCOUNT, NODEHUB_LICENSE_PASS_CREATE_HARDENING: "0", ...options.env };
   const makeFeature = adapter => createLicensePass({
     store: adapter, env, now: () => clock,
     sessions: { requireSession: async ctx => {
@@ -2424,8 +2424,22 @@ test("d1: a ready lease limit of zero keeps issuance on the live path", async ()
   } finally { h.close(); }
 });
 
+for (const [flag, enabled] of [[undefined, true], ["", true], ["1", true], ["anything", true], ["0", false], ["false", false], [" OFF ", false]]) {
+  test(`create hardening flag ${JSON.stringify(flag) ?? "unset"} selects the ${enabled ? "hardened" : "legacy"} path`, async () => {
+    const seenRead = [];
+    const h = harness("memory", { licenseCount: 1, seenRead, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: flag },
+      beforeCreate: async () => { throw Object.assign(new Error("synthetic timeout"), { code: "PROVIDER_TIMEOUT" }); } });
+    try {
+      const p = await walletPass(h, { inventoryLimit: 1 });
+      await assert.rejects(request(h, { widgetId: p.widget.widgetId, token: p.token }, "flag-path"));
+      assert.equal(seenRead.some(options => options?.requireJsonBody === true), enabled);
+      assert.equal(creates(h).length, 1);
+    } finally { h.close(); }
+  });
+}
+
 for (const kind of ["memory", "d1"]) test(`${kind}: uncertain create stays quarantined through null and late lease reconciliation`, async () => {
-  const h = harness(kind, { licenseCount: 1, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: "true" },
+  const h = harness(kind, { licenseCount: 1, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: undefined },
     beforeCreate: async () => { throw Object.assign(new Error("synthetic timeout"), { code: "PROVIDER_TIMEOUT" }); } });
   try {
     const p = await walletPass(h, { inventoryLimit: 1 });
@@ -2448,7 +2462,7 @@ for (const kind of ["memory", "d1"]) test(`${kind}: uncertain create stays quara
 });
 
 test("d1: hardened successful create persists attribution facts without the create identity", async () => {
-  const h = harness("d1", { licenseCount: 1, hardenedCreate: true, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: "1" } });
+  const h = harness("d1", { licenseCount: 1, hardenedCreate: true, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: "" } });
   try {
     const p = await walletPass(h, { inventoryLimit: 1 });
     const result = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "hardened-success");
