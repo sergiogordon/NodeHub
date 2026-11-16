@@ -29,6 +29,7 @@ CREATE TABLE license_pass_pool_rebuild (
   reissue_phase TEXT CHECK (reissue_phase IS NULL OR reissue_phase IN ('acquired', 'end_dispatched', 'end_confirmed', 'create_dispatched')),
   reissue_lock_until TEXT,
   reissue_old_allocation_id TEXT,
+  reissue_old_code_hash TEXT CHECK (reissue_old_code_hash IS NULL OR (length(reissue_old_code_hash) = 64 AND reissue_old_code_hash NOT GLOB '*[^0-9a-f]*')),
   PRIMARY KEY (tenant_id, entry_id),
   CONSTRAINT license_pass_pool_entry_shape CHECK (length(entry_id) BETWEEN 8 AND 64),
   CONSTRAINT license_pass_pool_license_shape CHECK (length(license_id) BETWEEN 1 AND 128),

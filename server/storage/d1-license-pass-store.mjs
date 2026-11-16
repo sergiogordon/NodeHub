@@ -2590,10 +2590,10 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
   // A reissue hold stays unavailable even after its deadline. The caller must
   // separately own the operator idempotency lock before resuming this hold.
   async function readReissueHold({ tenantId, entryId, reissueId } = {}) {
-    const row = await db.prepare(`SELECT state, reissue_phase, reissue_lock_until, reissue_old_allocation_id
+    const row = await db.prepare(`SELECT state, reissue_phase, reissue_lock_until, reissue_old_allocation_id, reissue_old_code_hash
       FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ? AND reissue_id = ?`)
       .bind(assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64)).first();
-    return row ? { state: row.state, phase: row.reissue_phase, lockUntil: row.reissue_lock_until, oldAllocationId: row.reissue_old_allocation_id } : null;
+    return row ? { state: row.state, phase: row.reissue_phase, lockUntil: row.reissue_lock_until, oldAllocationId: row.reissue_old_allocation_id, oldCodeHash: row.reissue_old_code_hash } : null;
   }
 
   async function acquireReissueHold({ tenantId, entryId, reservationId, reissueId, nowAt, lockUntil } = {}) {
@@ -2604,16 +2604,21 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const at = stamp(nowAt);
     const until = stamp(lockUntil);
     if (until <= at) throw invalid();
+    const oldRow = await db.prepare(`SELECT lease_code FROM license_pass_reservations WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'assigned'`).bind(tenant, reservation, entry).first();
+    if (!oldRow?.lease_code) return { acquired: false, reasonCode: 'REISSUE_BUSY' };
+    const oldCode = await decryptReservationLeaseCode(tenant, reservation, oldRow.lease_code);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(oldCode));
+    const oldCodeHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     const [result] = await db.batch([db.prepare(`UPDATE license_pass_pool SET state = 'reissuing', reissue_id = ?,
-      reissue_phase = 'acquired', reissue_lock_until = ?, reissue_old_allocation_id = ?, updated_at = ?
+      reissue_phase = 'acquired', reissue_lock_until = ?, reissue_old_allocation_id = ?, reissue_old_code_hash = ?, updated_at = ?
       WHERE tenant_id = ? AND entry_id = ? AND state = 'assigned' AND reservation_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM license_pass_revocations v WHERE v.tenant_id = license_pass_pool.tenant_id AND v.reservation_id = ? AND v.state = 'pending')
         AND EXISTS (SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a
           ON a.tenant_id = r.tenant_id AND a.reservation_id = r.reservation_id
           WHERE r.tenant_id = license_pass_pool.tenant_id AND r.entry_id = license_pass_pool.entry_id
             AND r.license_id = license_pass_pool.license_id AND r.reservation_id = ?
-            AND r.state = 'assigned' AND r.lease_code IS NOT NULL AND a.state = 'issued')`)
-      .bind(id, until, reservation, at, tenant, entry, reservation, reservation)]);
+            AND r.state = 'assigned' AND r.lease_code = ? AND a.state = 'issued')`)
+      .bind(id, until, reservation, oldCodeHash, at, tenant, entry, reservation, reservation, oldRow.lease_code)]);
     return changesOf(result) === 1 ? { acquired: true } : { acquired: false, reasonCode: 'REISSUE_BUSY' };
   }
 

@@ -648,8 +648,13 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.equal(results.filter(result => result.acquired).length, 1);
     assert.deepEqual(results.find(result => !result.acquired), { acquired: false, reasonCode: "REISSUE_BUSY" });
     const winner = results[0].acquired ? hex(85) : hex(86);
-    assert.deepEqual(await store.readReissueHold({ tenantId: TENANT_A, entryId: claim.entry.entryId, reissueId: winner }),
-      { state: "reissuing", phase: "acquired", lockUntil: fixedStamp(5000), oldAllocationId: reservation.reservationId });
+    const held = await store.readReissueHold({ tenantId: TENANT_A, entryId: claim.entry.entryId, reissueId: winner });
+    assert.equal(held.state, "reissuing");
+    assert.equal(held.phase, "acquired");
+    assert.equal(held.lockUntil, fixedStamp(5000));
+    assert.equal(held.oldAllocationId, reservation.reservationId);
+    const expectedDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`synthetic-${hex(84)}`));
+    assert.equal(held.oldCodeHash, Array.from(new Uint8Array(expectedDigest), byte => byte.toString(16).padStart(2, "0")).join(""));
     assert.equal((await store.listPool(TENANT_A))[0].state, "reissuing");
     assert.equal(await store.acquireRevocationLock({ tenantId: TENANT_A, reservationId: reservation.reservationId, reasonCode: "REFUND",
       lockOwner: "a".repeat(32), nowAt: fixedStamp(2000), lockUntil: fixedStamp(5000) }), false);
