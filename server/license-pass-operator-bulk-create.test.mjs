@@ -89,6 +89,21 @@ test('bulk RPC create quarantines when response and readback codes differ', asyn
   assert.equal((await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first()).state, 'quarantined_uncertain_create');
 });
 
+test('bulk RPC create timeout remains uncertain even if a lease appears on readback', async t => {
+  const { h, entry, bulkExecution, body } = await setup(t);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  h.faults.request = async (path, req) => {
+    if (path !== '/rest/v1/rpc/licenses_bulk_create_license_leases') return null;
+    const id = req.body.license_ids[0], startAt = new Date(h.now()).toISOString();
+    h.leases.set(id, { licenseId: id, leaseCode: 'synthetic-unconfirmed', startAt,
+      endAt: new Date(h.now() + 365.25 * 86400000).toISOString(), sharePercentage: 45, minUptimePercentage: 50 });
+    throw new Error('SYNTHETIC_TIMEOUT');
+  };
+  assert.equal((await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution })).status, 'unknown_retry');
+  assert.equal((await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first()).state, 'quarantined_uncertain_create');
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE entry_id=? AND state='ready'").bind(entry.entryId).first()).n, 0);
+});
+
 test('bulk create quarantines an ambiguous provider response', async t => {
   const { h, entry, bulkExecution, body } = await setup(t);
   const result = await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution });

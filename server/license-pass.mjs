@@ -2893,6 +2893,10 @@ export function createLicensePass({
           };
           try { return bulkExecution ? await bulkExecution.pacedWrite(dispatch) : await dispatch(); }
           catch (error) {
+            // A lost create response is uncertain even if an immediate
+            // readback happens to find an attributable lease. Keep it out of
+            // stock until the uncertainty is reviewed.
+            if (bulkExecution && path === commands.command.path && createDispatched) bulkAmbiguousCreate = true;
             if (error?.status === 429 || error?.code === 'PROVIDER_HTTP_429') rateLimited = true;
             throw error;
           }
