@@ -12,7 +12,7 @@ test("terms preview is owner and target bound and confirmation rechecks both", a
     previews: { create: async value => { rows.set(value.id, value); return true; }, read: async query => {
       const value = rows.get(query.id);
       return value && ["tenantId", "subjectId", "walletAddress"].every(key => value[key] === query[key]) ? value : null;
-    } }, reissue: async ({ terms }) => { calls++; return { status: "reissued", terms }; } });
+    }, claim: async query => { const value = rows.get(query.id); if (!value || value.tenantId !== query.tenantId || value.subjectId !== query.subjectId || value.walletAddress !== query.walletAddress || (!value.started && value.expiresAt <= query.now)) return null; value.started = true; return value; } }, reissue: async ({ terms }) => { calls++; return { status: "reissued", terms }; } });
   const terms = { sharePercentage: 60, durationMonths: 3, minUptimePercentage: 40, marketplaceOn: false };
   const preview = await commands.preview({}, { reservationId: "reservation-one", terms });
   assert.equal(preview.status, "preview");
@@ -28,7 +28,7 @@ test("terms preview is owner and target bound and confirmation rechecks both", a
   assert.deepEqual(await commands.confirm({}, { previewId: preview.previewId, confirm: true }), { status: "reissued", terms });
   assert.equal(calls, 1);
   clock = 120000;
-  assert.equal((await commands.confirm({}, { previewId: preview.previewId, confirm: true })).reasonCode, "TERMS_PREVIEW_REQUIRED");
+  assert.equal((await commands.confirm({}, { previewId: preview.previewId, confirm: true })).status, "reissued");
   env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED = "0";
   assert.equal((await commands.preview({}, { reservationId: "reservation-one", terms })).reasonCode, "ADMIN_TOOLS_DISABLED");
 });

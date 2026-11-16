@@ -37,10 +37,12 @@ export function createAdminTermsCommands({ env = {}, sessions, assertOwner, read
       if (typeof previewId !== "string" || !/^[0-9a-f]{64}$/.test(previewId)) return refused("TERMS_PREVIEW_REQUIRED");
       const session = await owner(context);
       const preview = await previews.read({ id: previewId, tenantId: session.tenantId, subjectId: session.subjectId, walletAddress: session.walletAddress.toLowerCase() });
-      if (!preview || preview.expiresAt <= now()) return refused("TERMS_PREVIEW_REQUIRED");
+      if (!preview || (!preview.started && preview.expiresAt <= now())) return refused("TERMS_PREVIEW_REQUIRED");
       const target = await currentTarget(context, session, preview.reservationId);
       if (!target) return refused("TERMS_TARGET_UNAVAILABLE");
-      return reissue({ session, target, terms: preview.terms, reissueId: previewId });
+      const claimed = await previews.claim({ id: previewId, tenantId: session.tenantId, subjectId: session.subjectId, walletAddress: session.walletAddress.toLowerCase(), now: now() });
+      if (!claimed || claimed.reservationId !== preview.reservationId) return refused("TERMS_PREVIEW_REQUIRED");
+      return reissue({ session, target, terms: claimed.terms, reissueId: previewId });
     },
   });
 }
