@@ -681,11 +681,11 @@ for (const outcome of ['success', 'error', 'missing', 'null', 'timeout']) {
       if (path !== '/rest/v1/rpc/licenses_bulk_end_license_leases') return null;
       calls++;
       assert.deepEqual(req.body, { license_ids: [s.reservation.license_id] });
-      if (outcome === 'timeout') throw new Error('SYNTHETIC_TIMEOUT');
-      if (outcome === 'success') {
+      if (outcome === 'success' || outcome === 'timeout') {
         s.h.leases.delete(s.reservation.license_id);
         Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: false, isBound: false, leaseState: 'not_leased' });
       }
+      if (outcome === 'timeout') throw new Error('SYNTHETIC_TIMEOUT');
       return { value: outcome === 'null' ? null : outcome === 'missing' ? [] : [{ license_id: s.reservation.license_id, success: outcome === 'success', error: outcome === 'success' ? null : 'rejected' }] };
     };
     const body = { licenseId: s.reservation.license_id, reason: 'ADMIN', dryRun: false, idempotencyKey: 'synthetic-bulk-rpc-revoke-key' };
