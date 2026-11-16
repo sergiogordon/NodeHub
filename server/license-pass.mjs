@@ -91,7 +91,7 @@ import { LICENSE_PASS_GROUP_OVERRIDE_REVALIDATION, revalidateLicensePassGroupOve
 import { CAP1_PILOT_ORIGIN, cap1PilotProfile, assertCap1PilotOwner, assertCap1PilotPolicy, assertCap1PilotLicense } from "./license-pass-cap1-pilot.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { getLeaseWriteCommand } from "./lease-actions.mjs";
-import { LICENSE_PASS_BULK_MAX, LICENSE_PASS_BULK_COMMAND, bulkReadyTenantEnabled, buildBulkLeaseBody, assertFreshBulkTarget, classifyBulkResponse, verifyBulkLeaseReadback, verifyBulkLeaseSettings } from './license-pass-bulk.mjs';
+import { LICENSE_PASS_BULK_MAX, LICENSE_PASS_BULK_COMMAND, LICENSE_PASS_BULK_END_COMMAND, bulkReadyTenantEnabled, buildBulkLeaseBody, assertFreshBulkTarget, classifyBulkResponse, classifyBulkEndResponse, verifyBulkLeaseReadback, verifyBulkLeaseSettings } from './license-pass-bulk.mjs';
 
 /** How long one claimed pass holds its pool entry. */
 export const LICENSE_PASS_RESERVATION_TTL_MS = 15 * 60 * 1000;
@@ -2837,6 +2837,7 @@ export function createLicensePass({
     let createDispatched = false;
     let bulkWriteDispatched = false;
     let bulkAmbiguousCreate = false;
+    let bulkResponseCode = null;
     let rateLimited = false;
     try {
       const verified = await validateWalletTarget(session, config.tenantId, {
@@ -2875,7 +2876,16 @@ export function createLicensePass({
               createDispatched = true;
             }
             if (bulkExecution) bulkWriteDispatched = true;
-            const response = await request(path, { ...options, accessToken: latestSession.accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
+            let response;
+            if (bulkExecution && path === commands.command.path && env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED === '1') {
+              const raw = await request(LICENSE_PASS_BULK_COMMAND.path, { method: LICENSE_PASS_BULK_COMMAND.method,
+                accessToken: latestSession.accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS,
+                body: buildBulkLeaseBody([candidate.licenseId], terms) });
+              const result = classifyBulkResponse(raw, [candidate.licenseId])[0];
+              if (result.outcome !== 'success') { bulkAmbiguousCreate = true; return null; }
+              bulkResponseCode = result.code;
+              response = { id: result.code };
+            } else response = await request(path, { ...options, accessToken: latestSession.accessToken, timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
             if (bulkExecution && path === commands.command.path && (!response || typeof response !== 'object' || Array.isArray(response) || typeof response.id !== 'string' || !response.id)) bulkAmbiguousCreate = true;
             return response;
           };
@@ -2885,7 +2895,11 @@ export function createLicensePass({
             throw error;
           }
         },
-        readback: async ({ licenseId }) => (typeof readLeaseCode === 'function' ? readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, ...(createHardeningEnabled() ? { requireJsonBody: true, ...(bulkExecution ? { requireLiteralNull: true } : {}) } : {}) }) : null),
+        readback: async ({ licenseId }) => {
+          const value = typeof readLeaseCode === 'function' ? await readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, ...(createHardeningEnabled() ? { requireJsonBody: true, ...(bulkExecution ? { requireLiteralNull: true } : {}) } : {}) }) : null;
+          if (bulkResponseCode !== null && value?.leaseCode !== bulkResponseCode) throw invalid('LEASE_CODE_READBACK_MISMATCH', 502);
+          return value;
+        },
         enabled: true, settingsCommand: commands.settingsCommand, command: commands.command,
         propagateCreateClientErrors: true, createHardening: createHardeningEnabled(),
         onCreateFacts: async facts => {
@@ -4413,6 +4427,11 @@ export function createLicensePass({
                     || typeof freshRow.isLeased !== "boolean" || freshRow.leaseState === "awaiting_claim"
                     || freshRow.leaseUserId || freshRow.nodeId || freshRow.deviceId
                     || !await strictRevokeAttribution(freshLease, current.reservation, allocation)) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+                }
+                if (operatorRequest && operator.bulkExecution && env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED === '1') {
+                  const response = await request(LICENSE_PASS_BULK_END_COMMAND.path, { method: LICENSE_PASS_BULK_END_COMMAND.method,
+                    accessToken: session.accessToken, timeoutMs: 2500, requireStatus200: true, body: { license_ids: [reservation.licenseId] } });
+                  return classifyBulkEndResponse(response, [reservation.licenseId])[0].outcome === 'success';
                 }
                 return request(endCommand.path, { method: endCommand.method, accessToken: session.accessToken, timeoutMs: 2500, requireStatus200: true, body: { licenseId: reservation.licenseId } });
               };

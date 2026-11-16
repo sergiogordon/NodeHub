@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { d1ReadyHarness,openWalletPass,SITE } from './test-fixtures/license-pass-burst.mjs';
-import { buildBulkLeaseBody,classifyBulkResponse,assertFreshBulkTarget } from './license-pass-bulk.mjs';
+import { buildBulkLeaseBody,classifyBulkResponse,classifyBulkEndResponse,assertFreshBulkTarget } from './license-pass-bulk.mjs';
 import { createLiveData } from './live-data.mjs';
 
 const TENANT='acct_synthetic_pilot';
@@ -212,6 +212,13 @@ test('bulk create response classifies mixed and absent results independently',()
   assert.equal(rows[1].code,null);
   assert.equal(rows[2].code,null);
   assert.deepEqual(classifyBulkResponse(null,ids).map(row=>row.outcome),['unknown','unknown','unknown']);
+});
+
+test('bulk end classifies mixed, missing, null and malformed responses conservatively',()=>{
+  const ids=['a','b','c'];
+  assert.deepEqual(classifyBulkEndResponse([{license_id:'a',success:true,error:null},{license_id:'b',success:false,error:'rejected'}],ids).map(row=>row.outcome),['success','error','missing']);
+  assert.deepEqual(classifyBulkEndResponse(null,ids).map(row=>row.outcome),['unknown','unknown','unknown']);
+  assert.deepEqual(classifyBulkEndResponse([{license_id:'a',success:true},{license_id:'a',success:true}],ids).map(row=>row.outcome),['unknown','unknown','unknown']);
 });
 
 test('bulk provider projection retains official point-row settings, windows and device facts with membership fallback',async()=>{

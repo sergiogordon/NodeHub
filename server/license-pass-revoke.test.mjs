@@ -673,6 +673,27 @@ test('bulk-bound operator revoke rechecks a point row inside its paced write', a
   assert.equal(s.provider.endCalls.length, 1);
 });
 
+for (const outcome of ['success', 'error', 'missing', 'null']) {
+  test(`bulk end RPC ${outcome} retains safe revoke confirmation`, async t => {
+    const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1', NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED: '1' }, safe: true });
+    let calls = 0;
+    s.h.faults.request = async (path, req) => {
+      if (path !== '/rest/v1/rpc/licenses_bulk_end_license_leases') return null;
+      calls++;
+      assert.deepEqual(req.body, { license_ids: [s.reservation.license_id] });
+      if (outcome === 'success') {
+        s.h.leases.delete(s.reservation.license_id);
+        Object.assign(s.h.rows.get(s.reservation.license_id), { isLeased: false, isBound: false, leaseState: 'not_leased' });
+      }
+      return { value: outcome === 'null' ? null : outcome === 'missing' ? [] : [{ license_id: s.reservation.license_id, success: outcome === 'success', error: outcome === 'success' ? null : 'rejected' }] };
+    };
+    const body = { licenseId: s.reservation.license_id, reason: 'ADMIN', dryRun: false, idempotencyKey: 'synthetic-bulk-rpc-revoke-key' };
+    const bulkExecution = { pacedWrite: async write => write(), readPoint: async (_session, id) => ({ ...s.h.rows.get(id), flagged: false, inTransit: false }) };
+    assert.equal((await s.h.feature.operatorRevoke(body, { bulkExecution })).status, outcome === 'success' ? 'revoked' : 'unknown_retry');
+    assert.equal(calls, 1);
+  });
+}
+
 test('bulk-bound revoke quarantines when the fresh row becomes flagged', async t => {
   const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });
   const body = { licenseId: s.reservation.license_id, reason: 'ADMIN', dryRun: false, idempotencyKey: 'synthetic-bulk-flagged-key' };

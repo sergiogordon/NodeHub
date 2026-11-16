@@ -34,6 +34,25 @@ test('bulk create uses hardened issuer with paced settings and create', async t 
   assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_ready_leases WHERE entry_id=? AND state='ready'").bind(entry.entryId).first()).n, 1);
 });
 
+test('bulk RPC flag selects a guarded singleton bulk create with readback', async t => {
+  const { h, bulkExecution, body } = await setup(t);
+  h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+  const result = await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution });
+  assert.deepEqual(result, { status: 'created' });
+  assert.equal(h.metrics.bulkCalls, 1);
+  assert.equal(h.metrics.createAttempts, 1);
+});
+
+for (const response of [null, [], [{ license_id: 'synthetic-0', success: false, error: 'rejected' }]]) {
+  test('bulk RPC create quarantines unconfirmed response', async t => {
+    const { h, entry, bulkExecution, body } = await setup(t);
+    h.env.NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED = '1';
+    h.faults.bulkResponse = () => response;
+    assert.equal((await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution })).status, 'unknown_retry');
+    assert.equal((await h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id=?').bind(entry.entryId).first()).state, 'quarantined_uncertain_create');
+  });
+}
+
 test('bulk create quarantines an ambiguous provider response', async t => {
   const { h, entry, bulkExecution, body } = await setup(t);
   const result = await h.feature.ownerBulkCreateCandidate({ tenantId: h.tenantId }, { ...body, dryRun: false }, { bulkExecution });
