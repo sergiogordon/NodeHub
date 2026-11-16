@@ -689,11 +689,14 @@ test('bound bulk revoke combines fresh target resolution with the audited safe p
   let paced = 0;
   const args = { env: s.h.env, ids: [s.reservation.license_id], tenantId: s.h.tenantId,
     subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, store: s.h.store, feature: s.h.feature,
-    reason: 'ADMIN', idempotencyKey: 'synthetic-bulk-revoke-batch', now: s.h.now,
+    reason: 'ADMIN', idempotencyKey: 'synthetic-bulk-revoke-batch', dryRun: false, now: s.h.now,
     getProviderSession: async () => ({ tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, accessToken: 'synthetic' }),
     readLicensePassBulkTarget: async (_session, id) => ({ ...s.h.rows.get(id), flagged: false, inTransit: false }),
     readLeaseCode: async (_session, id) => s.h.leases.get(id) ?? null,
     pacedWrite: async write => { paced++; return write(); } };
+  assert.deepEqual(await executeBoundBulkRevokes({ ...args, dryRun: true }), [{ id: s.reservation.license_id, status: 'skipped', reason: 'dry_run' }]);
+  assert.equal(paced, 0);
+  assert.equal(s.provider.endCalls.length, 0);
   assert.deepEqual(await executeBoundBulkRevokes(args), [{ id: s.reservation.license_id, status: 'revoked' }]);
   assert.equal(paced, 1);
   assert.equal(s.provider.endCalls.length, 1);

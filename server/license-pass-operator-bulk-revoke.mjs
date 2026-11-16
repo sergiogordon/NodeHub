@@ -4,12 +4,13 @@ import { executeOperatorBulkSingles } from './license-pass-operator-bulk-executo
 // Internal binding; authentication and request-level audit remain the caller's
 // responsibility. All provider writes enter the existing operator revoke path.
 export async function executeBoundBulkRevokes({ env = {}, ids, targetKind = 'license', tenantId, subjectId, walletAddress,
-  reason, idempotencyKey, store, feature, getProviderSession, readLicensePassBulkTarget, readLeaseCode, pacedWrite, now = Date.now } = {}) {
+  reason, idempotencyKey, dryRun = true, store, feature, getProviderSession, readLicensePassBulkTarget, readLeaseCode, pacedWrite, now = Date.now } = {}) {
   if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1' || !Array.isArray(ids)
     || typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)
-    || typeof feature?.operatorRevoke !== 'function' || typeof pacedWrite !== 'function') throw new TypeError('BULK_REVOKE_UNAVAILABLE');
+    || typeof feature?.operatorRevoke !== 'function' || typeof pacedWrite !== 'function' || typeof dryRun !== 'boolean') throw new TypeError('BULK_REVOKE_UNAVAILABLE');
   const targets = await resolveBoundOperatorBulkTargets({ action: 'revoke', ids, targetKind, tenantId, subjectId, walletAddress,
     store, getProviderSession, readLicensePassBulkTarget, readLeaseCode, now });
+  if (dryRun) return targets.map(target => ({ id: target.id, status: 'skipped', reason: target.status === 'eligible' ? 'dry_run' : target.reason }));
   const itemKey = async licenseId => {
     const input = JSON.stringify(['bulk-revoke-v1', idempotencyKey, tenantId, licenseId]);
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input)));
