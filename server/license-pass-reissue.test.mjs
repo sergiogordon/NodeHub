@@ -21,3 +21,25 @@ test("resume attribution checks dispatch time, terms and lease duration", async 
   assert.throws(() => attributeIssuedLeaseReadback({ ...inputs, value: { ...value, endAt: "2026-04-15T00:00:00.000Z" } }));
   assert.throws(() => attributeIssuedLeaseReadback({ ...inputs, createDispatchedAt: null }));
 });
+
+test("reissue end confirmation needs two null reads, owned explicit false and elapsed time", async () => {
+  const { confirmReissueEndReadback } = await import("./license-pass-reissue.mjs");
+  let time = 100000, reads = 0, waits = 0;
+  const inputs = {
+    licenseId: "synthetic-license", ownerWalletAddress: "synthetic-owner", now: () => time,
+    readLease: async () => { reads++; return null; },
+    readOwnedRow: async () => ({ id: "synthetic-license", ownerWalletAddress: "SYNTHETIC-OWNER", isBound: false, isLeased: false, leaseState: "not_leased", leaseTo: "2026-01-01T00:00:00.000Z" }),
+    sleep: async ms => { waits++; time += ms; },
+  };
+  assert.equal(await confirmReissueEndReadback(inputs), true);
+  assert.equal(reads, 2);
+  assert.equal(waits, 1);
+  assert.equal(await confirmReissueEndReadback({ ...inputs, readLease: async () => undefined }), false);
+  assert.equal(await confirmReissueEndReadback({ ...inputs, readOwnedRow: async () => ({ id: "synthetic-license", ownerWalletAddress: "synthetic-owner", isLeased: false }) }), false);
+  assert.equal(await confirmReissueEndReadback({ ...inputs, readOwnedRow: async () => ({ id: "synthetic-license", ownerWalletAddress: "other", isLeased: false, isBound: false }) }), false);
+  assert.equal(await confirmReissueEndReadback({ ...inputs, sleep: async () => {} }), false);
+  assert.equal(await confirmReissueEndReadback({ ...inputs, delayMs: 29999 }), false);
+  let count = 0;
+  assert.equal(await confirmReissueEndReadback({ ...inputs, readLease: async () => ++count === 1 ? null : {} }), false);
+  assert.equal(await confirmReissueEndReadback({ ...inputs, readLease: async () => { throw new Error("synthetic"); } }), false);
+});
