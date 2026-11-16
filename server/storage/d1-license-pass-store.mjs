@@ -109,7 +109,7 @@ const GROUP_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const FIXED_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const CONFIG_STATES = new Set(["open", "closed"]);
-const POOL_STATES = new Set(["available", "reserved", "assigned", "disabled", "unavailable_already_leased", "quarantined_uncertain_create", "cooldown"]);
+const POOL_STATES = new Set(["available", "reserved", "assigned", "disabled", "unavailable_already_leased", "quarantined_uncertain_create", "cooldown", "reissuing"]);
 const RESERVATION_STATES = new Set(["reserved", "assigned", "expired", "released"]);
 const ALLOCATION_STATES = new Set(["reserved", "issued", "failed_safe", "ambiguous", "released"]);
 const LEASE_STATES = new Set(["not_leased", "leased", "leased_no_device", "leased_device", "awaiting_claim", "unknown"]);
@@ -181,7 +181,7 @@ SELECT p.license_id
 FROM candidates c
   CROSS JOIN license_pass_pool p INDEXED BY license_pass_pool_license
 WHERE p.tenant_id = ? AND p.license_id = c.license_id
-  AND p.state IN ('reserved', 'assigned', 'unavailable_already_leased', 'quarantined_uncertain_create', 'cooldown')
+  AND p.state IN ('reserved', 'assigned', 'unavailable_already_leased', 'quarantined_uncertain_create', 'cooldown', 'reissuing')
 UNION
 SELECT r.license_id
 FROM candidates c
@@ -814,14 +814,14 @@ const WALLET_FACT_SYNC_BASE = `INSERT INTO license_pass_wallet_pool_facts
    AND s.state='syncing' AND s.owner_subject_id=? AND s.owner_wallet_address=? AND s.config_revision=?
    AND d.inventory_revision=s.config_revision AND d.scalable_mode=1 AND d.explicit_opt_in=1)
   AND NOT EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id=? AND p.widget_id=? AND p.license_id=?
-   AND (p.state IN ('reserved','assigned','unavailable_already_leased') OR p.reservation_id IS NOT NULL OR EXISTS (
+   AND (p.state IN ('reserved','assigned','unavailable_already_leased','reissuing') OR p.reservation_id IS NOT NULL OR EXISTS (
     SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id
     WHERE r.tenant_id=p.tenant_id AND r.license_id=p.license_id AND a.state IN ('ambiguous','issued'))))
  ON CONFLICT(tenant_id,widget_id,license_id) DO UPDATE SET owner_subject_id=excluded.owner_subject_id,
   owner_wallet_address=excluded.owner_wallet_address,selected_group_id=excluded.selected_group_id,
   terms_json=excluded.terms_json,config_revision=excluded.config_revision,snapshot_id=excluded.snapshot_id,updated_at=excluded.updated_at
  WHERE NOT EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id=excluded.tenant_id AND p.widget_id=excluded.widget_id AND p.license_id=excluded.license_id
-  AND (p.state IN ('reserved','assigned','unavailable_already_leased') OR p.reservation_id IS NOT NULL OR EXISTS (
+  AND (p.state IN ('reserved','assigned','unavailable_already_leased','reissuing') OR p.reservation_id IS NOT NULL OR EXISTS (
    SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id
    WHERE r.tenant_id=p.tenant_id AND r.license_id=p.license_id AND a.state IN ('ambiguous','issued'))))`;
 const WALLET_FACT_SYNC_OBSERVED = `INSERT INTO license_pass_wallet_pool_facts
@@ -831,7 +831,7 @@ const WALLET_FACT_SYNC_OBSERVED = `INSERT INTO license_pass_wallet_pool_facts
    AND s.state='syncing' AND s.owner_subject_id=? AND s.owner_wallet_address=? AND s.config_revision=?
    AND d.inventory_revision=s.config_revision AND d.scalable_mode=1 AND d.explicit_opt_in=1)
   AND NOT EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id=? AND p.widget_id=? AND p.license_id=?
-   AND (p.state IN ('reserved','assigned','unavailable_already_leased') OR p.reservation_id IS NOT NULL OR EXISTS (
+   AND (p.state IN ('reserved','assigned','unavailable_already_leased','reissuing') OR p.reservation_id IS NOT NULL OR EXISTS (
     SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id
     WHERE r.tenant_id=p.tenant_id AND r.license_id=p.license_id AND a.state IN ('ambiguous','issued'))))
  ON CONFLICT(tenant_id,widget_id,license_id) DO UPDATE SET owner_subject_id=excluded.owner_subject_id,
@@ -839,7 +839,7 @@ const WALLET_FACT_SYNC_OBSERVED = `INSERT INTO license_pass_wallet_pool_facts
   terms_json=excluded.terms_json,config_revision=excluded.config_revision,snapshot_id=excluded.snapshot_id,updated_at=excluded.updated_at,
   observed_lease_end_at=COALESCE(excluded.observed_lease_end_at,license_pass_wallet_pool_facts.observed_lease_end_at)
  WHERE NOT EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id=excluded.tenant_id AND p.widget_id=excluded.widget_id AND p.license_id=excluded.license_id
-  AND (p.state IN ('reserved','assigned','unavailable_already_leased') OR p.reservation_id IS NOT NULL OR EXISTS (
+  AND (p.state IN ('reserved','assigned','unavailable_already_leased','reissuing') OR p.reservation_id IS NOT NULL OR EXISTS (
    SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id
    WHERE r.tenant_id=p.tenant_id AND r.license_id=p.license_id AND a.state IN ('ambiguous','issued'))))`;
 const WALLET_POOL_SYNC = `INSERT INTO license_pass_pool
