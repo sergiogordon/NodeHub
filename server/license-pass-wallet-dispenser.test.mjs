@@ -22,7 +22,7 @@ function featureFor(tenantId, walletAddress, origin, { licenseCount = 4, env = {
   ]));
   return createLicensePass({
     store,
-    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", ...env },
+    env: { NODEHUB_LICENSE_PASS_CREATE_HARDENING: "0", NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", ...env },
     now: () => START,
     sessions: { requireSession: async () => ({ tenantId, subjectId: `owner-${tenantId}`, walletAddress, accessToken: "token" }) },
     resolveTenantOwner: async id => ({ tenantId: id, subjectId: `owner-${id}`, walletAddress: id === TENANT_A ? WALLET_A : WALLET_B }),

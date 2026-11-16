@@ -234,3 +234,69 @@ test("readback terms and code shape are validated without logging the code", asy
     readback: async () => ({ ...fixture.readback.responseBody, leaseCode: "bad\ncode" }),
   })), { code: "LEASE_CODE_READBACK_INVALID" });
 });
+
+test("hardening refuses an existing lease before writes and reports an uncertain null", async () => {
+  let writes = 0;
+  await assert.rejects(issueLeaseCode(options({
+    createHardening: true,
+    request: async () => { writes++; },
+    readback: async () => ({ leaseCode: "FAKE-EXISTING-CODE" }),
+  })), { code: "LICENSE_PASS_PRECREATE_GUARD_FAILED" });
+  assert.equal(writes, 0);
+  let reads = 0;
+  await assert.rejects(issueLeaseCode(options({
+    createHardening: true,
+    request: async () => { if (++writes === 2) throw new ProviderError("PROVIDER_TIMEOUT", 504); },
+    readback: async () => { reads++; return null; },
+  })), { code: "LEASE_CODE_UNCONFIRMED_ABSENT", createOutcome: "unknown" });
+  assert.equal(writes, 2);
+  assert.equal(reads, 2);
+});
+
+test("hardening refuses client errors without reading a foreign lease and records the settings write", async () => {
+  let reads = 0;
+  const messages = [];
+  const original = console.error;
+  console.error = message => messages.push(message);
+  try {
+    await assert.rejects(issueLeaseCode(options({ createHardening: true,
+      request: async path => { if (path === ENABLED_CREATE.path) throw new ProviderError("PROVIDER_HTTP_409", 502); },
+      readback: async () => ++reads === 1 ? null : fixture.readback.responseBody,
+    })), { code: "PROVIDER_HTTP_409", createOutcome: "refused" });
+  } finally { console.error = original; }
+  assert.equal(reads, 1);
+  assert.ok(messages.some(message => JSON.parse(message).event === "SETTINGS_WRITTEN_CREATE_REFUSED"));
+});
+
+test("hardening attributes a fresh lease, stores only hashed create identity and rejects an old start", async () => {
+  const startAt = new Date(NOW()).toISOString();
+  const endAt = "2027-09-17T22:00:00.000Z";
+  const lease = { ...fixture.readback.responseBody, startAt, endAt };
+  let facts;
+  const run = readLease => issueLeaseCode(options({ createHardening: true,
+    request: async path => path === ENABLED_CREATE.path ? { id: "FAKE-ID", startAt, endAt } : null,
+    readback: async () => readLease(), onCreateFacts: async value => { facts = value; },
+  }));
+  let reads = 0;
+  const result = await run(() => ++reads === 1 ? null : lease);
+  assert.equal(result.createOutcome, "ok");
+  assert.match(facts.createLeaseIdHash, /^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(facts).includes("FAKE-ID"), false);
+  assert.equal(facts.createStartAt, startAt);
+  reads = 0;
+  await assert.rejects(run(() => ++reads === 1 ? null : { ...lease, startAt: "2026-09-01T00:00:00.000Z", endAt: "2027-09-01T00:00:00.000Z" }), { code: "LEASE_CODE_READBACK_MISMATCH" });
+  await assert.rejects(issueLeaseCode(options({ createHardening: true, row: { ...ROW, leaseState: "awaiting_claim" }, request: async () => {}, readback: async () => null })), { code: "LICENSE_PASS_TARGET_NOT_ELIGIBLE" });
+});
+
+test("hardening treats rate limits and non-JSON-null readbacks as uncertain", async () => {
+  let reads = 0;
+  await assert.rejects(issueLeaseCode(options({ createHardening: true, propagateCreateClientErrors: true,
+    request: async path => { if (path === ENABLED_CREATE.path) throw new ProviderError("PROVIDER_HTTP_429", 429); },
+    readback: async () => { reads++; return null; },
+  })), { code: "LEASE_CODE_UNCONFIRMED_ABSENT", createOutcome: "unknown" });
+  assert.equal(reads, 2);
+  reads = 0;
+  await assert.rejects(issueLeaseCode(options({ createHardening: true,
+    request: async () => {}, readback: async () => ++reads === 1 ? null : undefined,
+  })), { code: "LEASE_CODE_READBACK_FAILED" });
+});

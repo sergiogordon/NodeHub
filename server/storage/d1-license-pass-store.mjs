@@ -109,7 +109,7 @@ const GROUP_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const FIXED_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const CONFIG_STATES = new Set(["open", "closed"]);
-const POOL_STATES = new Set(["available", "reserved", "assigned", "disabled", "unavailable_already_leased"]);
+const POOL_STATES = new Set(["available", "reserved", "assigned", "disabled", "unavailable_already_leased", "quarantined_uncertain_create", "cooldown"]);
 const RESERVATION_STATES = new Set(["reserved", "assigned", "expired", "released"]);
 const ALLOCATION_STATES = new Set(["reserved", "issued", "failed_safe", "ambiguous", "released"]);
 const LEASE_STATES = new Set(["not_leased", "leased", "leased_no_device", "leased_device", "awaiting_claim", "unknown"]);
@@ -181,7 +181,7 @@ SELECT p.license_id
 FROM candidates c
   CROSS JOIN license_pass_pool p INDEXED BY license_pass_pool_license
 WHERE p.tenant_id = ? AND p.license_id = c.license_id
-  AND p.state IN ('reserved', 'assigned', 'unavailable_already_leased')
+  AND p.state IN ('reserved', 'assigned', 'unavailable_already_leased', 'quarantined_uncertain_create', 'cooldown')
 UNION
 SELECT r.license_id
 FROM candidates c
@@ -2700,6 +2700,21 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return true;
   }
 
+  async function recordCreateFacts({ tenantId, entryId, reservationId, createDispatchedAt, createLeaseIdHash = null, createStartAt = null, createEndAt = null } = {}) {
+    const result = await db.prepare(`UPDATE license_pass_pool SET create_dispatched_at = ?, create_lease_id_hash = ?, create_start_at = ?, create_end_at = ? WHERE tenant_id = ? AND entry_id = ? AND ((state = 'reserved' AND reservation_id = ?) OR (state = 'available' AND reservation_id IS NULL AND ? IS NULL))`).bind(createDispatchedAt, createLeaseIdHash, createStartAt, createEndAt, tenantId, entryId, reservationId, reservationId ?? null).run();
+    return changesOf(result) === 1;
+  }
+
+  async function quarantineUncertainCreate({ tenantId, entryId, reservationId, updatedAt } = {}) {
+    const result = await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', reservation_id = NULL, reserved_until = NULL, quarantined_at = ?, quarantine_reason = 'UNCERTAIN_CREATE', updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND ((state = 'reserved' AND reservation_id = ?) OR (state = 'available' AND reservation_id IS NULL AND ? IS NULL))`).bind(updatedAt, updatedAt, tenantId, entryId, reservationId ?? null, reservationId ?? null).run();
+    return changesOf(result) === 1;
+  }
+
+  async function isUncertainCreateQuarantined({ tenantId, entryId } = {}) {
+    const row = await db.prepare(`SELECT state FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?`).bind(tenantId, entryId).first();
+    return row?.state === 'quarantined_uncertain_create';
+  }
+
   async function retirePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
     return changesOf(await db.prepare(POOL_RETIRE).bind(...values).run()) === 1;
@@ -3311,6 +3326,9 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     markPoolOccupancy,
     quarantineInterruptedReservation,
     retirePoolEntry,
+    recordCreateFacts,
+    quarantineUncertainCreate,
+    isUncertainCreateQuarantined,
     readReservationById,
     readReservationByIdForTenant,
     readReservationIdentityById,

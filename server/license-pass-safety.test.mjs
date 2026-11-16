@@ -29,7 +29,7 @@ function harness(kind, options = {}) {
   const writes = [];
   const leases = new Map();
   let clock = START;
-  const env = { NODEHUB_LICENSE_PASS_PILOT_TENANT: ACCOUNT, ...options.env };
+  const env = { NODEHUB_LICENSE_PASS_PILOT_TENANT: ACCOUNT, NODEHUB_LICENSE_PASS_CREATE_HARDENING: "0", ...options.env };
   const makeFeature = adapter => createLicensePass({
     store: adapter, env, now: () => clock,
     sessions: { requireSession: async ctx => {
@@ -97,7 +97,12 @@ function harness(kind, options = {}) {
       if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) {
         if (options.beforeCreate) await options.beforeCreate();
         const body = request.body;
-        leases.set(body.licenseId, { licenseId: body.licenseId, leaseCode: `SYNTHETIC-CODE-${body.licenseId}`, sharePercentage: body.sharePercentage, minUptimePercentage: body.minUptimePercentage, startAt: new Date(clock).toISOString(), endAt: new Date(clock + 30 * 86400000).toISOString() });
+        const end = new Date(clock);
+        if (options.hardenedCreate) end.setUTCMonth(end.getUTCMonth() + body.durationMonths);
+        else end.setTime(clock + 30 * 86400000);
+        const lease = { licenseId: body.licenseId, leaseCode: `SYNTHETIC-CODE-${body.licenseId}`, sharePercentage: body.sharePercentage, minUptimePercentage: body.minUptimePercentage, startAt: new Date(clock).toISOString(), endAt: end.toISOString() };
+        leases.set(body.licenseId, lease);
+        if (options.hardenedCreate) return { id: lease.leaseCode, startAt: lease.startAt, endAt: lease.endAt };
       }
     },
     readLeaseCode: options.readLeaseCode ?? (async (_session, id, readOptions) => {
@@ -2413,5 +2418,70 @@ test("d1: a ready lease limit of zero keeps issuance on the live path", async ()
     const issued = await request(h, { widgetId: opened.widget.widgetId, token: opened.token }, "live-only");
     assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-synthetic-\d+$/);
     assert.equal(creates(h).length, 1);
+  } finally { h.close(); }
+});
+
+for (const [flag, enabled] of [[undefined, true], ["", true], ["1", true], ["anything", true], ["0", false], ["false", false], [" OFF ", false]]) {
+  test(`create hardening flag ${JSON.stringify(flag) ?? "unset"} selects the ${enabled ? "hardened" : "legacy"} path`, async () => {
+    const seenRead = [];
+    const h = harness("memory", { licenseCount: 1, seenRead, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: flag },
+      beforeCreate: async () => { throw Object.assign(new Error("synthetic timeout"), { code: "PROVIDER_TIMEOUT" }); } });
+    try {
+      const p = await walletPass(h, { inventoryLimit: 1 });
+      await assert.rejects(request(h, { widgetId: p.widget.widgetId, token: p.token }, "flag-path"));
+      assert.equal(seenRead.some(options => options?.requireJsonBody === true), enabled);
+      assert.equal(creates(h).length, 1);
+    } finally { h.close(); }
+  });
+}
+
+for (const kind of ["memory", "d1"]) test(`${kind}: uncertain create stays quarantined through null and late lease reconciliation`, async () => {
+  const h = harness(kind, { licenseCount: 1, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: undefined },
+    beforeCreate: async () => { throw Object.assign(new Error("synthetic timeout"), { code: "PROVIDER_TIMEOUT" }); } });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    await assert.rejects(request(h, { widgetId: p.widget.widgetId, token: p.token }, "uncertain-hardening"), { code: "LICENSE_PASS_GENERATION_UNCONFIRMED" });
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal((await h.store.readAllocation(reservation.reservationId)).state, "ambiguous");
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 }))[0].state, "quarantined_uncertain_create");
+    const first = await h.feature.ownerReconcile(context, { reservationId: reservation.reservationId });
+    assert.equal(first.data.state, "ambiguous");
+    h.leases.set(reservation.licenseId, { licenseId: reservation.licenseId, leaseCode: "SYNTHETIC-LATE-CODE", startAt: new Date(START).toISOString(), endAt: "2027-10-01T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 50 });
+    const second = await h.second.ownerReconcile(context, { reservationId: reservation.reservationId });
+    assert.equal(second.data.state, "ambiguous");
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 }))[0].state, "quarantined_uncertain_create");
+    assert.equal(creates(h).length, 1);
+    if (h.db) {
+      const row = await h.db.prepare("SELECT create_dispatched_at FROM license_pass_pool WHERE entry_id = ?").bind(reservation.entryId).first();
+      assert.equal(row.create_dispatched_at, new Date(START).toISOString());
+    }
+  } finally { h.close(); }
+});
+
+test("d1: hardened successful create persists attribution facts without the create identity", async () => {
+  const h = harness("d1", { licenseCount: 1, hardenedCreate: true, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: "" } });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    const result = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "hardened-success");
+    assert.match(result.data.leaseCode, /^SYNTHETIC-CODE-/);
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    const row = await h.db.prepare("SELECT create_dispatched_at, create_lease_id_hash, create_start_at, create_end_at FROM license_pass_pool WHERE entry_id = ?").bind(reservation.entryId).first();
+    assert.match(row.create_lease_id_hash, /^[a-f0-9]{64}$/);
+    assert.equal(row.create_dispatched_at, new Date(START).toISOString());
+    assert.equal(row.create_start_at, new Date(START).toISOString());
+    assert.equal(row.create_end_at, "2027-10-01T00:00:00.000Z");
+    assert.equal(JSON.stringify(row).includes(result.data.leaseCode), false);
+  } finally { h.close(); }
+});
+
+for (const state of ["cooldown", "quarantined_uncertain_create"]) test(`d1: ${state} is excluded from wallet inventory and allocation`, async () => {
+  const h = harness("d1", { licenseCount: 1, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CREATE_HARDENING: "1" } });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    await h.db.prepare("UPDATE license_pass_pool SET state = ? WHERE tenant_id = ?").bind(state, ACCOUNT).run();
+    assert.deepEqual(await h.store.listLockedLicenseIds(ACCOUNT, { licenseIds: ["synthetic-0"] }), ["synthetic-0"]);
+    await assert.rejects(request(h, { widgetId: p.widget.widgetId, token: p.token }, `locked-${state}`));
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 }))[0].state, state);
+    assert.equal(creates(h).length, 0);
   } finally { h.close(); }
 });

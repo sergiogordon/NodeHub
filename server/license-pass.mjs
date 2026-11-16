@@ -657,7 +657,7 @@ export function createInMemoryLicensePassStore() {
         if (existing?.widgetId && existing.widgetId !== widgetId) {
           if (existing.state !== "available") return false;
         }
-        const locked = existing && (existing.state === "reserved" || existing.state === "assigned" || existing.state === "unavailable_already_leased"
+        const locked = existing && (existing.state === "reserved" || existing.state === "assigned" || existing.state === "unavailable_already_leased" || existing.state === "quarantined_uncertain_create" || existing.state === "cooldown"
           || [...reservations.values()].some(row => row.tenantId === tenantId && row.licenseId === entry.licenseId
             && ["ambiguous", "issued"].includes(allocations.get(row.reservationId)?.state)));
         if (locked) continue;
@@ -704,7 +704,7 @@ export function createInMemoryLicensePassStore() {
       const locked = new Set();
       for (const entry of pool.values()) {
         if (entry.tenantId === tenantId && candidates.has(entry.licenseId)
-          && (entry.state === "reserved" || entry.state === "assigned" || entry.state === "unavailable_already_leased")) locked.add(entry.licenseId);
+          && (entry.state === "reserved" || entry.state === "assigned" || entry.state === "unavailable_already_leased" || entry.state === "quarantined_uncertain_create" || entry.state === "cooldown")) locked.add(entry.licenseId);
       }
       for (const reservation of reservations.values()) {
         if (reservation.tenantId !== tenantId || !candidates.has(reservation.licenseId)) continue;
@@ -859,6 +859,21 @@ export function createInMemoryLicensePassStore() {
       Object.assign(allocation, { state: "failed_safe", reason, updatedAt });
       for (const job of jobs.values()) if (job.tenantId === tenantId && job.reservationId === reservationId && job.status === "queued") Object.assign(job, { status: "refused", reason, updatedAt });
       return true;
+    },
+    async recordCreateFacts({ tenantId, entryId, reservationId, ...facts }) {
+      const entry = pool.get(poolKey(tenantId, entryId));
+      if (!entry || !((entry.state === "reserved" && entry.reservationId === reservationId) || (entry.state === "available" && reservationId == null))) return false;
+      Object.assign(entry, facts);
+      return true;
+    },
+    async quarantineUncertainCreate({ tenantId, entryId, reservationId, updatedAt }) {
+      const entry = pool.get(poolKey(tenantId, entryId));
+      if (!entry || !((entry.state === "reserved" && entry.reservationId === reservationId) || (entry.state === "available" && reservationId == null))) return false;
+      Object.assign(entry, { state: "quarantined_uncertain_create", reservationId: null, reservedUntil: null, quarantinedAt: updatedAt, quarantineReason: "UNCERTAIN_CREATE", updatedAt });
+      return true;
+    },
+    async isUncertainCreateQuarantined({ tenantId, entryId }) {
+      return pool.get(poolKey(tenantId, entryId))?.state === "quarantined_uncertain_create";
     },
     async retirePoolEntry({ tenantId, entryId, reservationId, updatedAt }) {
       const entry = pool.get(poolKey(tenantId, entryId));
@@ -1308,6 +1323,8 @@ export function createLicensePass({
     await assertProviderOwner(session, tenantId);
     return session;
   }
+
+  const createHardeningEnabled = () => !["0", "false", "off"].includes(String(env.NODEHUB_LICENSE_PASS_CREATE_HARDENING ?? "").trim().toLowerCase());
 
   function scalableModeEnabled() {
     return env.NODEHUB_LICENSE_PASS_SCALABLE_ENABLED === "1";
@@ -1878,7 +1895,7 @@ export function createLicensePass({
       // can reject locally after settings were written but before CREATE.
       const confirmedAbsent = error?.code === "LEASE_CODE_NOT_PRESENT";
       const termsMismatch = error?.termsMismatch === true;
-      const ambiguous = createCommandDispatched && (confirmedAbsent || ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code));
+      const ambiguous = createCommandDispatched && (confirmedAbsent || ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH", "LEASE_CODE_UNCONFIRMED_ABSENT"].includes(error?.code));
       const providerCode = typeof error?.providerCode === "string" ? error.providerCode : null;
       const reportedPercentage = value => Number.isInteger(value) ? value : null;
       if (termsMismatch) {
@@ -1920,11 +1937,14 @@ export function createLicensePass({
           throw invalid("LICENSE_PASS_GENERATION_FAILED", 502);
         }
       }
-      const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE";
+      const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE" || (createHardeningEnabled() && (error?.code === "LICENSE_PASS_PRECREATE_GUARD_FAILED" || error?.createOutcome === "refused"));
       const reason = termsMismatch ? "READBACK_TERMS_MISMATCH" : targetIneligible ? "TARGET_NOT_ELIGIBLE" : prewrite ? "PREWRITE_REVALIDATION_FAILED" : ambiguous
         ? (!publicResponse && error?.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" ? "READBACK_NOT_CONFIRMED" : "PROVIDER_OUTCOME_AMBIGUOUS")
         : (error?.code === "LEASE_CODE_SETTINGS_WRITE_FAILED" ? "SETTINGS_WRITE_FAILED" : createCommandDispatched ? "PROVIDER_CREATE_REFUSED" : "CREATE_NOT_DISPATCHED");
-      if (ambiguous || targetIneligible) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
+      if (ambiguous && createHardeningEnabled()) {
+        const quarantined = await store.quarantineUncertainCreate?.({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
+        if (!quarantined) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
+      } else if (ambiguous || targetIneligible) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
       else await store.releasePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
       await store.updateReservation({ reservationId, state: "released", leaseCode: null, updatedAt: activationStartedAt });
       await updateAllocation({ tenantId, reservationId, state: ambiguous ? "ambiguous" : "failed_safe", reason, updatedAt: activationStartedAt });
@@ -2051,7 +2071,8 @@ export function createLicensePass({
         const started = performance.now();
         try {
           const latestProviderSession = await getProviderSession(tenantId);
-          const readOptions = Number.isFinite(timeoutMs) ? { timeoutMs } : undefined;
+          if (createHardeningEnabled() && typeof readLeaseCode !== "function") throw invalid("LICENSE_PASS_TARGET_READ_UNAVAILABLE", 503);
+          const readOptions = createHardeningEnabled() ? { ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}), requireJsonBody: true } : Number.isFinite(timeoutMs) ? { timeoutMs } : undefined;
           // A successful provider create changes the target from unleased to
           // leased before its authoritative readback. Keep the tenant/wallet
           // ownership check, but apply eligibility only before the write.
@@ -2069,7 +2090,7 @@ export function createLicensePass({
           markPhase("readback", started);
         }
       };
-      if (!publicResponse && typeof readLeaseCode !== "function") {
+      if (!publicResponse && typeof readLeaseCode !== "function" && !createHardeningEnabled()) {
         // Compatibility for the pre-PR15 owner-only test seam. The public
         // dispenser never enters this branch; its readback must be the verified
         // code-bearing `get_lease_id_by_license` adapter.
@@ -2101,6 +2122,10 @@ export function createLicensePass({
           enabled: true,
           settingsCommand: activeCommands.settingsCommand,
           command: activeCommands.command,
+          createHardening: createHardeningEnabled(),
+          onCreateFacts: async facts => {
+            if (!await store.recordCreateFacts?.({ tenantId, entryId: reservation.entryId, reservationId, ...facts })) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+          },
           now,
         });
       }
@@ -2191,6 +2216,10 @@ export function createLicensePass({
    */
   async function settleObservedLease({ tenantId, reservation, lease, at, occupancy = null }) {
     const reservationId = reservation.reservationId;
+    // Quarantine survives flag changes; a later release requires the delayed reconciliation workflow.
+    if (createHardeningEnabled() && await store.isUncertainCreateQuarantined?.({ tenantId, entryId: reservation.entryId })) {
+      return { state: "ambiguous", leasePresent: Boolean(lease), data: { reservationId, state: "ambiguous", reconciledAt: at } };
+    }
     const leaseCode = typeof lease?.leaseCode === "string" && lease.leaseCode.length > 0 ? lease.leaseCode : null;
     if (leaseCode) {
       if (typeof lease.licenseId === "string" && lease.licenseId.length > 0 && !sameObservedLicense(lease.licenseId, reservation.licenseId)) {
@@ -2252,7 +2281,7 @@ export function createLicensePass({
       }
       return { state: "ambiguous", leasePresent: true, data: { reservationId, state: "ambiguous", reconciledAt: at } };
     }
-    if ((lease === null || lease === undefined) && reservation.scalableMode === true && typeof store.confirmLeaseAbsent === "function") {
+    if (!createHardeningEnabled() && (lease === null || lease === undefined) && reservation.scalableMode === true && typeof store.confirmLeaseAbsent === "function") {
       let released = false;
       try {
         released = await store.confirmLeaseAbsent({
@@ -2758,9 +2787,12 @@ export function createLicensePass({
             throw error;
           }
         },
-        readback: async ({ licenseId }) => (typeof readLeaseCode === 'function' ? readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }) : null),
+        readback: async ({ licenseId }) => (typeof readLeaseCode === 'function' ? readLeaseCode(await getProviderSession(config.tenantId), licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS, ...(createHardeningEnabled() ? { requireJsonBody: true } : {}) }) : null),
         enabled: true, settingsCommand: commands.settingsCommand, command: commands.command,
-        propagateCreateClientErrors: true, now,
+        propagateCreateClientErrors: true, createHardening: createHardeningEnabled(),
+        onCreateFacts: async facts => {
+          if (!await store.recordCreateFacts?.({ tenantId: config.tenantId, entryId: candidate.entryId, reservationId: null, ...facts })) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+        }, now,
       });
       const stored = await store.putReadyLease({
         tenantId: config.tenantId, widgetId: config.widgetId, entryId: candidate.entryId, licenseId: candidate.licenseId,
@@ -2775,6 +2807,9 @@ export function createLicensePass({
       if (rateLimited) throw invalid('PROVIDER_HTTP_429', 429);
       return true;
     } catch (error) {
+      if (createHardeningEnabled() && (createDispatched || error?.code === "LICENSE_PASS_PRECREATE_GUARD_FAILED")) {
+        await store.quarantineUncertainCreate?.({ tenantId: config.tenantId, entryId: candidate.entryId, reservationId: null, updatedAt: stamp() });
+      }
       if (operation) {
         try {
           let rejected = false;

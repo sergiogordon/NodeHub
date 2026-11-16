@@ -64,7 +64,7 @@ test('exact review scope reaches the real authenticated BFF and D1 in workerd, w
   // internal semicolons. This Community-only worker fixture uses a deliberately
   // simple statement splitter and does not exercise License Pass storage, so
   // stop at the preceding schema rather than splitting those triggers apart.
-  for (const migration of readMigrations().filter(item => !item.name.startsWith('0025_') && !item.name.startsWith('0040_') && !item.name.startsWith('0049_') && !item.name.startsWith('0051_') && !item.name.startsWith('0052_') && !item.name.startsWith('0053_'))) for (const sql of migration.sql.replace(/^[ \t]*--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(sql).run();
+  for (const migration of readMigrations().filter(item => !item.name.startsWith('0025_') && !item.name.startsWith('0040_') && !item.name.startsWith('0049_') && !item.name.startsWith('0051_') && !item.name.startsWith('0052_') && !item.name.startsWith('0053_') && !item.name.startsWith('0056_'))) for (const sql of migration.sql.replace(/^[ \t]*--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(sql).run();
   let cookie = '';
   const call = async (path, body, scope, global = '0') => {
     const response = await runtime.dispatchFetch('https://local-review.invalid' + path, { method: body === undefined ? 'GET' : 'POST',

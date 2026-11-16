@@ -247,3 +247,11 @@ test("a path that could rewrite the request is refused before any fetch", async 
   }
   assert.equal(called, false);
 });
+
+test("strict JSON reads distinguish an empty response from JSON null", async () => {
+  const empty = createProviderHttp({ fetchImpl: async () => new Response("", { status: 200 }) });
+  const jsonNull = createProviderHttp({ fetchImpl: async () => new Response("null", { status: 200 }) });
+  assert.equal(await empty("/test", {}), null);
+  await assert.rejects(empty("/test", { requireJsonBody: true }), { code: "PROVIDER_INVALID_JSON" });
+  assert.equal(await jsonNull("/test", { requireJsonBody: true }), null);
+});
