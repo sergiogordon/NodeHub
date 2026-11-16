@@ -13,8 +13,13 @@ export async function executeAuditedBulkRevokes({ ids, idempotencyKey, targetKin
     || ['beginAudit', 'reserve', 'finish', 'finishAudit'].some(name => typeof ledger[name] !== 'function')) throw new TypeError('BULK_AUDIT_UNAVAILABLE');
   const results = [], seen = new Set();
   for (const id of ids) {
+    let owner = null, resolutionFailed = false;
+    if (typeof id === 'string' && ID.test(id) && !seen.has(id)
+      && (dryRun || options.env?.NODEHUB_LICENSE_PASS_BULK_ENABLED === '1')) {
+      try { owner = await resolveOwner({ id, targetKind }); } catch { resolutionFailed = true; }
+    }
     const keyHash = await hash(['bulk-revoke-key-v1', idempotencyKey, targetKind, id]);
-    const targetHash = await hash(['bulk-revoke-target-v1', targetKind, id, reason]);
+    const targetHash = await hash(['bulk-revoke-target-v1', targetKind, id, reason, owner?.tenantId ?? null, owner?.subjectId ?? null, owner?.walletAddress ?? null]);
     const auditId = crypto.randomUUID(), at = () => new Date(now()).toISOString();
     let result = { id, status: 'unknown_retry' }, started = false;
     try {
@@ -25,8 +30,8 @@ export async function executeAuditedBulkRevokes({ ids, idempotencyKey, targetKin
       else {
         seen.add(id);
         if (!dryRun && options.env?.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') result = { id, status: 'refused' };
+        else if (resolutionFailed) result = { id, status: 'unknown_retry' };
         else {
-          const owner = await resolveOwner({ id, targetKind });
           if (!owner) result = { id, status: 'skipped', reason: 'not_found' };
           else {
             let acquired = false;

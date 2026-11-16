@@ -744,9 +744,10 @@ test('audited bulk revoke records dry run, skips and replay without a second wri
   assert.deepEqual(await executeAuditedBulkRevokes(args), [{ id, status: 'skipped', reason: 'dry_run' }]);
   assert.deepEqual(await executeAuditedBulkRevokes({ ...args, dryRun: false }), [{ id, status: 'revoked' }]);
   assert.deepEqual(await executeAuditedBulkRevokes({ ...args, dryRun: false }), [{ id, status: 'revoked' }]);
+  assert.deepEqual(await executeAuditedBulkRevokes({ ...args, dryRun: false, resolveOwner: async () => ({ tenantId: 'different-tenant', subjectId: 'different-owner', walletAddress: s.h.ownerWallet }) }), [{ id, status: 'refused' }]);
   assert.equal(s.provider.endCalls.length, 1);
   const rows = (await s.h.db.prepare('SELECT status FROM license_pass_bulk_item_audit ORDER BY rowid').all()).results;
-  assert.deepEqual(rows.map(row => row.status), ['skipped', 'revoked', 'revoked']);
+  assert.deepEqual(rows.map(row => row.status), ['skipped', 'revoked', 'revoked', 'refused']);
 });
 
 test('bulk-bound revoke defers a provider 429 and quarantines without retry', async t => {
