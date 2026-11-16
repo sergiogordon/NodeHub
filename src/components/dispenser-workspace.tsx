@@ -13,6 +13,7 @@ import { useLicenseDirectorySearch, licenseInventoryProgressLabel } from "../lib
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
 import { preferredWalletDispenserPass } from "../lib/license-pass-selection";
 import { DEFAULT_VISITOR_TERMS, DispenserOnboardingStepCreate, hasWalletDispenserPass } from "./dispenser-onboarding";
+import { LicensePassAdminTools } from "./license-pass-admin-tools";
 import { DispenserOperator } from "./dispenser-operator";
 
 type SnapshotView = { licenses?: LicenseRecord[]; coverage?: { state?: string | null; detailsComplete?: boolean; metadataComplete?: boolean } | null };
@@ -494,6 +495,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
             {activityError && <p className="state-callout mt-3" role="alert">{activityError}</p>}
             {activityNotice && <p className="license-pass-handoff-note mt-3" role="status" aria-live="polite"><Check size={14} aria-hidden="true" />{activityNotice}</p>}
             {activityLoading && !activity && <p className="loading-line mt-3" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading activity…</p>}
+        {config?.adminToolsEnabled && activity?.reservations.map(row => <LicensePassAdminTools key={row.passId} licenseId={row.license.id} alias={row.license.alias} reservationId={row.allocation?.state === "issued" ? row.allocation.reservationId : undefined} defaults={config.terms} onUnauthorized={historyContext?.onUnauthorized} />)}
         {activity && <>{ambiguous.length > 0 && <p className="license-pass-handoff-note mt-3" role="alert"><AlertTriangle size={14} aria-hidden="true" />{ambiguous.length} allocation{ambiguous.length === 1 ? " needs" : "s need"} investigation. Reconciliation performs one read-only provider check and never creates a second lease.</p>}<div className="license-pass-activity-list mt-3" role="list" aria-label="Dispenser activity">{activity.allocations.length ? activity.allocations.map(row => <div className="license-pass-activity-row" role="listitem" key={row.reservationId}><div><strong>{shortId(row.reservationId)}</strong><span>{formatTimestampUtc(row.createdAt)}</span></div><StateBadge state={row.state} /><div className="license-pass-row-fact"><span>Lease end</span><strong>{formatTimestampUtc(row.leaseEndsAt)}</strong></div><div className="license-pass-row-fact"><span>Reason</span><strong>{row.reason ?? "—"}</strong></div>{(row.state === "ambiguous" || row.canReconcile === true) && <Button size="sm" variant="outline" onClick={() => void reconcile(row.reservationId)} disabled={mutationBlocked || activityLoading}>Reconcile</Button>}</div>) : <div className="license-pass-empty" role="listitem">No public requests have been recorded yet.</div>}</div></>}
           </div>
         </details>

@@ -75,7 +75,7 @@ function failProvider(path, code, status, upstreamStatus) {
 }
 
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
-  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false, captureRetryAfter = false } = {}) {
+  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false, captureRetryAfter = false, classifyClientError = false } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
@@ -108,6 +108,20 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         const error = new ProviderError("PROVIDER_HTTP_429", 429);
         error.retryAfterMs = Math.min(Number.isFinite(retryAfterMs) ? retryAfterMs : 0, 253402300799000 - Date.now());
         throw error;
+      }
+      // Some provider refusals are not JSON. The alias adapter needs the
+      // bounded HTTP classification without parsing or exposing the body.
+      if (classifyClientError && response.status >= 400 && response.status < 500) {
+        if (response.status === 429) {
+          const raw = response.headers.get("retry-after");
+          const seconds = raw && /^\d+$/.test(raw) ? Number(raw) : null;
+          const date = raw && seconds === null ? Date.parse(raw) : NaN;
+          const delay = seconds !== null ? seconds * 1000 : Number.isFinite(date) ? date - Date.now() : 0;
+          const failure = new ProviderError("PROVIDER_HTTP_429", 429);
+          failure.retryAfterMs = Math.max(0, Math.min(86400000, Number.isFinite(delay) ? delay : 0));
+          throw failure;
+        }
+        failProvider(path, `PROVIDER_HTTP_${response.status}`, response.status === 401 ? 401 : 502, response.status);
       }
       if (requireStatus200 && response.status !== 200) failProvider(path, "PROVIDER_UNEXPECTED_STATUS", 502, response.status);
       const responseLimit = responseByteLimit(maxBytes, callMaxBytes);

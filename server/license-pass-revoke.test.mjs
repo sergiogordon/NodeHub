@@ -5,6 +5,8 @@ import { createInMemoryLicensePassStore, LICENSE_PASS_ROUTE_INVENTORY, LICENSE_P
 import { licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
 import { getLeaseWriteCommand } from "./lease-actions.mjs";
 import { ProviderError } from "./provider-http.mjs";
+import { createAdminTermsCommands } from "./license-pass-admin-terms.mjs";
+import { createD1AdminTermsPreviews } from "./storage/d1-license-pass-admin-terms.mjs";
 
 const END_PATH = getLeaseWriteCommand("licenses.end-lease").path;
 const options = { origin: SITE, clientKey: "synthetic-revoke-client" };
@@ -595,6 +597,52 @@ test("operator reissue executes once and replays without exposing the new code",
   assert.equal(JSON.stringify(result).includes(assigned.leaseCode), false);
   const audit = await s.h.db.prepare("SELECT status, provider_end_called FROM license_pass_operator_revoke_audit ORDER BY rowid").all();
   assert.deepEqual(audit.results.map(row => [row.status, row.provider_end_called]), [["reissued", 1], ["reissued", 0], ["refused", 0]]);
+});
+
+test("owner terms action delegates to reissue with selected terms", async t => {
+  const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_REISSUE_ENABLED: "1", NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" } });
+  let creates = 0;
+  const originalRequest = s.h.faults.request;
+  s.h.faults.request = async (path, request) => {
+    if (!path.endsWith("licenses_create_license_lease")) return originalRequest(path, request);
+    creates++;
+    const start = new Date(s.h.now()), end = new Date(s.h.now()); end.setUTCMonth(end.getUTCMonth() + request.body.durationMonths);
+    s.h.leases.set(request.body.licenseId, { licenseId: request.body.licenseId, leaseCode: "synthetic-replacement", startAt: start.toISOString(), endAt: end.toISOString(), sharePercentage: request.body.sharePercentage, minUptimePercentage: request.body.minUptimePercentage });
+    return true;
+  };
+  const terms = { durationMonths: 3, sharePercentage: 60, minUptimePercentage: 40, marketplaceOn: false };
+  const session = { tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet };
+  const commands = createAdminTermsCommands({ env: s.h.env, now: s.h.now, sessions: { requireSession: async () => session }, assertOwner: async () => {},
+    readTarget: async (_session, id, options) => s.h.feature.ownerTermsTarget({}, id, options), previews: createD1AdminTermsPreviews(s.h.db),
+    reissue: async ({ target, terms: selected, reissueId }) => s.h.feature.ownerTermsReissue({}, { reservationId: target.reservationId, terms: selected, reissueId }) });
+  const preview = await commands.preview({}, { reservationId: s.reservation.reservation_id, terms });
+  assert.equal(preview.status, "preview");
+  assert.match(preview.warning, /new code.*12 months.*unbound.*re-claim/i);
+  assert.equal((await commands.confirm({}, { previewId: preview.previewId, confirm: false })).reasonCode, "TERMS_CONFIRM_REQUIRED");
+  assert.equal(creates, 0);
+  const result = await commands.confirm({}, { previewId: preview.previewId, confirm: true });
+  assert.equal(result.status, "reissued");
+  assert.equal(creates, 1);
+  assert.deepEqual(await commands.confirm({}, { previewId: preview.previewId, confirm: true }), result);
+  assert.equal(creates, 1);
+  assert.equal((await commands.preview({}, { reservationId: s.reservation.reservation_id, terms })).reasonCode, "TERMS_TARGET_UNAVAILABLE");
+  const newAllocation = await s.h.db.prepare("SELECT reservation_id FROM license_pass_allocations WHERE reissued_from = ?").bind(s.reservation.reservation_id).first();
+  assert.deepEqual((await s.h.store.readReservationById(newAllocation.reservation_id)).termsSnapshot, terms);
+});
+
+test("owner terms preview target rejects a reserved pass", async t => {
+  const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" } });
+  const at = new Date(s.h.now()).toISOString(), expires = new Date(s.h.now() + 900000).toISOString();
+  const reservationId = "reservation-pending";
+  await s.h.store.addPoolEntries([{ tenantId: s.h.tenantId, entryId: "entry-pending", licenseId: "license-pending", alias: null, leaseState: "not_leased", state: "available", addedAt: at, updatedAt: at }]);
+  const claimed = await s.h.store.claimReservation({ reservation: { tenantId: s.h.tenantId, reservationId, widgetId: s.pass.widget.widgetId,
+    claimHash: "e".repeat(64), state: "reserved", leaseCode: null, createdAt: at, updatedAt: at, expiresAt: expires },
+    job: { tenantId: s.h.tenantId, jobId: "job-pending", reservationId, status: "queued", reason: null, createdAt: at, updatedAt: at } });
+  assert.equal(claimed.reserved, true);
+  await s.h.db.prepare("UPDATE license_pass_reservations SET owner_subject_id = ?, owner_wallet_address = ? WHERE tenant_id = ? AND reservation_id = ?")
+    .bind(`owner-${s.h.tenantId}`, s.h.ownerWallet, s.h.tenantId, reservationId).run();
+  assert.equal(await s.h.feature.ownerTermsTarget({}, reservationId), null);
+  assert.equal(s.provider.endCalls.length, 0);
 });
 
 for (const mode of ["end_unknown", "create_unknown", "create_refused"]) test(`operator reissue safely handles ${mode}`, async t => {

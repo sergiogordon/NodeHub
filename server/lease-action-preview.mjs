@@ -184,7 +184,7 @@ function proposedSnapshot(selection, before, nowMs = Date.now()) {
   };
 }
 
-export function createLeaseActionPreviews({ sessions, readManagement, request, extensionStore = null, liveAccepted = false, endLeaseLiveAccepted = false, assertTenantOwner = null, onLeaseEnded = null, now = Date.now }) {
+export function createLeaseActionPreviews({ sessions, readManagement, request, extensionStore = null, liveAccepted = false, endLeaseLiveAccepted = false, settingsDefaultsLabel = false, assertTenantOwner = null, onLeaseEnded = null, now = Date.now }) {
   const previews = new Map();
   const busy = new Set();
   // An end whose readback did not show the lease gone. A later confirm in this
@@ -255,6 +255,7 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         // Every other command stays on the loopback `liveAccepted` gate, and a
         // review-only command stays false even when a deployment flag is on.
         liveAccepted: submittable,
+        ...(settingsDefaultsLabel && selection.action === "settings" ? { scope: "future defaults only" } : {}),
         ...(selection.action === "extend" ? { providerFinancials: { price: "not-reported", sideEffects: "unverified" } } : {}),
       };
     },
@@ -400,9 +401,9 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, e
         if (readbackVerified(preview.selection, preview.before, after)) {
           if (preview.selection.action === "end") revokeUnconfirmed.delete(licenseId);
           if (preview.selection.action === "end") await noteEndedLease(session, licenseId, rereadRow);
-          return { state: "verified", action: preview.selection.action, licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
+          return { state: "verified", action: preview.selection.action, licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString(), ...(settingsDefaultsLabel && preview.selection.action === "settings" ? { scope: "future defaults only" } : {}) };
         }
-        return { state: "unconfirmed", action: preview.selection.action, licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
+        return { state: "unconfirmed", action: preview.selection.action, licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString(), ...(settingsDefaultsLabel && preview.selection.action === "settings" ? { scope: "future defaults only" } : {}) };
       } finally {
         busy.delete(preview.selection.licenseId);
       }

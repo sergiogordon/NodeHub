@@ -81,7 +81,7 @@ export function bindReissueProvider({ env = {}, tenantId, licenseId, ownerSubjec
 /** Join the runner to its owner-bound provider and phase-specific durable fence. */
 export async function runBoundReissue({ store, env = {}, tenantId, entryId, reservationId, reissueId, lockOwner, licenseId,
   ownerSubjectId, ownerWalletAddress, reservation, allocation, terms, getSession, readLeaseCode, readOwnedLicenses,
-  request, newReservationId, sleep, beforeEnd = null, validateTarget = null, now = Date.now } = {}) {
+  request, newReservationId, sleep, beforeEnd = null, validateTarget = null, adminTermsChange = false, now = Date.now } = {}) {
   if (!licensePassReissueEnabledFromEnv(env)) return { status: "refused", reasonCode: "REISSUE_DISABLED" };
   if (!licensePassRevokeEnabledFromEnv(env) || env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1"
     || env.UNETWORK_LIVE_MUTATIONS !== "1" || walletInventoryLicensePassWriteCommands({ env }).gate.enabled !== true
@@ -90,5 +90,5 @@ export async function runBoundReissue({ store, env = {}, tenantId, entryId, rese
   const provider = bindReissueProvider({ env, tenantId, licenseId, ownerSubjectId, ownerWalletAddress, terms, getSession, readLeaseCode,
     readOwnedLicenses, request, beforeEnd, validateTarget, now, ownsMutationLock: phase => store.ownsReissueMutationLock({ tenantId, entryId, reservationId, reissueId, lockOwner, phase, nowAt: new Date(now()).toISOString() }) });
   return runReissue({ env, store, tenantId, entryId, reservationId, reissueId, lockOwner, licenseId, ownerWalletAddress,
-    reservation, allocation, terms, newReservationId, sleep, now, ...provider });
+    reservation, allocation, terms, adminTermsChange, newReservationId, sleep, now, ...provider });
 }

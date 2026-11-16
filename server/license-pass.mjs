@@ -1341,6 +1341,7 @@ export function createLicensePass({
     await sendOpsAlert({ kind, entry, reason });
   }
   const operatorCapability = Object.freeze({});
+  const ownerTermsCapability = Object.freeze({});
   const stamp = () => new Date(now()).toISOString();
   const requestWindows = new Map();
   const issuanceWindows = new Map();
@@ -3189,6 +3190,27 @@ export function createLicensePass({
   }
 
   const feature = {
+    async ownerTermsTarget(context, reservationId, { allowRecovery = false } = {}) {
+      if (env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") throw invalid("ADMIN_TOOLS_DISABLED", 404);
+      assertPattern(reservationId, /^[A-Za-z0-9_-]{8,64}$/, "LICENSE_PASS_PASS_NOT_FOUND", 404);
+      const { session, tenantId } = await requireSession(context);
+      const reservation = await readReservation(tenantId, reservationId);
+      if (!reservation || reservation.ownerSubjectId !== session.subjectId || normalizedWallet(reservation.ownerWalletAddress) !== normalizedWallet(session.walletAddress)) return null;
+      const allocation = await readAllocation(tenantId, reservationId);
+      const issued = reservation.state === "assigned" && allocation?.state === "issued";
+      const recovering = allowRecovery && reservation.state === "released" && allocation?.state === "released" && allocation.reason === "REVOKED_REISSUE";
+      if (!issued && !recovering) return null;
+      return { tenantId, reservationId, licenseId: reservation.licenseId };
+    },
+    async ownerTermsReissue(context, { reservationId, terms, reissueId } = {}) {
+      if (env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
+      if (typeof reissueId !== "string" || !/^[0-9a-f]{64}$/.test(reissueId)) return { status: "refused", reasonCode: "TERMS_PREVIEW_REQUIRED" };
+      const target = await feature.ownerTermsTarget(context, reservationId, { allowRecovery: true });
+      if (!target) return { status: "refused", reasonCode: "TERMS_TARGET_UNAVAILABLE" };
+      const validated = validatedPassTerms(terms);
+      return feature.operatorRevoke({ action: "reissue", licenseId: target.licenseId, allocationId: reservationId, reason: "ADMIN", dryRun: false, idempotencyKey: reissueId },
+        { ownerTerms: { capability: ownerTermsCapability, tenantId: target.tenantId, reservationId, terms: validated, context } });
+    },
     async ownerList(context, widgetId = null) {
       const { session, tenantId } = await requireSession(context);
       return { data: await ownerListData(tenantId, widgetId, session) };
@@ -4064,7 +4086,9 @@ export function createLicensePass({
      * Nothing here logs or returns the token, the email, the request key, the
      * lease code or the license id.
      */
-    async operatorRevoke(body, { refusalReason = null } = {}) {
+    async operatorRevoke(body, { refusalReason = null, ownerTerms = null } = {}) {
+      const ownerTermsRequest = ownerTerms?.capability === ownerTermsCapability;
+      if (ownerTermsRequest && env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
       const startedAt = stamp();
       const auditId = createId("lpa");
       const isObject = body && typeof body === "object" && !Array.isArray(body);
@@ -4082,6 +4106,7 @@ export function createLicensePass({
       let validRequest = validTarget && targetType !== "unknown" && validReason && validKey && validMode && validAllocation && validAction && Object.keys(body).every(key => fields.has(key));
       let keyHash = validRequest ? await hashLicensePassToken(body.idempotencyKey ?? `${targetType}:${value}:${body.reason}:${startedAt.slice(0, 10)}${reissue ? ":reissue" : ""}`) : null;
       let targetHash = validRequest ? await hashLicensePassToken(JSON.stringify(reissue ? [targetType, value, body.reason, body.allocationId ?? null, "reissue"] : [targetType, value, body.reason, body.allocationId ?? null])) : null;
+      if (validRequest && ownerTermsRequest) targetHash = await hashLicensePassToken(JSON.stringify(["owner-terms", targetType, value, ownerTerms.tenantId, ownerTerms.reservationId, ownerTerms.terms]));
       let auditKeyHash = isObject && typeof body.idempotencyKey === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)
         ? await hashLicensePassToken(body.idempotencyKey) : keyHash;
       const operatorHash = typeof env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256 === "string" ? env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256.toLowerCase() : null;
@@ -4139,6 +4164,7 @@ export function createLicensePass({
           }
         } catch { return { ...common, status: "unknown_retry" }; }
         if (!resolved) return refused(body.leadId ? "LEAD_NOT_RESOLVABLE" : "LICENSE_PASS_NOT_FOUND");
+        if (ownerTermsRequest && (resolved.tenantId !== ownerTerms.tenantId || resolved.reservationId !== ownerTerms.reservationId)) return refused("TERMS_TARGET_UNAVAILABLE");
         const readState = async () => {
           const reservation = await readReservation(resolved.tenantId, resolved.reservationId);
           const allocation = await readAllocation(resolved.tenantId, resolved.reservationId);
@@ -4177,13 +4203,24 @@ export function createLicensePass({
           }
           if (reissue) {
             if (typeof store.acquireReissueHold !== "function" || typeof store.ownsReissueMutationLock !== "function") return refused("OPERATOR_STORAGE_UNAVAILABLE");
-            const terms = validatedPassTerms(current.reservation.termsSnapshot ?? config);
+            const terms = ownerTermsRequest ? ownerTerms.terms : validatedPassTerms(current.reservation.termsSnapshot ?? config);
             const result = await runBoundReissue({ store, env, tenantId: resolved.tenantId, entryId: current.reservation.entryId,
               reservationId: resolved.reservationId, reissueId: keyHash, lockOwner, licenseId: current.reservation.licenseId,
               ownerSubjectId: owner.subjectId, ownerWalletAddress: owner.walletAddress, reservation: current.reservation, allocation: current.allocation,
-              terms, getSession: () => getProviderSession(resolved.tenantId), readLeaseCode, readOwnedLicenses, request, now, sleep,
-              newReservationId: () => createId("lpr"), beforeEnd: () => store.markOperatorRevokeEnd({ auditId }),
+              terms, adminTermsChange: ownerTermsRequest, getSession: () => getProviderSession(resolved.tenantId), readLeaseCode, readOwnedLicenses, request, now, sleep,
+              newReservationId: () => createId("lpr"), beforeEnd: async () => {
+                if (ownerTermsRequest) {
+                  const currentOwner = await requireSession(ownerTerms.context);
+                  if (currentOwner.tenantId !== ownerTerms.tenantId) return false;
+                }
+                return store.markOperatorRevokeEnd({ auditId });
+              },
               validateTarget: async session => {
+                if (ownerTermsRequest) {
+                  if (env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED !== "1") return false;
+                  const currentOwner = await requireSession(ownerTerms.context);
+                  if (currentOwner.tenantId !== ownerTerms.tenantId) return false;
+                }
                 const latest = await currentConfig(resolved.tenantId, current.reservation.widgetId);
                 assertScalableConfig(latest, current.reservation);
                 await validateWalletTarget(session, resolved.tenantId, current.reservation, latest);

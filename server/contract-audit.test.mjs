@@ -39,6 +39,8 @@ describe("contract registry audit", () => {
       { id: "licenses.update-alias", liveAccepted: true },
       { id: "licenses.end-lease", liveAccepted: true },
       { id: "lease.extension.extend", liveAccepted: true },
+      { id: "license-pass.extension.extend", liveAccepted: false },
+      { id: "license-pass.extension.bulk-extend", liveAccepted: false },
       { id: "lease.extension.request", liveAccepted: false },
       { id: "lease.extension.approve", liveAccepted: false },
       { id: "lease.extension.decline", liveAccepted: false },

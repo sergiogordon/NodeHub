@@ -1,4 +1,7 @@
 import { verifyCCVAdmission, verifyCCVAdmissionWithLead, verifyCCVRevocation } from './license-pass-admission.mjs';
+import { licensePassAdminToolsEnabledFromEnv, refusePassExtension, updatePassAlias } from './license-pass-admin-tools.mjs';
+import { createAdminTermsCommands } from './license-pass-admin-terms.mjs';
+import { createD1AdminTermsPreviews, deferAdminAliasWrites, reserveAdminAliasWrite } from './storage/d1-license-pass-admin-terms.mjs';
 import { LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, authenticateOperatorRevoke, licensePassRevokeEnabledFromEnv } from './license-pass-revoke.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
@@ -1844,6 +1847,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // End-lease is the one production action: the deployment flag, the tenant
     // owner wallet, a preview id, and the typed acknowledgement all have to hold.
     liveAccepted: runtimeConfig.providerWritesOptedIn,
+    settingsDefaultsLabel: env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED === "1",
     endLeaseLiveAccepted: env.UNETWORK_LIVE_MUTATIONS === "1",
     assertTenantOwner: session => {
       const tenant = tenantDirectory.resolveSession(session);
@@ -4196,6 +4200,63 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (["/api/license-pass/admin/alias", "/api/license-pass/admin/terms/preview", "/api/license-pass/admin/terms/confirm", "/api/license-pass/admin/extend", "/api/license-pass/admin/bulk-extend"].includes(url.pathname)) {
+      try {
+        if (!licensePassAdminToolsEnabledFromEnv(env) || fixtureRequest) throw new ProviderError("ADMIN_TOOLS_DISABLED", 404);
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        const session = await accountSessions.requireSession(sessionContext);
+        assertTenantOwner(session);
+        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        const exactKeys = keys => Object.keys(body).length === keys.length && keys.every(key => Object.hasOwn(body, key));
+        let result;
+        if (url.pathname.endsWith("/extend") || url.pathname.endsWith("/bulk-extend")) {
+          result = refusePassExtension(env);
+        } else {
+          const db = d1DatabaseFromEnv(env);
+          if (!db) throw new ProviderError("ADMIN_TOOLS_STORAGE_UNAVAILABLE", 503);
+          if (url.pathname.endsWith("/alias")) {
+            if (!exactKeys(["licenseId", "alias"])) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+            if (licensePassWritesFrozen || env.UNETWORK_LIVE_MUTATIONS !== "1") throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+            const currentOwner = async () => {
+              const current = await accountSessions.requireSession(sessionContext);
+              assertTenantOwner(current);
+              if (current !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+              return current;
+            };
+            result = await updatePassAlias({ env, licenseId: body.licenseId, alias: body.alias,
+              readOwnedRow: async licenseId => { const rows = await liveLicensePassTargets(await currentOwner(), [licenseId], { requireListAlias: true }); await currentOwner(); return rows.find(row => row.id === licenseId) ?? null; },
+              reserveWrite: async () => reserveAdminAliasWrite(db, session.tenantId, Date.now()),
+              deferWrites: async delay => deferAdminAliasWrites(db, session.tenantId, Date.now() + delay),
+              writeAlias: async aliasBody => providerRequest("/rest/v1/rpc/licenses_update_license_alias", { method: "POST", accessToken: (await currentOwner()).accessToken, body: aliasBody, classifyClientError: true }),
+            });
+          } else {
+            if (licensePassWritesFrozen && url.pathname.endsWith("/confirm")) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+            const commands = createAdminTermsCommands({ env, sessions: accountSessions, assertOwner: assertTenantOwner,
+              readTarget: async (_session, reservationId, options) => licensePass.ownerTermsTarget(sessionContext, reservationId, options),
+              previews: createD1AdminTermsPreviews(db),
+              reissue: async ({ target, terms, reissueId }) => licensePass.ownerTermsReissue(sessionContext, { reservationId: target.reservationId, terms, reissueId }) });
+            if (url.pathname.endsWith("/preview")) {
+              if (!exactKeys(["reservationId", "terms"])) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+              result = await commands.preview(sessionContext, body);
+            } else {
+              if (!exactKeys(["previewId", "confirm"])) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+              result = await commands.confirm(sessionContext, body);
+            }
+          }
+        }
+        json(res, 200, { version: 1, ...result }, requestId, allowedOrigin);
+      } catch (error) {
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "ADMIN_TOOLS_FAILED";
+        json(res, Number.isInteger(error?.status) ? error.status : 503, errorBody(code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     // The owner half. Same origin, method, and content-type gates as the other
     // account-scoped commands, because these read and change the tenant's own
     // pool. In fixture mode only the demo session may reach them, and it reaches
@@ -4209,7 +4270,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if ([...url.searchParams.keys()].some(key => ![LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE].includes(url.pathname) || req.method !== "GET" || key !== "widgetId") || url.searchParams.getAll("widgetId").length > 1) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
         if (url.pathname === LICENSE_PASS_LIST_ROUTE && req.method === "GET") {
           const result = fixtureRequest ? presentFixtureLicensePass(await feature.ownerList(sessionContext, url.searchParams.get("widgetId"))) : await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen, issuingPaused: licensePassWritesFrozen } } }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, ...(!fixtureRequest && licensePassAdminToolsEnabledFromEnv(env) ? { adminToolsEnabled: true } : {}), maintenance: { passWritesFrozen: licensePassWritesFrozen, issuingPaused: licensePassWritesFrozen } } }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await feature.ownerActivity(sessionContext, url.searchParams);

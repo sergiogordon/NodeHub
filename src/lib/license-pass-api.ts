@@ -31,6 +31,7 @@ export type LicensePassPoolEntry = {
 };
 
 export type LicensePassConfigData = {
+  adminToolsEnabled?: boolean;
   existingCodesOnly?: boolean;
   stockResult?: { imported: number; verified: number; rejected: Array<{ licenseId: string; reason: string }> };
   maintenance?: { passWritesFrozen: boolean; issuingPaused?: boolean };

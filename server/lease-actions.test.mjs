@@ -6,6 +6,8 @@ test("lease mutation inventory is explicit and confirmation-gated with only revi
   assert.deepEqual(LEASE_WRITE_COMMANDS.map(command => command.id), [
     "licenses.end-lease",
     "lease.extension.extend",
+    "license-pass.extension.extend",
+    "license-pass.extension.bulk-extend",
     "lease.extension.request",
     "lease.extension.approve",
     "lease.extension.decline",

@@ -996,6 +996,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (!freshIdentity) continue;
       const row = assertOwnedLicenseRow(session, licenseId, rows);
       const target = projectLicensePassTarget(row, requestOptions.requireRawRevokeFields ? null : freshIdentity);
+      if (requestOptions.requireListAlias) {
+        if (!Object.hasOwn(row, "alias")) throw new ProviderError("LICENSE_ALIAS_READ_UNAVAILABLE", 503);
+        target.alias = row.alias;
+      }
       if (requestOptions.requireRawRevokeFields) {
         if (!Object.hasOwn(row, "leaseState")) delete target.leaseState;
         if (freshIdentity.isBound === true) target.isBound = true;

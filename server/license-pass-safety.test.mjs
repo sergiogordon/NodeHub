@@ -1394,6 +1394,21 @@ test("fresh owned-license reads retain flags, transit, eligibility and owner ide
   }
 });
 
+test("alias verification uses the fresh list row, including an explicit clear", async () => {
+  const session = sessionFor(ACCOUNT);
+  let listAlias = null, omitAlias = false;
+  const live = createLiveData({ request: async path => {
+    if (path.endsWith("licenses_get_all_ids")) return [{ id: "synthetic-fresh", alias: "stale", isBound: false, isLeased: false, attested: null }];
+    if (path.endsWith("licenses_get_licenses")) return [{ id: "synthetic-fresh", ownerWalletAddress: session.walletAddress, ...(omitAlias ? {} : { alias: listAlias }) }];
+    throw new Error("unexpected synthetic provider route");
+  } });
+  assert.equal((await live.readLicensePassTargets(session, ["synthetic-fresh"], { requireListAlias: true }))[0].alias, null);
+  listAlias = "updated";
+  assert.equal((await live.readLicensePassTargets(session, ["synthetic-fresh"], { requireListAlias: true }))[0].alias, "updated");
+  omitAlias = true;
+  await assert.rejects(() => live.readLicensePassTargets(session, ["synthetic-fresh"], { requireListAlias: true }), { code: "LICENSE_ALIAS_READ_UNAVAILABLE" });
+});
+
 function syntheticLeaseReadback(rawLease) {
   const session = sessionFor(ACCOUNT);
   return createLiveData({ request: async path => {

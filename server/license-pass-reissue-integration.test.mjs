@@ -5,11 +5,12 @@ import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { runBoundReissue } from "./license-pass-reissue-provider.mjs";
+import { changePassTerms, previewPassTerms } from "./license-pass-admin-tools.mjs";
 
 async function fixture(t, mode = "happy") {
   const db = createSqliteD1(); t.after(() => db.close()); db.exec(readMigrationSql());
   const store = createD1LicensePassStore({ db, storageKey: "5b".repeat(32) });
-  let clock = Date.parse("2026-09-16T12:00:00.000Z"), endCalls = 0, createCalls = 0;
+  let clock = Date.parse("2026-09-16T12:00:00.000Z"), endCalls = 0, createCalls = 0, createBody = null;
   const timestamp = () => new Date(clock).toISOString();
   const tenantId = "tenant-synthetic", widgetId = "widget-synthetic", entryId = "entry-synthetic", licenseId = "license-synthetic", reservationId = "reservation-old";
   const reissueId = "a".repeat(64), targetHash = "b".repeat(64), lockOwner = "c".repeat(32);
@@ -29,19 +30,20 @@ async function fixture(t, mode = "happy") {
     terms: { durationMonths: 2, sharePercentage: 45, minUptimePercentage: 30, marketplaceOn: false }, now: () => clock, sleep: async ms => { clock += ms; }, newReservationId: () => "reservation-new",
     getSession: async () => ({ tenantId, subjectId: "synthetic-owner", walletAddress: "synthetic-wallet", accessToken: "synthetic" }),
     readLeaseCode: async () => lease && { ...lease }, readOwnedLicenses: async () => [{ ...row }],
-    request: async path => {
+    request: async (path, options) => {
       if (path.endsWith("licenses_end_license_lease")) { endCalls++; if (mode !== "end_unknown") lease = null; return true; }
       if (path.endsWith("licenses_create_license_lease")) {
         createCalls++;
+        createBody = options.body;
         if (mode === "create_refused") throw new ProviderError("PROVIDER_HTTP_400", 400);
-        const start = new Date(clock), end = new Date(clock); end.setUTCMonth(end.getUTCMonth() + 2);
-        lease = { licenseId, leaseCode: "synthetic-new", startAt: start.toISOString(), endAt: end.toISOString(), sharePercentage: 45, minUptimePercentage: 30 };
+        const start = new Date(clock), end = new Date(clock); end.setUTCMonth(end.getUTCMonth() + createBody.durationMonths);
+        lease = { licenseId, leaseCode: "synthetic-new", startAt: start.toISOString(), endAt: end.toISOString(), sharePercentage: createBody.sharePercentage, minUptimePercentage: createBody.minUptimePercentage };
         if (mode === "create_unknown") throw new ProviderError("PROVIDER_HTTP_503", 503);
       }
       return true;
     },
   };
-  return { args, db, store, getCalls: () => ({ endCalls, createCalls }), settleEnd: () => { lease = null; } };
+  return { args, db, store, getCalls: () => ({ endCalls, createCalls }), getCreateBody: () => createBody, settleEnd: () => { lease = null; } };
 }
 
 for (const mode of ["happy", "end_unknown", "create_unknown", "create_refused"]) test(`bound reissue with D1 and fake provider: ${mode}`, async t => {
@@ -75,6 +77,48 @@ test("bound reissue flag off makes no provider writes", async t => {
   f.args.env.NODEHUB_LICENSE_PASS_REISSUE_ENABLED = "0";
   assert.equal((await runBoundReissue(f.args)).status, "refused");
   assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
+});
+
+test("admin terms reissue records the selected terms in the replacement reservation", async t => {
+  const f = await fixture(t);
+  f.args.terms = { durationMonths: 3, sharePercentage: 60, minUptimePercentage: 40, marketplaceOn: false };
+  f.args.adminTermsChange = true;
+  assert.equal((await runBoundReissue(f.args)).reasonCode, "ADMIN_TOOLS_DISABLED");
+  assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
+  f.args.env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED = "1";
+  assert.equal((await runBoundReissue(f.args)).status, "reissued");
+  const next = await f.store.readReservationById("reservation-new");
+  assert.deepEqual(next.termsSnapshot, f.args.terms);
+  assert.equal(f.getCreateBody().durationMonths, 3);
+  assert.equal(f.getCreateBody().sharePercentage, 60);
+  assert.equal(f.getCreateBody().minUptimePercentage, 40);
+});
+
+test("confirmed terms preview delegates to the durable reissue runner", async t => {
+  const f = await fixture(t);
+  f.args.env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED = "1";
+  const previews = new Map();
+  const preview = await previewPassTerms({ env: f.args.env, terms: f.args.terms, savePreview: async terms => { previews.set("preview", terms); return "preview"; } });
+  const args = { env: f.args.env, previewId: preview.previewId, consumePreview: async id => { const value = previews.get(id); previews.delete(id); return value; },
+    reissue: async terms => runBoundReissue({ ...f.args, adminTermsChange: true, terms }) };
+  assert.equal((await changePassTerms({ ...args, confirm: false })).reasonCode, "TERMS_CONFIRM_REQUIRED");
+  assert.deepEqual(f.getCalls(), { endCalls: 0, createCalls: 0 });
+  assert.equal((await changePassTerms({ ...args, confirm: true })).status, "reissued");
+  assert.equal((await changePassTerms({ ...args, confirm: true })).reasonCode, "TERMS_PREVIEW_REQUIRED");
+  assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 1 });
+});
+
+test("admin reissue recovery refuses changed terms before any further provider call", async t => {
+  const f = await fixture(t, "end_unknown");
+  f.args.env.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED = "1";
+  f.args.adminTermsChange = true;
+  assert.equal((await runBoundReissue(f.args)).status, "unknown_retry");
+  f.settleEnd();
+  const changed = { ...f.args.terms, durationMonths: 3 };
+  assert.equal((await runBoundReissue({ ...f.args, terms: changed })).reasonCode, "REISSUE_TERMS_UNVERIFIED");
+  assert.deepEqual(f.getCalls(), { endCalls: 1, createCalls: 0 });
+  assert.equal((await runBoundReissue(f.args)).status, "reissued");
+  assert.deepEqual((await f.store.readReservationById("reservation-new")).termsSnapshot, f.args.terms);
 });
 
 test("bound reissue write gates refuse before acquiring a hold", async t => {

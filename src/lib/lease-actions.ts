@@ -8,6 +8,7 @@ export type LeaseActionRequest =
 
 export type LeaseActionPreview = {
   state: "preview";
+  scope?: "future defaults only";
   confirmationId: string;
   action: LeaseActionRequest["action"];
   licenseId: string;

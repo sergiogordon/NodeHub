@@ -39,7 +39,7 @@ function ActionPreview({ review, preview, busy, confirmed, acknowledgement, onCo
       ...(review === "extend" ? [["Provider price", "Not reported"] as [string, string], ["Additional effects", "Unverified"] as [string, string]] : []),
     ]);
   } else {
-    rows = rows.concat([["Scope", "Future lease defaults and marketplace visibility"]]);
+    rows = rows.concat([["Scope", preview.scope === "future defaults only" ? "Future defaults only; existing leases do not change" : "Future lease defaults and marketplace visibility"]]);
   }
   return <>
     <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{rows.map(([label, value]) => <div key={label}><dt className="metric-label">{label}</dt><dd className="mt-1 break-words text-sm font-medium">{value}</dd></div>)}</dl>
@@ -87,7 +87,7 @@ function ManagementActions({ licenseId, page, isLeased, lease, settings, onUnaut
     try {
       const result = await confirmLeaseAction(preview.confirmationId, preview.action, licenseId, undefined, fetch, preview.action === "end" ? acknowledgement : undefined);
       if (result.state === "verified") {
-        setReview(null); setPreview(null); setConfirmed(false); setAcknowledgement(""); setNotice("Lease action completed and the new account state was verified with Unetwork."); onChanged();
+        setReview(null); setPreview(null); setConfirmed(false); setAcknowledgement(""); setNotice(preview.action === "settings" && preview.scope === "future defaults only" ? "Future defaults only saved and verified. Existing leases do not change." : "Lease action completed and the new account state was verified with Unetwork."); onChanged();
       } else if (preview.action === "end") {
         setAcknowledgement("");
         setError("NodeHub sent one revoke but the fresh account read does not show the lease ended. NodeHub did not retry.");

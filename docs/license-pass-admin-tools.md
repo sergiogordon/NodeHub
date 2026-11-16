@@ -1,0 +1,10 @@
+# License Pass admin tools
+
+These endpoints require `NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED=1`, a current NodeHub owner session, and a same-origin JSON POST. The flag defaults off. Provider writes remain subject to the existing live-mutation and issuing/reissue gates and the License Pass write freeze. Durable D1 storage and migration `0061` are required for previews and alias pacing; this document does not authorize applying the migration or deploying the flag.
+
+* `POST /api/license-pass/admin/alias` accepts `licenseId` and `alias`. NodeHub trims the alias, accepts at most 24 UTF-16 code units, and allows an empty string to clear it. It submits once and reads the owned provider list row again. `confirmed` means the row matches; `unconfirmed` does not establish whether the write occurred. Provider 4xx refusals return a safe provider status code. Writes are paced per tenant.
+* `POST /api/license-pass/admin/terms/preview` accepts `reservationId` and `terms` containing `sharePercentage`, `durationMonths`, `minUptimePercentage`, and `marketplaceOn`. Its warning explains that a reissue creates a new code and a new window of at most 12 months from now, unbinds the device, and requires a new claim.
+* `POST /api/license-pass/admin/terms/confirm` accepts the preview's `previewId` and `confirm: true`. The owner, target, and terms are bound to the preview. The existing durable reissue workflow handles end, readback, create and recovery. Delivery stays subject to the existing owner approval process. A settings-only save is labeled **future defaults only** and does not claim to change an existing lease.
+* `POST /api/license-pass/admin/extend` and `POST /api/license-pass/admin/bulk-extend` return `EXTEND_REVIEW_ONLY` for an authenticated owner. They do not submit extension RPCs. The existing general license-management extension path is separate.
+
+Started terms previews retain their identity for recovery; a retry must use the same preview and owner. Unstarted previews expire after two minutes. A result of `unknown_retry` or `unconfirmed` is not proof of a completed provider operation.
