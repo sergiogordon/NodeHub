@@ -201,6 +201,19 @@ test('bulk contract: exact default keys, bounded IDs, and duplicate code rejecti
   assert.ok(classifyBulkResponse([{license_id:'a',success:true,lease_id:'same',error:null},{license_id:'b',success:true,lease_id:'same',error:null}],['a','b']).every(x=>x.outcome==='unknown'));
 });
 
+test('bulk create response classifies mixed and absent results independently',()=>{
+  const ids=['a','b','c'];
+  const rows=classifyBulkResponse([
+    {license_id:'b',success:false,lease_id:null,error:'rejected'},
+    {license_id:'a',success:true,lease_id:'synthetic-code',error:null},
+  ],ids);
+  assert.deepEqual(rows.map(row=>row.outcome),['success','error','missing']);
+  assert.equal(rows[0].code,'synthetic-code');
+  assert.equal(rows[1].code,null);
+  assert.equal(rows[2].code,null);
+  assert.deepEqual(classifyBulkResponse(null,ids).map(row=>row.outcome),['unknown','unknown','unknown']);
+});
+
 test('bulk provider projection retains official point-row settings, windows and device facts with membership fallback',async()=>{
   const session={subjectId:'synthetic-owner',walletAddress:'0x'+'a'.repeat(40),accessToken:'synthetic'};
   const row={id:'synthetic-point',ownerWalletAddress:session.walletAddress,flagged:false,inTransit:false,
