@@ -578,7 +578,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
 it("frozen full-source BFF reads the real pre0016 schema and refuses all pass writes", { skip: sqliteUnavailable }, async () => {
   const db = createSqliteD1();
   try {
-    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_") && !row.name.startsWith("0040_") && !row.name.startsWith("0049_") && !row.name.startsWith("0051_") && !row.name.startsWith("0052_") && !row.name.startsWith("0053_") && !row.name.startsWith("0056_")).map(row => row.sql).join("\n"));
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_") && !row.name.startsWith("0040_") && !row.name.startsWith("0049_") && !row.name.startsWith("0051_") && !row.name.startsWith("0052_") && !row.name.startsWith("0053_") && !row.name.startsWith("0056_") && !row.name.startsWith("0060_")).map(row => row.sql).join("\n"));
     const handler = createBffRequestHandler({ env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: ORIGIN, NODEHUB_STORAGE_KEY: STORAGE_KEY, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1", DB: db }, upstreamFetch: upstreamFor(firstAccount.address, "freeze-schema-fixture") });
     const signed = await signIn(handler, firstAccount); assert.equal(signed.status, 200);
     const cookie = signed.headers.getSetCookie()[0].split(";")[0];
