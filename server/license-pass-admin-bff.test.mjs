@@ -7,6 +7,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
+import { d1ReadyHarness, openWalletPass, START } from "./test-fixtures/license-pass-burst.mjs";
 
 test("admin tool routes are disabled by default and require an owner session when enabled", async () => {
   const origin = "http://localhost:5173";
@@ -29,16 +30,29 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const origin = "http://localhost:5173", account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
   let subject = "owner-fixture", activeWallet = account.address.toLowerCase();
   const wallet = activeWallet;
-  let alias = "old", writes = 0, mode = "normal";
+  let alias = "old", writes = 0, mode = "normal", endCalls = 0, createCalls = 0, currentLease = null;
   const paths = [];
   const env = { DB: db, NODEHUB_STORAGE_KEY: randomBytes(32).toString("hex"), NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1", UNETWORK_LIVE_MUTATIONS: "1" };
   const upstreamFetch = async (input, options) => {
       const url = new URL(input); paths.push(url.pathname);
       if (url.searchParams.has("grant_type")) return Response.json({ access_token: randomBytes(32).toString("hex"), refresh_token: randomBytes(32).toString("hex"), expires_in: 3600, token_type: "bearer", user: { id: subject } });
       if (url.pathname.endsWith("/user")) return Response.json({ id: subject, identities: [{ id: `web3:ethereum:${activeWallet}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${activeWallet}` } }] });
-      if (url.pathname.endsWith("licenses_get_all_ids")) return Response.json([{ id: "license-one", alias, isBound: false, isLeased: false, attested: null }]);
-      if (url.pathname.endsWith("licenses_get_licenses")) return Response.json([{ id: "license-one", alias, ownerWalletAddress: wallet, isBound: false, isLeased: false }]);
+      if (url.pathname.endsWith("licenses_get_all_ids")) return Response.json(["license-one", "license-terms"].map(id => ({ id, alias, isBound: false, isLeased: false, attested: null })));
+      if (url.pathname.endsWith("licenses_get_licenses")) {
+        const requested = JSON.parse(options.body).licenseId;
+        return Response.json([{ id: requested || "license-one", alias, ownerWalletAddress: wallet, isBound: false, isLeased: false, leaseState: "not_leased", leaseTo: new Date(Date.now() - 1000).toISOString(), flagged: false, inTransit: false }]);
+      }
       if (url.pathname.endsWith("licenses_update_license_alias")) { writes++; if (mode === "refused") return new Response("refused", { status: 409 }); if (mode === "normal") alias = JSON.parse(options.body).alias; return Response.json(true); }
+      if (url.pathname.endsWith("get_lease_id_by_license")) return Response.json(currentLease);
+      if (url.pathname.endsWith("licenses_end_license_lease")) { endCalls++; return Response.json(true); }
+      if (url.pathname.endsWith("licenses_save_license_settings")) return Response.json(true);
+      if (url.pathname.endsWith("licenses_create_license_lease")) {
+        createCalls++;
+        const body = JSON.parse(options.body), start = new Date(Date.now()), end = new Date(start);
+        end.setUTCMonth(end.getUTCMonth() + body.durationMonths);
+        currentLease = { leaseCode: randomBytes(16).toString("hex"), startAt: start.toISOString(), endAt: end.toISOString(), sharePercentage: body.sharePercentage, minUptimePercentage: body.minUptimePercentage };
+        return Response.json(true);
+      }
       throw new Error("unexpected provider request");
     };
   const handler = createBffRequestHandler({ env, upstreamFetch });
@@ -77,7 +91,8 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const claimed = await store.claimReservation({ reservation: { tenantId, reservationId: "reservation-terms", widgetId: "widget-terms", claimHash: "f".repeat(64), state: "reserved", leaseCode: null, createdAt: at, updatedAt: at, expiresAt },
     job: { tenantId, jobId: "job-terms", reservationId: "reservation-terms", status: "queued", reason: null, createdAt: at, updatedAt: at } });
   assert.equal(claimed.reserved, true);
-  assert.equal(await store.assignReservation({ tenantId, entryId: "entry-terms", reservationId: "reservation-terms", leaseCode: randomBytes(16).toString("hex"), updatedAt: at }), true);
+  const syntheticLease = randomBytes(16).toString("hex");
+  assert.equal(await store.assignReservation({ tenantId, entryId: "entry-terms", reservationId: "reservation-terms", leaseCode: syntheticLease, updatedAt: at }), true);
   await db.prepare("UPDATE license_pass_reservations SET owner_subject_id = ?, owner_wallet_address = ? WHERE tenant_id = ? AND reservation_id = ?").bind(subject, wallet, tenantId, "reservation-terms").run();
   const terms = { sharePercentage: 60, durationMonths: 3, minUptimePercentage: 40, marketplaceOn: false };
   const previewResponse = await call("/api/license-pass/admin/terms/preview", { reservationId: "reservation-terms", terms }, cookie);
@@ -87,6 +102,39 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const confirmation = await call("/api/license-pass/admin/terms/confirm", { previewId: preview.previewId, confirm: true }, cookie);
   assert.equal((await confirmation.json()).reasonCode, "REISSUE_DISABLED");
   assert.equal(writes, 3);
+  // A real owner request reaches the durable reissue runner, with every
+  // provider response supplied by this fixture. A stale lease after the end
+  // call forces an immediate unknown result and prevents creation.
+  const h = d1ReadyHarness({ dbOverride: db, preMigrated: true, storageKey: env.NODEHUB_STORAGE_KEY, tenantId, ownerSubjectId: subject, ownerWallet: wallet });
+  h.advance(Date.now() - START);
+  const pass = await openWalletPass(h.feature, { tenantId, inventoryLimit: 4 });
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  const originalTerms = { sharePercentage: config.sharePercentage, durationMonths: config.durationMonths, minUptimePercentage: config.minUptimePercentage, marketplaceOn: config.marketplaceOn };
+  await db.prepare("UPDATE license_pass_reservations SET widget_id = ?, scalable_mode = 1, config_revision = ?, inventory_revision = ?, terms_json = ? WHERE tenant_id = ? AND reservation_id = ?")
+    .bind(pass.widget.widgetId, config.revision, config.inventoryRevision, JSON.stringify(originalTerms), tenantId, "reservation-terms").run();
+  currentLease = { leaseCode: syntheticLease, startAt: at, endAt: new Date(Date.now() + 86400000).toISOString(), sharePercentage: 45, minUptimePercentage: 50 };
+  Object.assign(env, { NODEHUB_LICENSE_PASS_REISSUE_ENABLED: "1", NODEHUB_LICENSE_PASS_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: "0", NODEHUB_GROK_LICENSE_PASS_READY_POOL: "1" });
+  const nextPreview = await (await call("/api/license-pass/admin/terms/preview", { reservationId: "reservation-terms", terms }, cookie)).json();
+  assert.equal(nextPreview.status, "preview");
+  const nextResult = await (await call("/api/license-pass/admin/terms/confirm", { previewId: nextPreview.previewId, confirm: true }, cookie)).json();
+  assert.equal(nextResult.status, "unknown_retry");
+  assert.equal(endCalls, 1);
+  assert.equal(createCalls, 0);
+  currentLease = null;
+  let clock = Date.now();
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+    if (delay >= 30000 && delay <= 35000) { clock += delay; return realSetTimeout(callback, 0, ...args); }
+    return realSetTimeout(callback, delay, ...args);
+  });
+  const recovered = await (await call("/api/license-pass/admin/terms/confirm", { previewId: nextPreview.previewId, confirm: true }, cookie)).json();
+  const state = await db.prepare("SELECT state, reissue_phase, quarantine_reason FROM license_pass_pool WHERE entry_id = ?").bind("entry-terms").first();
+  assert.equal(recovered.status, "reissued", JSON.stringify({ reasonCode: recovered.reasonCode, state, endCalls, createCalls }));
+  assert.equal(endCalls, 1);
+  assert.equal(createCalls, 1);
+  const next = await db.prepare("SELECT reservation_id FROM license_pass_allocations WHERE reissued_from = ?").bind("reservation-terms").first();
+  assert.deepEqual((await store.readReservationById(next.reservation_id)).termsSnapshot, terms);
   const other = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
   subject = "other-fixture"; activeWallet = other.address.toLowerCase();
   const otherChallengeResponse = await call("/api/auth/challenge", { address: other.address, chainId: 1 });

@@ -11,7 +11,7 @@ export const SITE = "https://unetwork.crowncapitalventures.us";
 export const START = Date.parse("2026-10-01T00:00:00.000Z");
 const OWNER_WALLET = `0x${"a".repeat(40)}`;
 const READY_POOL_ENV = { NODEHUB_LICENSE_PASS_CREATE_HARDENING: "0", NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY: "0", NODEHUB_GROK_LICENSE_PASS_READY_POOL: "1" };
-export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), rowsPatch = () => {}, envPatch = {}, settingsFail = false, readbackFail = false, providerDelayMs = 0, dbOverride = null, createBudget = Infinity, tenantId = ACCOUNT, ownerSubjectId = `owner-${tenantId}`, ownerWallet = OWNER_WALLET, faults = {}, groupData = [], sendReadyQueue = null, verifyRevocation = null, fakeSleep = false } = {}) {
+export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), rowsPatch = () => {}, envPatch = {}, settingsFail = false, readbackFail = false, providerDelayMs = 0, dbOverride = null, preMigrated = false, storageKey = "5b".repeat(32), createBudget = Infinity, tenantId = ACCOUNT, ownerSubjectId = `owner-${tenantId}`, ownerWallet = OWNER_WALLET, faults = {}, groupData = [], sendReadyQueue = null, verifyRevocation = null, fakeSleep = false } = {}) {
   const rawDb = dbOverride ?? createSqliteD1();
   const metrics = { dbCalls: 0, sqlStatements: 0, batches: 0, settings: 0, createAttempts: 0, bulkCalls:0, readbacks: 0, targetReads: 0, sessions: 0, admissionChecks: 0 };
   const handle = stmt => ({ ...stmt, __source: stmt,
@@ -21,8 +21,8 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     run: async () => { metrics.dbCalls++; metrics.sqlStatements++; return stmt.run(); },
   });
   const db = { ...rawDb, prepare: sql => handle(rawDb.prepare(sql)), batch: async items => { metrics.dbCalls++; metrics.batches++; metrics.sqlStatements += items.length; return rawDb.batch(items.map(item => item.__source ?? item)); } };
-  db.exec(readMigrationSql());
-  const store = createD1LicensePassStore({ db, storageKey: "5b".repeat(32) });
+  if (!preMigrated) db.exec(readMigrationSql());
+  const store = createD1LicensePassStore({ db, storageKey });
   const rows = new Map(Array.from({ length: licenseCount }, (_, i) => [`synthetic-${i}`, {
     id: `synthetic-${i}`,
     ownerWalletAddress: ownerWallet,
@@ -159,7 +159,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
     feature, env:dependencies.env,
     tenantId, ownerWallet, leases, faults, admissions, failLicenseIds, now: () => clock,
     newFeature: () => createLicensePass(dependencies),
-    newIsolate: () => createLicensePass({ ...dependencies, store:createD1LicensePassStore({db,storageKey:'5b'.repeat(32)}) }),
+    newIsolate: () => createLicensePass({ ...dependencies, store:createD1LicensePassStore({db,storageKey}) }),
     metrics,
     resetMetrics: () => { for (const key in metrics) metrics[key] = 0; },
     store,
