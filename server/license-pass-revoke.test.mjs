@@ -243,6 +243,20 @@ test("concurrent revokes across isolates end the lease once", async t => {
   assert.equal(s.provider.endCalls.length, 1);
 });
 
+test("a revoke committed between reservation and allocation reads is recognized", async t => {
+  const s = await issuedPass(t);
+  const read = s.h.store.readReservationByClaim.bind(s.h.store);
+  const stale = await read({ tenantId: s.h.tenantId, widgetId: s.pass.widget.widgetId, claimHash: s.reservation.claim_hash });
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "revoked");
+  let first = true;
+  s.h.store.readReservationByClaim = async args => {
+    if (first) { first = false; return stale; }
+    return read(args);
+  };
+  assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "already_revoked");
+  assert.equal(s.provider.endCalls.length, 1);
+});
+
 test("generic allocation updates still refuse issued -> released", async t => {
   const s = await issuedPass(t);
   assert.equal(await s.h.store.updateAllocation({ tenantId: s.h.tenantId, reservationId: s.reservation.reservation_id, state: "released", reason: "REVOKED_ADMIN", updatedAt: new Date(s.h.now()).toISOString() }), false);

@@ -4002,7 +4002,7 @@ export function createLicensePass({
 
       const claimHash = await hashLicensePassClaim({ requestKey, email, emailScoped: true });
       const readState = async () => {
-        const reservation = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
+        let reservation = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
         // A wrong key and a wrong email are the same answer: no pass.
         if (!reservation) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
         if (reservation.tenantId !== config.tenantId || reservation.widgetId !== config.widgetId || reservation.scalableMode !== true
@@ -4010,6 +4010,13 @@ export function createLicensePass({
           throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
         }
         const allocation = await readAllocation(config.tenantId, reservation.reservationId);
+        // A concurrent revoke can commit between these two reads. Re-read the
+        // reservation when the allocation shows that transition has completed.
+        if (reservation.state === "assigned" && allocation?.state === "released" && isRevokedAllocationReason(allocation.reason)) {
+          const refreshed = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
+          if (!refreshed || refreshed.reservationId !== reservation.reservationId) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
+          reservation = refreshed;
+        }
         return { reservation, allocation };
       };
       const revokedResult = allocation => ({ status: "already_revoked", revokedAt: allocation.reconciledAt ?? allocation.updatedAt });
