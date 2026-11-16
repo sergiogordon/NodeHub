@@ -24,42 +24,38 @@ storage. Both `NODEHUB_LICENSE_PASS_BULK_ENABLED` and
 `NODEHUB_LICENSE_PASS_BULK_RPC_ENABLED` default off. Neither is set by the
 repository's production configuration.
 
-With the RPC flag off, the runners use the existing single-license RPCs. With
-it on, guarded create and revoke use the corresponding bulk RPC with one
-license per call. This deliberately retains the existing per-item locks,
-attribution, fresh pre-dispatch checks, and readbacks; it does not combine
-multiple independently locked items into one provider request. The create
-contract is documented in `license-pass-bulk-prepared.md`. The source-observed
-bulk-end body contains `license_ids`, and its rows contain `license_id`,
-`success`, and `error`. The bulk-end contract is bundle-derived and has not
-been live-tested. Missing, empty, malformed, null, or timed-out responses do
-not establish success; ambiguous writes remain quarantined and are not
-retried automatically.
+With the RPC flag off, the runners loop through the existing single-license
+RPCs. With it on, guarded create and revoke coordinate per-item durable fences
+and send up to three IDs per bulk RPC. `NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE`
+can lower the runner group size and is capped at 10; the RPC group is further
+capped at three. Create separates items with different saved terms into
+separate RPCs. Each item is revalidated inside the paced dispatch. Create
+requires attributable readback; revoke retains each lock through its existing
+attribution and delayed confirmations. A failure before a participant joins
+cannot leave its peers waiting for that participant.
 
-`createLockedBulkRpcBatch` is an internal coordination building block tested
-with fake multi-row responses. It is not connected to either route. Its caller
-must retain each item's durable fence until settlement, revalidate every item
-inside the paced dispatch, and signal participants that exit before enqueueing.
-Route integration must preserve those guarantees before it can replace the
-current singleton requests.
-
-The current pacing reservation precedes the final provider reads. If those
-reads outlast the reserved interval, another isolate can reserve a later slot
-before the first request reaches the provider. Strict spacing between actual
-egress times under that race is not yet established; coordinated dispatch
-must close that gap as well.
+The create contract is documented in `license-pass-bulk-prepared.md`. The
+source-observed bulk-end body contains `license_ids`, and its rows contain
+`license_id`, `success`, and `error`. The bulk-end contract is bundle-derived
+and has not been live-tested. Missing, empty, malformed, null, or timed-out
+responses do not establish success. Ambiguous writes remain quarantined and are
+not retried automatically. A 429 honors Retry-After and quarantines affected
+items before subsequent work.
 
 Results preserve submission order and include an `id` and one of `created`,
 `revoked`, `refused`, `unknown_retry`, or `skipped` with a reason. Provider
-lease codes are never returned or logged. The per-item key fence and audit
-record are durable, and an interrupted attempt does not become eligible for a
-second dispatch. The revoke path also uses its existing operator audit and
-replay protections. `NODEHUB_LICENSE_PASS_BULK_BATCH_SIZE` caps runner groups
-at 10. The shared per-tenant durable write schedule reserves slots at least two
-seconds apart and honors Retry-After on 429 responses, subject to the egress
-timing limitation above.
+lease codes are never returned or logged. Each item is audited and fenced
+before dispatch; repeated keys replay the stored result instead of dispatching
+again. The revoke path also uses its existing operator audit and idempotency
+protections.
+
+A durable per-tenant fence is shared by bulk and admin-alias writes. It is held
+through final preflight and the provider request, and the next write is delayed
+at least two seconds after completion; 429 can extend that delay. A process
+interruption can strand the fence. It does not expire automatically, because
+the provider may have received the write. An operator must investigate the
+uncertain operation and confirm no write remains in flight before arranging a
+controlled storage repair. No automatic retry or fence reset is performed.
 
 Migration `0062_license_pass_bulk_item_ledger.sql` is additive and has not
-been applied to a deployed database. A deployment must not enable these flags
-until the migration, provider behavior, and operational rollout have been
-separately reviewed. **DO NOT MERGE/DEPLOY.**
+been applied to a deployed database. **DO NOT MERGE/DEPLOY.**
