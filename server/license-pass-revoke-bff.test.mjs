@@ -25,7 +25,7 @@ function app(t, envPatch = {}) {
     method, headers: { host: "localhost:5173", origin, ...(type ? { "content-type": type } : {}), ...(authorization ? { authorization } : {}) }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
   }));
   const writes = async () => (await db.prepare("select total_changes() as writes").first()).writes;
-  return { call, upstream, writes };
+  return { call, upstream, writes, db };
 }
 
 async function expectError(response, status, code) {
@@ -89,6 +89,11 @@ test("operator credential is scoped to revoke and absent configuration disables 
   let response = await off.call({ path, body, origin: ORIGIN, authorization: `Bearer ${credential}` });
   assert.equal(response.status, 503);
   assert.equal((await response.json()).reasonCode, "OPERATOR_REVOKE_DISABLED");
+  const configuredWithoutSecret = app(t, { NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1" });
+  response = await configuredWithoutSecret.call({ path, body, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal(response.status, 503);
+  const disabledAudit = await configuredWithoutSecret.db.prepare("SELECT reason_code FROM license_pass_operator_revoke_audit").first();
+  assert.equal(disabledAudit.reason_code, "OPERATOR_REVOKE_DISABLED");
   const enabled = app(t, { NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256: hash });
   response = await enabled.call({ path, body, origin: ORIGIN });
   assert.equal(response.status, 401);
@@ -101,7 +106,13 @@ test("operator credential is scoped to revoke and absent configuration disables 
   response = await enabled.call({ path, body: "{invalid", origin: ORIGIN, authorization: `Bearer ${credential}` });
   assert.equal(response.status, 400);
   assert.equal((await response.json()).reasonCode, "INVALID_REQUEST");
+  response = await enabled.call({ path, body: { ...body, idempotencyKey: credential }, origin: ORIGIN, authorization: `Bearer ${credential}` });
+  assert.equal((await response.json()).reasonCode, "INVALID_REQUEST");
   response = await enabled.call({ path: "/api/license-pass/config", body: {}, origin: ORIGIN, authorization: `Bearer ${credential}` });
   assert.equal(response.status, 401);
+  const audit = (await enabled.db.prepare("SELECT * FROM license_pass_operator_revoke_audit ORDER BY rowid").all()).results;
+  assert.deepEqual(audit.map(row => row.reason_code), ["OPERATOR_REVOKE_UNAUTHORIZED", "OPERATOR_REVOKE_UNAUTHORIZED", "LICENSE_PASS_NOT_FOUND", "INVALID_REQUEST", "INVALID_REQUEST"]);
+  assert.ok(audit.every(row => row.actor_label === "operator" && row.provider_end_called === 0));
+  assert.ok(!JSON.stringify(audit).includes(credential) && !JSON.stringify(audit).includes(hash));
   assert.deepEqual(enabled.upstream, []);
 });

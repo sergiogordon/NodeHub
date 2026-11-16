@@ -4077,14 +4077,34 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         if (req.method !== "POST") { reply(405, { status: "refused", reasonCode: "METHOD_NOT_ALLOWED" }); return; }
         const auth = await authenticateOperatorRevoke(req.headers.authorization, env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256);
-        if (auth === "disabled") { reply(503, { status: "refused", reasonCode: "OPERATOR_REVOKE_DISABLED" }); return; }
-        if (auth !== "authorized") { reply(401, { status: "refused", reasonCode: "OPERATOR_REVOKE_UNAUTHORIZED" }); return; }
-        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "") || [...url.searchParams.keys()].length) { reply(400, { status: "refused", reasonCode: "INVALID_REQUEST" }); return; }
+        if (auth === "disabled") {
+          if (env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED === "1") {
+            try { await licensePass.operatorRevoke(null, { refusalReason: "OPERATOR_REVOKE_DISABLED" }); } catch { /* disabled remains fail-closed */ }
+          }
+          reply(503, { status: "refused", reasonCode: "OPERATOR_REVOKE_DISABLED" }); return;
+        }
+        if (auth !== "authorized") {
+          try { await licensePass.operatorRevoke(null, { refusalReason: "OPERATOR_REVOKE_UNAUTHORIZED" }); } catch { /* authentication still fails closed */ }
+          reply(401, { status: "refused", reasonCode: "OPERATOR_REVOKE_UNAUTHORIZED" }); return;
+        }
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "") || [...url.searchParams.keys()].length) {
+          const result = await licensePass.operatorRevoke(null, { refusalReason: "INVALID_REQUEST" });
+          reply(result.status === "refused" ? 400 : 503, result); return;
+        }
         let body;
         try { body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES); }
-        catch (error) { reply(error?.status === 413 ? 413 : 400, { status: "refused", reasonCode: "INVALID_REQUEST" }); return; }
-        if (fixtureRequest) { reply(503, { status: "refused", reasonCode: "OPERATOR_REVOKE_DISABLED" }); return; }
-        if (licensePassWritesFrozen && body?.dryRun === false) { reply(503, { status: "refused", reasonCode: "LICENSE_PASS_WRITES_FROZEN" }); return; }
+        catch (error) {
+          const result = await licensePass.operatorRevoke(null, { refusalReason: "INVALID_REQUEST" });
+          reply(result.status === "refused" ? (error?.status === 413 ? 413 : 400) : 503, result); return;
+        }
+        if (fixtureRequest) {
+          const result = await licensePass.operatorRevoke(body, { refusalReason: "OPERATOR_REVOKE_DISABLED" });
+          reply(503, result); return;
+        }
+        if (licensePassWritesFrozen && body?.dryRun === false) {
+          const result = await licensePass.operatorRevoke(body, { refusalReason: "LICENSE_PASS_WRITES_FROZEN" });
+          reply(503, result); return;
+        }
         const result = await licensePass.operatorRevoke(body);
         reply(result.status === "unknown_retry" ? 202 : 200, result);
       } catch {

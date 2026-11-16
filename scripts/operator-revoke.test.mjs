@@ -17,9 +17,10 @@ test('operator client defaults to dry run and explicitly requests execution', as
     };
     const config = { env: { NODEHUB_OPERATOR_TOKEN_FILE: file }, fetchImpl };
     await operatorRevoke(['--lead', 'fake-lead', '--reason', 'ADMIN'], config);
-    await operatorRevoke(['--license', 'fake-license', '--reason', 'REFUND', '--execute', '--idempotency-key', 'fake-key'], config);
+    await operatorRevoke(['--license', 'fake-license', '--reason', 'REFUND', '--execute', '--idempotency-key', 'fake-key-value-12345'], config);
     assert.deepEqual(JSON.parse(requests[0].body), { leadId: 'fake-lead', reason: 'ADMIN', dryRun: true });
-    assert.deepEqual(JSON.parse(requests[1].body), { licenseId: 'fake-license', reason: 'REFUND', dryRun: false, execute: true, idempotencyKey: 'fake-key' });
+    assert.deepEqual(JSON.parse(requests[1].body), { licenseId: 'fake-license', reason: 'REFUND', dryRun: false, execute: true, idempotencyKey: 'fake-key-value-12345' });
+    await assert.rejects(operatorRevoke(['--lead', 'fake-lead', '--reason', 'ADMIN', '--idempotency-key', 'short'], config));
     assert.equal(requests[0].redirect, 'manual');
     assert.equal(requests[0].url, 'https://manage.unetworknodes.io/api/operator/license-pass/revoke');
     await chmod(file, 0o644);

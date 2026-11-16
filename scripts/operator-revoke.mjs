@@ -21,6 +21,7 @@ export async function operatorRevoke(args, { env = process.env, fetchImpl = fetc
   }
   if (Boolean(values['--lead']) === Boolean(values['--license'])) throw new Error('Specify exactly one of --lead or --license');
   if (!REASONS.has(values['--reason'])) throw new Error('Invalid or missing --reason');
+  if (values['--idempotency-key'] && !/^[A-Za-z0-9_-]{16,128}$/.test(values['--idempotency-key'])) throw new Error('Invalid idempotency key');
   const base = new URL(values['--base-url'] ?? DEFAULT_URL);
   if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/') throw new Error('Invalid base URL');
   if (base.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) throw new Error('HTTP is only allowed for loopback');
