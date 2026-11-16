@@ -62,6 +62,11 @@ test("owner alias endpoint writes once and confirms the fresh provider list row"
   const refused = await call("/api/license-pass/admin/alias", { licenseId: "license-one", alias: "other" }, cookie);
   assert.equal((await refused.json()).reasonCode, "PROVIDER_HTTP_409");
   assert.equal(writes, 3);
+  const noConfirmation = await call("/api/license-pass/admin/terms/confirm", { previewId: "a".repeat(64), confirm: false }, cookie);
+  assert.equal((await noConfirmation.json()).reasonCode, "TERMS_CONFIRM_REQUIRED");
+  const unknownPreview = await call("/api/license-pass/admin/terms/confirm", { previewId: "a".repeat(64), confirm: true }, cookie);
+  assert.equal((await unknownPreview.json()).reasonCode, "TERMS_PREVIEW_REQUIRED");
+  assert.equal(writes, 3);
   const other = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
   subject = "other-fixture"; activeWallet = other.address.toLowerCase();
   const otherChallengeResponse = await call("/api/auth/challenge", { address: other.address, chainId: 1 });
