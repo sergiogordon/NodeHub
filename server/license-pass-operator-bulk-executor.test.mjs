@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executeOperatorBulkSingles, operatorBulkBatchSize } from './license-pass-operator-bulk-executor.mjs';
 import { createBulkWritePacer } from './license-pass-operator-bulk-pacing.mjs';
+import { createProviderHttp } from './provider-http.mjs';
 const targets = ['a', 'b', 'c', 'd'].map(id => ({ id, licenseId: id, status: 'eligible' }));
 
 test('single operations preserve per-item outcomes and quarantine uncertainty', async () => {
@@ -49,3 +50,26 @@ test('a returned rate-limit result is uncertain and cannot be a final refusal', 
   assert.deepEqual(result, [{ id: 'a', status: 'unknown_retry' }]);
   assert.deepEqual(quarantined, ['a']);
 });
+
+for (const action of ['create', 'revoke']) {
+  test(`HTTP 429 in a ${action} batch defers the next provider write`, async () => {
+    let clock = 0, next = 0; const calls = [], quarantined = [];
+    const pacedWrite = createBulkWritePacer({ now: () => clock,
+      reserve: async at => { if (at < next) return false; next = at + 2000; return true; },
+      defer: async until => { next = Math.max(next, until); }, sleep: async ms => { clock += ms; } });
+    const path = action === 'create' ? '/rest/v1/rpc/licenses_bulk_create_license_leases' : '/rest/v1/rpc/licenses_bulk_end_license_leases';
+    const request = createProviderHttp({ fetchImpl: async (_url, options) => {
+      const [id] = JSON.parse(options.body).license_ids; calls.push([id, clock]);
+      if (id === 'b') return new Response('limited', { status: 429, headers: { 'retry-after': '7' } });
+      return Response.json([{ license_id: id, success: true, error: null }]);
+    } });
+    const rows = await executeOperatorBulkSingles({ env: { NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, action, targets: targets.slice(0, 3), pacedWrite,
+      runSingle: async ({ licenseId, pacedWrite: pace }) => pace(async () => {
+        await request(path, { method: 'POST', requireStatus200: action === 'revoke', body: { license_ids: [licenseId] } });
+        return { status: action === 'create' ? 'created' : 'revoked' };
+      }), quarantine: async ({ licenseId }) => { quarantined.push(licenseId); return true; } });
+    assert.deepEqual(rows.map(row => row.status), [action === 'create' ? 'created' : 'revoked', 'unknown_retry', action === 'create' ? 'created' : 'revoked']);
+    assert.deepEqual(quarantined, ['b']);
+    assert.deepEqual(calls, [['a', 0], ['b', 2000], ['c', 10000]]);
+  });
+}
