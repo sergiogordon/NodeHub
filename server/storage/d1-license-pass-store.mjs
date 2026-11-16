@@ -2796,13 +2796,44 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return true;
   }
 
+  async function acquireQuarantineSweep({ owner, nowAt, until }) {
+    return changesOf(await db.prepare(`UPDATE license_pass_reconcile_scheduler SET lock_owner=?, lock_until=?
+      WHERE id=1 AND (lock_owner IS NULL OR lock_until<=?) AND next_read_at<=?`).bind(owner, until, nowAt, nowAt).run()) === 1;
+  }
+  async function releaseQuarantineSweep({ owner }) {
+    await db.prepare(`UPDATE license_pass_reconcile_scheduler SET lock_owner=NULL, lock_until=NULL WHERE id=1 AND lock_owner=?`).bind(owner).run();
+  }
+  async function reserveQuarantineRead({ owner, nowAt, nextAt }) {
+    return changesOf(await db.prepare(`UPDATE license_pass_reconcile_scheduler SET next_read_at=? WHERE id=1 AND lock_owner=? AND lock_until>? AND next_read_at<=?`).bind(nextAt, owner, nowAt, nowAt).run()) === 1;
+  }
+  async function deferQuarantineRead({ owner, nextAt }) {
+    await db.prepare(`UPDATE license_pass_reconcile_scheduler SET next_read_at=MAX(next_read_at, ?) WHERE id=1 AND lock_owner=?`).bind(nextAt, owner).run();
+  }
+  async function listQuarantineDue({ nowAt, initialCutoff, limit }) {
+    const result = await db.prepare(`SELECT tenant_id, entry_id, license_id, state, updated_at, quarantined_at, cooldown_until, quarantine_reason, create_start_at, create_lease_id_hash, reconcile_null_reads, reconcile_first_null_at, reconcile_last_read_at, reconcile_next_at
+      FROM license_pass_pool WHERE (state='quarantined_uncertain_create' AND COALESCE(quarantine_reason,'') NOT IN ('FOREIGN_LEASE','ADOPTED_PENDING_ADMIN') AND ((reconcile_next_at IS NOT NULL AND reconcile_next_at<=?) OR (reconcile_next_at IS NULL AND quarantined_at<=?))) OR (state='cooldown' AND cooldown_until IS NOT NULL AND cooldown_until<=? AND (reconcile_next_at IS NULL OR reconcile_next_at<=?)) ORDER BY COALESCE(reconcile_next_at, quarantined_at, cooldown_until), entry_id LIMIT ?`).bind(nowAt, initialCutoff, nowAt, nowAt, limit).all();
+    return rowsOf(result).map(row => ({ tenantId:row.tenant_id, entryId:row.entry_id, licenseId:row.license_id, state:row.state, updatedAt:row.updated_at, quarantinedAt:row.quarantined_at, cooldownUntil:row.cooldown_until, reason:row.quarantine_reason, createStartAt:row.create_start_at, createLeaseIdHash:row.create_lease_id_hash, nullReads:row.reconcile_null_reads, firstNullAt:row.reconcile_first_null_at, lastReadAt:row.reconcile_last_read_at, nextAt:row.reconcile_next_at }));
+  }
+  async function settleQuarantineRead({ owner, entry, nowAt, state, reason, nullReads, firstNullAt, nextAt, lease }) {
+    const lock = `EXISTS (SELECT 1 FROM license_pass_reconcile_scheduler WHERE id=1 AND lock_owner=? AND lock_until>?)`;
+    const statements = [db.prepare(`UPDATE license_pass_pool SET state=?, lease_state=CASE WHEN ?='available' THEN 'not_leased' ELSE lease_state END,
+      quarantined_at=CASE WHEN state='cooldown' AND ?='quarantined_uncertain_create' THEN ? WHEN ?='quarantined_uncertain_create' THEN COALESCE(quarantined_at, ?) ELSE quarantined_at END,
+      create_start_at=CASE WHEN state='cooldown' AND ?='quarantined_uncertain_create' THEN NULL ELSE create_start_at END, create_lease_id_hash=CASE WHEN state='cooldown' AND ?='quarantined_uncertain_create' THEN NULL ELSE create_lease_id_hash END, create_dispatched_at=CASE WHEN state='cooldown' AND ?='quarantined_uncertain_create' THEN NULL ELSE create_dispatched_at END, create_end_at=CASE WHEN state='cooldown' AND ?='quarantined_uncertain_create' THEN NULL ELSE create_end_at END,
+      quarantine_reason=?, reconcile_null_reads=CASE WHEN ?='available' THEN 0 ELSE ? END, reconcile_first_null_at=CASE WHEN ?='available' THEN NULL ELSE ? END, reconcile_last_read_at=CASE WHEN ?='available' THEN NULL ELSE ? END, reconcile_next_at=CASE WHEN ?='available' THEN NULL ELSE ? END, updated_at=?
+      WHERE tenant_id=? AND entry_id=? AND state=? AND updated_at=? AND ${lock}`).bind(state,state,state,nowAt,state,nowAt,state,state,state,state,reason,state,nullReads,state,firstNullAt,state,nowAt,state,nextAt,nowAt,entry.tenantId,entry.entryId,entry.state,entry.updatedAt,owner,nowAt)];
+    if (reason === 'ADOPTED_PENDING_ADMIN' || reason === 'FOREIGN_LEASE') statements.push(db.prepare(`UPDATE license_pass_allocations SET reason=?, lease_start_at=?, lease_end_at=?, updated_at=?, reconciled_at=? WHERE tenant_id=? AND reservation_id=(SELECT r.reservation_id FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id WHERE r.tenant_id=? AND r.entry_id=? AND a.state='ambiguous' ORDER BY r.created_at DESC, r.reservation_id DESC LIMIT 1) AND state='ambiguous' AND EXISTS (SELECT 1 FROM license_pass_pool WHERE tenant_id=? AND entry_id=? AND quarantine_reason=? AND updated_at=?) AND ${lock}`).bind(reason,lease?.startAt ?? null,lease?.endAt ?? null,nowAt,nowAt,entry.tenantId,entry.tenantId,entry.entryId,entry.tenantId,entry.entryId,reason,nowAt,owner,nowAt));
+    if (state === 'available' && entry.state === 'quarantined_uncertain_create') statements.push(db.prepare(`UPDATE license_pass_allocations SET state='released', reason='RECONCILE_CONFIRMED_ABSENT', updated_at=?, reconciled_at=? WHERE tenant_id=? AND state='ambiguous' AND reservation_id=(SELECT r.reservation_id FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id WHERE r.tenant_id=? AND r.entry_id=? AND a.state='ambiguous' ORDER BY r.created_at DESC, r.reservation_id DESC LIMIT 1) AND EXISTS (SELECT 1 FROM license_pass_pool WHERE tenant_id=? AND entry_id=? AND state='available' AND updated_at=?) AND ${lock}`).bind(nowAt,nowAt,entry.tenantId,entry.tenantId,entry.entryId,entry.tenantId,entry.entryId,nowAt,owner,nowAt));
+    const result = await db.batch(statements);
+    return changesOf(result[0]) === 1;
+  }
+
   async function recordCreateFacts({ tenantId, entryId, reservationId, createDispatchedAt, createLeaseIdHash = null, createStartAt = null, createEndAt = null } = {}) {
     const result = await db.prepare(`UPDATE license_pass_pool SET create_dispatched_at = ?, create_lease_id_hash = ?, create_start_at = ?, create_end_at = ? WHERE tenant_id = ? AND entry_id = ? AND ((state = 'reserved' AND reservation_id = ?) OR (state = 'available' AND reservation_id IS NULL AND ? IS NULL))`).bind(createDispatchedAt, createLeaseIdHash, createStartAt, createEndAt, tenantId, entryId, reservationId, reservationId ?? null).run();
     return changesOf(result) === 1;
   }
 
   async function quarantineUncertainCreate({ tenantId, entryId, reservationId, updatedAt } = {}) {
-    const result = await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', reservation_id = NULL, reserved_until = NULL, quarantined_at = ?, quarantine_reason = 'UNCERTAIN_CREATE', updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND ((state = 'reserved' AND reservation_id = ?) OR (state = 'available' AND reservation_id IS NULL AND ? IS NULL))`).bind(updatedAt, updatedAt, tenantId, entryId, reservationId ?? null, reservationId ?? null).run();
+    const result = await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', reservation_id = NULL, reserved_until = NULL, quarantined_at = ?, quarantine_reason = 'UNCERTAIN_CREATE', reconcile_null_reads=0, reconcile_first_null_at=NULL, reconcile_last_read_at=NULL, reconcile_next_at=NULL, updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND ((state = 'reserved' AND reservation_id = ?) OR (state = 'available' AND reservation_id IS NULL AND ? IS NULL))`).bind(updatedAt, updatedAt, tenantId, entryId, reservationId ?? null, reservationId ?? null).run();
     return changesOf(result) === 1;
   }
 
@@ -3437,6 +3468,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     quarantineInterruptedReservation,
     retirePoolEntry,
     recordCreateFacts,
+    acquireQuarantineSweep, releaseQuarantineSweep, reserveQuarantineRead, deferQuarantineRead, listQuarantineDue, settleQuarantineRead,
     quarantineUncertainCreate,
     isUncertainCreateQuarantined,
     readReservationById,

@@ -75,7 +75,7 @@ function failProvider(path, code, status, upstreamStatus) {
 }
 
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
-  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false } = {}) {
+  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false, captureRetryAfter = false } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
@@ -98,8 +98,18 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         // `server/bundle-audit.mjs`.
         redirect: "manual", signal: AbortSignal.timeout(callTimeoutMs ?? timeoutMs),
       });
-      if (requireStatus200 && response.status !== 200) failProvider(path, "PROVIDER_UNEXPECTED_STATUS", 502, response.status);
       if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) failProvider(path, "PROVIDER_REDIRECT_BLOCKED", 502);
+      if (captureRetryAfter && response.status === 429) {
+        const value = response.headers.get("retry-after");
+        const seconds = value && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+        const date = value ? Date.parse(value) : NaN;
+        const retryAfterMs = seconds >= 0 ? Math.min(seconds * 1000, 253402300799000 - Date.now()) : Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
+        logProviderFailure(path, "PROVIDER_HTTP_429", 429);
+        const error = new ProviderError("PROVIDER_HTTP_429", 429);
+        error.retryAfterMs = Math.min(Number.isFinite(retryAfterMs) ? retryAfterMs : 0, 253402300799000 - Date.now());
+        throw error;
+      }
+      if (requireStatus200 && response.status !== 200) failProvider(path, "PROVIDER_UNEXPECTED_STATUS", 502, response.status);
       const responseLimit = responseByteLimit(maxBytes, callMaxBytes);
       if (Number(response.headers.get("content-length") ?? 0) > responseLimit) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
       const chunks = [];
