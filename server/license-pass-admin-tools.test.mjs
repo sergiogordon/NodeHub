@@ -56,6 +56,8 @@ test("alias returns a safe provider 4xx code and treats 429 as uncertain", async
   const f = aliasFixture();
   f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "PROVIDER_HTTP_409" }); };
   assert.deepEqual(await updatePassAlias(f.args), { status: "refused", reasonCode: "PROVIDER_HTTP_409" });
+  f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "UNETWORK_CAPTCHA_REQUIRED", status: 403 }); };
+  assert.deepEqual(await updatePassAlias(f.args), { status: "refused", reasonCode: "UNETWORK_CAPTCHA_REQUIRED" });
   f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "PROVIDER_HTTP_429" }); };
   assert.deepEqual(await updatePassAlias(f.args), { status: "unconfirmed" });
 });

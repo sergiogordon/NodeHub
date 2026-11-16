@@ -27,6 +27,7 @@ export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow
     // provider body. A 429 remains uncertain, as required for writes.
     const code = typeof error?.code === "string" ? error.code : "";
     if (/^PROVIDER_HTTP_4\d\d$/.test(code) && code !== "PROVIDER_HTTP_429") return { status: "refused", reasonCode: code };
+    if (["UNETWORK_ORIGIN_NOT_ALLOWED", "UNETWORK_CAPTCHA_REQUIRED"].includes(code) && error?.status === 403) return { status: "refused", reasonCode: code };
   }
   try {
     const after = await readOwnedRow(licenseId);
