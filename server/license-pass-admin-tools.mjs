@@ -4,3 +4,31 @@
 export function licensePassAdminToolsEnabledFromEnv(env = {}) {
   return env?.NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED === "1";
 }
+
+// The caller binds these callbacks to an authenticated owner, fresh owned-list
+// reads and the deployment's provider-write pacing. No write is retried.
+export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow, writeAlias, reserveWrite } = {}) {
+  if (!licensePassAdminToolsEnabledFromEnv(env)) return { status: "refused", reasonCode: "ADMIN_TOOLS_DISABLED" };
+  if (typeof licenseId !== "string" || !licenseId || typeof alias !== "string") return { status: "refused", reasonCode: "ALIAS_INVALID" };
+  const normalized = alias.trim();
+  if (normalized.length > 24) return { status: "refused", reasonCode: "ALIAS_INVALID" };
+  if (typeof readOwnedRow !== "function" || typeof writeAlias !== "function" || typeof reserveWrite !== "function") return { status: "refused", reasonCode: "ALIAS_UNAVAILABLE" };
+  let row;
+  try { row = await readOwnedRow(licenseId); } catch { return { status: "refused", reasonCode: "ALIAS_OWNER_UNVERIFIED" }; }
+  if (row?.id !== licenseId) return { status: "refused", reasonCode: "ALIAS_OWNER_UNVERIFIED" };
+  try { if (await reserveWrite() !== true) return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
+  catch { return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
+  try { await writeAlias({ alias: normalized, licenseId }); }
+  catch (error) {
+    // Provider HTTP errors carry a safe, synthesized status code, not a raw
+    // provider body. A 429 remains uncertain, as required for writes.
+    const code = typeof error?.code === "string" ? error.code : "";
+    if (/^PROVIDER_HTTP_4\d\d$/.test(code) && code !== "PROVIDER_HTTP_429") return { status: "refused", reasonCode: code };
+  }
+  try {
+    const after = await readOwnedRow(licenseId);
+    if (after?.id === licenseId && typeof after.alias === "string" && after.alias === normalized) return { status: "confirmed", alias: normalized };
+    if (after?.id === licenseId && after.alias === null && normalized === "") return { status: "confirmed", alias: normalized };
+  } catch { /* A failed read cannot confirm the write. */ }
+  return { status: "unconfirmed" };
+}

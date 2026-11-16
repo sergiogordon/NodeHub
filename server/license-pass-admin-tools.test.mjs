@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { licensePassAdminToolsEnabledFromEnv } from "./license-pass-admin-tools.mjs";
+import { licensePassAdminToolsEnabledFromEnv, updatePassAlias } from "./license-pass-admin-tools.mjs";
 
 test("License Pass admin tools are off unless the flag is exactly the string 1", () => {
   assert.equal(licensePassAdminToolsEnabledFromEnv(), false);
@@ -8,4 +8,51 @@ test("License Pass admin tools are off unless the flag is exactly the string 1",
     assert.equal(licensePassAdminToolsEnabledFromEnv({ NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: value }), false);
   }
   assert.equal(licensePassAdminToolsEnabledFromEnv({ NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" }), true);
+});
+
+function aliasFixture() {
+  let current = "old", writes = 0;
+  const args = { env: { NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" }, licenseId: "license-1", alias: " new ",
+    readOwnedRow: async id => ({ id, alias: current }), reserveWrite: async () => true,
+    writeAlias: async body => { writes++; current = body.alias; } };
+  return { args, writes: () => writes };
+}
+
+test("alias trims, counts UTF-16 units and permits clearing", async () => {
+  const f = aliasFixture();
+  assert.deepEqual(await updatePassAlias(f.args), { status: "confirmed", alias: "new" });
+  f.args.alias = `  ${"😀".repeat(12)}  `;
+  assert.equal((await updatePassAlias(f.args)).status, "confirmed");
+  f.args.alias = `${"😀".repeat(12)}x`;
+  assert.equal((await updatePassAlias(f.args)).reasonCode, "ALIAS_INVALID");
+  f.args.alias = "  ";
+  assert.deepEqual(await updatePassAlias(f.args), { status: "confirmed", alias: "" });
+  assert.equal(f.writes(), 3);
+});
+
+test("alias requires readback and does not retry an uncertain write", async () => {
+  const f = aliasFixture();
+  f.args.writeAlias = async () => { throw new Error("uncertain"); };
+  assert.deepEqual(await updatePassAlias(f.args), { status: "unconfirmed" });
+});
+
+test("alias returns a safe provider 4xx code and treats 429 as uncertain", async () => {
+  const f = aliasFixture();
+  f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "PROVIDER_HTTP_409" }); };
+  assert.deepEqual(await updatePassAlias(f.args), { status: "refused", reasonCode: "PROVIDER_HTTP_409" });
+  f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "PROVIDER_HTTP_429" }); };
+  assert.deepEqual(await updatePassAlias(f.args), { status: "unconfirmed" });
+});
+
+test("alias fails closed without flag, ownership or pacing", async () => {
+  const f = aliasFixture();
+  f.args.env = {};
+  assert.equal((await updatePassAlias(f.args)).reasonCode, "ADMIN_TOOLS_DISABLED");
+  f.args.env = { NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" };
+  f.args.readOwnedRow = async () => null;
+  assert.equal((await updatePassAlias(f.args)).reasonCode, "ALIAS_OWNER_UNVERIFIED");
+  f.args.readOwnedRow = async id => ({ id });
+  f.args.reserveWrite = async () => false;
+  assert.equal((await updatePassAlias(f.args)).reasonCode, "ALIAS_RATE_LIMITED");
+  assert.equal(f.writes(), 0);
 });
