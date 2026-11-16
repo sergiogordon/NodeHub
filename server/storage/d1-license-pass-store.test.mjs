@@ -659,7 +659,8 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       { acquired: false, reasonCode: "REISSUE_BUSY" });
   });
 
-  for (const confirmed of [true, false]) it(`reissue end ${confirmed ? "confirmation retains hold" : "uncertainty quarantines hold"}`, async () => {
+  for (const scenario of ["unknown", "refused", "end_unknown"]) it(`reissue phase transition: ${scenario}`, async () => {
+    const confirmed = scenario !== "end_unknown";
     const { db, store } = freshStore();
     await store.addPoolEntries([poolEntry(`phase-b-${confirmed}`)]);
     const reservation = reservationOf(TENANT_A, `reservation_phase_b_${confirmed}`, "widget_alpha_1", { claimHash: hex(91) });
@@ -682,6 +683,17 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       assert.equal((await store.readAllocation(reservation.reservationId)).reason, "REVOKED_REISSUE");
       assert.equal((await store.readReissueHold(hold)).phase, "end_confirmed");
       assert.equal((await store.listPool(TENANT_A))[0].state, "reissuing");
+      assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(35000) }), false);
+      assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35000) }), true);
+      assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35001) }), false);
+      assert.equal(await store.quarantineReissueCreate({ ...hold, lockOwner, outcome: scenario, updatedAt: fixedStamp(36000),
+        createLeaseIdHash: hex(95), createStartAt: fixedStamp(35000), createEndAt: fixedStamp(100000) }), true);
+      const row = await db.prepare("SELECT state, reissue_phase, quarantine_reason, create_dispatched_at, create_lease_id_hash FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(TENANT_A, claim.entry.entryId).first();
+      assert.equal(row.state, "quarantined_uncertain_create");
+      assert.equal(row.reissue_phase, "create_dispatched");
+      assert.equal(row.quarantine_reason, scenario === "unknown" ? "UNCERTAIN_CREATE" : "REISSUE_CREATE_REFUSED");
+      assert.equal(row.create_dispatched_at, fixedStamp(35000));
+      assert.equal(row.create_lease_id_hash, hex(95));
     } else {
       assert.equal(await store.quarantineReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(4000) }), true);
       assert.equal((await store.readReservationById(reservation.reservationId)).state, "assigned");
