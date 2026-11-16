@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { verifyCCVAdmission, verifyCCVRevocation, CCV_ADMISSION_URL, CCV_REVOCATION_URL, CCV_ADMISSION_ORIGIN, requiresCCVAdmission } from './license-pass-admission.mjs';
+import { verifyCCVAdmission, verifyCCVAdmissionWithLead, verifyCCVRevocation, CCV_ADMISSION_URL, CCV_REVOCATION_URL, CCV_ADMISSION_ORIGIN, requiresCCVAdmission } from './license-pass-admission.mjs';
 const demand = { requestKey:'22222222-2222-4222-8222-222222222222', email:'synthetic@example.com', tokenHash:'a'.repeat(64) };
 const proof = { version:1, admitted:true, widgetTokenHash:demand.tokenHash };
 test('CCV admission transport is pinned, bounded, read-only and bound to the current widget', async () => {
@@ -65,4 +65,12 @@ test('CCV revocation transport errors and malformed demands fail closed without 
   for(const bad of [{...demand,requestKey:'invented-key'},{...demand,email:7},{...demand,tokenHash:'nothex'},null])
     assert.equal(await verifyCCVRevocation(bad,async()=>{calls++;return Response.json(revoked);}),false);
   assert.equal(calls,0);
+});
+
+
+test('lead reference is accepted only from a bound admission proof', async () => {
+  const leadId = '11111111-2222-4333-8444-555555555555';
+  assert.deepEqual(await verifyCCVAdmissionWithLead(demand, async () => Response.json({ ...proof, leadId })), { admitted: true, leadId });
+  assert.equal(await verifyCCVAdmissionWithLead(demand, async () => Response.json({ ...proof, widgetTokenHash: 'b'.repeat(64), leadId })), false);
+  assert.deepEqual(await verifyCCVAdmissionWithLead(demand, async () => Response.json(proof)), { admitted: true, leadId: null });
 });

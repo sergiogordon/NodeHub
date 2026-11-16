@@ -1,5 +1,5 @@
 import { requiresCCVAdmission } from './license-pass-admission.mjs';
-import { LICENSE_PASS_REVOKE_LOCK_MS, LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_REVOKE_TRANSITIONS, LICENSE_PASS_REVOKED_REASON_PREFIX, LICENSE_PASS_REVOKED_REASONS, createRevokeLockOwner, isRevokedAllocationReason, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
+import { LICENSE_PASS_REVOKE_LOCK_MS, LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, LICENSE_PASS_REVOKE_TRANSITIONS, LICENSE_PASS_REVOKED_REASON_PREFIX, LICENSE_PASS_REVOKED_REASONS, createRevokeLockOwner, isRevokedAllocationReason, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState, strictRevokeAttribution } from "./license-pass-revoke.mjs";
 /**
  * License Pass Widget: the claim, the reservation, and the owner's control of it.
  *
@@ -174,6 +174,7 @@ export const LICENSE_PASS_ROUTE_INVENTORY = Object.freeze({
   // Admin-confirmed revoke. Off unless NODEHUB_LICENSE_PASS_REVOKE_ENABLED=1;
   // authorized only by the site's callback attestation, never by the caller.
   [LICENSE_PASS_REVOKE_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: false }),
+  [LICENSE_PASS_OPERATOR_REVOKE_ROUTE]: Object.freeze({ method: "POST", scope: "operator_revoke", readOnly: false }),
 });
 
 export const LICENSE_PASS_ACTIONS = Object.freeze(["save", "publish", "open", "close", "add-pool", "remove-pool", "wallet-create", "wallet-configure", "refresh-pool", "bind-token", "stock-existing"]);
@@ -532,6 +533,9 @@ export function createInMemoryLicensePassStore() {
   const walletFacts = new Map();
   const readyCreateCooldowns = new Map();
   const revocations = new Map();
+  const operatorLeads = new Map();
+  const operatorKeys = new Map();
+  const operatorAudit = new Map();
 
   const poolKey = (tenantId, entryId) => `${tenantId}\u0000${entryId}`;
   const claimKey = (tenantId, widgetId, claimHash) => `${tenantId}\u0000${widgetId}\u0000${claimHash}`;
@@ -968,6 +972,71 @@ export function createInMemoryLicensePassStore() {
       const row = revocations.get(poolKey(tenantId, reservationId));
       return row ? { state: row.state, reasonCode: row.reasonCode, revokedAt: row.revokedAt, lockUntil: row.lockUntil, attemptCount: row.attemptCount } : null;
     },
+    async resolveOperatorRevoke({ licenseId = null, leadId = null, allocationId = null }) {
+      const mapping = leadId ? operatorLeads.get(leadId.toLowerCase()) : null;
+      const matches = [...reservations.values()].filter(r => (leadId ? mapping?.tenantId === r.tenantId && mapping?.reservationId === r.reservationId : r.licenseId === licenseId)
+        && (!allocationId || r.reservationId === allocationId) && allocations.has(r.reservationId) && (r.state === "assigned" || (r.state === "released" && isRevokedAllocationReason(allocations.get(r.reservationId)?.reason))));
+      const active = matches.filter(r => r.state === "assigned");
+      if (active.length > 1 || (active.length === 0 && matches.length !== 1)) return null;
+      const r = active[0] ?? matches[0], entry = pool.get(poolKey(r.tenantId, r.entryId));
+      return entry ? { tenantId: r.tenantId, reservationId: r.reservationId, poolState: entry.state } : null;
+    },
+    async operatorRevokeKey({ keyHash }) { return operatorKeys.get(keyHash) ?? null; },
+    async reserveOperatorRevokeKey({ keyHash, targetHash, createdAt, lockOwner, lockUntil }) {
+      if (!operatorKeys.has(keyHash)) operatorKeys.set(keyHash, { targetHash, tenantId: null, reservationId: null, resultJson: null, lockOwner: null, lockUntil: null });
+      const row = operatorKeys.get(keyHash);
+      const acquired = row.targetHash === targetHash && !row.resultJson && (!row.lockUntil || row.lockUntil <= createdAt);
+      if (acquired) Object.assign(row, { lockOwner, lockUntil });
+      return { ...row, acquired };
+    },
+    async bindOperatorRevokeKey({ keyHash, targetHash, lockOwner, tenantId, reservationId }) {
+      const row = operatorKeys.get(keyHash);
+      if (!row || row.targetHash !== targetHash || row.lockOwner !== lockOwner || (row.tenantId && (row.tenantId !== tenantId || row.reservationId !== reservationId))) return false;
+      Object.assign(row, { tenantId, reservationId });
+      return true;
+    },
+    async finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }) {
+      const row = operatorKeys.get(keyHash);
+      if (!row || row.targetHash !== targetHash || row.lockOwner !== lockOwner || row.resultJson) return false;
+      if (["dry_run", "revoked", "refused"].includes(result.status)) row.resultJson = JSON.stringify(result);
+      Object.assign(row, { lockOwner: null, lockUntil: null });
+      return true;
+    },
+    async beginOperatorRevokeAudit(record) { operatorAudit.set(record.auditId, { ...record, status: "unknown_retry", providerEndCalled: false }); return true; },
+    async markOperatorRevokeEnd({ auditId }) { const row = operatorAudit.get(auditId); if (!row) return false; row.providerEndCalled = true; return true; },
+    async finishOperatorRevokeAudit({ auditId, status, reasonCode, finishedAt }) { const row = operatorAudit.get(auditId); if (!row) return false; Object.assign(row, { status, reasonCode, finishedAt }); return true; },
+    async operatorReservation({ tenantId, reservationId }) {
+      const r = reservations.get(reservationId), entry = r && pool.get(poolKey(tenantId, r.entryId));
+      return r?.tenantId === tenantId && entry ? { tenantId, reservationId, poolState: entry.state } : null;
+    },
+    async bindOperatorLead({ leadId, tenantId, reservationId }) {
+      if (typeof leadId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(leadId) || operatorLeads.has(leadId.toLowerCase()) || reservations.get(reservationId)?.tenantId !== tenantId) return false;
+      operatorLeads.set(leadId.toLowerCase(), { tenantId, reservationId });
+      return true;
+    },
+    async readSafeRevocation({ tenantId, reservationId }) {
+      const row = revocations.get(poolKey(tenantId, reservationId));
+      return row ? { provider_attempted_at: row.providerAttemptedAt, provider_succeeded_at: row.providerSucceededAt ?? null } : null;
+    },
+    async noteRevocationProviderSuccess({ tenantId, reservationId, lockOwner, succeededAt }) {
+      const row = revocations.get(poolKey(tenantId, reservationId));
+      if (!row || row.lockOwner !== lockOwner || !row.providerAttemptedAt) return false;
+      row.providerSucceededAt = succeededAt;
+      return true;
+    },
+    async noteRevocationReadbackConfirmed({ tenantId, reservationId, lockOwner, confirmedAt }) {
+      const row = revocations.get(poolKey(tenantId, reservationId));
+      if (!row || row.lockOwner !== lockOwner || !row.providerAttemptedAt) return false;
+      row.providerConfirmedAt = confirmedAt;
+      return true;
+    },
+    async quarantineUncertainRevoke({ tenantId, entryId, reservationId, lockOwner, updatedAt }) {
+      const row = revocations.get(poolKey(tenantId, reservationId));
+      const entry = pool.get(poolKey(tenantId, entryId));
+      if (!row || row.lockOwner !== lockOwner || !entry || !(entry.state === "assigned" || (entry.state === "quarantined_uncertain_create" && entry.quarantineReason === "UNCERTAIN_REVOKE"))) return false;
+      Object.assign(entry, { state: "quarantined_uncertain_create", quarantineReason: "UNCERTAIN_REVOKE", quarantinedAt: updatedAt, updatedAt });
+      return true;
+    },
     async acquireRevocationLock({ tenantId, reservationId, reasonCode, lockOwner, lockUntil, nowAt }) {
       if (!LICENSE_PASS_REVOKE_REASONS.includes(reasonCode) || typeof lockOwner !== "string" || !/^[0-9a-f]{32}$/.test(lockOwner)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
       assertStamp(nowAt);
@@ -977,7 +1046,7 @@ export function createInMemoryLicensePassStore() {
       const key = poolKey(tenantId, reservationId);
       const current = revocations.get(key);
       if (current && (current.state !== "pending" || current.lockUntil > nowAt)) return false;
-      revocations.set(key, { state: "pending", reasonCode, lockOwner, lockUntil, attemptCount: (current?.attemptCount ?? 0) + 1, providerAttemptedAt: current?.providerAttemptedAt ?? null, revokedAt: null, createdAt: current?.createdAt ?? nowAt, updatedAt: nowAt });
+      revocations.set(key, { state: "pending", reasonCode, lockOwner, lockUntil, attemptCount: (current?.attemptCount ?? 0) + 1, providerAttemptedAt: current?.providerAttemptedAt ?? null, providerSucceededAt: current?.providerSucceededAt ?? null, providerConfirmedAt: current?.providerConfirmedAt ?? null, revokedAt: null, createdAt: current?.createdAt ?? nowAt, updatedAt: nowAt });
       return true;
     },
     async noteRevocationProviderAttempt({ tenantId, reservationId, lockOwner, attemptedAt }) {
@@ -992,7 +1061,7 @@ export function createInMemoryLicensePassStore() {
       Object.assign(row, { lockUntil: updatedAt, updatedAt });
       return true;
     },
-    async revokeIssuedReservation({ tenantId, entryId, reservationId, licenseId, reason, poolLeaseState, lockOwner, updatedAt }) {
+    async revokeIssuedReservation({ tenantId, entryId, reservationId, licenseId, reason, poolLeaseState, lockOwner, updatedAt, safeReadback = false, cooldownUntil = null }) {
       if (!LICENSE_PASS_REVOKED_REASONS.includes(reason) || !["not_leased", "unknown"].includes(poolLeaseState)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
       assertStamp(updatedAt);
       const record = reservations.get(reservationId);
@@ -1004,11 +1073,11 @@ export function createInMemoryLicensePassStore() {
       // the D1 batch's first statement carries.
       if (!record || record.tenantId !== tenantId || record.entryId !== entryId || record.licenseId !== licenseId || record.state !== R.from || !record.leaseCode
         || !allocation || allocation.tenantId !== tenantId || allocation.state !== A.from
-        || !entry || entry.licenseId !== licenseId || entry.state !== P.from || entry.reservationId
-        || ledger?.state !== "pending" || ledger.lockOwner !== lockOwner) return { revoked: false, revokedAt: null };
+        || !entry || entry.licenseId !== licenseId || (entry.state !== P.from && !(safeReadback && entry.state === "quarantined_uncertain_create" && entry.quarantineReason === "UNCERTAIN_REVOKE")) || entry.reservationId
+        || ledger?.state !== "pending" || ledger.lockOwner !== lockOwner || (safeReadback && !ledger.providerSucceededAt && !ledger.providerConfirmedAt)) return { revoked: false, revokedAt: null };
       Object.assign(record, { state: R.to, leaseCode: null, updatedAt });
       Object.assign(allocation, { state: A.to, reason, updatedAt, reconciledAt: updatedAt });
-      Object.assign(entry, { state: P.to, leaseState: poolLeaseState, reservationId: null, reservedUntil: null, updatedAt });
+      Object.assign(entry, { state: safeReadback ? "cooldown" : P.to, ...(safeReadback ? { cooldownUntil } : {}), leaseState: poolLeaseState, reservationId: null, reservedUntil: null, updatedAt });
       Object.assign(ledger, { state: "revoked", revokedAt: updatedAt, lockOwner: null, lockUntil: null, updatedAt });
       return { revoked: true, revokedAt: updatedAt };
     },
@@ -1204,6 +1273,7 @@ export function createLicensePass({
   auditLog = null,
   env = {},
   now = () => Date.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   origin = null,
   widgetScriptPath = LICENSE_PASS_WIDGET_ROOT_PATH,
   writeGate = licensePassWriteGate,
@@ -1228,6 +1298,7 @@ export function createLicensePass({
   if (!sessions || typeof sessions.requireSession !== "function") throw new Error("LICENSE_PASS_SESSIONS_REQUIRED");
   if (typeof writeGate !== "function") throw new Error("LICENSE_PASS_WRITE_GATE_REQUIRED");
 
+  const operatorCapability = Object.freeze({});
   const stamp = () => new Date(now()).toISOString();
   const requestWindows = new Map();
   const issuanceWindows = new Map();
@@ -1544,7 +1615,7 @@ export function createLicensePass({
       || normalizedWallet(verified.owner?.walletAddress) !== owner?.walletAddress
       || reservation.ownerSubjectId !== owner?.subjectId
       || normalizedWallet(reservation.ownerWalletAddress) !== owner?.walletAddress) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
-    if (classifyLicenseOccupancy({ row: verified.target, nowMs: now() }).occupancy === "bound") throw invalid("LICENSE_PASS_ALREADY_LEASED", 409);
+    if (classifyLicenseOccupancy({ safeReadback: env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1", row: verified.target, nowMs: now() }).occupancy === "bound") throw invalid("LICENSE_PASS_ALREADY_LEASED", 409);
     assertExplicitTarget(verified.target, reservation.licenseId, owner.walletAddress);
     const configuredOverrides = config.groupOverrides ?? [];
     const overrides = Array.isArray(configuredOverrides)
@@ -2391,7 +2462,7 @@ export function createLicensePass({
       const session = await getProviderSession(tenantId);
       const owned = await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
       lease = await readLeaseCode(session, reservation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS });
-      occupancy = classifyLicenseOccupancy({ row: owned?.target, lease, nowMs: now() });
+      occupancy = classifyLicenseOccupancy({ safeReadback: env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1", row: owned?.target, lease, nowMs: now() });
       logOccupancy(reservationId, occupancy);
     } catch (error) {
       readFailed = true;
@@ -2480,7 +2551,7 @@ export function createLicensePass({
     const availableIds = [];
     const pendingIds = [];
     for (const entry of pool) {
-      const occupancy = classifyLicenseOccupancy({ row: byId.get(entry.licenseId) ?? null, nowMs: now() });
+      const occupancy = classifyLicenseOccupancy({ safeReadback: env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1", row: byId.get(entry.licenseId) ?? null, nowMs: now() });
       if (occupancy.occupancy === "bound") {
         bound += 1;
         if (entry.state === "available" || entry.state === "disabled") boundIds.push(entry.licenseId);
@@ -2498,7 +2569,7 @@ export function createLicensePass({
         const details = await readOwnedLicenses(session, detailIds);
         const detailed = new Map((Array.isArray(details) ? details : []).filter(row => row?.id).map(row => [row.id, row]));
         for (const licenseId of detailIds) {
-          const occupancy = classifyLicenseOccupancy({ row: detailed.get(licenseId) ?? null, nowMs: now() });
+          const occupancy = classifyLicenseOccupancy({ safeReadback: env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1", row: detailed.get(licenseId) ?? null, nowMs: now() });
           if (occupancy.occupancy === "unknown") continue;
           pending -= 1;
           if (occupancy.occupancy === "bound") {
@@ -2589,14 +2660,16 @@ export function createLicensePass({
       return { data: { leaseCode: existing.leaseCode, issuedAt: allocation.updatedAt ?? existing.updatedAt, leaseEndsAt: allocation.leaseEndAt ?? null, ...shareView(allocation.sharePercentage), minimumUptimePercentage: allocation.minUptimePercentage ?? null } };
     }
     if (licensePassIssuingFrozenFromEnv(env) || effectiveWriteGate({ scalable: true })?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
-    let verifiedDemand = false;
+    let verifiedDemand = false, attestedLeadId = null;
     if (requiresCCVAdmission(config)) {
       // Bound read-only proof traffic too; missing schema/attestor fails closed.
       try {
         const budget = store.durable !== true || await store.consumeReadyProofBudget?.({ tenantId: config.tenantId, widgetId: config.widgetId, clientKey: safeClientKey(clientKey), nowAt: now() });
         if (budget === false) throw invalid('LICENSE_PASS_RATE_LIMITED', 429);
-        verifiedDemand = budget === true && await verifyReadyAdmission?.({ tenantId: config.tenantId, widgetId: config.widgetId,
-          requestKey, email: normalizeLicensePassRequestEmail(body?.email), tokenHash: config.tokenHash }) === true;
+        const proof = budget === true && await verifyReadyAdmission?.({ tenantId: config.tenantId, widgetId: config.widgetId,
+          requestKey, email: normalizeLicensePassRequestEmail(body?.email), tokenHash: config.tokenHash });
+        verifiedDemand = proof === true || proof?.admitted === true;
+        if (env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED === "1" && proof?.admitted === true) attestedLeadId = proof.leadId ?? null;
       } catch (error) {
         if (error?.code === 'LICENSE_PASS_RATE_LIMITED') throw error;
         /* no proof, no stock admission */
@@ -2612,6 +2685,9 @@ export function createLicensePass({
       const ready = await store.claimReadyLease({ reservation, job, verifiedAfter: verifiedStockAfter(), requireMatchingTerms: existingCodesOnly(), verifiedDemand });
       if (ready?.existing) return requestExistingStock(body, { origin: requestOrigin, clientKey, allowEmpty });
       if (ready?.assigned && ready.readyResult) {
+        if (attestedLeadId && typeof store.bindOperatorLead === "function") {
+          try { await store.bindOperatorLead({ leadId: attestedLeadId, tenantId: config.tenantId, reservationId, createdAt: stamp() }); } catch { /* issuance remains valid; missing mapping fails closed */ }
+        }
         record({ eventType: "license_pass_claimed", accountId: config.tenantId, metadata: { state: "assigned" } });
         console.log(JSON.stringify({ event: "license_pass_ready_response", ms: Math.round(performance.now() - started) }));
         return { data: ready.readyResult };
@@ -2658,7 +2734,7 @@ export function createLicensePass({
           // The provider retains nodeId on unbound licenses. isBound=false
           // and the fresh recipient/lease facts establish current occupancy.
           && !row.leaseUserId && row.revoked !== true && row.leaseRevoked !== true
-          && classifyLicenseOccupancy({ row, nowMs: now() }).occupancy === "available";
+          && classifyLicenseOccupancy({ row, nowMs: now(), safeReadback: env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1" }).occupancy === "available";
         if (!ownerOkay || !unoccupied) throw invalid("LICENSE_PASS_ALREADY_LEASED", 409);
         const start = Date.parse(code?.startAt), end = Date.parse(code?.endAt);
         const expectedTerm = config.durationMonths * (365.25 / 12) * 86400000;
@@ -2705,7 +2781,7 @@ export function createLicensePass({
     } catch {
       return true;
     }
-    const occupancy = classifyLicenseOccupancy({ row: target, nowMs: now() });
+    const occupancy = classifyLicenseOccupancy({ safeReadback: env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1", row: target, nowMs: now() });
     const owned = target?.id === ready.licenseId && normalizedWallet(target.ownerWalletAddress) === normalizedWallet(config.ownerWalletAddress);
     const flagged = target?.flagged !== false || target?.inTransit !== false || target?.isBound !== false || typeof target?.isLeased !== "boolean" || target?.revoked === true;
     const assignedElsewhere = occupancy.occupancy !== "available" || Boolean(target?.leaseUserId);
@@ -3440,7 +3516,7 @@ export function createLicensePass({
       const owned = await freshOwnedTarget(session, tenantId, reservation.licenseId, { strict: true, requireEligible: false });
       let lease;
       try { lease = await readLeaseCode(session, reservation.licenseId, { timeoutMs: LICENSE_PASS_ISSUANCE_TIMEOUT_MS }); } catch { throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503); }
-      const occupancy = classifyLicenseOccupancy({ row: owned?.target, lease, nowMs: now() });
+      const occupancy = classifyLicenseOccupancy({ safeReadback: env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1", row: owned?.target, lease, nowMs: now() });
       const settled = await settleObservedLease({ tenantId, reservation, lease, at: stamp(), occupancy });
       return { data: settled.data };
     },
@@ -3773,6 +3849,14 @@ export function createLicensePass({
         const work = fillReadyLeasePool({ maxCreates: 1 }).catch(() => {});
         try { schedule(work); } catch { /* Node/test fallback has no durable queue binding */ }
       };
+      const bindAttestedLead = async (config, reservationId) => {
+        if (env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1" || !requiresCCVAdmission(config) || typeof store.bindOperatorLead !== "function") return;
+        try {
+          const proof = await verifyReadyAdmission?.({ tenantId: config.tenantId, widgetId: config.widgetId, requestKey: body.requestKey,
+            email: normalizeLicensePassRequestEmail(body.email), tokenHash: config.tokenHash });
+          if (proof?.admitted === true && proof.leadId) await store.bindOperatorLead({ leadId: proof.leadId, tenantId: config.tenantId, reservationId, createdAt: stamp() });
+        } catch { /* Missing CCV evidence leaves the lead unresolvable. */ }
+      };
       const preparedStockRequest = async allowEmpty => {
         try { return await requestExistingStock(body, { origin: requestOrigin, clientKey, allowEmpty }); }
         catch (error) {
@@ -3852,6 +3936,7 @@ export function createLicensePass({
         if (reservation.widgetId !== config.widgetId || reservation.tenantId !== config.tenantId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);
         if (reservation.state === "assigned") {
           const issued = await activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
+          await bindAttestedLead(config, passId);
           await refillReadyPool();
           return issued;
         }
@@ -3899,6 +3984,7 @@ export function createLicensePass({
           } catch { /* an unreadable outcome must preserve the original key */ }
           if (current?.state === "assigned") {
             const issued = await activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
+            await bindAttestedLead(config, passId);
             await refillReadyPool();
             return issued;
           }
@@ -3907,6 +3993,7 @@ export function createLicensePass({
         }
         try {
           const issued = await activateReservation({ session: providerSession, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
+          await bindAttestedLead(config, passId);
           await refillReadyPool();
           return issued;
         } catch (error) {
@@ -3935,42 +4022,173 @@ export function createLicensePass({
      * Nothing here logs or returns the token, the email, the request key, the
      * lease code or the license id.
      */
-    async revoke(body, { origin: requestOrigin, clientKey = "anonymous" } = {}) {
+    async operatorRevoke(body, { refusalReason = null } = {}) {
+      const startedAt = stamp();
+      const auditId = createId("lpa");
+      const isObject = body && typeof body === "object" && !Array.isArray(body);
+      const targetType = isObject && Object.hasOwn(body, "licenseId") && !Object.hasOwn(body, "leadId") ? "license"
+        : isObject && Object.hasOwn(body, "leadId") && !Object.hasOwn(body, "licenseId") ? "lead" : "unknown";
+      const value = targetType === "license" ? body.licenseId : targetType === "lead" ? body.leadId : null;
+      const validTarget = typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+      const validReason = isObject && LICENSE_PASS_REVOKE_REASONS.includes(body.reason);
+      const validKey = isObject && (body.idempotencyKey === undefined || (typeof body.idempotencyKey === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)));
+      const validMode = isObject && (body.dryRun === undefined || typeof body.dryRun === "boolean") && (body.execute === undefined || typeof body.execute === "boolean");
+      const validAllocation = isObject && (body.allocationId === undefined || (typeof body.allocationId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(body.allocationId)));
+      const fields = new Set(["licenseId", "leadId", "allocationId", "reason", "dryRun", "execute", "idempotencyKey"]);
+      let validRequest = validTarget && targetType !== "unknown" && validReason && validKey && validMode && validAllocation && Object.keys(body).every(key => fields.has(key));
+      let keyHash = validRequest ? await hashLicensePassToken(body.idempotencyKey ?? `${targetType}:${value}:${body.reason}:${startedAt.slice(0, 10)}`) : null;
+      let targetHash = validRequest ? await hashLicensePassToken(JSON.stringify([targetType, value, body.reason, body.allocationId ?? null])) : null;
+      let auditKeyHash = isObject && typeof body.idempotencyKey === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)
+        ? await hashLicensePassToken(body.idempotencyKey) : keyHash;
+      const operatorHash = typeof env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256 === "string" ? env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256.toLowerCase() : null;
+      if (keyHash && timingSafeHexEqual(keyHash, operatorHash)) { validRequest = false; keyHash = null; targetHash = null; }
+      if (auditKeyHash && timingSafeHexEqual(auditKeyHash, operatorHash)) auditKeyHash = null;
+      let auditTarget = targetType === "license" && validTarget ? await hashLicensePassToken(value)
+        : targetType === "lead" && typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
+      if (auditTarget && operatorHash && timingSafeHexEqual(targetType === "license" ? auditTarget : await hashLicensePassToken(value), operatorHash)) auditTarget = null;
+      try {
+        if (typeof store.beginOperatorRevokeAudit !== "function" || await store.beginOperatorRevokeAudit({ auditId, targetType, target: auditTarget, reason: validReason ? body.reason : null,
+          dryRun: !isObject || body.dryRun !== false, keyHash: auditKeyHash, startedAt }) !== true) return { status: "unknown_retry", old_code_rejection: "unverified" };
+      } catch { return { status: "unknown_retry", old_code_rejection: "unverified" }; }
+      const common = { old_code_rejection: "unverified" };
+      const refused = reasonCode => ({ ...common, status: "refused", reasonCode });
+      let locked = false, prior = null;
+      const lockOwner = createRevokeLockOwner();
+      let result;
+      try {
+        if (refusalReason) result = refused(refusalReason);
+        else if (validRequest) {
+          prior = await store.reserveOperatorRevokeKey({ keyHash, targetHash, createdAt: startedAt, lockOwner, lockUntil: new Date(now() + LICENSE_PASS_REVOKE_LOCK_MS).toISOString() });
+          if (!prior || !timingSafeHexEqual(prior.targetHash, targetHash)) result = refused("IDEMPOTENCY_KEY_CONFLICT");
+          else if (prior.resultJson) {
+            result = JSON.parse(prior.resultJson);
+            if (result.status === "revoked") result.alreadyRevoked = true;
+          } else if (!prior.acquired) result = { ...common, status: "unknown_retry" };
+          else locked = true;
+        }
+      } catch { result = { ...common, status: "unknown_retry" }; }
+      const run = async () => {
+        if (!validRequest) return refused("INVALID_REQUEST");
+        if (!body || typeof body !== "object" || Array.isArray(body)) return refused("INVALID_REQUEST");
+        const allowed = new Set(["licenseId", "leadId", "allocationId", "reason", "dryRun", "execute", "idempotencyKey"]);
+        if (Object.keys(body).some(key => !allowed.has(key)) || Object.hasOwn(body, "licenseId") === Object.hasOwn(body, "leadId")
+          || !LICENSE_PASS_REVOKE_REASONS.includes(body.reason) || (body.dryRun !== undefined && typeof body.dryRun !== "boolean")
+          || (body.execute !== undefined && typeof body.execute !== "boolean")
+          || (body.idempotencyKey !== undefined && (typeof body.idempotencyKey !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)))) return refused("INVALID_REQUEST");
+        const target = body.licenseId ?? body.leadId;
+        if (typeof target !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(target)
+          || (body.allocationId !== undefined && (typeof body.allocationId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(body.allocationId)))) return refused("INVALID_REQUEST");
+        const execute = body.dryRun === false;
+        if (execute && env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1") return refused("OPERATOR_REVOKE_EXECUTE_DISABLED");
+        if (execute && !licensePassRevokeEnabledFromEnv(env)) return refused("LICENSE_PASS_REVOKE_DISABLED");
+        if (execute && env.UNETWORK_LIVE_MUTATIONS !== "1") return refused("LIVE_MUTATIONS_DISABLED");
+        if (env.NODE_ENV === "production" && store.durable !== true) return refused("DURABLE_STORE_REQUIRED");
+        if (typeof store.resolveOperatorRevoke !== "function") return refused("OPERATOR_STORAGE_UNAVAILABLE");
+        let resolved;
+        try {
+          if (prior?.tenantId) {
+            resolved = await store.operatorReservation(prior);
+            if (!resolved) return { ...common, status: "unknown_retry" };
+          } else {
+            resolved = await store.resolveOperatorRevoke({ licenseId: body.licenseId ?? null, leadId: body.leadId ?? null, allocationId: body.allocationId ?? null });
+          }
+        } catch { return { ...common, status: "unknown_retry" }; }
+        if (!resolved) return refused(body.leadId ? "LEAD_NOT_RESOLVABLE" : "LICENSE_PASS_NOT_FOUND");
+        const readState = async () => {
+          const reservation = await readReservation(resolved.tenantId, resolved.reservationId);
+          const allocation = await readAllocation(resolved.tenantId, resolved.reservationId);
+          if (!reservation || !allocation) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
+          return { reservation, allocation };
+        };
+        try {
+          const current = await readState();
+          const config = await store.readConfigByWidget(current.reservation.widgetId);
+          const owner = await ownerIdentity(resolved.tenantId);
+          if (!config || config.tenantId !== resolved.tenantId || current.reservation.scalableMode !== true
+            || owner?.subjectId !== config.ownerSubjectId || normalizedWallet(owner?.walletAddress) !== normalizedWallet(config.ownerWalletAddress)
+            || current.reservation.ownerSubjectId !== owner.subjectId || normalizedWallet(current.reservation.ownerWalletAddress) !== owner.walletAddress) return refused("NOT_LICENSE_PASS_LICENSE");
+          const alreadyRevoked = current.reservation.state === "released" && current.allocation.state === "released" && isRevokedAllocationReason(current.allocation.reason);
+          if (!alreadyRevoked && (current.reservation.state !== "assigned" || current.allocation.state !== "issued" || !current.reservation.leaseCode)) return refused("NOT_LICENSE_PASS_LICENSE");
+          if (await store.bindOperatorRevokeKey({ keyHash, targetHash, lockOwner, tenantId: resolved.tenantId, reservationId: resolved.reservationId }) !== true) return { ...common, status: "unknown_retry" };
+          if (alreadyRevoked && execute) return { ...common, status: "revoked", alreadyRevoked: true };
+          if (!execute) {
+            const session = await getProviderSession(resolved.tenantId);
+            const lease = await readLeaseCode(session, current.reservation.licenseId, { timeoutMs: 2500, requireJsonBody: true, requireLiteralNull: true });
+            const id = current.reservation.licenseId;
+            const masked = id.length > 8 ? `${id.slice(0, 4)}…${id.slice(-4)}` : "***";
+            const ledger = typeof store.readSafeRevocation === "function" ? await store.readSafeRevocation({ tenantId: resolved.tenantId, reservationId: resolved.reservationId }) : null;
+            const attributable = !alreadyRevoked && !ledger?.provider_attempted_at && lease && await strictRevokeAttribution(lease, current.reservation, current.allocation);
+            return { ...common, status: "dry_run", wouldRevoke: Boolean(attributable), preview: { licenseId: masked, poolState: resolved.poolState, allocationState: current.allocation.state,
+              liveLease: lease === null ? false : true, startAt: lease?.startAt ?? null, endAt: lease?.endAt ?? null } };
+          }
+          const result = await feature.revoke({ reason: body.reason }, { operator: { capability: operatorCapability, config, owner, readState, onProviderEnd: () => store.markOperatorRevokeEnd({ auditId }) } });
+          if (result.status === "already_revoked") { result.status = "revoked"; result.alreadyRevoked = true; }
+          return { ...common, ...result };
+        } catch { return { ...common, status: "unknown_retry" }; }
+      };
+      if (!result) {
+        try { result = await run(); } catch { result = { ...common, status: "unknown_retry" }; }
+      }
+      if (locked) {
+        try {
+          if (await store.finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }) !== true) result = { ...common, status: "unknown_retry" };
+        } catch { result = { ...common, status: "unknown_retry" }; }
+      }
+      try {
+        if (await store.finishOperatorRevokeAudit({ auditId, status: result.status, reasonCode: result.reasonCode ?? null, finishedAt: stamp() }) !== true) return { ...common, status: "unknown_retry" };
+      } catch { return { ...common, status: "unknown_retry" }; }
+      return result;
+    },
+
+    async revoke(body, { origin: requestOrigin, clientKey = "anonymous", operator = null } = {}) {
+      const operatorRequest = operator?.capability === operatorCapability;
+      const safeReadback = operatorRequest || env.NODEHUB_LICENSE_PASS_REVOKE_SAFE_READBACK === "1";
+      const deadline = performance.now() + 44000;
+      const boundedRead = async work => {
+        let timer;
+        try { return await Promise.race([work(), new Promise((_, reject) => { timer = setTimeout(() => reject(invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503)), 2500); })]); }
+        finally { clearTimeout(timer); }
+      };
       if (!licensePassRevokeEnabledFromEnv(env)) throw invalid("LICENSE_PASS_REVOKE_DISABLED", 503);
       if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
-      if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("LICENSE_PASS_REQUEST_INVALID", 400);
-      const keys = Object.keys(body);
-      if (keys.length !== 4 || !["token", "requestKey", "email", "reason"].every(key => Object.hasOwn(body, key))) throw invalid("LICENSE_PASS_REQUEST_INVALID", 400);
-      if (!LICENSE_PASS_REVOKE_REASONS.includes(body.reason)) throw invalid("LICENSE_PASS_REVOKE_REASON_INVALID", 400);
-      const requestKey = assertPattern(body.requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey)) throw invalid("LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
-      const email = normalizeLicensePassRequestEmail(body.email);
-      const tokenHash = await hashLicensePassToken(assertPattern(body.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401));
-      const config = typeof store.readConfigByTokenHash === "function" ? await store.readConfigByTokenHash(tokenHash) : null;
-      if (!config || config.tokenHash === null || !timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
-      if (config.scalableMode !== true || !requiresCCVAdmission(config)) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
-      assertWalletInventoryPolicy(config, { origin: requestOrigin, now: now() });
-      const owner = await ownerIdentity(config.tenantId);
-      if (owner?.subjectId !== config.ownerSubjectId || normalizedWallet(owner?.walletAddress) !== normalizedWallet(config.ownerWalletAddress)) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
-      await checkRequestRate({ tenantId: config.tenantId, widgetId: config.widgetId, walletAddress: owner.walletAddress, clientKey });
-      if (store.durable === true) {
-        let budget;
-        try { budget = await store.consumeReadyProofBudget?.({ tenantId: config.tenantId, widgetId: config.widgetId, clientKey: safeClientKey(clientKey), nowAt: now() }); } catch { budget = false; }
-        if (budget !== true) throw invalid("LICENSE_PASS_RATE_LIMITED", 429);
-      }
-
-      const claimHash = await hashLicensePassClaim({ requestKey, email, emailScoped: true });
-      const readState = async () => {
-        const reservation = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
-        // A wrong key and a wrong email are the same answer: no pass.
-        if (!reservation) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
-        if (reservation.tenantId !== config.tenantId || reservation.widgetId !== config.widgetId || reservation.scalableMode !== true
-          || reservation.ownerSubjectId !== owner.subjectId || normalizedWallet(reservation.ownerWalletAddress) !== normalizedWallet(owner.walletAddress)) {
-          throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
+      let config, owner, readState, requestKey, email;
+      if (operatorRequest) {
+        ({ config, owner, readState } = operator);
+      } else {
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("LICENSE_PASS_REQUEST_INVALID", 400);
+        const keys = Object.keys(body);
+        if (keys.length !== 4 || !["token", "requestKey", "email", "reason"].every(key => Object.hasOwn(body, key))) throw invalid("LICENSE_PASS_REQUEST_INVALID", 400);
+        if (!LICENSE_PASS_REVOKE_REASONS.includes(body.reason)) throw invalid("LICENSE_PASS_REVOKE_REASON_INVALID", 400);
+        requestKey = assertPattern(body.requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey)) throw invalid("LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
+        email = normalizeLicensePassRequestEmail(body.email);
+        const tokenHash = await hashLicensePassToken(assertPattern(body.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401));
+        config = typeof store.readConfigByTokenHash === "function" ? await store.readConfigByTokenHash(tokenHash) : null;
+        if (!config || config.tokenHash === null || !timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+        if (config.scalableMode !== true || !requiresCCVAdmission(config)) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
+        assertWalletInventoryPolicy(config, { origin: requestOrigin, now: now() });
+        owner = await ownerIdentity(config.tenantId);
+        if (owner?.subjectId !== config.ownerSubjectId || normalizedWallet(owner?.walletAddress) !== normalizedWallet(config.ownerWalletAddress)) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
+        await checkRequestRate({ tenantId: config.tenantId, widgetId: config.widgetId, walletAddress: owner.walletAddress, clientKey });
+        if (store.durable === true) {
+          let budget;
+          try { budget = await store.consumeReadyProofBudget?.({ tenantId: config.tenantId, widgetId: config.widgetId, clientKey: safeClientKey(clientKey), nowAt: now() }); } catch { budget = false; }
+          if (budget !== true) throw invalid("LICENSE_PASS_RATE_LIMITED", 429);
         }
-        const allocation = await readAllocation(config.tenantId, reservation.reservationId);
-        return { reservation, allocation };
-      };
+
+        const claimHash = await hashLicensePassClaim({ requestKey, email, emailScoped: true });
+        readState = async () => {
+          const reservation = await store.readReservationByClaim({ tenantId: config.tenantId, widgetId: config.widgetId, claimHash });
+          // A wrong key and a wrong email are the same answer: no pass.
+          if (!reservation) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
+          if (reservation.tenantId !== config.tenantId || reservation.widgetId !== config.widgetId || reservation.scalableMode !== true
+            || reservation.ownerSubjectId !== owner.subjectId || normalizedWallet(reservation.ownerWalletAddress) !== normalizedWallet(owner.walletAddress)) {
+            throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
+          }
+          const allocation = await readAllocation(config.tenantId, reservation.reservationId);
+          return { reservation, allocation };
+        };
+      }
       const revokedResult = allocation => ({ status: "already_revoked", revokedAt: allocation.reconciledAt ?? allocation.updatedAt });
       const classify = ({ reservation, allocation }) => {
         if (reservation.state === "released" && allocation?.state === "released" && isRevokedAllocationReason(allocation.reason)) return "revoked";
@@ -3988,13 +4206,15 @@ export function createLicensePass({
 
       // The site's attestation is the authorization. A browser-visible token,
       // a known key and email, and an Origin header are not.
-      let attested;
-      try {
-        attested = typeof verifyRevocation === "function"
-          && await verifyRevocation({ tenantId: config.tenantId, widgetId: config.widgetId, requestKey, email, tokenHash: config.tokenHash }) === true;
-      } catch { attested = false; }
-      if (!attested) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
+      if (!operatorRequest) {
+        let attested;
+        try {
+          attested = typeof verifyRevocation === "function"
+            && await verifyRevocation({ tenantId: config.tenantId, widgetId: config.widgetId, requestKey, email, tokenHash: config.tokenHash }) === true;
+        } catch { attested = false; }
+        if (!attested) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
 
+      }
       const endCommand = getLeaseWriteCommand("licenses.end-lease");
       if (!endCommand || endCommand.liveAccepted !== true || env.UNETWORK_LIVE_MUTATIONS !== "1" || typeof request !== "function"
         || typeof store.acquireRevocationLock !== "function" || typeof store.revokeIssuedReservation !== "function") {
@@ -4029,16 +4249,75 @@ export function createLicensePass({
         if (kind !== "issued" || current.reservation.reservationId !== reservation.reservationId) throw invalid("LICENSE_PASS_REVOKE_AMBIGUOUS", 409);
         const { allocation } = current;
         let session;
-        try { session = await getProviderSession(config.tenantId); } catch { throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503); }
+        try { session = await (safeReadback ? boundedRead(() => getProviderSession(config.tenantId)) : getProviderSession(config.tenantId)); } catch {
+          if (safeReadback) {
+            try { await store.quarantineUncertainRevoke?.({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId, lockOwner, updatedAt: stamp() }); } catch { /* assigned stays out of rotation */ }
+            return { status: "unknown_retry" };
+          }
+          throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+        }
         const readRow = async () => {
           let rows;
-          try { rows = await readOwnedLicenses(session, [reservation.licenseId]); } catch { throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503); }
+          try { rows = safeReadback ? await boundedRead(() => readOwnedLicenses(session, [reservation.licenseId], { timeoutMs: 2500, requireRawRevokeFields: true })) : await readOwnedLicenses(session, [reservation.licenseId]); } catch { throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503); }
           const row = Array.isArray(rows) ? rows.find(candidate => candidate?.id === reservation.licenseId) ?? null : null;
           if (!row) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
           if (normalizedWallet(row.ownerWalletAddress) !== normalizedWallet(owner.walletAddress)) throw invalid("LICENSE_PASS_REVOKE_AMBIGUOUS", 409);
           return row;
         };
-        if (typeof readOwnedLicenses !== "function") throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+        if (typeof readOwnedLicenses !== "function") {
+          if (safeReadback) {
+            try { await store.quarantineUncertainRevoke?.({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId, lockOwner, updatedAt: stamp() }); } catch { /* assigned stays out of rotation */ }
+            return { status: "unknown_retry" };
+          }
+          throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+        }
+        if (safeReadback) {
+          try {
+            if (typeof readLeaseCode !== "function" || typeof store.readSafeRevocation !== "function"
+              || typeof store.noteRevocationProviderSuccess !== "function" || typeof store.quarantineUncertainRevoke !== "function") throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            const configuredDelay = Number(env.NODEHUB_LICENSE_PASS_REVOKE_CONFIRM_DELAY_MS ?? 30000);
+            if (!Number.isFinite(configuredDelay) || configuredDelay < 30000 || configuredDelay > 35000) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            const readLease = () => boundedRead(() => readLeaseCode(session, reservation.licenseId, { timeoutMs: 2500, requireJsonBody: true, requireLiteralNull: true }));
+            const ledger = await store.readSafeRevocation({ tenantId: config.tenantId, reservationId: reservation.reservationId });
+            if (!ledger) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            if (!ledger.provider_attempted_at) {
+              const live = await readLease();
+              if (!live) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              if (!(await strictRevokeAttribution(live, current.reservation, allocation))) throw invalid(operatorRequest ? "LICENSE_PASS_LEASE_NOT_ATTRIBUTABLE" : "LICENSE_PASS_REVOKE_UNCONFIRMED", operatorRequest ? 409 : 503);
+              if (performance.now() + 3000 > deadline) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              if (await store.noteRevocationProviderAttempt({ tenantId: config.tenantId, reservationId: reservation.reservationId, lockOwner, attemptedAt: stamp() }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              if (operatorRequest && await operator.onProviderEnd?.() !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              if (await request(endCommand.path, { method: endCommand.method, accessToken: session.accessToken, timeoutMs: 2500, requireStatus200: true, body: { licenseId: reservation.licenseId } }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+              if (await store.noteRevocationProviderSuccess({ tenantId: config.tenantId, reservationId: reservation.reservationId, lockOwner, succeededAt: stamp() }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            } else if (!ledger.provider_succeeded_at && !operatorRequest) {
+              throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            }
+            if (await readLease() !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            const row = await readRow();
+            if (!licenseLeaseEnded(row, now(), { safeReadback: true })) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            if (performance.now() + configuredDelay + 3000 > deadline) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            const firstAt = now();
+            await sleep(configuredDelay);
+            if (now() - firstAt < configuredDelay || await readLease() !== null) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            if (operatorRequest && !ledger.provider_succeeded_at) {
+              if (typeof store.noteRevocationReadbackConfirmed !== "function" || await store.noteRevocationReadbackConfirmed({ tenantId: config.tenantId, reservationId: reservation.reservationId, lockOwner, confirmedAt: stamp() }) !== true) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            }
+            const minutes = Number(env.NODEHUB_LICENSE_PASS_REVOKE_COOLDOWN_MINUTES ?? 15);
+            if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 10080) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            const updatedAt = stamp();
+            const outcome = await store.revokeIssuedReservation({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId,
+              licenseId: reservation.licenseId, reason: `${LICENSE_PASS_REVOKED_REASON_PREFIX}${body.reason}`, poolLeaseState: "not_leased", lockOwner, updatedAt,
+              safeReadback: true, cooldownUntil: new Date(now() + minutes * 60000).toISOString() });
+            if (!outcome?.revoked) throw invalid("LICENSE_PASS_REVOKE_UNCONFIRMED", 503);
+            settled = true;
+            record({ eventType: "license_pass_revoked", accountId: config.tenantId, metadata: { state: "revoked", reason: body.reason } });
+            return { status: "revoked", revokedAt: outcome.revokedAt };
+          } catch (error) {
+            try { await store.quarantineUncertainRevoke({ tenantId: config.tenantId, entryId: reservation.entryId, reservationId: reservation.reservationId, lockOwner, updatedAt: stamp() }); } catch { /* assigned remains non-allocatable */ }
+            if (operatorRequest && error?.code === "LICENSE_PASS_LEASE_NOT_ATTRIBUTABLE") return { status: "refused", reasonCode: "LEASE_NOT_ATTRIBUTABLE" };
+            return { status: "unknown_retry" };
+          }
+        }
         let row = await readRow();
         if (!licenseLeaseEnded(row, now())) {
           // Never end a lease this pass cannot be shown to own.

@@ -151,7 +151,7 @@ function occupancyInstant(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function classifyLicenseOccupancy({ row, lease = null, nowMs = Date.now() } = {}) {
+export function classifyLicenseOccupancy({ row, lease = null, nowMs = Date.now(), safeReadback = false } = {}) {
   if (!row || typeof row !== "object" || Array.isArray(row)) {
     return Object.freeze({ occupancy: "unknown", reason: "ROW_MISSING", fields: Object.freeze({}) });
   }
@@ -166,6 +166,9 @@ export function classifyLicenseOccupancy({ row, lease = null, nowMs = Date.now()
   const endMs = occupancyInstant(leaseTo) ?? occupancyInstant(endAt);
   const expired = endMs !== null && Number.isFinite(nowMs) && endMs <= nowMs;
   const fields = Object.freeze({ isBound, isLeased, leaseState, hasLeaseUser, hasNode, revoked, expired, leaseTo, endAt });
+  if (safeReadback && (isBound === true || hasLeaseUser || leaseState === "leased_device")) {
+    return Object.freeze({ occupancy: "bound", reason: isBound === true || leaseState === "leased_device" ? "DEVICE_BOUND" : "ASSIGNED", fields });
+  }
   if (revoked) return Object.freeze({ occupancy: "available", reason: "REVOKED", fields });
   if (expired) return Object.freeze({ occupancy: "available", reason: "EXPIRED", fields });
   if (leaseState === "awaiting_claim" && isBound !== true && !hasLeaseUser) {
