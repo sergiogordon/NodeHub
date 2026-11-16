@@ -29,7 +29,7 @@ test('operator bulk revoke route executes once with fake provider and replays it
     if (url.pathname.endsWith('licenses_get_licenses')) {
       const id = JSON.parse(options.body).licenseId, lease = leases.get(id);
       return Response.json([{ id, ownerWalletAddress: wallet, isBound: false,
-        isLeased: false, leaseState: 'not_leased', leaseFrom: lease?.startAt ?? null, leaseTo: ended.has(id) ? new Date(Date.now() - 1000).toISOString() : lease?.endAt,
+        isLeased: false, leaseState: 'not_leased', leaseFrom: lease?.startAt ?? null, leaseTo: ended.has(id) ? null : lease?.endAt,
         flagged: false, inTransit: false, deviceId: null }]);
     }
     if (url.pathname.endsWith('get_lease_id_by_license')) return Response.json(leases.get(JSON.parse(options.body).licenseid) ?? null);

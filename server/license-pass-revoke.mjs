@@ -108,6 +108,13 @@ export function strictRevokeListProof(row) {
   return true;
 }
 
+/** Confirm a null lease RPC against an explicitly unleased list row. */
+export function confirmRevokeListProof(row) {
+  if (!row || typeof row !== "object" || Array.isArray(row) || row.isLeased !== false) return false;
+  const state = row.leaseState;
+  return state == null || (typeof state === "string" && (state.trim() === "" || state === "not_leased"));
+}
+
 /** Compare a provider read with the stored code without exposing either value. */
 export async function strictRevokeAttribution(lease, reservation, allocation) {
   if (!lease || typeof lease !== "object" || Array.isArray(lease)) return false;

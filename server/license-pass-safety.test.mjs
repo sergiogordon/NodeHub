@@ -2700,3 +2700,21 @@ test("d1: a failed cooldown read discards evidence from a previous quarantine", 
     assert.deepEqual({ ...history }, { state: "quarantined_uncertain_create", reconcile_null_reads: 0, reconcile_first_null_at: null });
   } finally { h.close(); }
 });
+
+
+test("raw revoke list booleans take precedence over stale identity flags", async () => {
+  const session = sessionFor(ACCOUNT);
+  let row = { id: "synthetic-fresh", ownerWalletAddress: session.walletAddress, isBound: false, isLeased: false };
+  const live = createLiveData({ request: async path => {
+    if (path.endsWith("licenses_get_all_ids")) return [{ id: row.id, alias: null, isBound: true, isLeased: true, attested: true, flagged: false, inTransit: false }];
+    if (path.endsWith("licenses_get_licenses")) return [row];
+    throw new Error("unexpected synthetic route");
+  } });
+  let [target] = await live.readLicensePassTargets(session, [row.id], { requireRawRevokeFields: true });
+  assert.equal(target.isBound, false);
+  assert.equal(target.isLeased, false);
+  row = { id: row.id, ownerWalletAddress: session.walletAddress };
+  [target] = await live.readLicensePassTargets(session, [row.id], { requireRawRevokeFields: true });
+  assert.equal(target.isBound, true);
+  assert.equal(target.isLeased, true);
+});
