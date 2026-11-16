@@ -616,6 +616,21 @@ test("owner terms action delegates to reissue with selected terms", async t => {
   assert.deepEqual((await s.h.store.readReservationById(newAllocation.reservation_id)).termsSnapshot, terms);
 });
 
+test("owner terms preview target rejects a reserved pass", async t => {
+  const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_ADMIN_TOOLS_ENABLED: "1" } });
+  const at = new Date(s.h.now()).toISOString(), expires = new Date(s.h.now() + 900000).toISOString();
+  const reservationId = "reservation-pending";
+  await s.h.store.addPoolEntries([{ tenantId: s.h.tenantId, entryId: "entry-pending", licenseId: "license-pending", alias: null, leaseState: "not_leased", state: "available", addedAt: at, updatedAt: at }]);
+  const claimed = await s.h.store.claimReservation({ reservation: { tenantId: s.h.tenantId, reservationId, widgetId: s.pass.widget.widgetId,
+    claimHash: "e".repeat(64), state: "reserved", leaseCode: null, createdAt: at, updatedAt: at, expiresAt: expires },
+    job: { tenantId: s.h.tenantId, jobId: "job-pending", reservationId, status: "queued", reason: null, createdAt: at, updatedAt: at } });
+  assert.equal(claimed.reserved, true);
+  await s.h.db.prepare("UPDATE license_pass_reservations SET owner_subject_id = ?, owner_wallet_address = ? WHERE tenant_id = ? AND reservation_id = ?")
+    .bind(`owner-${s.h.tenantId}`, s.h.ownerWallet, s.h.tenantId, reservationId).run();
+  assert.equal(await s.h.feature.ownerTermsTarget({}, reservationId), null);
+  assert.equal(s.provider.endCalls.length, 0);
+});
+
 for (const mode of ["end_unknown", "create_unknown", "create_refused"]) test(`operator reissue safely handles ${mode}`, async t => {
   const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_REISSUE_ENABLED: "1" } });
   if (mode === "end_unknown") s.provider.ignoreEnd = true;
