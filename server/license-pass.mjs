@@ -1,3 +1,4 @@
+import { createLicensePassOpsAlert } from "./license-pass-ops-alert.mjs";
 import { requiresCCVAdmission } from './license-pass-admission.mjs';
 import { LICENSE_PASS_REVOKE_LOCK_MS, LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_REVOKE_TRANSITIONS, LICENSE_PASS_REVOKED_REASON_PREFIX, LICENSE_PASS_REVOKED_REASONS, createRevokeLockOwner, isRevokedAllocationReason, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
 /**
@@ -1263,6 +1264,11 @@ export function createLicensePass({
   if (!sessions || typeof sessions.requireSession !== "function") throw new Error("LICENSE_PASS_SESSIONS_REQUIRED");
   if (typeof writeGate !== "function") throw new Error("LICENSE_PASS_WRITE_GATE_REQUIRED");
 
+  const sendOpsAlert = createLicensePassOpsAlert({ env, now });
+  async function alertQuarantine(kind, entry, reason) {
+    console.warn(JSON.stringify({ event: "license_pass_ops_alert", kind, tenantId: entry.tenantId, entryId: entry.entryId }));
+    await sendOpsAlert({ kind, entry, reason });
+  }
   const stamp = () => new Date(now()).toISOString();
   const requestWindows = new Map();
   const issuanceWindows = new Map();
@@ -4236,7 +4242,7 @@ export function createLicensePass({
         for (const entry of entries) {
           if (processed > 0) await sleep(2000);
           processed += 1;
-          if (entry.state === "quarantined_uncertain_create" && !entry.lastReadAt) console.warn(JSON.stringify({ event: "license_pass_ops_alert", kind: "quarantined_uncertain", tenantId: entry.tenantId, entryId: entry.entryId }));
+          if (entry.state === "quarantined_uncertain_create" && !entry.lastReadAt) await alertQuarantine("quarantined_uncertain", entry, entry.reason ?? "UNCERTAIN_CREATE");
           let lease;
           let row = null;
           try {
@@ -4255,7 +4261,7 @@ export function createLicensePass({
             if (entry.state === "cooldown") {
               const at = stamp();
               const settled = await store.settleQuarantineRead({ owner, entry, nowAt: at, state: "quarantined_uncertain_create", reason: "COOLDOWN_UNCONFIRMED", nullReads: 0, firstNullAt: null, nextAt: new Date(now() + offsets[0]).toISOString(), lease: null });
-              if (settled) console.warn(JSON.stringify({ event: "license_pass_ops_alert", kind: "quarantined_uncertain", tenantId: entry.tenantId, entryId: entry.entryId }));
+              if (settled) await alertQuarantine("quarantined_uncertain", entry, "COOLDOWN_UNCONFIRMED");
             }
             continue;
           }
@@ -4295,7 +4301,7 @@ export function createLicensePass({
           const safeInstant = value => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
           const safeLease = lease && typeof lease === "object" ? { startAt: safeInstant(lease.startAt), endAt: safeInstant(lease.endAt) } : null;
           const settled = await store.settleQuarantineRead({ owner, entry, nowAt: at, state, reason, nullReads, firstNullAt, nextAt, lease: safeLease });
-          if (settled && outcome) console.warn(JSON.stringify({ event: "license_pass_ops_alert", kind: outcome, tenantId: entry.tenantId, entryId: entry.entryId }));
+          if (settled && outcome) await alertQuarantine(outcome, entry, reason);
         }
         return { skipped: false, processed };
       } finally { await store.releaseQuarantineSweep({ owner }); }
