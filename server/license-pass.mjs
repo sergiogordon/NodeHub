@@ -1593,7 +1593,7 @@ export function createLicensePass({
     return (Array.isArray(config?.groupOverrides) && config.groupOverrides.length > 0) || reservation?.selectedGroupId != null;
   }
 
-  async function validateWalletTarget(session, tenantId, reservation, config, onRead = null) {
+  async function validateWalletTarget(session, tenantId, reservation, config, onRead = null, { pointOnly = false } = {}) {
     if (typeof validateWalletSelection !== "function") throw invalid("LICENSE_PASS_TARGET_READ_UNAVAILABLE", 503);
     let verified;
     try {
@@ -1606,6 +1606,7 @@ export function createLicensePass({
         // settings are not read again on this path; the selected-license row
         // is the eligibility read.
         includeWalletSettings: false,
+        ...(pointOnly ? { pointOnly: true } : {}),
         onRead,
         assertSession: async () => assertSessionStillOwner(session, tenantId),
       });

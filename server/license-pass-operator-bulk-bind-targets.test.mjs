@@ -44,3 +44,17 @@ test('live adapter makes point reads only and leaves missing facts unknown', asy
   assert.ok(paths[0].endsWith('licenses_get_licenses'));
   await assert.rejects(() => live.readLicensePassBulkTarget(session, 'different'));
 });
+
+test('issuer point-only validation never falls back to the account catalog', async () => {
+  const { createLiveData } = await import('./live-data.mjs');
+  const paths = [];
+  const live = createLiveData({ request: async path => {
+    paths.push(path);
+    if (path.endsWith('licenses_get_licenses')) return [{ id: 'a', ownerWalletAddress: wallet, isLeased: false, isBound: false }];
+    throw new Error('unexpected provider call');
+  } });
+  const result = await live.validateLicensePassSelection(session, { licenseId: 'a', ownerWalletAddress: wallet, includeWalletSettings: false, pointOnly: true });
+  assert.equal(result.target.flagged, null);
+  assert.equal(result.target.inTransit, null);
+  assert.equal(paths.length, 1);
+});

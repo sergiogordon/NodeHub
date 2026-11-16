@@ -1157,7 +1157,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
-  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false, includeWalletSettings = true, onRead = null } = {}) {
+  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false, includeWalletSettings = true, onRead = null, pointOnly = false } = {}) {
     const sessionWallet = normalizedWalletAddress(session?.walletAddress);
     if (!sessionWallet || sessionWallet !== normalizedWalletAddress(ownerWalletAddress)) throw new ProviderError("LICENSE_PASS_OWNER_REQUIRED", 403);
     // Group payloads include every member license. Fetch them only when this
@@ -1181,7 +1181,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       }
     };
     const [target, groups, walletSettings] = await Promise.all([
-      readTimed("target", readSelectedLicensePassTarget(session, licenseId)),
+      readTimed("target", pointOnly ? readLicensePassBulkTarget(session, licenseId) : readSelectedLicensePassTarget(session, licenseId)),
       needsGroups ? readTimed("groups", readSource("licenses.groups", session)) : Promise.resolve([]),
       includeWalletSettings === false ? Promise.resolve(null) : readTimed("wallet", readWalletSettings(session)),
       // The session refresh does not need the license row. Running it beside
