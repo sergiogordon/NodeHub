@@ -1,4 +1,7 @@
 import { verifyCCVAdmission, verifyCCVAdmissionWithLead, verifyCCVRevocation } from './license-pass-admission.mjs';
+import { licensePassAdminToolsEnabledFromEnv, refusePassExtension, updatePassAlias } from './license-pass-admin-tools.mjs';
+import { createAdminTermsCommands } from './license-pass-admin-terms.mjs';
+import { createD1AdminTermsPreviews, reserveAdminAliasWrite } from './storage/d1-license-pass-admin-terms.mjs';
 import { LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, authenticateOperatorRevoke, licensePassRevokeEnabledFromEnv } from './license-pass-revoke.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
@@ -4191,6 +4194,62 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "EARLY_MATCH_VERIFY_FAILED";
         if (status >= 500) console.error(JSON.stringify({ event: "early_match_verify_failed", code, status }));
         json(res, status, errorBody(code), requestId);
+      }
+      return;
+    }
+
+    if (["/api/license-pass/admin/alias", "/api/license-pass/admin/terms/preview", "/api/license-pass/admin/terms/confirm", "/api/license-pass/admin/extend", "/api/license-pass/admin/bulk-extend"].includes(url.pathname)) {
+      try {
+        if (!licensePassAdminToolsEnabledFromEnv(env) || fixtureRequest) throw new ProviderError("ADMIN_TOOLS_DISABLED", 404);
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        const session = await accountSessions.requireSession(sessionContext);
+        assertTenantOwner(session);
+        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        const exactKeys = keys => Object.keys(body).length === keys.length && keys.every(key => Object.hasOwn(body, key));
+        let result;
+        if (url.pathname.endsWith("/extend") || url.pathname.endsWith("/bulk-extend")) {
+          result = refusePassExtension(env);
+        } else {
+          const db = d1DatabaseFromEnv(env);
+          if (!db) throw new ProviderError("ADMIN_TOOLS_STORAGE_UNAVAILABLE", 503);
+          if (url.pathname.endsWith("/alias")) {
+            if (!exactKeys(["licenseId", "alias"])) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+            if (licensePassWritesFrozen || env.UNETWORK_LIVE_MUTATIONS !== "1") throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+            const currentOwner = async () => {
+              const current = await accountSessions.requireSession(sessionContext);
+              assertTenantOwner(current);
+              if (current !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+              return current;
+            };
+            result = await updatePassAlias({ env, licenseId: body.licenseId, alias: body.alias,
+              readOwnedRow: async licenseId => { const rows = await liveLicensePassTargets(await currentOwner(), [licenseId], { requireListAlias: true }); await currentOwner(); return rows.find(row => row.id === licenseId) ?? null; },
+              reserveWrite: async () => reserveAdminAliasWrite(db, session.tenantId, Date.now()),
+              writeAlias: async aliasBody => providerRequest("/rest/v1/rpc/licenses_update_license_alias", { method: "POST", accessToken: (await currentOwner()).accessToken, body: aliasBody }),
+            });
+          } else {
+            if (licensePassWritesFrozen && url.pathname.endsWith("/confirm")) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+            const commands = createAdminTermsCommands({ env, sessions: accountSessions, assertOwner: assertTenantOwner,
+              readTarget: async (_session, reservationId) => licensePass.ownerTermsTarget(sessionContext, reservationId),
+              previews: createD1AdminTermsPreviews(db),
+              reissue: async ({ target, terms, reissueId }) => licensePass.ownerTermsReissue(sessionContext, { reservationId: target.reservationId, terms, reissueId }) });
+            if (url.pathname.endsWith("/preview")) {
+              if (!exactKeys(["reservationId", "terms"])) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+              result = await commands.preview(sessionContext, body);
+            } else {
+              if (!exactKeys(["previewId", "confirm"])) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+              result = await commands.confirm(sessionContext, body);
+            }
+          }
+        }
+        json(res, 200, { version: 1, ...result }, requestId, allowedOrigin);
+      } catch (error) {
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "ADMIN_TOOLS_FAILED";
+        json(res, Number.isInteger(error?.status) ? error.status : 503, errorBody(code), requestId, allowedOrigin);
       }
       return;
     }
