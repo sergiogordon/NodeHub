@@ -71,6 +71,8 @@ CREATE INDEX license_pass_pool_allocatable
   ON license_pass_pool (tenant_id, added_at, entry_id)
   WHERE state = 'available' AND lease_state = 'not_leased';
 CREATE INDEX license_pass_pool_by_pass ON license_pass_pool (tenant_id, widget_id, state, added_at, entry_id);
+CREATE INDEX license_pass_pool_reconcile_due
+  ON license_pass_pool (state, reconcile_next_at, quarantined_at, cooldown_until, entry_id);
 
 CREATE TRIGGER license_pass_pool_owner_pair_insert
 BEFORE INSERT ON license_pass_pool
