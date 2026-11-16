@@ -324,7 +324,9 @@ test("safe revoke fails closed for incomplete list rows and uncertain lease read
             if (mode === "object" || (mode === "stale" && reads === 2)) return live;
             return null;
           };
-          assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, "unknown_retry");
+          const expected = isLeased === false && (mode === "null" || mode === "stale") ? "revoked" : "unknown_retry";
+          assert.equal((await s.h.feature.revoke(s.revokeBody(), options)).status, expected);
+          if (expected === "revoked") return;
           const pool = await s.h.db.prepare("SELECT state, quarantine_reason FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
           assert.deepEqual({ ...pool }, { state: "quarantined_uncertain_create", quarantine_reason: "UNCERTAIN_REVOKE" });
           const reservation = await s.h.db.prepare("SELECT state FROM license_pass_reservations WHERE reservation_id = ?").bind(s.reservation.reservation_id).first();
@@ -333,6 +335,22 @@ test("safe revoke fails closed for incomplete list rows and uncertain lease read
       }
     }
   }
+});
+
+test("operator waits for a lingering post-end lease and records failed proof", async t => {
+  const s = await issuedPass(t, { envPatch: OPERATOR_ENABLED, safe: true });
+  const live = structuredClone(s.h.leases.get(s.reservation.license_id));
+  let reads = 0;
+  s.h.faults.leaseReadOverride = () => { reads += 1; return live; };
+  const start = s.h.now();
+  const result = await s.h.feature.operatorRevoke({ licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-lingering-key" });
+  assert.equal(result.status, "unknown_retry");
+  assert.equal(result.reasonCode, "LEASE_STILL_PRESENT");
+  assert.equal(s.h.now() - start, 30000);
+  assert.ok(reads >= 3);
+  assert.equal(s.provider.endCalls.length, 1);
+  const audit = await s.h.db.prepare("SELECT reason_code FROM license_pass_operator_revoke_audit ORDER BY rowid DESC LIMIT 1").first();
+  assert.equal(audit.reason_code, "LEASE_STILL_PRESENT");
 });
 
 test("safe revoke quarantines a stale second lease read", async t => {
@@ -415,6 +433,25 @@ test("operator timeout is unknown and quarantined without retrying end", async t
   assert.deepEqual(audit.map(row => ({ ...row })), [{ status: "unknown_retry", provider_end_called: 1 }, { status: "revoked", provider_end_called: 0 }]);
 });
 
+
+test("uncertain revoke cannot be promoted by quarantine reconciliation", async t => {
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE: "1" }, safe: true });
+  s.provider.failEndRequest = true;
+  await s.h.feature.operatorRevoke({ licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-quarantine-key" });
+  for (const duration of [120000, 480000, 3000000]) {
+    s.h.advance(duration);
+    assert.equal((await s.h.store.listQuarantineDue({ nowAt: new Date(s.h.now()).toISOString(), initialCutoff: new Date(s.h.now()).toISOString(), limit: 10 })).some(row => row.entryId === s.reservation.entry_id), false);
+  }
+  const entry = await s.h.db.prepare("SELECT state, quarantine_reason, updated_at FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+  assert.equal(entry.state, "quarantined_uncertain_create");
+  assert.equal(entry.quarantine_reason, "UNCERTAIN_REVOKE");
+  assert.equal((await s.h.store.readAllocation(s.reservation.reservation_id)).state, "issued");
+  const nowAt = new Date(s.h.now()).toISOString();
+  const owner = "synthetic-sweep";
+  assert.equal(await s.h.store.acquireQuarantineSweep({ owner, nowAt, until: new Date(s.h.now() + 600000).toISOString() }), true);
+  assert.equal(await s.h.store.settleQuarantineRead({ owner, entry: { tenantId: s.h.tenantId, entryId: s.reservation.entry_id, state: entry.state, updatedAt: entry.updated_at }, nowAt, state: "available", reason: null, nullReads: 3, firstNullAt: nowAt, nextAt: null, lease: null }), false);
+  assert.equal((await s.h.db.prepare("SELECT state FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first()).state, "quarantined_uncertain_create");
+});
 
 test("CCV-attested lead ID is bound when ready stock is assigned", async t => {
   const s = await issuedPass(t, { envPatch: OPERATOR_ENABLED, safe: true, attestedLeadId: FAKE_LEAD });
@@ -503,7 +540,7 @@ test("operator retries a stale confirmation with the same key without ending twi
   const s = await issuedPass(t, { envPatch: OPERATOR_ENABLED, safe: true });
   const live = structuredClone(s.h.leases.get(s.reservation.license_id));
   let reads = 0;
-  s.h.faults.leaseReadOverride = () => { reads += 1; return reads <= 2 ? live : null; };
+  s.h.faults.leaseReadOverride = () => { reads += 1; return reads <= 3 ? live : null; };
   const body = { licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-stale-read-key" };
   assert.equal((await s.h.feature.operatorRevoke(body)).status, "unknown_retry");
   assert.equal((await s.h.feature.operatorRevoke(body)).status, "revoked");

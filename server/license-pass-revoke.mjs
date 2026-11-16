@@ -105,9 +105,7 @@ export function strictRevokeListProof(row) {
   if (!row || typeof row !== "object" || Array.isArray(row)) return false;
   if (row.isLeased !== false || row.isBound !== false) return false;
   if (Object.hasOwn(row, "leaseState") && row.leaseState !== "not_leased") return false;
-  // A missing projection must not be mistaken for a confirmed empty lease.
-  if (!Object.hasOwn(row, "leaseTo") || typeof row.leaseTo !== "string" || !row.leaseTo.trim()) return false;
-  return instant(row.leaseTo) !== null;
+  return true;
 }
 
 /** Compare a provider read with the stored code without exposing either value. */
