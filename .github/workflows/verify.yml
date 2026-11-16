@@ -1,12 +1,18 @@
 name: Verify
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ['docs/**', '**/*.md']
   push:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verify:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -22,6 +28,8 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run cf:accept
-      - run: npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle
+      - run: npm run audit:contracts && npm run security:scan && npm run audit:client
+      - run: npm run audit:bundle
+        if: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
       # Build and test tools execute in CI too; audit the full installed tree.
       - run: npm audit --audit-level=high
