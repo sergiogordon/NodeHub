@@ -2590,10 +2590,10 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
   // A reissue hold stays unavailable even after its deadline. The caller must
   // separately own the operator idempotency lock before resuming this hold.
   async function readReissueHold({ tenantId, entryId, reissueId } = {}) {
-    const row = await db.prepare(`SELECT state, reissue_phase, reissue_lock_until, reissue_old_allocation_id, reissue_old_code_hash
+    const row = await db.prepare(`SELECT state, reissue_phase, reissue_lock_until, reissue_old_allocation_id, reissue_old_code_hash, reissue_create_outcome, create_lease_id_hash, create_start_at, create_end_at, create_dispatched_at
       FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ? AND reissue_id = ?`)
       .bind(assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64)).first();
-    return row ? { state: row.state, phase: row.reissue_phase, lockUntil: row.reissue_lock_until, oldAllocationId: row.reissue_old_allocation_id, oldCodeHash: row.reissue_old_code_hash } : null;
+    return row ? { state: row.state, phase: row.reissue_phase, lockUntil: row.reissue_lock_until, oldAllocationId: row.reissue_old_allocation_id, oldCodeHash: row.reissue_old_code_hash, createOutcome: row.reissue_create_outcome, createLeaseIdHash: row.create_lease_id_hash, createStartAt: row.create_start_at, createEndAt: row.create_end_at, createDispatchedAt: row.create_dispatched_at } : null;
   }
 
   async function acquireReissueHold({ tenantId, entryId, reservationId, reissueId, nowAt, lockUntil } = {}) {
@@ -2686,13 +2686,28 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
   // lock holder may advance or quarantine this attempt.
   async function dispatchReissueCreate({ tenantId, entryId, reissueId, lockOwner, updatedAt } = {}) {
     const at = stamp(updatedAt);
-    return changesOf(await db.prepare(`UPDATE license_pass_pool SET reissue_phase = 'create_dispatched', create_dispatched_at = ?,
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET reissue_phase = 'create_dispatched', create_dispatched_at = ?, reissue_create_outcome = NULL,
       create_lease_id_hash = NULL, create_start_at = NULL, create_end_at = NULL, updated_at = ?
       WHERE tenant_id = ? AND entry_id = ? AND state = 'reissuing' AND reissue_id = ? AND reissue_phase = 'end_confirmed'
         AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k WHERE k.key_hash = license_pass_pool.reissue_id
           AND k.tenant_id = license_pass_pool.tenant_id AND k.reservation_id = license_pass_pool.reissue_old_allocation_id
           AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)`)
       .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
+  }
+
+  async function recordReissueCreateFacts({ tenantId, entryId, reissueId, lockOwner, updatedAt, createOutcome, createLeaseIdHash = null, createStartAt = null, createEndAt = null } = {}) {
+    if (!['ok', 'unknown', 'refused'].includes(createOutcome)) throw invalid();
+    const at = stamp(updatedAt);
+    const hash = createLeaseIdHash === null ? null : assertPattern(createLeaseIdHash, HEX_64);
+    const start = createStartAt === null ? null : stamp(createStartAt);
+    const end = createEndAt === null ? null : stamp(createEndAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET reissue_create_outcome = ?, create_lease_id_hash = ?,
+      create_start_at = ?, create_end_at = ?, updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND state = 'reissuing'
+      AND reissue_id = ? AND reissue_phase = 'create_dispatched' AND reissue_create_outcome IS NULL
+      AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k WHERE k.key_hash = license_pass_pool.reissue_id
+        AND k.tenant_id = license_pass_pool.tenant_id AND k.reservation_id = license_pass_pool.reissue_old_allocation_id
+        AND k.lock_owner = ? AND k.lock_until > ? AND k.result_json IS NULL)`)
+      .bind(createOutcome, hash, start, end, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reissueId, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), at).run()) === 1;
   }
 
   async function quarantineReissueCreate({ tenantId, entryId, reissueId, lockOwner, updatedAt, outcome, createLeaseIdHash = null, createStartAt = null, createEndAt = null } = {}) {
@@ -2703,7 +2718,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const end = createEndAt === null ? null : stamp(createEndAt);
     const reason = outcome === 'unknown' ? 'UNCERTAIN_CREATE' : 'REISSUE_CREATE_REFUSED';
     return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', quarantine_reason = ?,
-      quarantined_at = ?, create_lease_id_hash = ?, create_start_at = ?, create_end_at = ?, updated_at = ?
+      quarantined_at = ?, create_lease_id_hash = COALESCE(create_lease_id_hash, ?), create_start_at = COALESCE(create_start_at, ?), create_end_at = COALESCE(create_end_at, ?), updated_at = ?
       WHERE tenant_id = ? AND entry_id = ? AND state = 'reissuing' AND reissue_id = ? AND reissue_phase = 'create_dispatched'
         AND EXISTS (SELECT 1 FROM license_pass_operator_revoke_keys k WHERE k.key_hash = license_pass_pool.reissue_id
           AND k.tenant_id = license_pass_pool.tenant_id AND k.reservation_id = license_pass_pool.reissue_old_allocation_id
@@ -3548,6 +3563,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     quarantineReissueEnd,
     resumeUncertainReissueEnd,
     dispatchReissueCreate,
+    recordReissueCreateFacts,
     quarantineReissueCreate,
     acquireRevocationLock,
     readSafeRevocation,

@@ -691,6 +691,10 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(35000) }), false);
       assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35000) }), true);
       assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35001) }), false);
+      assert.equal(await store.recordReissueCreateFacts({ ...hold, lockOwner, createOutcome: scenario, updatedAt: fixedStamp(35500),
+        createLeaseIdHash: hex(95), createStartAt: fixedStamp(35000), createEndAt: fixedStamp(100000) }), true);
+      assert.equal(await store.recordReissueCreateFacts({ ...hold, lockOwner, createOutcome: "ok", updatedAt: fixedStamp(35501) }), false);
+      assert.equal((await store.readReissueHold(hold)).createOutcome, scenario);
       assert.equal(await store.quarantineReissueCreate({ ...hold, lockOwner, outcome: scenario, updatedAt: fixedStamp(36000),
         createLeaseIdHash: hex(95), createStartAt: fixedStamp(35000), createEndAt: fixedStamp(100000) }), true);
       const row = await db.prepare("SELECT state, reissue_phase, quarantine_reason, create_dispatched_at, create_lease_id_hash FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(TENANT_A, claim.entry.entryId).first();
