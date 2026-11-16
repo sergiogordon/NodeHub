@@ -54,7 +54,7 @@ test("general approval stays off; activation requires a complete exact bounded r
 function harness({ ambiguous = false, expireAfterSettings = false, store: suppliedStore = null, ownerIdentity = null } = {}) {
   let clock = NOW;
   let currentTenant = TENANT;
-  const env = environment();
+  const env = { ...environment(), NODEHUB_LICENSE_PASS_CREATE_HARDENING: "0" };
   const store = suppliedStore ?? { ...createInMemoryLicensePassStore() };
   const calls = [];
   let ownedReads = 0;

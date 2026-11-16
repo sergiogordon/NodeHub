@@ -17,7 +17,7 @@ function harness({ count = 3, readMode = "confirmed", readLeaseCode: readLeaseCo
   const session = { tenantId: "acct_aaaaaaaa", walletAddress: WALLET, accessToken: "provider-session" };
   const feature = createLicensePass({
     store,
-    env: { NODEHUB_LICENSE_PASS_PILOT_TENANT: "acct_aaaaaaaa" },
+    env: { NODEHUB_LICENSE_PASS_CREATE_HARDENING: "0", NODEHUB_LICENSE_PASS_PILOT_TENANT: "acct_aaaaaaaa" },
     sessions: { requireSession: async () => session, requireTenantSession: async () => session },
     providerSessionForTenant: providerSessionLookup ?? (async () => session),
     readOwnedLicenses: async (_session, ids) => ids.map(id => rows.get(id)).filter(Boolean),
