@@ -2718,3 +2718,17 @@ test("raw revoke list booleans take precedence over stale identity flags", async
   assert.equal(target.isBound, true);
   assert.equal(target.isLeased, true);
 });
+
+
+test("raw revoke fields fill omitted list booleans from identity", async () => {
+  const session = sessionFor(ACCOUNT);
+  const row = { id: "synthetic-missing-flags", ownerWalletAddress: session.walletAddress };
+  const live = createLiveData({ request: async path => {
+    if (path.endsWith("licenses_get_all_ids")) return [{ id: row.id, alias: null, isBound: false, isLeased: false, attested: true, flagged: false, inTransit: false }];
+    if (path.endsWith("licenses_get_licenses")) return [row];
+    throw new Error("unexpected synthetic route");
+  } });
+  const [target] = await live.readLicensePassTargets(session, [row.id], { requireRawRevokeFields: true });
+  assert.equal(target.isBound, false);
+  assert.equal(target.isLeased, false);
+});

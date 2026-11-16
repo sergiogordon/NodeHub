@@ -5,6 +5,7 @@ import { createInMemoryLicensePassStore, LICENSE_PASS_ROUTE_INVENTORY, LICENSE_P
 import { confirmRevokeListProof, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
 import { getLeaseWriteCommand } from "./lease-actions.mjs";
 import { ProviderError } from "./provider-http.mjs";
+import { createLiveData } from "./live-data.mjs";
 import { createAdminTermsCommands } from "./license-pass-admin-terms.mjs";
 import { createD1AdminTermsPreviews } from "./storage/d1-license-pass-admin-terms.mjs";
 
@@ -1025,6 +1026,34 @@ test("operator retries list proof and accepts recovery only with another null le
     assert.equal(result.status, secondLeasePresent ? "unknown_retry" : "revoked");
     if (secondLeasePresent) assert.equal(result.reasonCode, "LEASE_STILL_PRESENT");
     assert.equal(s.h.now() - start, 30000);
+    assert.equal(reads, 3);
+  });
+});
+
+
+test("operator confirms omitted list booleans using unleased identity", async t => {
+  for (const leaseTo of [null, undefined]) await t.test(leaseTo === null ? "empty leaseTo" : "absent leaseTo", async t => {
+    const s = await issuedPass(t, { envPatch: OPERATOR_ENABLED, safe: true });
+    const live = createLiveData({ request: async (path, request) => {
+      if (path.endsWith("licenses_get_all_ids")) return [...s.h.rows.values()].map(row => ({ id: row.id, alias: null, isBound: false, isLeased: false, attested: true, flagged: false, inTransit: false }));
+      if (path.endsWith("licenses_get_licenses")) return [...s.h.rows.values()].filter(row => row.id === request.body.licenseId);
+      throw new Error("unexpected synthetic route");
+    } });
+    s.h.faults.readOwnedLicenses = live.readLicensePassTargets;
+    const lease = structuredClone(s.h.leases.get(s.reservation.license_id));
+    let reads = 0;
+    s.h.faults.leaseReadOverride = () => {
+      if (++reads === 1) return lease;
+      const row = s.h.rows.get(s.reservation.license_id);
+      delete row.isLeased;
+      delete row.isBound;
+      delete row.leaseState;
+      if (leaseTo === undefined) delete row.leaseTo;
+      else row.leaseTo = leaseTo;
+      return null;
+    };
+    const result = await s.h.feature.operatorRevoke({ licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-missing-booleans" });
+    assert.equal(result.status, "revoked");
     assert.equal(reads, 3);
   });
 });
