@@ -703,3 +703,24 @@ test('bound bulk revoke combines fresh target resolution with the audited safe p
   const audit = (await s.h.db.prepare('SELECT status, provider_end_called FROM license_pass_operator_revoke_audit').all()).results;
   assert.deepEqual(audit.map(row => ({ ...row })), [{ status: 'revoked', provider_end_called: 1 }]);
 });
+
+test('bulk-bound revoke defers a provider 429 and quarantines without retry', async t => {
+  const { createBulkWritePacer } = await import('./license-pass-operator-bulk-pacing.mjs');
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });
+  let attempts = 0, deferredUntil = null;
+  s.h.faults.request = async path => {
+    if (path !== END_PATH) return null;
+    attempts++;
+    throw Object.assign(new ProviderError('PROVIDER_HTTP_429', 429), { retryAfterMs: 7000 });
+  };
+  const pacedWrite = createBulkWritePacer({ reserve: async () => true, defer: async until => { deferredUntil = until; },
+    sleep: async () => {}, now: s.h.now });
+  const body = { licenseId: s.reservation.license_id, reason: 'ADMIN', dryRun: false, idempotencyKey: 'synthetic-bulk-limited-key' };
+  const bulkExecution = { pacedWrite, readPoint: async (_session, id) => ({ ...s.h.rows.get(id), flagged: false, inTransit: false }) };
+  const before = s.h.now();
+  assert.equal((await s.h.feature.operatorRevoke(body, { bulkExecution })).status, 'unknown_retry');
+  assert.equal(attempts, 1);
+  assert.equal(deferredUntil, before + 7000);
+  const pool = await s.h.db.prepare('SELECT state FROM license_pass_pool WHERE entry_id = ?').bind(s.reservation.entry_id).first();
+  assert.equal(pool.state, 'quarantined_uncertain_create');
+});
