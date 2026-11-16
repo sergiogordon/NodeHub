@@ -5,14 +5,17 @@ import { pathToFileURL } from 'node:url';
 const DEFAULT_URL = 'https://manage.unetworknodes.io';
 const DEFAULT_TOKEN_FILE = '/home/box/.secrets/nodehub-operator-revoke-token';
 const REASONS = new Set(['TEST_LEAD', 'REFUND', 'FRAUD', 'ADMIN']);
-export const OPERATOR_EXIT_CODES = Object.freeze({ revoked: 0, dry_run: 2, unknown_retry: 3, refused: 4, error: 5 });
+export const OPERATOR_EXIT_CODES = Object.freeze({ revoked: 0, reissued: 0, dry_run: 2, unknown_retry: 3, refused: 4, error: 5 });
 
 export async function operatorRevoke(args, { env = process.env, fetchImpl = fetch } = {}) {
   const values = {};
   const options = new Set(['--lead', '--license', '--reason', '--idempotency-key', '--base-url']);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--execute') {
+    if (arg === '--reissue') {
+      if (values.reissue) throw new Error('Duplicate --reissue');
+      values.reissue = true;
+    } else if (arg === '--execute') {
       if (values.execute) throw new Error('Duplicate --execute');
       values.execute = true;
     } else if (options.has(arg)) {
@@ -35,6 +38,7 @@ export async function operatorRevoke(args, { env = process.env, fetchImpl = fetc
   } finally { await file.close(); }
   if (!token || /\s/.test(token)) throw new Error('Invalid token file');
   const body = {
+    ...(values.reissue ? { action: 'reissue' } : {}),
     ...(values['--lead'] ? { leadId: values['--lead'] } : { licenseId: values['--license'] }),
     reason: values['--reason'],
     dryRun: !values.execute,
@@ -55,7 +59,7 @@ export async function runOperatorRevokeCli(args, { env = process.env, fetchImpl 
     const { ok, result } = await operatorRevoke(args, { env, fetchImpl });
     stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (!result || !Object.hasOwn(OPERATOR_EXIT_CODES, result.status) || result.status === 'error'
-      || (!ok && (result.status === 'revoked' || result.status === 'dry_run'))) return OPERATOR_EXIT_CODES.error;
+      || (!ok && (result.status === 'revoked' || result.status === 'reissued' || result.status === 'dry_run'))) return OPERATOR_EXIT_CODES.error;
     return OPERATOR_EXIT_CODES[result.status];
   } catch {
     // Transport and filesystem errors can include sensitive input.
