@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createSqliteD1 } from './d1-sqlite-shim.mjs';
+import { createD1OperatorBulkWritePacer } from './d1-license-pass-operator-bulk-pacing.mjs';
+import { reserveAdminAliasWrite } from './d1-license-pass-admin-terms.mjs';
+
+test('bulk writers share the durable owner pacing schedule and defer on 429', async t => {
+  const db = createSqliteD1(); t.after(() => db.close());
+  db.exec('CREATE TABLE license_pass_admin_write_pacing (tenant_id TEXT PRIMARY KEY, next_write_at INTEGER NOT NULL)');
+  let clock = 0;
+  const args = { db, tenantId: 'tenant', now: () => clock, sleep: async ms => { clock += ms; } };
+  const first = createD1OperatorBulkWritePacer(args), second = createD1OperatorBulkWritePacer(args);
+  assert.equal(await reserveAdminAliasWrite(db, 'tenant', clock), true);
+  await first(async () => {});
+  assert.equal(clock, 2000);
+  await assert.rejects(second(async () => { throw Object.assign(new Error(), { status: 429, retryAfterMs: 5000 }); }));
+  assert.equal(clock, 4000);
+  await first(async () => {});
+  assert.equal(clock, 10000);
+  assert.equal(await reserveAdminAliasWrite(db, 'tenant', clock), false);
+});
