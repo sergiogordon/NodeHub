@@ -23,7 +23,7 @@ for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later
       const readyOperations = migrations.find(item => item.name === "0052_license_pass_ready_operations.sql");
       const bulkOperations = migrations.find(item => item.name === "0053_license_pass_bulk_operations.sql");
       const createHardening = migrations.find(item => item.name === "0056_license_pass_create_hardening.sql");
-      const reconcileScheduler = migrations.find(item => item.name === "0058_license_pass_reconcile_scheduler.sql");
+      const reconcileScheduler = migrations.find(item => item.name === "0059_license_pass_reconcile_scheduler.sql");
       assert.ok(reconcileScheduler);
       assert.ok(createHardening);
       assert.ok(support);
