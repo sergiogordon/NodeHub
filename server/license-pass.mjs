@@ -177,6 +177,8 @@ export const LICENSE_PASS_ROUTE_INVENTORY = Object.freeze({
   // authorized only by the site's callback attestation, never by the caller.
   [LICENSE_PASS_REVOKE_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: false }),
   [LICENSE_PASS_OPERATOR_REVOKE_ROUTE]: Object.freeze({ method: "POST", scope: "operator_revoke", readOnly: false }),
+  ['/api/license-pass/admin/bulk-create']: Object.freeze({ method: 'POST', scope: 'owner', readOnly: false }),
+  ['/api/operator/license-pass/bulk-revoke']: Object.freeze({ method: 'POST', scope: 'operator_revoke', readOnly: false }),
 });
 
 export const LICENSE_PASS_ACTIONS = Object.freeze(["save", "publish", "open", "close", "add-pool", "remove-pool", "wallet-create", "wallet-configure", "refresh-pool", "bind-token", "stock-existing"]);

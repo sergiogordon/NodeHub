@@ -17,7 +17,7 @@ test("admin tool routes are disabled by default and require an owner session whe
       upstreamFetch: async () => { upstreamCalls++; throw new Error("unexpected upstream"); } });
     return runNodeHandler(handler, new Request(origin + path, { method: "POST", headers: { host: "localhost:5173", origin, "content-type": "application/json", ...(authorization ? { authorization } : {}) }, body: "{}" }));
   };
-  for (const path of ["/api/license-pass/admin/alias", "/api/license-pass/admin/terms/preview", "/api/license-pass/admin/terms/confirm", "/api/license-pass/admin/extend", "/api/license-pass/admin/bulk-extend"]) {
+  for (const path of ["/api/license-pass/admin/alias", "/api/license-pass/admin/terms/preview", "/api/license-pass/admin/terms/confirm", "/api/license-pass/admin/extend", "/api/license-pass/admin/bulk-extend", "/api/license-pass/admin/bulk-create"]) {
     assert.equal((await call(false, path)).status, 404);
     assert.equal((await call(true, path)).status, 401);
     assert.equal((await call(true, path, `Bearer ${randomBytes(32).toString("hex")}`)).status, 401);
@@ -108,6 +108,14 @@ test("owner endpoints enforce alias readback and terms confirmation", async t =>
   const h = d1ReadyHarness({ dbOverride: db, preMigrated: true, storageKey: env.NODEHUB_STORAGE_KEY, tenantId, ownerSubjectId: subject, ownerWallet: wallet });
   h.advance(Date.now() - START);
   const pass = await openWalletPass(h.feature, { tenantId, inventoryLimit: 4 });
+  const [bulkEntry] = await h.store.listPool(tenantId, { widgetId: pass.widget.widgetId, limit: 10 });
+  const bulkPreview = await call('/api/license-pass/admin/bulk-create', { ids: [bulkEntry.licenseId], widgetId: pass.widget.widgetId,
+    idempotencyKey: 'synthetic-bulk-create-route' }, cookie);
+  assert.equal(bulkPreview.status, 200);
+  assert.deepEqual((await bulkPreview.json()).results, [{ id: bulkEntry.licenseId, status: 'skipped', reason: 'dry_run' }]);
+  const disabledBulk = await call('/api/license-pass/admin/bulk-create', { ids: [bulkEntry.licenseId], widgetId: pass.widget.widgetId,
+    idempotencyKey: 'synthetic-bulk-create-route', dryRun: false }, cookie);
+  assert.deepEqual((await disabledBulk.json()).results, [{ id: bulkEntry.licenseId, status: 'refused' }]);
   const config = await h.store.readConfigByWidget(pass.widget.widgetId);
   const originalTerms = { sharePercentage: config.sharePercentage, durationMonths: config.durationMonths, minUptimePercentage: config.minUptimePercentage, marketplaceOn: config.marketplaceOn };
   await db.prepare("UPDATE license_pass_reservations SET widget_id = ?, scalable_mode = 1, config_revision = ?, inventory_revision = ?, terms_json = ? WHERE tenant_id = ? AND reservation_id = ?")

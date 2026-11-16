@@ -3,7 +3,7 @@
 CREATE TABLE license_pass_bulk_item_keys (
   key_hash TEXT PRIMARY KEY,
   target_hash TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('pending', 'created', 'refused', 'unknown_retry')),
+  state TEXT NOT NULL CHECK (state IN ('pending', 'created', 'revoked', 'refused', 'unknown_retry')),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -13,7 +13,7 @@ CREATE TABLE license_pass_bulk_item_audit (
   key_hash TEXT NOT NULL,
   target_hash TEXT NOT NULL,
   dry_run INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
-  status TEXT NOT NULL CHECK (status IN ('pending', 'created', 'refused', 'unknown_retry', 'skipped')),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'created', 'revoked', 'refused', 'unknown_retry', 'skipped')),
   started_at TEXT NOT NULL,
   finished_at TEXT
 );

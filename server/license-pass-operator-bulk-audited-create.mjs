@@ -21,6 +21,10 @@ export async function executeAuditedBulkCreates({ ids, idempotencyKey, tenantId,
       if (!started) throw new Error('BULK_AUDIT_UNAVAILABLE');
       if (typeof id !== 'string' || !ID.test(id)) result = { id, status: 'skipped', reason: 'invalid_id' };
       else if (seen.has(id)) result = { id, status: 'skipped', reason: 'duplicate' };
+      else if (!dryRun && options.env?.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') {
+        seen.add(id);
+        result = { id, status: 'refused' };
+      }
       else {
         seen.add(id);
         if (!dryRun) {

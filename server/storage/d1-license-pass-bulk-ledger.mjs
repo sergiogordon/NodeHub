@@ -21,14 +21,14 @@ export function createD1BulkItemLedger(db) {
       return { acquired: false, status: prior.state === 'pending' ? 'unknown_retry' : prior.state };
     },
     async finish({ keyHash, targetHash, status, at }) {
-      if (!['created', 'refused', 'unknown_retry'].includes(status)) throw new TypeError('BULK_LEDGER_INVALID');
+      if (!['created', 'revoked', 'refused', 'unknown_retry'].includes(status)) throw new TypeError('BULK_LEDGER_INVALID');
       const row = await db.prepare(`UPDATE license_pass_bulk_item_keys SET state = ?, updated_at = ?
         WHERE key_hash = ? AND target_hash = ? AND state = 'pending' RETURNING key_hash`)
         .bind(status, at, keyHash, targetHash).first();
       return Boolean(row);
     },
     async finishAudit({ auditId, status, at }) {
-      if (!['created', 'refused', 'unknown_retry', 'skipped'].includes(status)) throw new TypeError('BULK_LEDGER_INVALID');
+      if (!['created', 'revoked', 'refused', 'unknown_retry', 'skipped'].includes(status)) throw new TypeError('BULK_LEDGER_INVALID');
       const row = await db.prepare(`UPDATE license_pass_bulk_item_audit SET status = ?, finished_at = ?
         WHERE audit_id = ? AND status = 'pending' RETURNING audit_id`).bind(status, at, auditId).first();
       return Boolean(row);

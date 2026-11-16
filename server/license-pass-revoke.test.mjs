@@ -729,6 +729,26 @@ test('bound bulk revoke combines fresh target resolution with the audited safe p
   assert.deepEqual(audit.map(row => ({ ...row })), [{ status: 'revoked', provider_end_called: 1 }, { status: 'revoked', provider_end_called: 0 }]);
 });
 
+test('audited bulk revoke records dry run, skips and replay without a second write', async t => {
+  const { executeAuditedBulkRevokes } = await import('./license-pass-operator-bulk-audited-revoke.mjs');
+  const { createD1BulkItemLedger } = await import('./storage/d1-license-pass-bulk-ledger.mjs');
+  const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });
+  const id = s.reservation.license_id;
+  const args = { env: s.h.env, ids: [id], idempotencyKey: 'synthetic-audited-revoke', reason: 'ADMIN', store: s.h.store, feature: s.h.feature,
+    ledger: createD1BulkItemLedger(s.h.db), now: s.h.now,
+    resolveOwner: async () => ({ tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet }),
+    pacedWriteForTenant: async () => async write => write(),
+    getProviderSession: async () => ({ tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet, accessToken: 'synthetic' }),
+    readLicensePassBulkTarget: async (_session, licenseId) => ({ ...s.h.rows.get(licenseId), flagged: false, inTransit: false }),
+    readLeaseCode: async (_session, licenseId) => s.h.leases.get(licenseId) ?? null };
+  assert.deepEqual(await executeAuditedBulkRevokes(args), [{ id, status: 'skipped', reason: 'dry_run' }]);
+  assert.deepEqual(await executeAuditedBulkRevokes({ ...args, dryRun: false }), [{ id, status: 'revoked' }]);
+  assert.deepEqual(await executeAuditedBulkRevokes({ ...args, dryRun: false }), [{ id, status: 'revoked' }]);
+  assert.equal(s.provider.endCalls.length, 1);
+  const rows = (await s.h.db.prepare('SELECT status FROM license_pass_bulk_item_audit ORDER BY rowid').all()).results;
+  assert.deepEqual(rows.map(row => row.status), ['skipped', 'revoked', 'revoked']);
+});
+
 test('bulk-bound revoke defers a provider 429 and quarantines without retry', async t => {
   const { createBulkWritePacer } = await import('./license-pass-operator-bulk-pacing.mjs');
   const s = await issuedPass(t, { envPatch: { ...OPERATOR_ENABLED, NODEHUB_LICENSE_PASS_BULK_ENABLED: '1' }, safe: true });

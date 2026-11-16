@@ -5,7 +5,7 @@ import { executeOperatorBulkSingles } from './license-pass-operator-bulk-executo
 // be bound before this is exposed to a client.
 export async function executeBoundBulkCreates({ env = {}, context, ids, widgetId, tenantId, subjectId, walletAddress,
   dryRun = true, store, feature, getProviderSession, readLicensePassBulkTarget, readLeaseCode, pacedWrite, now = Date.now } = {}) {
-  if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1' || !Array.isArray(ids) || typeof dryRun !== 'boolean'
+  if ((!dryRun && env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') || !Array.isArray(ids) || typeof dryRun !== 'boolean'
     || typeof feature?.ownerBulkCreateCandidate !== 'function' || typeof pacedWrite !== 'function') throw new TypeError('BULK_CREATE_UNAVAILABLE');
   const targets = await resolveBoundOperatorBulkTargets({ action: 'create', ids, tenantId, subjectId, walletAddress,
     store, getProviderSession, readLicensePassBulkTarget, readLeaseCode, now });

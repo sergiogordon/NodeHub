@@ -5,7 +5,7 @@ import { executeOperatorBulkSingles } from './license-pass-operator-bulk-executo
 // responsibility. All provider writes enter the existing operator revoke path.
 export async function executeBoundBulkRevokes({ env = {}, ids, targetKind = 'license', tenantId, subjectId, walletAddress,
   reason, idempotencyKey, dryRun = true, store, feature, getProviderSession, readLicensePassBulkTarget, readLeaseCode, pacedWrite, now = Date.now } = {}) {
-  if (env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1' || !Array.isArray(ids)
+  if ((!dryRun && env.NODEHUB_LICENSE_PASS_BULK_ENABLED !== '1') || !Array.isArray(ids)
     || typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)
     || typeof feature?.operatorRevoke !== 'function' || typeof pacedWrite !== 'function' || typeof dryRun !== 'boolean') throw new TypeError('BULK_REVOKE_UNAVAILABLE');
   const targets = await resolveBoundOperatorBulkTargets({ action: 'revoke', ids, targetKind, tenantId, subjectId, walletAddress,
