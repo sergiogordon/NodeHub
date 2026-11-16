@@ -36,6 +36,21 @@ test("alias requires readback and does not retry an uncertain write", async () =
   assert.deepEqual(await updatePassAlias(f.args), { status: "unconfirmed" });
 });
 
+test("successful write with stale readback remains unconfirmed", async () => {
+  const f = aliasFixture();
+  let writes = 0;
+  f.args.writeAlias = async body => { writes++; assert.deepEqual(body, { alias: "new", licenseId: "license-1" }); };
+  assert.deepEqual(await updatePassAlias(f.args), { status: "unconfirmed" });
+  assert.equal(writes, 1);
+});
+
+test("an already matching alias is a no-op, even if a write would be uncertain", async () => {
+  const f = aliasFixture();
+  f.args.alias = "old";
+  assert.deepEqual(await updatePassAlias(f.args), { status: "unchanged", alias: "old" });
+  assert.equal(f.writes(), 0);
+});
+
 test("alias returns a safe provider 4xx code and treats 429 as uncertain", async () => {
   const f = aliasFixture();
   f.args.writeAlias = async () => { throw Object.assign(new Error(), { code: "PROVIDER_HTTP_409" }); };

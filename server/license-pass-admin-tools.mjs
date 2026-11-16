@@ -16,6 +16,7 @@ export async function updatePassAlias({ env = {}, licenseId, alias, readOwnedRow
   let row;
   try { row = await readOwnedRow(licenseId); } catch { return { status: "refused", reasonCode: "ALIAS_OWNER_UNVERIFIED" }; }
   if (row?.id !== licenseId) return { status: "refused", reasonCode: "ALIAS_OWNER_UNVERIFIED" };
+  if (row.alias === normalized || (row.alias === null && normalized === "")) return { status: "unchanged", alias: normalized };
   try { if (await reserveWrite() !== true) return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
   catch { return { status: "refused", reasonCode: "ALIAS_RATE_LIMITED" }; }
   try { await writeAlias({ alias: normalized, licenseId }); }
