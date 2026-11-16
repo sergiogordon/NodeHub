@@ -1,4 +1,6 @@
 import { createLicensePassOpsAlert } from "./license-pass-ops-alert.mjs";
+import { runBoundReissue } from "./license-pass-reissue-provider.mjs";
+import { licensePassReissueEnabledFromEnv } from "./license-pass-reissue.mjs";
 import { requiresCCVAdmission } from './license-pass-admission.mjs';
 import { LICENSE_PASS_REVOKE_LOCK_MS, LICENSE_PASS_REVOKE_REASONS, LICENSE_PASS_REVOKE_ROUTE, LICENSE_PASS_OPERATOR_REVOKE_ROUTE, LICENSE_PASS_REVOKE_TRANSITIONS, LICENSE_PASS_REVOKED_REASON_PREFIX, LICENSE_PASS_REVOKED_REASONS, createRevokeLockOwner, isRevokedAllocationReason, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState, strictRevokeAttribution } from "./license-pass-revoke.mjs";
 /**
@@ -1031,7 +1033,7 @@ export function createInMemoryLicensePassStore() {
     async finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }) {
       const row = operatorKeys.get(keyHash);
       if (!row || row.targetHash !== targetHash || row.lockOwner !== lockOwner || row.resultJson) return false;
-      if (["dry_run", "revoked", "refused"].includes(result.status)) row.resultJson = JSON.stringify(result);
+      if (["dry_run", "revoked", "refused", "reissued"].includes(result.status)) row.resultJson = JSON.stringify(result);
       Object.assign(row, { lockOwner: null, lockUntil: null });
       return true;
     },
@@ -4074,10 +4076,12 @@ export function createLicensePass({
       const validKey = isObject && (body.idempotencyKey === undefined || (typeof body.idempotencyKey === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)));
       const validMode = isObject && (body.dryRun === undefined || typeof body.dryRun === "boolean") && (body.execute === undefined || typeof body.execute === "boolean");
       const validAllocation = isObject && (body.allocationId === undefined || (typeof body.allocationId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(body.allocationId)));
-      const fields = new Set(["licenseId", "leadId", "allocationId", "reason", "dryRun", "execute", "idempotencyKey"]);
-      let validRequest = validTarget && targetType !== "unknown" && validReason && validKey && validMode && validAllocation && Object.keys(body).every(key => fields.has(key));
-      let keyHash = validRequest ? await hashLicensePassToken(body.idempotencyKey ?? `${targetType}:${value}:${body.reason}:${startedAt.slice(0, 10)}`) : null;
-      let targetHash = validRequest ? await hashLicensePassToken(JSON.stringify([targetType, value, body.reason, body.allocationId ?? null])) : null;
+      const reissue = isObject && body.action === "reissue";
+      const validAction = isObject && (body.action === undefined || reissue);
+      const fields = new Set(["licenseId", "leadId", "allocationId", "reason", "dryRun", "execute", "idempotencyKey", "action"]);
+      let validRequest = validTarget && targetType !== "unknown" && validReason && validKey && validMode && validAllocation && validAction && Object.keys(body).every(key => fields.has(key));
+      let keyHash = validRequest ? await hashLicensePassToken(body.idempotencyKey ?? `${targetType}:${value}:${body.reason}:${startedAt.slice(0, 10)}${reissue ? ":reissue" : ""}`) : null;
+      let targetHash = validRequest ? await hashLicensePassToken(JSON.stringify(reissue ? [targetType, value, body.reason, body.allocationId ?? null, "reissue"] : [targetType, value, body.reason, body.allocationId ?? null])) : null;
       let auditKeyHash = isObject && typeof body.idempotencyKey === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)
         ? await hashLicensePassToken(body.idempotencyKey) : keyHash;
       const operatorHash = typeof env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256 === "string" ? env.NODEHUB_OPERATOR_REVOKE_TOKEN_SHA256.toLowerCase() : null;
@@ -4110,7 +4114,7 @@ export function createLicensePass({
       const run = async () => {
         if (!validRequest) return refused("INVALID_REQUEST");
         if (!body || typeof body !== "object" || Array.isArray(body)) return refused("INVALID_REQUEST");
-        const allowed = new Set(["licenseId", "leadId", "allocationId", "reason", "dryRun", "execute", "idempotencyKey"]);
+        const allowed = new Set(["licenseId", "leadId", "allocationId", "reason", "dryRun", "execute", "idempotencyKey", "action"]);
         if (Object.keys(body).some(key => !allowed.has(key)) || Object.hasOwn(body, "licenseId") === Object.hasOwn(body, "leadId")
           || !LICENSE_PASS_REVOKE_REASONS.includes(body.reason) || (body.dryRun !== undefined && typeof body.dryRun !== "boolean")
           || (body.execute !== undefined && typeof body.execute !== "boolean")
@@ -4119,6 +4123,7 @@ export function createLicensePass({
         if (typeof target !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(target)
           || (body.allocationId !== undefined && (typeof body.allocationId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(body.allocationId)))) return refused("INVALID_REQUEST");
         const execute = body.dryRun === false;
+        if (execute && reissue && !licensePassReissueEnabledFromEnv(env)) return refused("REISSUE_DISABLED");
         if (execute && env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1") return refused("OPERATOR_REVOKE_EXECUTE_DISABLED");
         if (execute && !licensePassRevokeEnabledFromEnv(env)) return refused("LICENSE_PASS_REVOKE_DISABLED");
         if (execute && env.UNETWORK_LIVE_MUTATIONS !== "1") return refused("LIVE_MUTATIONS_DISABLED");
@@ -4148,7 +4153,10 @@ export function createLicensePass({
             || owner?.subjectId !== config.ownerSubjectId || normalizedWallet(owner?.walletAddress) !== normalizedWallet(config.ownerWalletAddress)
             || current.reservation.ownerSubjectId !== owner.subjectId || normalizedWallet(current.reservation.ownerWalletAddress) !== owner.walletAddress) return refused("NOT_LICENSE_PASS_LICENSE");
           const alreadyRevoked = current.reservation.state === "released" && current.allocation.state === "released" && isRevokedAllocationReason(current.allocation.reason);
-          if (!alreadyRevoked && (current.reservation.state !== "assigned" || current.allocation.state !== "issued" || !current.reservation.leaseCode)) return refused("NOT_LICENSE_PASS_LICENSE");
+          const reissueHold = reissue && typeof store.readReissueHold === "function" ? await store.readReissueHold({ tenantId: resolved.tenantId, entryId: current.reservation.entryId, reissueId: keyHash }) : null;
+          const resumingReissue = reissue && reissueHold?.oldAllocationId === resolved.reservationId && current.reservation.state === "released" && current.allocation.state === "released" && current.allocation.reason === "REVOKED_REISSUE";
+          if (!alreadyRevoked && !resumingReissue && (current.reservation.state !== "assigned" || current.allocation.state !== "issued" || !current.reservation.leaseCode)) return refused("NOT_LICENSE_PASS_LICENSE");
+          if (reissue && alreadyRevoked) return refused("NOT_LICENSE_PASS_LICENSE");
           if (await store.bindOperatorRevokeKey({ keyHash, targetHash, lockOwner, tenantId: resolved.tenantId, reservationId: resolved.reservationId }) !== true) return { ...common, status: "unknown_retry" };
           if (alreadyRevoked && execute) return { ...common, status: "revoked", alreadyRevoked: true };
           if (!execute) {
@@ -4158,8 +4166,30 @@ export function createLicensePass({
             const masked = id.length > 8 ? `${id.slice(0, 4)}…${id.slice(-4)}` : "***";
             const ledger = typeof store.readSafeRevocation === "function" ? await store.readSafeRevocation({ tenantId: resolved.tenantId, reservationId: resolved.reservationId }) : null;
             const attributable = !alreadyRevoked && !ledger?.provider_attempted_at && lease && await strictRevokeAttribution(lease, current.reservation, current.allocation);
+            if (reissue) {
+              const terms = validatedPassTerms(current.reservation.termsSnapshot ?? config);
+              return { ...common, status: "dry_run", wouldReissue: Boolean(attributable), deviceMustReclaim: true,
+                newTerm: { durationMonths: terms.durationMonths, startsOnCreate: true }, preview: { licenseId: masked, poolState: resolved.poolState,
+                  allocationState: current.allocation.state, liveLease: lease !== null } };
+            }
             return { ...common, status: "dry_run", wouldRevoke: Boolean(attributable), preview: { licenseId: masked, poolState: resolved.poolState, allocationState: current.allocation.state,
               liveLease: lease === null ? false : true, startAt: lease?.startAt ?? null, endAt: lease?.endAt ?? null } };
+          }
+          if (reissue) {
+            if (typeof store.acquireReissueHold !== "function" || typeof store.ownsReissueMutationLock !== "function") return refused("OPERATOR_STORAGE_UNAVAILABLE");
+            const terms = validatedPassTerms(current.reservation.termsSnapshot ?? config);
+            const result = await runBoundReissue({ store, env, tenantId: resolved.tenantId, entryId: current.reservation.entryId,
+              reservationId: resolved.reservationId, reissueId: keyHash, lockOwner, licenseId: current.reservation.licenseId,
+              ownerSubjectId: owner.subjectId, ownerWalletAddress: owner.walletAddress, reservation: current.reservation, allocation: current.allocation,
+              terms, getSession: () => getProviderSession(resolved.tenantId), readLeaseCode, readOwnedLicenses, request, now, sleep,
+              newReservationId: () => createId("lpr"), beforeEnd: () => store.markOperatorRevokeEnd({ auditId }),
+              validateTarget: async session => {
+                const latest = await currentConfig(resolved.tenantId, current.reservation.widgetId);
+                assertScalableConfig(latest, current.reservation);
+                await validateWalletTarget(session, resolved.tenantId, current.reservation, latest);
+                return true;
+              } });
+            return { ...common, ...result };
           }
           const result = await feature.revoke({ reason: body.reason }, { operator: { capability: operatorCapability, config, owner, readState, onProviderEnd: () => store.markOperatorRevokeEnd({ auditId }) } });
           if (result.status === "already_revoked") { result.status = "revoked"; result.alreadyRevoked = true; }

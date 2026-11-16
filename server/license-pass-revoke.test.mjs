@@ -4,6 +4,7 @@ import { d1ReadyHarness, openWalletPass, SITE } from "./test-fixtures/license-pa
 import { createInMemoryLicensePassStore, LICENSE_PASS_ROUTE_INVENTORY, LICENSE_PASS_REVOKE_ROUTE } from "./license-pass.mjs";
 import { licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
 import { getLeaseWriteCommand } from "./lease-actions.mjs";
+import { ProviderError } from "./provider-http.mjs";
 
 const END_PATH = getLeaseWriteCommand("licenses.end-lease").path;
 const options = { origin: SITE, clientKey: "synthetic-revoke-client" };
@@ -546,4 +547,80 @@ test("operator timeout followed by a live lease stays quarantined without a seco
   assert.equal((await s.h.feature.operatorRevoke(body)).status, "unknown_retry");
   assert.equal(s.provider.endCalls.length, 1);
   assert.equal((await s.h.db.prepare("SELECT state FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first()).state, "quarantined_uncertain_create");
+});
+
+test("operator reissue is dry-run by default and flag off refuses execution", async t => {
+  const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1" } });
+  const body = { action: "reissue", licenseId: s.reservation.license_id, reason: "ADMIN", idempotencyKey: "synthetic-reissue-preview" };
+  const preview = await s.h.feature.operatorRevoke(body);
+  assert.equal(preview.status, "dry_run");
+  assert.equal(preview.wouldReissue, true);
+  assert.equal(preview.deviceMustReclaim, true);
+  assert.ok(preview.newTerm.durationMonths <= 12);
+  assert.equal(s.provider.endCalls.length, 0);
+  const refused = await s.h.feature.operatorRevoke({ ...body, dryRun: false, idempotencyKey: "synthetic-reissue-disabled" });
+  assert.equal(refused.reasonCode, "REISSUE_DISABLED");
+  assert.equal(s.provider.endCalls.length, 0);
+});
+
+test("operator reissue executes once and replays without exposing the new code", async t => {
+  const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_REISSUE_ENABLED: "1" } });
+  let creates = 0;
+  const originalRequest = s.h.faults.request;
+  s.h.faults.request = async (path, request) => {
+    if (!path.endsWith("licenses_create_license_lease")) return originalRequest(path, request);
+    creates++;
+    const start = new Date(s.h.now()), end = new Date(s.h.now()); end.setUTCMonth(end.getUTCMonth() + request.body.durationMonths);
+    s.h.leases.set(request.body.licenseId, { licenseId: request.body.licenseId, leaseCode: "synthetic-replacement", startAt: start.toISOString(), endAt: end.toISOString(),
+      sharePercentage: request.body.sharePercentage, minUptimePercentage: request.body.minUptimePercentage });
+    return { value: true };
+  };
+  const body = { action: "reissue", licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: "synthetic-reissue-execute" };
+  const result = await s.h.feature.operatorRevoke(body);
+  const debugPool = await s.h.db.prepare("SELECT state, reissue_phase, quarantine_reason, reissue_create_outcome FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+  assert.equal(result.status, "reissued", JSON.stringify({ result, pool: debugPool, endCalls: s.provider.endCalls.length, creates }));
+  assert.equal(result.delivery, "pending_owner_approval");
+  assert.equal(result.old_code_rejection, "unverified");
+  assert.equal(s.provider.endCalls.length, 1);
+  assert.equal(creates, 1);
+  assert.deepEqual(await s.h.feature.operatorRevoke(body), result);
+  const { action: _action, ...revokeBody } = body;
+  assert.equal((await s.h.feature.operatorRevoke(revokeBody)).reasonCode, "IDEMPOTENCY_KEY_CONFLICT");
+  assert.equal(s.provider.endCalls.length, 1);
+  assert.equal(creates, 1);
+  const stored = await s.h.db.prepare("SELECT reservation_id FROM license_pass_allocations WHERE reissued_from = ?").bind(s.reservation.reservation_id).first();
+  assert.ok(stored);
+  const assigned = await s.h.store.readReservationById(stored.reservation_id);
+  assert.notEqual(assigned.leaseCode, s.issued.data.leaseCode);
+  assert.equal(JSON.stringify(result).includes(assigned.leaseCode), false);
+  const audit = await s.h.db.prepare("SELECT status, provider_end_called FROM license_pass_operator_revoke_audit ORDER BY rowid").all();
+  assert.deepEqual(audit.results.map(row => [row.status, row.provider_end_called]), [["reissued", 1], ["reissued", 0], ["refused", 0]]);
+});
+
+for (const mode of ["end_unknown", "create_unknown", "create_refused"]) test(`operator reissue safely handles ${mode}`, async t => {
+  const s = await issuedPass(t, { safe: true, envPatch: { ...SAFE, NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED: "1", NODEHUB_LICENSE_PASS_REISSUE_ENABLED: "1" } });
+  if (mode === "end_unknown") s.provider.ignoreEnd = true;
+  let creates = 0;
+  const originalRequest = s.h.faults.request;
+  s.h.faults.request = async (path, request) => {
+    if (!path.endsWith("licenses_create_license_lease")) return originalRequest(path, request);
+    creates++;
+    if (mode === "create_refused") throw new ProviderError("PROVIDER_HTTP_400", 400);
+    const start = new Date(s.h.now()), end = new Date(s.h.now()); end.setUTCMonth(end.getUTCMonth() + request.body.durationMonths);
+    s.h.leases.set(request.body.licenseId, { licenseId: request.body.licenseId, leaseCode: "synthetic-replacement", startAt: start.toISOString(), endAt: end.toISOString(),
+      sharePercentage: request.body.sharePercentage, minUptimePercentage: request.body.minUptimePercentage });
+    throw new ProviderError("PROVIDER_HTTP_503", 503);
+  };
+  const body = { action: "reissue", licenseId: s.reservation.license_id, reason: "ADMIN", dryRun: false, idempotencyKey: `synthetic-reissue-${mode}-key` };
+  const result = await s.h.feature.operatorRevoke(body);
+  assert.equal(result.status, "unknown_retry");
+  assert.equal(result.delivery, undefined);
+  assert.equal(s.provider.endCalls.length, 1);
+  assert.equal(creates, mode === "end_unknown" ? 0 : 1);
+  const pool = await s.h.db.prepare("SELECT state, quarantine_reason FROM license_pass_pool WHERE entry_id = ?").bind(s.reservation.entry_id).first();
+  assert.equal(pool.state, "quarantined_uncertain_create");
+  assert.equal(pool.quarantine_reason, mode === "end_unknown" ? "UNCERTAIN_REVOKE" : mode === "create_refused" ? "REISSUE_CREATE_REFUSED" : "UNCERTAIN_CREATE");
+  if (mode === "create_refused") assert.equal((await s.h.feature.operatorRevoke(body)).status, "unknown_retry");
+  assert.equal(s.provider.endCalls.length, 1);
+  assert.equal(creates, mode === "end_unknown" ? 0 : 1);
 });

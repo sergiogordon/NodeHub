@@ -630,6 +630,165 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.deepEqual(await store.countPool(TENANT_A), { available: 0, reserved: 1, assigned: 0, disabled: 0, total: 1 });
   });
 
+  it("holds one issued allocation across competing reissue acquisitions and inventory claims", async () => {
+    const { db, store } = freshStore();
+    const other = createD1LicensePassStore({ db, storageKey: STORAGE_KEY });
+    await store.addPoolEntries([poolEntry("reissue")]);
+    const reservation = reservationOf(TENANT_A, "reservation_reissue", "widget_alpha_1", { claimHash: hex(83) });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, "job_reissue", reservation.reservationId) });
+    assert.equal(claim.reserved, true);
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      leaseCode: `synthetic-${hex(84)}`, updatedAt: fixedStamp(1000) }), true);
+    const base = { tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      nowAt: fixedStamp(2000), lockUntil: fixedStamp(5000) };
+    const results = await Promise.all([
+      store.acquireReissueHold({ ...base, reissueId: hex(85) }),
+      other.acquireReissueHold({ ...base, reissueId: hex(86) }),
+    ]);
+    assert.equal(results.filter(result => result.acquired).length, 1);
+    assert.deepEqual(results.find(result => !result.acquired), { acquired: false, reasonCode: "REISSUE_BUSY" });
+    const winner = results[0].acquired ? hex(85) : hex(86);
+    const held = await store.readReissueHold({ tenantId: TENANT_A, entryId: claim.entry.entryId, reissueId: winner });
+    assert.equal(held.state, "reissuing");
+    assert.equal(held.phase, "acquired");
+    assert.equal(held.lockUntil, fixedStamp(5000));
+    assert.equal(held.oldAllocationId, reservation.reservationId);
+    const expectedDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`synthetic-${hex(84)}`));
+    assert.equal(held.oldCodeHash, Array.from(new Uint8Array(expectedDigest), byte => byte.toString(16).padStart(2, "0")).join(""));
+    assert.equal((await store.listPool(TENANT_A))[0].state, "reissuing");
+    assert.equal(await store.acquireRevocationLock({ tenantId: TENANT_A, reservationId: reservation.reservationId, reasonCode: "REFUND",
+      lockOwner: "a".repeat(32), nowAt: fixedStamp(2000), lockUntil: fixedStamp(5000) }), false);
+    const next = reservationOf(TENANT_A, "reservation_next", "widget_alpha_1", { claimHash: hex(87) });
+    assert.equal((await store.claimReservation({ reservation: next, job: jobOf(TENANT_A, "job_next", next.reservationId) })).reserved, false);
+    assert.deepEqual(await other.acquireReissueHold({ ...base, reissueId: hex(86), nowAt: fixedStamp(6000), lockUntil: fixedStamp(9000) }),
+      { acquired: false, reasonCode: "REISSUE_BUSY" });
+  });
+
+  for (const scenario of ["unknown", "refused", "end_unknown", "happy"]) it(`reissue phase transition: ${scenario}`, async () => {
+    const confirmed = scenario !== "end_unknown";
+    const { db, store } = freshStore();
+    await store.addPoolEntries([poolEntry(`phase-b-${confirmed}`)]);
+    const reservation = reservationOf(TENANT_A, `reservation_phase_b_${confirmed}`, "widget_alpha_1", { claimHash: hex(91) });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, `job_phase_b_${confirmed}`, reservation.reservationId) });
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      leaseCode: `synthetic-${hex(92)}`, updatedAt: fixedStamp(1000) }), true);
+    const leadId = "00000000-0000-4000-8000-000000000091";
+    assert.equal(await store.bindOperatorLead({ leadId, tenantId: TENANT_A, reservationId: reservation.reservationId, createdAt: fixedStamp(1500) }), true);
+    const keyHash = hex(93), lockOwner = "a".repeat(32);
+    await store.reserveOperatorRevokeKey({ keyHash, targetHash: hex(94), lockOwner, createdAt: fixedStamp(2000), lockUntil: fixedStamp(120000) });
+    assert.equal(await store.bindOperatorRevokeKey({ keyHash, targetHash: hex(94), lockOwner, tenantId: TENANT_A, reservationId: reservation.reservationId }), true);
+    const hold = { tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId, reissueId: keyHash };
+    assert.equal((await store.acquireReissueHold({ ...hold, nowAt: fixedStamp(2000), lockUntil: fixedStamp(120000) })).acquired, true);
+    assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3000) }), false);
+    assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(3000) }), false);
+    assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3000) }), true);
+    assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(3001) }), false);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "end_dispatched", nowAt: fixedStamp(3001) }), true);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner: "b".repeat(32), phase: "end_dispatched", nowAt: fixedStamp(3001) }), false);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "end_dispatched", nowAt: fixedStamp(120000) }), false);
+    assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "create_dispatched", nowAt: fixedStamp(3001) }), false);
+    if (confirmed) {
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(34000) }), true);
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(34001) }), false);
+      assert.equal((await store.readReservationById(reservation.reservationId)).state, "released");
+      assert.equal((await store.readAllocation(reservation.reservationId)).reason, "REVOKED_REISSUE");
+      assert.equal((await store.readReissueHold(hold)).phase, "end_confirmed");
+      assert.equal((await store.listPool(TENANT_A))[0].state, "reissuing");
+      assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(35000) }), false);
+      assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35000) }), true);
+      assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(35001) }), false);
+      assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "end_dispatched", nowAt: fixedStamp(35001) }), false);
+      assert.equal(await store.ownsReissueMutationLock({ ...hold, lockOwner, phase: "create_dispatched", nowAt: fixedStamp(35001) }), true);
+      if (scenario === "happy") {
+        assert.equal(await store.recordReissueCreateFacts({ ...hold, lockOwner, createOutcome: "ok", updatedAt: fixedStamp(35500) }), true);
+        const settlement = { ...hold, newReservationId: "reservation_reissued", lockOwner, updatedAt: fixedStamp(36000),
+          leaseStartAt: fixedStamp(35000), leaseEndAt: fixedStamp(100000), sharePercentage: 45, minUptimePercentage: 30, attributionConfirmed: true };
+        assert.equal(await store.settleReissueCreate({ ...settlement, attributionConfirmed: false, leaseCode: `synthetic-${hex(96)}` }), false);
+        assert.equal(await store.settleReissueCreate({ ...settlement, leaseCode: `synthetic-${hex(92)}` }), false);
+        assert.equal(await store.settleReissueCreate({ ...settlement, lockOwner: "b".repeat(32), leaseCode: `synthetic-${hex(96)}` }), false);
+        db.exec("CREATE TRIGGER reject_reissue_allocation BEFORE INSERT ON license_pass_allocations BEGIN SELECT RAISE(ABORT, 'TEST_ABORT'); END");
+        await assert.rejects(store.settleReissueCreate({ ...settlement, leaseCode: `synthetic-${hex(96)}` }));
+        db.exec("DROP TRIGGER reject_reissue_allocation");
+        assert.equal((await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: reservation.widgetId, claimHash: reservation.claimHash })).reservationId, reservation.reservationId);
+        assert.equal((await store.readReissueHold(hold)).state, "reissuing");
+        assert.equal(await store.settleReissueCreate({ ...settlement, leaseCode: `synthetic-${hex(96)}` }), true);
+        const row = await db.prepare("SELECT state, lease_state FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(TENANT_A, claim.entry.entryId).first();
+        assert.equal(row.state, "assigned");
+        assert.equal(row.lease_state, "awaiting_claim");
+        const allocation = await db.prepare("SELECT state, reissued_from FROM license_pass_allocations WHERE tenant_id = ? AND reservation_id = ?").bind(TENANT_A, settlement.newReservationId).first();
+        assert.equal(allocation.state, "issued");
+        assert.equal(allocation.reissued_from, reservation.reservationId);
+        const lead = await db.prepare("SELECT reservation_id FROM license_pass_operator_leads WHERE lead_id = ?").bind(leadId).first();
+        assert.equal(lead.reservation_id, settlement.newReservationId);
+        assert.equal((await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: reservation.widgetId, claimHash: reservation.claimHash })).reservationId, settlement.newReservationId);
+        assert.equal(await store.settleReissueCreate({ ...settlement, leaseCode: `synthetic-${hex(96)}` }), false);
+        return;
+      }
+      if (scenario === "unknown") {
+        assert.equal(await store.recordReissueCreateFacts({ ...hold, lockOwner, createOutcome: scenario, updatedAt: fixedStamp(35500),
+          createLeaseIdHash: hex(95), createStartAt: fixedStamp(35000), createEndAt: fixedStamp(100000) }), true);
+        assert.equal(await store.recordReissueCreateFacts({ ...hold, lockOwner, createOutcome: "ok", updatedAt: fixedStamp(35501) }), false);
+        assert.equal((await store.readReissueHold(hold)).createOutcome, scenario);
+      }
+      assert.equal(await store.quarantineReissueCreate({ ...hold, lockOwner, outcome: scenario, updatedAt: fixedStamp(36000),
+        createLeaseIdHash: hex(95), createStartAt: fixedStamp(35000), createEndAt: fixedStamp(100000) }), true);
+      const row = await db.prepare("SELECT state, reissue_phase, quarantine_reason, create_dispatched_at, create_lease_id_hash FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(TENANT_A, claim.entry.entryId).first();
+      assert.equal(row.state, "quarantined_uncertain_create");
+      assert.equal(row.reissue_phase, "create_dispatched");
+      assert.equal(row.quarantine_reason, scenario === "unknown" ? "UNCERTAIN_CREATE" : "REISSUE_CREATE_REFUSED");
+      assert.equal(row.create_dispatched_at, fixedStamp(35000));
+      assert.equal(row.create_lease_id_hash, hex(95));
+      assert.equal((await store.readReissueHold(hold)).createOutcome, scenario);
+      assert.equal(await store.resumeUncertainReissueCreate({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(37000) }), false);
+      if (scenario === "unknown") {
+        assert.equal(await store.resumeUncertainReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(37000) }), true);
+        assert.equal(await store.dispatchReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(37001) }), false);
+        assert.equal(await store.settleReissueCreate({ ...hold, lockOwner, newReservationId: "reservation_adopted", updatedAt: fixedStamp(38000),
+          leaseCode: `synthetic-${hex(96)}`, leaseStartAt: fixedStamp(35000), leaseEndAt: fixedStamp(100000),
+          sharePercentage: 45, minUptimePercentage: 30, attributionConfirmed: true }), true);
+      } else assert.equal(await store.resumeUncertainReissueCreate({ ...hold, lockOwner, updatedAt: fixedStamp(37000) }), false);
+    } else {
+      assert.equal(await store.quarantineReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(4000) }), true);
+      assert.equal((await store.readReservationById(reservation.reservationId)).state, "assigned");
+      const pool = await db.prepare("SELECT state, quarantine_reason FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ?").bind(TENANT_A, claim.entry.entryId).first();
+      assert.equal(pool.state, "quarantined_uncertain_create");
+      assert.equal(pool.quarantine_reason, "UNCERTAIN_REVOKE");
+      assert.equal(await store.acquireRevocationLock({ tenantId: TENANT_A, reservationId: reservation.reservationId, reasonCode: "REFUND",
+        lockOwner: "c".repeat(32), nowAt: fixedStamp(4000), lockUntil: fixedStamp(9000) }), false);
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(5000) }), false);
+      assert.equal(await store.resumeUncertainReissueEnd({ ...hold, lockOwner: "b".repeat(32), updatedAt: fixedStamp(5000) }), false);
+      assert.equal(await store.resumeUncertainReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(5000) }), true);
+      assert.equal(await store.dispatchReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(5001) }), false);
+      assert.equal(await store.confirmReissueEnd({ ...hold, lockOwner, updatedAt: fixedStamp(35000) }), true);
+    }
+  });
+
+  it("persists and replays a terminal reissue result and audit", async () => {
+    const { store } = freshStore();
+    const keyHash = hex(98), targetHash = hex(99), lockOwner = "a".repeat(32);
+    assert.equal((await store.reserveOperatorRevokeKey({ keyHash, targetHash, lockOwner, createdAt: fixedStamp(0), lockUntil: fixedStamp(5000) })).acquired, true);
+    const result = { status: "reissued", delivery: "pending_owner_approval" };
+    assert.equal(await store.finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }), true);
+    const replay = await store.reserveOperatorRevokeKey({ keyHash, targetHash, lockOwner: "b".repeat(32), createdAt: fixedStamp(6000), lockUntil: fixedStamp(10000) });
+    assert.equal(replay.acquired, false);
+    assert.deepEqual(JSON.parse(replay.resultJson), result);
+    assert.equal(await store.beginOperatorRevokeAudit({ auditId: "audit-reissue", targetType: "unknown", target: null, reason: null, dryRun: false, keyHash, startedAt: fixedStamp(0) }), true);
+    assert.equal(await store.finishOperatorRevokeAudit({ auditId: "audit-reissue", status: "reissued", reasonCode: null, finishedAt: fixedStamp(1000) }), true);
+  });
+
+  it("does not acquire a reissue hold over a pending revoke", async () => {
+    const { store } = freshStore();
+    await store.addPoolEntries([poolEntry("revoke-fence")]);
+    const reservation = reservationOf(TENANT_A, "reservation_revoke_fence", "widget_alpha_1", { claimHash: hex(88) });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, "job_revoke_fence", reservation.reservationId) });
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      leaseCode: `synthetic-${hex(89)}`, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.acquireRevocationLock({ tenantId: TENANT_A, reservationId: reservation.reservationId, reasonCode: "REFUND",
+      lockOwner: "a".repeat(32), nowAt: fixedStamp(2000), lockUntil: fixedStamp(5000) }), true);
+    assert.deepEqual(await store.acquireReissueHold({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId,
+      reissueId: hex(90), nowAt: fixedStamp(6000), lockUntil: fixedStamp(9000) }), { acquired: false, reasonCode: "REISSUE_BUSY" });
+  });
+
   it("renews and assigns a reservation only while both durable rows are held", async () => {
     const { db, store } = freshStore();
     await store.addPoolEntries([poolEntry("settle")]);
@@ -1168,7 +1327,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
 it("explicit frozen reads preserve populated legacy rows and switch after 0016 without hiding failures", { skip: sqliteUnavailable }, async () => {
   const db = createSqliteD1();
   try {
-    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_") && !row.name.startsWith("0040_") && !row.name.startsWith("0049_") && !row.name.startsWith("0051_") && !row.name.startsWith("0052_") && !row.name.startsWith("0053_") && !row.name.startsWith("0056_") && !row.name.startsWith("0059_license_pass_reconcile_scheduler")).map(row => row.sql).join("\n"));
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_") && !row.name.startsWith("0040_") && !row.name.startsWith("0049_") && !row.name.startsWith("0051_") && !row.name.startsWith("0052_") && !row.name.startsWith("0053_") && !row.name.startsWith("0056_") && !row.name.startsWith("0059_license_pass_reconcile_scheduler") && !row.name.startsWith("0060_")).map(row => row.sql).join("\n"));
     const store = createD1LicensePassStore({ db, storageKey: STORAGE_KEY, allowLegacyFrozenReads: true });
     const strict = createD1LicensePassStore({ db, storageKey: STORAGE_KEY });
     const config = configOf(TENANT_A, "widget_legacy_freeze");

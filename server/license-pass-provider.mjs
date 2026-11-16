@@ -503,6 +503,24 @@ function normalizeIssuedLeaseReadback(value, licenseId, terms) {
   });
 }
 
+/** Verify a create readback using the same terms and dispatch-time attribution on resume. */
+export function attributeIssuedLeaseReadback({ value, licenseId, terms, createDispatchedAt } = {}) {
+  const dispatchedAt = typeof createDispatchedAt === "number" ? createDispatchedAt : Date.parse(createDispatchedAt);
+  if (!Number.isFinite(dispatchedAt) || !terms || !Number.isInteger(terms.durationMonths) || terms.durationMonths < 1 || terms.durationMonths > 12) throw new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
+  const lease = normalizeIssuedLeaseReadback(value, licenseId, terms);
+  const start = Date.parse(lease.startAt);
+  const expectedEnd = new Date(start);
+  const day = expectedEnd.getUTCDate();
+  expectedEnd.setUTCDate(1);
+  expectedEnd.setUTCMonth(expectedEnd.getUTCMonth() + terms.durationMonths);
+  const lastDay = new Date(Date.UTC(expectedEnd.getUTCFullYear(), expectedEnd.getUTCMonth() + 1, 0)).getUTCDate();
+  expectedEnd.setUTCDate(Math.min(day, lastDay));
+  if (start < dispatchedAt - 5000 || Math.abs(Date.parse(lease.endAt) - expectedEnd.getTime()) > 86400000) {
+    throw new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
+  }
+  return lease;
+}
+
 function assertIssueLeaseOwnership({ licenseId, row, ownerWalletAddress }) {
   if (
     !row
@@ -578,6 +596,7 @@ export async function issueLeaseCode({
   try {
     createResponse = await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody, ...issuanceTimeout });
   } catch (error) {
+    if (createHardening && error?.writeNotDispatched === true) { error.createOutcome = "refused"; throw error; }
     if (createHardening && error instanceof ProviderError && error.code !== "PROVIDER_HTTP_429" && error.status !== 429 && (/^PROVIDER_HTTP_4\d\d$/.test(error.code) || (Number.isInteger(error.status) && error.status >= 400 && error.status < 500))) {
       console.error(JSON.stringify({ event: "SETTINGS_WRITTEN_CREATE_REFUSED" }));
       error.createOutcome = "refused";
@@ -624,22 +643,12 @@ export async function issueLeaseCode({
     if (createHardening) error.createOutcome = createFailed ? "unknown" : "ok";
     throw error;
   }
-  const lease = normalizeIssuedLeaseReadback(readbackValue, licenseId, terms);
+  let lease;
   if (createHardening) {
-    const start = Date.parse(lease.startAt);
-    const expectedEnd = new Date(start);
-    const day = expectedEnd.getUTCDate();
-    expectedEnd.setUTCDate(1);
-    expectedEnd.setUTCMonth(expectedEnd.getUTCMonth() + terms.durationMonths);
-    const lastDay = new Date(Date.UTC(expectedEnd.getUTCFullYear(), expectedEnd.getUTCMonth() + 1, 0)).getUTCDate();
-    expectedEnd.setUTCDate(Math.min(day, lastDay));
-    if (start < dispatchedAt - 5000 || Math.abs(Date.parse(lease.endAt) - expectedEnd.getTime()) > 86400000) {
-      const error = new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
-      error.createOutcome = createFailed ? "unknown" : "ok";
-      throw error;
-    }
+    try { lease = attributeIssuedLeaseReadback({ value: readbackValue, licenseId, terms, createDispatchedAt: dispatchedAt }); }
+    catch (error) { error.createOutcome = createFailed ? "unknown" : "ok"; throw error; }
     if (createFacts.createLeaseIdHash) console.info(JSON.stringify({ event: "license_pass_create_id_comparison", matches: createFacts.createLeaseIdHash === await hash(lease.code) }));
-  }
+  } else lease = normalizeIssuedLeaseReadback(readbackValue, licenseId, terms);
   return Object.freeze({
     licenseId,
     code: lease.code,
