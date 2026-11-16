@@ -5,6 +5,8 @@ import { createInMemoryLicensePassStore, LICENSE_PASS_ROUTE_INVENTORY, LICENSE_P
 import { licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
 import { getLeaseWriteCommand } from "./lease-actions.mjs";
 import { ProviderError } from "./provider-http.mjs";
+import { createAdminTermsCommands } from "./license-pass-admin-terms.mjs";
+import { createD1AdminTermsPreviews } from "./storage/d1-license-pass-admin-terms.mjs";
 
 const END_PATH = getLeaseWriteCommand("licenses.end-lease").path;
 const options = { origin: SITE, clientKey: "synthetic-revoke-client" };
@@ -595,7 +597,16 @@ test("owner terms action delegates to reissue with selected terms", async t => {
     return true;
   };
   const terms = { durationMonths: 3, sharePercentage: 60, minUptimePercentage: 40, marketplaceOn: false };
-  const result = await s.h.feature.ownerTermsReissue({}, { reservationId: s.reservation.reservation_id, terms, reissueId: "a".repeat(64) });
+  const session = { tenantId: s.h.tenantId, subjectId: `owner-${s.h.tenantId}`, walletAddress: s.h.ownerWallet };
+  const commands = createAdminTermsCommands({ env: s.h.env, now: s.h.now, sessions: { requireSession: async () => session }, assertOwner: async () => {},
+    readTarget: async (_session, id) => s.h.feature.ownerTermsTarget({}, id), previews: createD1AdminTermsPreviews(s.h.db),
+    reissue: async ({ target, terms: selected, reissueId }) => s.h.feature.ownerTermsReissue({}, { reservationId: target.reservationId, terms: selected, reissueId }) });
+  const preview = await commands.preview({}, { reservationId: s.reservation.reservation_id, terms });
+  assert.equal(preview.status, "preview");
+  assert.match(preview.warning, /new code.*12 months.*unbound.*re-claim/i);
+  assert.equal((await commands.confirm({}, { previewId: preview.previewId, confirm: false })).reasonCode, "TERMS_CONFIRM_REQUIRED");
+  assert.equal(creates, 0);
+  const result = await commands.confirm({}, { previewId: preview.previewId, confirm: true });
   assert.equal(result.status, "reissued");
   assert.equal(creates, 1);
   const newAllocation = await s.h.db.prepare("SELECT reservation_id FROM license_pass_allocations WHERE reissued_from = ?").bind(s.reservation.reservation_id).first();
