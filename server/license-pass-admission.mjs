@@ -16,7 +16,7 @@ const CCV_REQUEST_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f
  * can be accepted, and only when `accept(proof)` says so. Every other outcome,
  * including a malformed key that never dispatches, is `false`.
  */
-async function requestCCVProof(url, { requestKey, email, tokenHash }, accept, fetchImpl) {
+async function requestCCVProof(url, { requestKey, email, tokenHash }, accept, fetchImpl, returnAccepted = false) {
   if (!CCV_REQUEST_KEY.test(requestKey ?? '')
     || typeof email !== 'string' || email.length > 320 || !/^[a-f0-9]{64}$/.test(tokenHash ?? '')) return false;
   const controller = new AbortController();
@@ -37,7 +37,8 @@ async function requestCCVProof(url, { requestKey, email, tokenHash }, accept, fe
         text += decoder.decode(value, { stream:true });
       }
     } finally { reader.releaseLock(); }
-    return accept(JSON.parse(text + decoder.decode()), tokenHash) === true;
+    const accepted = accept(JSON.parse(text + decoder.decode()), tokenHash);
+    return returnAccepted ? accepted : accepted === true;
   } catch { return false; }
   finally { clearTimeout(timer); controller.abort(); }
 }
@@ -45,6 +46,15 @@ async function requestCCVProof(url, { requestKey, email, tokenHash }, accept, fe
 export async function verifyCCVAdmission(demand, fetchImpl = globalThis.fetch) {
   return requestCCVProof(CCV_ADMISSION_URL, demand ?? {},
     (proof, tokenHash) => proof?.version === 1 && proof?.admitted === true && proof?.widgetTokenHash === tokenHash, fetchImpl);
+}
+
+/** A lead ID is trusted only when the pinned CCV admission response attests it. */
+export async function verifyCCVAdmissionWithLead(demand, fetchImpl = globalThis.fetch) {
+  return requestCCVProof(CCV_ADMISSION_URL, demand ?? {}, (proof, tokenHash) => {
+    if (proof?.version !== 1 || proof?.admitted !== true || proof?.widgetTokenHash !== tokenHash) return false;
+    const leadId = typeof proof.leadId === "string" && CCV_REQUEST_KEY.test(proof.leadId) ? proof.leadId.toLowerCase() : null;
+    return { admitted: true, leadId };
+  }, fetchImpl, true);
 }
 
 /**

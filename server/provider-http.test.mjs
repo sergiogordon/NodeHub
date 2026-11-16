@@ -258,7 +258,7 @@ test("strict JSON reads distinguish an empty response from JSON null", async () 
 
 test("quarantine reads retain Retry-After even for a non-JSON 429 body", async () => {
   const request = createProviderHttp({ fetchImpl: async () => new Response("rate limited", { status: 429, headers: { "retry-after": "123" } }) });
-  await assert.rejects(() => request("/test", { captureRetryAfter: true }), { code: "PROVIDER_HTTP_429", status: 429, retryAfterMs: 123000 });
+  await assert.rejects(() => request("/test", { captureRetryAfter: true, requireStatus200: true }), { code: "PROVIDER_HTTP_429", status: 429, retryAfterMs: 123000 });
 });
 
 test("strict quarantine reads require a completed 200 with JSON", async () => {
@@ -268,4 +268,14 @@ test("strict quarantine reads require a completed 200 with JSON", async () => {
   }
   const request = createProviderHttp({ fetchImpl: async () => new Response("null", { status: 200 }) });
   assert.equal(await request("/test", { requireStatus200: true, requireJsonBody: true }), null);
+});
+
+test("strict confirmation accepts only status 200 with a JSON body", async () => {
+  const null200 = createProviderHttp({ fetchImpl: async () => json(null) });
+  const null202 = createProviderHttp({ fetchImpl: async () => json(null, { status: 202 }) });
+  const empty200 = createProviderHttp({ fetchImpl: async () => new Response("", { status: 200 }) });
+  const options = { requireJsonBody: true, requireStatus200: true };
+  assert.equal(await null200("/test", options), null);
+  await assert.rejects(() => null202("/test", options), { code: "PROVIDER_UNEXPECTED_STATUS" });
+  await assert.rejects(() => empty200("/test", options), { code: "PROVIDER_INVALID_JSON" });
 });

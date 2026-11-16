@@ -109,6 +109,7 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         error.retryAfterMs = Math.min(Number.isFinite(retryAfterMs) ? retryAfterMs : 0, 253402300799000 - Date.now());
         throw error;
       }
+      if (requireStatus200 && response.status !== 200) failProvider(path, "PROVIDER_UNEXPECTED_STATUS", 502, response.status);
       const responseLimit = responseByteLimit(maxBytes, callMaxBytes);
       if (Number(response.headers.get("content-length") ?? 0) > responseLimit) failProvider(path, "PROVIDER_RESPONSE_TOO_LARGE", 502);
       const chunks = [];
@@ -119,7 +120,6 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         chunks.push(Buffer.from(chunk));
       }
       const text = Buffer.concat(chunks).toString("utf8");
-      if (requireStatus200 && response.ok && response.status !== 200) failProvider(path, "PROVIDER_UNEXPECTED_STATUS", 502, response.status);
       if (requireJsonBody && response.ok && !text.trim()) failProvider(path, "PROVIDER_INVALID_JSON", 502, response.status);
       let result;
       try { result = text ? JSON.parse(text) : null; } catch { failProvider(path, "PROVIDER_INVALID_JSON", 502, response.status); }

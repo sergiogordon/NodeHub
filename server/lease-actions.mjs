@@ -28,8 +28,8 @@ export const LEASE_WRITE_COMMANDS = Object.freeze([
     bodyKeys: ["licenseId"],
     // The portal's REVOKE LEASE control (owner role) posts this single-license
     // body after an irreversible checkbox, then refetches the license list.
-    // NodeHub keeps the owner session, sends the body once, and treats a fresh
-    // owned read with `isLeased === false` as the result. Holder access and
+    // An `isLeased === false` list field alone does not prove that the lease
+    // ended: an unclaimed lease may also have that value. Holder access and
     // earnings consequences are unverified.
     effect: "Ends the selected license lease; holder access and earnings consequences are unverified.",
     liveAccepted: true,

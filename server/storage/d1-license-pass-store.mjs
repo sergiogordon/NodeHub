@@ -2595,6 +2595,98 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return { state: row.state, reasonCode: row.reason_code, revokedAt: row.revoked_at ?? null, lockUntil: row.lock_until ?? null, attemptCount: row.attempt_count };
   }
 
+  async function operatorRevokeKey({ keyHash }) {
+    const row = await db.prepare(`SELECT target_hash, tenant_id, reservation_id, result_json FROM license_pass_operator_revoke_keys WHERE key_hash = ?`).bind(assertPattern(keyHash, HEX_64)).first();
+    return row ? { targetHash: row.target_hash, tenantId: row.tenant_id, reservationId: row.reservation_id, resultJson: row.result_json } : null;
+  }
+  async function reserveOperatorRevokeKey({ keyHash, targetHash, createdAt, lockOwner, lockUntil }) {
+    await db.prepare(`INSERT OR IGNORE INTO license_pass_operator_revoke_keys (key_hash, target_hash, created_at) VALUES (?, ?, ?)`)
+      .bind(assertPattern(keyHash, HEX_64), assertPattern(targetHash, HEX_64), stamp(createdAt)).run();
+    const row = await operatorRevokeKey({ keyHash });
+    if (!row || row.targetHash !== targetHash || row.resultJson) return { ...row, acquired: false };
+    const acquired = changesOf(await db.prepare(`UPDATE license_pass_operator_revoke_keys SET lock_owner = ?, lock_until = ?
+      WHERE key_hash = ? AND target_hash = ? AND result_json IS NULL AND (lock_until IS NULL OR lock_until <= ?)`)
+      .bind(assertPattern(lockOwner, REVOKE_LOCK_OWNER), stamp(lockUntil), keyHash, targetHash, stamp(createdAt)).run()) === 1;
+    return { ...await operatorRevokeKey({ keyHash }), acquired };
+  }
+  async function bindOperatorRevokeKey({ keyHash, targetHash, lockOwner, tenantId, reservationId }) {
+    const changed = changesOf(await db.prepare(`UPDATE license_pass_operator_revoke_keys SET tenant_id = ?, reservation_id = ?
+      WHERE key_hash = ? AND target_hash = ? AND lock_owner = ? AND (tenant_id IS NULL OR (tenant_id = ? AND reservation_id = ?))`)
+      .bind(assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(keyHash, HEX_64), assertPattern(targetHash, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER), tenantId, reservationId).run());
+    return changed === 1;
+  }
+  async function finishOperatorRevokeKey({ keyHash, targetHash, lockOwner, result }) {
+    const terminal = ['dry_run', 'revoked', 'refused'].includes(result.status);
+    const resultJson = terminal ? JSON.stringify(result) : null;
+    return changesOf(await db.prepare(`UPDATE license_pass_operator_revoke_keys SET result_status = ?, reason_code = ?, result_json = ?, lock_owner = NULL, lock_until = NULL
+      WHERE key_hash = ? AND target_hash = ? AND lock_owner = ? AND result_json IS NULL`)
+      .bind(terminal ? result.status : null, terminal ? result.reasonCode ?? null : null, resultJson, assertPattern(keyHash, HEX_64), assertPattern(targetHash, HEX_64), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+  async function beginOperatorRevokeAudit({ auditId, targetType, target, reason, dryRun, keyHash, startedAt }) {
+    await db.prepare(`INSERT INTO license_pass_operator_revoke_audit (audit_id, actor_label, target_type, target, reason, dry_run, status, idempotency_key_hash, started_at, provider_end_called)
+      VALUES (?, 'operator', ?, ?, ?, ?, 'unknown_retry', ?, ?, 0)`)
+      .bind(auditId, targetType, target, reason, dryRun ? 1 : 0, keyHash, stamp(startedAt)).run();
+    return true;
+  }
+  async function markOperatorRevokeEnd({ auditId }) {
+    return changesOf(await db.prepare(`UPDATE license_pass_operator_revoke_audit SET provider_end_called = 1 WHERE audit_id = ? AND finished_at IS NULL`).bind(auditId).run()) === 1;
+  }
+  async function finishOperatorRevokeAudit({ auditId, status, reasonCode, finishedAt }) {
+    return changesOf(await db.prepare(`UPDATE license_pass_operator_revoke_audit SET status = ?, reason_code = ?, finished_at = ? WHERE audit_id = ? AND finished_at IS NULL`)
+      .bind(status, reasonCode, stamp(finishedAt), auditId).run()) === 1;
+  }
+  async function bindOperatorLead({ leadId, tenantId, reservationId, createdAt }) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(leadId ?? "")) return false;
+    const result = await db.prepare(`INSERT OR IGNORE INTO license_pass_operator_leads (lead_id, tenant_id, reservation_id, created_at)
+      SELECT ?, tenant_id, reservation_id, ? FROM license_pass_reservations WHERE tenant_id = ? AND reservation_id = ? AND state = 'assigned'`)
+      .bind(leadId.toLowerCase(), stamp(createdAt), assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID)).run();
+    return changesOf(result) === 1;
+  }
+  async function operatorReservation({ tenantId, reservationId }) {
+    const row = await db.prepare(`SELECT r.tenant_id, r.reservation_id, p.state AS pool_state FROM license_pass_reservations r
+      JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id WHERE r.tenant_id = ? AND r.reservation_id = ?`)
+      .bind(assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID)).first();
+    return row ? { tenantId: row.tenant_id, reservationId: row.reservation_id, poolState: row.pool_state } : null;
+  }
+
+  async function resolveOperatorRevoke({ licenseId = null, leadId = null, allocationId = null } = {}) {
+    const sql = `SELECT r.tenant_id, r.reservation_id, r.state AS reservation_state, p.state AS pool_state
+      FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id = r.tenant_id AND a.reservation_id = r.reservation_id
+      JOIN license_pass_pool p ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id AND p.license_id = r.license_id
+      WHERE ${leadId ? "EXISTS (SELECT 1 FROM license_pass_operator_leads l WHERE l.lead_id = ? AND l.tenant_id = r.tenant_id AND l.reservation_id = r.reservation_id)" : "r.license_id = ?"}
+      AND (? IS NULL OR r.reservation_id = ?) AND (r.state = 'assigned' OR (r.state = 'released' AND a.reason LIKE 'REVOKED_%'))
+      ORDER BY CASE WHEN r.state = 'assigned' THEN 0 ELSE 1 END, r.updated_at DESC LIMIT 2`;
+    const rows = rowsOf(await db.prepare(sql).bind(leadId ? leadId.toLowerCase() : licenseId, allocationId, allocationId).all());
+    if (rows.length === 0 || (rows.length > 1 && !(rows[0].reservation_state === "assigned" && rows[1].reservation_state === "released"))) return null;
+    return { tenantId: rows[0].tenant_id, reservationId: rows[0].reservation_id, poolState: rows[0].pool_state };
+  }
+
+  async function readSafeRevocation({ tenantId, reservationId } = {}) {
+    return db.prepare(`SELECT provider_attempted_at, provider_succeeded_at FROM license_pass_revocations WHERE tenant_id = ? AND reservation_id = ?`)
+      .bind(assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID)).first();
+  }
+
+  async function noteRevocationProviderSuccess({ tenantId, reservationId, lockOwner, succeededAt } = {}) {
+    const at = stamp(succeededAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_revocations SET provider_succeeded_at = ?, updated_at = ? WHERE tenant_id = ? AND reservation_id = ? AND lock_owner = ? AND state = 'pending' AND provider_attempted_at IS NOT NULL`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+
+  async function noteRevocationReadbackConfirmed({ tenantId, reservationId, lockOwner, confirmedAt } = {}) {
+    const at = stamp(confirmedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_revocations SET provider_confirmed_at = ?, updated_at = ?
+      WHERE tenant_id = ? AND reservation_id = ? AND lock_owner = ? AND state = 'pending' AND provider_attempted_at IS NOT NULL`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+
+  async function quarantineUncertainRevoke({ tenantId, entryId, reservationId, lockOwner, updatedAt } = {}) {
+    const at = stamp(updatedAt);
+    return changesOf(await db.prepare(`UPDATE license_pass_pool SET state = 'quarantined_uncertain_create', quarantine_reason = 'UNCERTAIN_REVOKE', quarantined_at = ?, updated_at = ?
+      WHERE tenant_id = ? AND entry_id = ? AND (state = 'assigned' OR (state = 'quarantined_uncertain_create' AND quarantine_reason = 'UNCERTAIN_REVOKE')) AND reservation_id IS NULL
+      AND EXISTS (SELECT 1 FROM license_pass_revocations WHERE tenant_id = ? AND reservation_id = ? AND lock_owner = ? AND state = 'pending')`)
+      .bind(at, at, assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(tenantId, TENANT_ID), assertPattern(reservationId, RESERVATION_ID), assertPattern(lockOwner, REVOKE_LOCK_OWNER)).run()) === 1;
+  }
+
   async function acquireRevocationLock({ tenantId, reservationId, reasonCode, lockOwner, lockUntil, nowAt } = {}) {
     if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
     const tenant = assertPattern(tenantId, TENANT_ID);
@@ -2644,7 +2736,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
    * batch either moves all rows or none. `claim_hash` is not touched: the same
    * request key can never be admitted again.
    */
-  async function revokeIssuedReservation({ tenantId, entryId, reservationId, licenseId, reason, poolLeaseState, lockOwner, updatedAt } = {}) {
+  async function revokeIssuedReservation({ tenantId, entryId, reservationId, licenseId, reason, poolLeaseState, lockOwner, updatedAt, safeReadback = false, cooldownUntil = null } = {}) {
     if (!(await revocationSchemaAvailable())) throw new ProviderError("LICENSE_PASS_REVOKE_DISABLED", 503);
     const tenant = assertPattern(tenantId, TENANT_ID);
     const entry = assertPattern(entryId, ENTRY_ID);
@@ -2659,15 +2751,19 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       db.prepare(`UPDATE license_pass_reservations SET state = 'released', lease_code = NULL, updated_at = ?
         WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND lease_code IS NOT NULL
           AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_reservations.tenant_id AND a.reservation_id = license_pass_reservations.reservation_id AND a.state = 'issued')
-          AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.license_id = license_pass_reservations.license_id AND p.state = 'assigned' AND p.reservation_id IS NULL)
-          AND EXISTS (SELECT 1 FROM license_pass_revocations v WHERE v.tenant_id = license_pass_reservations.tenant_id AND v.reservation_id = license_pass_reservations.reservation_id AND v.state = 'pending' AND v.lock_owner = ?)`)
+          AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.license_id = license_pass_reservations.license_id AND ${safeReadback ? "(p.state = 'assigned' OR (p.state = 'quarantined_uncertain_create' AND p.quarantine_reason = 'UNCERTAIN_REVOKE'))" : "p.state = 'assigned'"} AND p.reservation_id IS NULL)
+          AND EXISTS (SELECT 1 FROM license_pass_revocations v WHERE v.tenant_id = license_pass_reservations.tenant_id AND v.reservation_id = license_pass_reservations.reservation_id AND v.state = 'pending' AND v.lock_owner = ? ${safeReadback ? "AND (v.provider_succeeded_at IS NOT NULL OR v.provider_confirmed_at IS NOT NULL)" : ""})`)
         .bind(at, tenant, id, entry, license, owner),
       db.prepare(`UPDATE license_pass_allocations SET state = 'released', reason = ?, updated_at = ?, reconciled_at = ?
         WHERE tenant_id = ? AND reservation_id = ? AND state = 'issued' AND EXISTS (${released})`)
         .bind(reason, at, at, tenant, id, tenant, id, at),
-      db.prepare(`UPDATE license_pass_pool SET state = 'available', lease_state = ?, reservation_id = NULL, reserved_until = NULL, updated_at = ?
-        WHERE tenant_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND reservation_id IS NULL AND EXISTS (${released})`)
-        .bind(poolLeaseState, at, tenant, entry, license, tenant, id, at),
+      safeReadback
+        ? db.prepare(`UPDATE license_pass_pool SET state = 'cooldown', cooldown_until = ?, quarantine_reason = NULL, quarantined_at = NULL, lease_state = ?, reservation_id = NULL, reserved_until = NULL, updated_at = ?
+            WHERE tenant_id = ? AND entry_id = ? AND license_id = ? AND (state = 'assigned' OR (state = 'quarantined_uncertain_create' AND quarantine_reason = 'UNCERTAIN_REVOKE')) AND reservation_id IS NULL AND EXISTS (${released})`)
+          .bind(stamp(cooldownUntil), poolLeaseState, at, tenant, entry, license, tenant, id, at)
+        : db.prepare(`UPDATE license_pass_pool SET state = 'available', lease_state = ?, reservation_id = NULL, reserved_until = NULL, updated_at = ?
+            WHERE tenant_id = ? AND entry_id = ? AND license_id = ? AND state = 'assigned' AND reservation_id IS NULL AND EXISTS (${released})`)
+          .bind(poolLeaseState, at, tenant, entry, license, tenant, id, at),
       db.prepare(`UPDATE license_pass_revocations SET state = 'revoked', revoked_at = ?, lock_owner = NULL, lock_until = NULL, updated_at = ?
         WHERE tenant_id = ? AND reservation_id = ? AND state = 'pending' AND lock_owner = ? AND EXISTS (${released})`)
         .bind(at, at, tenant, id, owner, tenant, id, at),
@@ -3351,6 +3447,20 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     releaseForeignLease,
     readRevocation,
     acquireRevocationLock,
+    readSafeRevocation,
+    resolveOperatorRevoke,
+    operatorRevokeKey,
+    reserveOperatorRevokeKey,
+    bindOperatorRevokeKey,
+    finishOperatorRevokeKey,
+    beginOperatorRevokeAudit,
+    markOperatorRevokeEnd,
+    finishOperatorRevokeAudit,
+    operatorReservation,
+    bindOperatorLead,
+    noteRevocationProviderSuccess,
+    noteRevocationReadbackConfirmed,
+    quarantineUncertainRevoke,
     noteRevocationProviderAttempt,
     releaseRevocationLock,
     revokeIssuedReservation,

@@ -189,7 +189,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       ...(timeoutMs ? { timeoutMs } : {}),
       ...(id === "lease.id-by-license" && requestOptions?.requireJsonBody === true ? { requireJsonBody: true } : {}),
       ...(requestOptions?.captureRetryAfter === true ? { captureRetryAfter: true } : {}),
-      ...(id === "lease.id-by-license" && requestOptions?.requireStatus200 === true ? { requireStatus200: true } : {}),
+      ...(id === "lease.id-by-license" && (requestOptions?.requireStatus200 === true || requestOptions?.requireLiteralNull === true) ? { requireStatus200: true } : {}),
       ...(Number.isInteger(maxBytes) && maxBytes > 0 ? { maxBytes } : {}),
     });
     // The live zero-license RPC returns JSON null (an empty SQL aggregate).
@@ -981,7 +981,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    * pass must never use the paged dashboard projection as a readback because
    * that projection intentionally omits lease credentials and ownership facts.
    */
-  async function readLicensePassTargets(session, licenseIds) {
+  async function readLicensePassTargets(session, licenseIds, requestOptions = {}) {
     if (!Array.isArray(licenseIds) || licenseIds.length === 0 || licenseIds.length > 25) throw new ProviderError("LICENSE_PASS_TARGET_INVALID", 400);
     const targets = [];
     for (const licenseId of [...new Set(licenseIds)]) {
@@ -989,13 +989,19 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       // Join only after both fresh results arrive; every pre-write validation
       // repeats both reads, without caching status or ownership across phases.
       const [identities, rows] = await Promise.all([
-        readSource("licenses.ids", session),
-        readSource("licenses.list", session, undefined, { licenseId }),
+        readSource("licenses.ids", session, undefined, undefined, requestOptions),
+        readSource("licenses.list", session, undefined, { licenseId }, requestOptions),
       ]);
       const freshIdentity = identities.find(candidate => candidate.id === licenseId);
       if (!freshIdentity) continue;
       const row = assertOwnedLicenseRow(session, licenseId, rows);
-      targets.push(projectLicensePassTarget(row, freshIdentity));
+      const target = projectLicensePassTarget(row, requestOptions.requireRawRevokeFields ? null : freshIdentity);
+      if (requestOptions.requireRawRevokeFields) {
+        if (!Object.hasOwn(row, "leaseState")) delete target.leaseState;
+        if (freshIdentity.isBound === true) target.isBound = true;
+        if (freshIdentity.isLeased === true) target.isLeased = true;
+      }
+      targets.push(target);
     }
     return targets;
   }
@@ -1046,6 +1052,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       readSource("licenses.list", session, undefined, { licenseId }, requestOptions).then(rows => assertOwnedLicenseRow(session, licenseId, rows)),
       readSource("lease.id-by-license", session, undefined, { licenseId }, requestOptions),
     ]);
+    if (requestOptions?.requireLiteralNull === true && lease !== null && (!lease || typeof lease !== "object" || Array.isArray(lease))) {
+      throw new ProviderError("LICENSE_PASS_LEASE_INVALID", 502);
+    }
     if (!lease || typeof lease !== "object" || Array.isArray(lease)) return null;
     return {
       licenseId: row.id,
