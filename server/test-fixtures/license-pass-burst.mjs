@@ -171,13 +171,13 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
   };
 }
 
-export async function openWalletPass(feature, { inventoryLimit = 4, tenantId = ACCOUNT } = {}) {
+export async function openWalletPass(feature, { inventoryLimit = 4, tenantId = ACCOUNT, allowedOrigins = [SITE] } = {}) {
   const created = (await feature.ownerPassUpdate({ tenantId }, {
     action: "wallet-create",
     name: "Ready skip test",
     explicitOptIn: true,
     inventoryLimit,
-    policy: { hardLimit: 0, allowedOrigins: [SITE], passExpiresAt: null },
+    policy: { hardLimit: 0, allowedOrigins, passExpiresAt: null },
   })).data;
   const published = (await feature.ownerPassUpdate({ tenantId }, {
     action: "publish",

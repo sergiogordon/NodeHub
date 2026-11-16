@@ -16,6 +16,7 @@ test('CCV admission transport is pinned, bounded, read-only and bound to the cur
   }),true);
   assert.equal(called,1);
   assert.equal(requiresCCVAdmission({allowedOrigins:[CCV_ADMISSION_ORIGIN]}),true);
+  assert.equal(requiresCCVAdmission({allowedOrigins:[]}),false);
   assert.equal(requiresCCVAdmission({allowedOrigins:['https://other.example']}),false);
 });
 for(const [name,response] of [
