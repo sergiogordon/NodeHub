@@ -74,7 +74,9 @@ test("the workflow cannot deploy, migrate, accept live beta, or access Cloudflar
 
 test("the separate required Verify workflow remains PR and main scoped", () => {
   const verify = readFileSync(new URL("../.github/workflows/verify.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  assert.match(verify, /^on:\n {2}pull_request:\n {2}push:\n {4}branches: \[main\]/m);
+  // #176 narrowed PR types, ignores docs-only paths, and skips draft PRs; push stays main-only.
+  assert.match(verify, /^on:\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {4}paths-ignore: \['docs\/\*\*', '\*\*\/\*\.md'\]\n {2}push:\n {4}branches: \[main\]/m);
+  assert.match(verify, /github\.event\.pull_request\.draft == false/);
   assert.match(verify, /npm run lint/);
   assert.match(verify, /npm test/);
 });

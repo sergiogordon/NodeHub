@@ -241,7 +241,7 @@ export async function knowledgeHarness({
       return Response.json([]);
     throw new Error(`Unexpected synthetic upstream ${rpc}`);
   };
-  let handler = createBffRequestHandler({ env, upstreamFetch });
+  let handler = createBffRequestHandler({ env, upstreamFetch, now: () => Date.parse("2026-10-15T00:00:00.000Z") });
   const call = async (
     path,
     body,
@@ -306,7 +306,7 @@ export async function knowledgeHarness({
     tenantId: row.id,
     session: { tenantId: row.id, subjectId: subject },
     restart() {
-      handler = createBffRequestHandler({ env, upstreamFetch });
+      handler = createBffRequestHandler({ env, upstreamFetch, now: () => Date.parse("2026-10-15T00:00:00.000Z") });
     },
     handler: () => handler,
     origin,

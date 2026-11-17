@@ -1344,7 +1344,7 @@ export async function runGrokBroadcastThenInventory({
   return { grokBroadcast, licensePassInventory, earlyMatchInventory };
 }
 
-export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, stripeFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, stripeFetch = globalThis.fetch, bufferedResponse = false, now = Date.now } = {}) {
   const licensePassWritesFrozen = licensePassWritesFrozenFromEnv(env);
   // Checked before any store is constructed: with a D1 binding present, any
   // filesystem store configuration is an ambiguity rather than a preference
@@ -1969,6 +1969,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const supportAssistTenant = typeof env.SUPPORT_ASSIST_TENANT_ID === "string" ? env.SUPPORT_ASSIST_TENANT_ID : null;
   const selfServiceLuna = env.SUPPORT_ASSIST_SELF_SERVICE === "1";
   const lunaSettings = createLunaSettings({
+    now,
     store: selfServiceLuna && env.DB ? createD1SupportAISettingsStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null,
     fetchImpl: upstreamFetch,
     assertOwner: session => {
@@ -1984,7 +1985,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const knowledgeTextOnly = env.SUPPORT_KNOWLEDGE_TEXT_ONLY === "1" ||
     (env.NODEHUB_DEPLOYMENT === "cloudflare-workers" && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
   let lunaGuides;
-  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch}) : null;
+  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch,now}) : null;
   const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
   const lunaKnowledge = createKnowledgeService({
     textOnly: knowledgeTextOnly,
@@ -1993,7 +1994,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     ocrProfile:googleOCR?.profile,
     authorizeImport: googleOCR ? (session,body)=>googleOCR.authorize(session,body) : (session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);return lunaSettings.runtime(session);},
     imageEnabled: !knowledgeTextOnly && (googleOCR ? googleEnabled : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1'),
-    extract: googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch,createAiMeter}) : null,
+    extract: googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch,createAiMeter,now}) : null,
     retentionDays: boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS, { fallback: 7, min: 1, max: 30, errorCode: 'KNOWLEDGE_RETENTION_INVALID' }),
     store: knowledgeStore,
     assertOwner: session => {
@@ -2007,7 +2008,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     retentionDays:boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS,{fallback:7,min:1,max:30,errorCode:'KNOWLEDGE_RETENTION_INVALID'}),
     assertOwner:session=>{authorizeAccount(session,'account.read');const tenant=tenantDirectory.resolveSession(session);if(tenant.owner.subjectId!==session.subjectId||tenant.owner.walletAddress!==session.walletAddress.toLowerCase())throw new ProviderError('LUNA_OWNER_REQUIRED',403);},
     authorizeVisual:googleOCR ? async(session,body)=>{if(!googleEnabled)throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return googleOCR.authorize(session,body);} : async(session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);if(!selfServiceLuna||env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED!=='1'||env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED!=='1')throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return lunaSettings.runtime(session);},
-    extract:googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch,createAiMeter}):null,
+    extract:googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch,createAiMeter,now}):null,
   });
   const broadcastCommunity = createBroadcastCommunity({
     store: communityStore,
@@ -2044,7 +2045,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
   const supportRunBrain = { async prepare(input, { session, assertSession = () => {} } = {}) {
     const settings = selfServiceLuna ? await lunaSettings.runtime(session) : null;
-    const pricingCheckedAt = Date.now();
+    const pricingCheckedAt = now();
     const pricingClock = () => pricingCheckedAt;
     const platformPricingCurrent = lunaRatesCurrent(pricingClock);
     const knowledgeSnapshot = await lunaKnowledge.snapshot(session);
@@ -2058,7 +2059,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const apiKey = settings?.apiKey ?? (platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: env.OPENAI_API_KEY, now: pricingClock }) ? env.OPENAI_API_KEY : null);
     const fundingMode = settings?.apiKey ? "byok" : "platform";
     const assertPlatformPricingCurrent = () => {
-      if (fundingMode === "platform" && !lunaRatesCurrent()) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+      // Recheck the live clock at each provider edge; do not reuse the prepare-start snapshot.
+      if (fundingMode === "platform" && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
     };
     const beforeProviderFetch = async () => {
       // Meter dispatch awaits D1, so repeat caller-controlled BYOK revocation,
