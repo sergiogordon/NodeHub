@@ -111,6 +111,11 @@ import {
   grokBroadcastGlobalConfig,
 } from "./grok-broadcast-automation.mjs";
 import {
+  createGrokStaleLeaseReport,
+  GROK_STALE_REPORT_ROUTE,
+  staleReportQueryShapeValid,
+} from "./grok-stale-lease-report.mjs";
+import {
   createEarningsDailyAutomation,
   EARNINGS_DAILY_DEFAULT_TIME_ZONE,
   EARNINGS_DAILY_ROUTE,
@@ -2310,6 +2315,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     config: grokLeaseExtendConfig(env),
     auditLog,
   });
+  const grokStaleLeaseReport = createGrokStaleLeaseReport({
+    liveData,
+    requireTenantSession: walletSessions.requireTenantSession,
+    authorizeAccount,
+    config: grokBroadcastConfig,
+  });
   const grokLicensePassReadyPool = createGrokLicensePassReadyPool({
     licensePass,
     config: grokLicensePassReadyPoolConfig(env),
@@ -3102,6 +3113,36 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           defaultCode: "GROK_BROADCAST_FAILED",
           internalCode: "GROK_BROADCAST_INTERNAL",
           logEvent: "grok_broadcast_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === GROK_STALE_REPORT_ROUTE) {
+      try {
+        if (req.method !== "GET") {
+          json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+          return;
+        }
+        if (!staleReportQueryShapeValid(url.searchParams)) throw new ProviderError("GROK_STALE_REPORT_REQUEST_INVALID", 400);
+        await verifyAndClaimGrokRequest({
+          secret: grokBroadcastConfig.grokSecret,
+          timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+          signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+          method: "GET",
+          path: `${url.pathname}${url.search}`,
+          rawBody: "",
+        });
+        const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
+        const data = await grokStaleLeaseReport.report({ tenantId, params: url.searchParams });
+        json(res, 200, data, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "GROK_STALE_REPORT_FAILED",
+          internalCode: "GROK_STALE_REPORT_INTERNAL",
+          logEvent: "grok_stale_report_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);

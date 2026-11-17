@@ -114,6 +114,10 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   "/api/automation/grok-broadcast/create": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: true }),
   "/api/automation/grok-broadcast/send": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: true }),
   "/api/automation/grok-broadcast/status": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
+  // Read-only stale-lease report (leased licenses, last check-in, 90-day daily
+  // uptime). Same signature, replay claim, and allowed tenant as the audience
+  // route. Contract: docs/grok-stale-report.md.
+  "/api/automation/grok-licenses/stale-report": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
   // Read-only signed earnings snapshot for automation callers. Query:
   // tenantId (required), date=YYYY-MM-DD (optional; defaults to yesterday in tz),
   // tz (optional; defaults to America/Chicago). Auth matches the other

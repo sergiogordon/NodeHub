@@ -9,6 +9,14 @@ const unboundStock=JSON.parse(readFileSync(new URL('../docs/context72-production
 assert.equal(unboundStock.baselineSource,'8232ecc941c4db6024ed295afbc1e873f03c875c');
 assert.deepEqual(unboundStock.allowedPaths,['server/license-pass.mjs']);
 assert.deepEqual(unboundStock.addedRuntimeFiles,[]);
+const staleReport=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-stale-lease-report-delta.json',import.meta.url)));
+assert.equal(staleReport.baselineSource,'cce059fe55be5f8ccb1811ccb1954c680a8fcb70');
+assert.deepEqual(staleReport.allowedPaths,['server/bff.mjs','server/grok-stale-lease-report.mjs','server/route-registry.mjs']);
+assert.deepEqual(staleReport.addedRuntimeFiles,['server/grok-stale-lease-report.mjs']);
+assert.deepEqual(staleReport.addedMigrations,[]);
+assert.equal(staleReport.productionPackageSeal,false);
+assert.equal(staleReport.productionDeploymentVerified,false);
+assert.equal(staleReport.productionMigrationApplied,false);
 const existingStock=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-existing-stock-delta.json',import.meta.url)));
 const grokLeaseExtend=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-lease-extend-delta.json',import.meta.url)));
 const readyPoolAutomation=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-ready-pool-automation-delta.json',import.meta.url)));
@@ -42,7 +50,8 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforePost166=(root,entry)=>revertGraph(localGraph(root,entry),post166.graphs[entry]);
+const graphBeforeStaleReport=(root,entry)=>revertGraph(localGraph(root,entry),staleReport.graphs[entry]);
+const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
 const graphBeforeBulk=(root,entry)=>revertGraph(graphBeforePost166(root,entry),bulkPrepared.graphs[entry]);
 const graphBeforeBurst=(root,entry)=>revertGraph(graphBeforeBulk(root,entry),burstCapacity.graphs[entry]);
 const graphBeforeReadyPoolAutomation=(root,entry)=>revertGraph(graphBeforeBurst(root,entry),readyPoolAutomation.graphs[entry]);
@@ -848,13 +857,19 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(bulkPrepared.graphs[entry]??{})) {
    assert.ok(bulkPrepared.allowedPaths.includes(path),'bulk preparation stays within its declared runtime scope');
    assert.equal(expected[path]??null,change.before,'bulk preparation starts from reviewed PR165');
-   assert.equal(change.after,post166.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'bulk preparation binds exact candidate bytes');
+   assert.equal(change.after,post166.graphs[entry]?.[path]?.before??graphBeforeStaleReport(root,entry)[path]??null,'bulk preparation binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(post166.graphs[entry]??{})) {
    assert.ok(post166.allowedPaths.includes(path)||post166.addedRuntimeFiles.includes(path),'post-166 snapshot stays within its declared runtime scope');
    assert.equal(expected[path]??null,change.before,'post-166 snapshot starts from the reviewed graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'post-166 snapshot binds exact candidate bytes');
+   assert.equal(change.after,graphBeforeStaleReport(root,entry)[path]??null,'post-166 snapshot binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(staleReport.graphs[entry]??{})) {
+   assert.ok(staleReport.allowedPaths.includes(path)||staleReport.addedRuntimeFiles.includes(path),'stale report stays within its signed automation runtime');
+   assert.equal(expected[path]??null,change.before,'stale report starts from the pinned source graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'stale report binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
