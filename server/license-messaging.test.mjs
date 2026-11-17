@@ -20,7 +20,7 @@ test("final confirmation rejects revoked Luna consent/key or a replaced settings
   for (const timing of ["before_confirmation", "during_final_session_validation"]) {
   for (const action of ["disable", "delete_key", "save_key", "disable_then_enable"]) {
     const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
-    const settings = createLunaSettings({ store: createD1SupportAISettingsStore({ db, storageKey: "ab".repeat(32) }), fetchImpl: async () => Response.json({ object: "model", id: "gpt-6-luna" }) });
+    const settings = createLunaSettings({ now: () => Date.parse("2026-10-15T00:00:00.000Z"), store: createD1SupportAISettingsStore({ db, storageKey: "ab".repeat(32) }), fetchImpl: async () => Response.json({ object: "model", id: "gpt-6-luna" }) });
     let run;
     const h = harness({ authorizeDraftDelivery: input => authorizeLunaDelivery(input, { runs: { authorizeDelivery: async () => run }, settings, enabled: settings.enabled, selfService: true }) });
     h.state.session.tenantId = "acct_synthetic_delivery";

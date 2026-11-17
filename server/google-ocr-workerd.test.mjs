@@ -49,7 +49,7 @@ test(
         private_key: `-----BEGIN PRIVATE KEY-----\n${privateKey}\n-----END PRIVATE KEY-----\n`,
       }),
     };
-    const source = `import{createGoogleVision}from'./server/support-providers/google-vision.mjs';export default{async fetch(req,env){try{const b=await req.json(),s={tenantId:'worker-google',subjectId:'owner'},g=createGoogleVision({env}),p=await g.profile(s);return Response.json(await g.extract({...b,session:s,consent:{consent:true,ocrProvider:p.provider,ocrTermsVersion:p.termsVersion,ocrConfigurationId:p.configurationId},assertSession:async()=>({revision:'live-revision'})}))}catch(e){return Response.json({code:e.code},{status:e.status??503})}}};`;
+    const source = `import{createGoogleVision}from'./server/support-providers/google-vision.mjs';export default{async fetch(req,env){try{const b=await req.json(),s={tenantId:'worker-google',subjectId:'owner'},g=createGoogleVision({env,now:()=>Date.parse("2026-10-15T00:00:00.000Z")}),p=await g.profile(s);return Response.json(await g.extract({...b,session:s,consent:{consent:true,ocrProvider:p.provider,ocrTermsVersion:p.termsVersion,ocrConfigurationId:p.configurationId},assertSession:async()=>({revision:'live-revision'})}))}catch(e){return Response.json({code:e.code},{status:e.status??503})}}};`;
     const bundle = await build({
       stdin: {
         contents: source,

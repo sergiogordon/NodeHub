@@ -52,8 +52,8 @@ async function migrate(db, sql) {
 
 test('flag-off enabled production wrapper uses two real local D1 bindings and private snapshot RPC; status never invokes inference and logout revokes it', {timeout:60000}, async t => {
   const key='ab'.repeat(32),betaKey='cd'.repeat(32),subject='synthetic-owner',wallet='0x'+'12'.repeat(20),beta='acct_'+'22'.repeat(16),handle='s'.repeat(43);
-  const token='synthetic-private-bearer',now=Date.now(),stamp=new Date(now-1000).toISOString(),org='org_'+'33'.repeat(16),calls=[];
-  const built=await build({entryPoints:[fileURLToPath(new URL('./owner-manual-production-worker.mjs',import.meta.url))],bundle:true,write:false,format:'esm',platform:'node',external:['node:*','cloudflare:workers']});
+  const token='synthetic-private-bearer',now=Date.parse('2026-10-15T00:00:00.000Z'),stamp=new Date(now-1000).toISOString(),org='org_'+'33'.repeat(16),calls=[];
+  const built=await build({banner:{js:'const testNow = () => 1792022400000;'},define:{'Date.now':'testNow'},entryPoints:[fileURLToPath(new URL('./owner-manual-production-worker.mjs',import.meta.url))],bundle:true,write:false,format:'esm',platform:'node',external:['node:*','cloudflare:workers']});
   const syntheticIdentity=request=>{
     assert.equal(request.url,'https://api.unityedge.io/auth/v1/user');assert.equal(request.method,'GET');assert.equal(request.headers.get('authorization'),'Bearer '+token);calls.push(request.url);
     const sub='web3:ethereum:'+wallet;return Response.json({id:subject,identities:[{id:sub,user_id:subject,provider:'web3',identity_data:{sub}}]});

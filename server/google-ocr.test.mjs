@@ -184,7 +184,7 @@ for (const change of ["session", "consent"]) test(`Google Vision rechecks ${chan
     h.tenantId, null, { revision: "knowledge-revision", jobs: [] },
   );
   assert.equal((await h.db.prepare("SELECT revision FROM luna_knowledge WHERE tenant_id=?").bind(h.tenantId).first()).revision, "knowledge-revision");
-  const vision = createGoogleVision({ env: h.env, fetchImpl: h.upstreamFetch });
+  const vision = createGoogleVision({ env: h.env, fetchImpl: h.upstreamFetch, now: () => Date.parse("2026-10-15T00:00:00.000Z") });
   let changed = false;
   const prepare = h.db.prepare.bind(h.db);
   h.db.prepare = sql => {

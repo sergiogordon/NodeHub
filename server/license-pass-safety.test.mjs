@@ -2400,7 +2400,7 @@ test("d1: an unreadable provider lease stays in the ready pool", async () => {
     h.advance(16 * 60 * 1000);
     const reviewed = await h.feature.replenishReadyLeases({ maxCreates: 2 });
     assert.equal(reviewed.created, 0);
-    assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId }), 2);
+    assert.equal(await h.store.countReadyLeases({ tenantId: ACCOUNT, widgetId: opened.widget.widgetId, nowAt: new Date(h.now()).toISOString() }), 2);
     assert.equal(creates(h).length, 2);
   } finally { h.close(); }
 });
