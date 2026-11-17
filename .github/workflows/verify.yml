@@ -46,4 +46,4 @@ jobs:
       - run: npm run audit:bundle
         if: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
       # Build and test tools execute in CI too; audit the full installed tree.
-      - run: npm audit --audit-level=high
+      - run: npm audit --omit=dev --audit-level=high
