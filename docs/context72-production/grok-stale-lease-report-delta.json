@@ -1,0 +1,70 @@
+{
+  "baselineSource": "cce059fe55be5f8ccb1811ccb1954c680a8fcb70",
+  "purpose": "Signed Grok automation stale lease report.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/grok-stale-lease-report.mjs",
+    "server/route-registry.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/grok-stale-lease-report.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "3558c0dde98d5f1529f5985080ea981ca7ee240adbdfd063703f8f7a3eb54b5d",
+        "after": "c0a72205f6241d68e8bc006b8c78aa5dc381ceb592b611db831b0c3721837a17"
+      },
+      "server/grok-stale-lease-report.mjs": {
+        "before": null,
+        "after": "35d88ec95263a35cb1f93b19104b664b24b85c9ffd0330e6c8a379dcd113d69b"
+      },
+      "server/route-registry.mjs": {
+        "before": "782ae70f441002962ce63897914e6e0b7a4b3896d3b78a6706cd4b4ea2ccb362",
+        "after": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "782ae70f441002962ce63897914e6e0b7a4b3896d3b78a6706cd4b4ea2ccb362",
+        "after": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "782ae70f441002962ce63897914e6e0b7a4b3896d3b78a6706cd4b4ea2ccb362",
+        "after": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "782ae70f441002962ce63897914e6e0b7a4b3896d3b78a6706cd4b4ea2ccb362",
+        "after": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225"
+      }
+    },
+    "server/owner-context72-community-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "782ae70f441002962ce63897914e6e0b7a4b3896d3b78a6706cd4b4ea2ccb362",
+        "after": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "3558c0dde98d5f1529f5985080ea981ca7ee240adbdfd063703f8f7a3eb54b5d",
+        "after": "c0a72205f6241d68e8bc006b8c78aa5dc381ceb592b611db831b0c3721837a17"
+      },
+      "server/grok-stale-lease-report.mjs": {
+        "before": null,
+        "after": "35d88ec95263a35cb1f93b19104b664b24b85c9ffd0330e6c8a379dcd113d69b"
+      },
+      "server/route-registry.mjs": {
+        "before": "782ae70f441002962ce63897914e6e0b7a4b3896d3b78a6706cd4b4ea2ccb362",
+        "after": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225"
+      }
+    }
+  }
+}
