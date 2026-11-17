@@ -1,0 +1,395 @@
+{
+  "baselineSource": "a950000c07de0279cfb36c56d224b8a99cb66965",
+  "baselineTree": "be8138715fc94e4b79a89864ec3a28aef1ea104c",
+  "purpose": "Reviewed source-only snapshot of already-merged License Pass and session work after the #166 bulk-prepared overlay, plus the #182 BFF test clock hook. Unsealed; production package and migrations are not applied by this PR.",
+  "scope": "source-only-post-166-merged-main-snapshot-unsealed",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/bff.mjs",
+    "server/lease-action-preview.mjs",
+    "server/lease-actions.mjs",
+    "server/license-pass-admin-terms.mjs",
+    "server/license-pass-admin-tools.mjs",
+    "server/license-pass-admission.mjs",
+    "server/license-pass-bulk.mjs",
+    "server/license-pass-operator-bulk-audited-create.mjs",
+    "server/license-pass-operator-bulk-audited-revoke.mjs",
+    "server/license-pass-operator-bulk-bind-targets.mjs",
+    "server/license-pass-operator-bulk-create.mjs",
+    "server/license-pass-operator-bulk-executor.mjs",
+    "server/license-pass-operator-bulk-revoke.mjs",
+    "server/license-pass-operator-bulk-rpc-batch.mjs",
+    "server/license-pass-operator-bulk-targets.mjs",
+    "server/license-pass-ops-alert.mjs",
+    "server/license-pass-provider.mjs",
+    "server/license-pass-reissue-provider.mjs",
+    "server/license-pass-reissue.mjs",
+    "server/license-pass-revoke.mjs",
+    "server/license-pass.mjs",
+    "server/live-data.mjs",
+    "server/provider-http.mjs",
+    "server/reward-review-service.mjs",
+    "server/runtime/cloudflare-runtime.mjs",
+    "server/source-routes.mjs",
+    "server/storage/d1-license-pass-admin-terms.mjs",
+    "server/storage/d1-license-pass-bulk-ledger.mjs",
+    "server/storage/d1-license-pass-operator-bulk-pacing.mjs",
+    "server/storage/d1-license-pass-store.mjs",
+    "server/storage/d1-session-store.mjs",
+    "server/wallet-session.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/license-pass-admin-terms.mjs",
+    "server/license-pass-admin-tools.mjs",
+    "server/license-pass-operator-bulk-audited-create.mjs",
+    "server/license-pass-operator-bulk-audited-revoke.mjs",
+    "server/license-pass-operator-bulk-bind-targets.mjs",
+    "server/license-pass-operator-bulk-create.mjs",
+    "server/license-pass-operator-bulk-executor.mjs",
+    "server/license-pass-operator-bulk-revoke.mjs",
+    "server/license-pass-operator-bulk-rpc-batch.mjs",
+    "server/license-pass-operator-bulk-targets.mjs",
+    "server/license-pass-ops-alert.mjs",
+    "server/license-pass-reissue-provider.mjs",
+    "server/license-pass-reissue.mjs",
+    "server/license-pass-revoke.mjs",
+    "server/storage/d1-license-pass-admin-terms.mjs",
+    "server/storage/d1-license-pass-bulk-ledger.mjs",
+    "server/storage/d1-license-pass-operator-bulk-pacing.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0054_provider_session_refresh_lock.sql",
+      "sha256": "8bdf7b8a1184b158678e9ab8ddb03586564f61f71dc008905351fd0ef010d2da"
+    },
+    {
+      "path": "migrations/0055_license_pass_revocations.sql",
+      "sha256": "3ca84a6dad50ecdb82724f3ec7e5ff696d19dde1c5e30f50ef4c467f502497a0"
+    },
+    {
+      "path": "migrations/0056_license_pass_create_hardening.sql",
+      "sha256": "3953b6fe29111d58929ab293c18e217519d30c3f241b50a9a7ed3dd4570baedd"
+    },
+    {
+      "path": "migrations/0057_license_pass_safe_revoke.sql",
+      "sha256": "d14b992016c137e955be68be06736e7086daf8d518833d03285723fac465f65f"
+    },
+    {
+      "path": "migrations/0058_operator_revoke.sql",
+      "sha256": "996ad09d91e7b4b461a782d3720125f59625b4de0765d15ab408e0ae7ef8e866"
+    },
+    {
+      "path": "migrations/0059_license_pass_reconcile_scheduler.sql",
+      "sha256": "926fcb711854df4c8c2f0d1361364b9aa61febd837533124616d39c48de91108"
+    },
+    {
+      "path": "migrations/0060_license_pass_reissue.sql",
+      "sha256": "f141670f12385439398e3bf2299a9bc452e021024114da05eb944736100ed4de"
+    },
+    {
+      "path": "migrations/0061_license_pass_admin_terms.sql",
+      "sha256": "1b35d3c9aeb7a9847b66ab11ba9aa00c16b44e4d50591c442363169eac31c281"
+    },
+    {
+      "path": "migrations/0062_license_pass_bulk_item_ledger.sql",
+      "sha256": "3be94bae0e1e0a3ca6ae321fdcfb97c06ecf83ef88ec2e623219eb1b76fbd229"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "58fc472b0eb75b69176f092ba295f198b48a2b1e00d6cd149b59d7db84be988e",
+        "after": "ff4b5191ec731a6e0690a226c5d3c306a355fd9a8e2c77c27cdc8dfa80906755"
+      },
+      "server/bff.mjs": {
+        "before": "23c5ee41f53c80ee75bc3ed38265fb9f5b721f48c66b7b1cbbd5776c4de1e921",
+        "after": "3558c0dde98d5f1529f5985080ea981ca7ee240adbdfd063703f8f7a3eb54b5d"
+      },
+      "server/lease-action-preview.mjs": {
+        "before": "ad51f298869832fe006f51bc14bdb3a59074bb22dda37a71a32711bd0d95331a",
+        "after": "e3ebde341de1cb29973fba57e1d1cba596642e5d92a9ec9678502a18bca0c592"
+      },
+      "server/lease-actions.mjs": {
+        "before": "7ab085cadf878244f8d27b18eaa08c8da9e00182019b777ce1cab18cfac86389",
+        "after": "009d895ded4a3b53a5b25e74c79ba2e5b69c754bfd7751e140dff927ecf8e1a1"
+      },
+      "server/license-pass-admin-terms.mjs": {
+        "before": null,
+        "after": "faecda8b58b0646cdda76a652ea8b101ee20f7d77912afd0dd174ca13cb200fd"
+      },
+      "server/license-pass-admin-tools.mjs": {
+        "before": null,
+        "after": "154955845d167a19fa0a03ae64c9407a04fa5d13dee2b95b6025dabef0176bc9"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102",
+        "after": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4"
+      },
+      "server/license-pass-bulk.mjs": {
+        "before": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15",
+        "after": "cabec995a0681641c3bcbb522b4aeb7b3442abcf04f1f4f5a3c6519b4bc32168"
+      },
+      "server/license-pass-operator-bulk-audited-create.mjs": {
+        "before": null,
+        "after": "e0e87fdbc3eae67b0572cd6d1726ba0be535891fda9a3aa6d80596092b9d2668"
+      },
+      "server/license-pass-operator-bulk-audited-revoke.mjs": {
+        "before": null,
+        "after": "4b6af35f4f4aafe9fd43cd34336fe7e33fcaabc797b1c56e743aa34b8d097e5f"
+      },
+      "server/license-pass-operator-bulk-bind-targets.mjs": {
+        "before": null,
+        "after": "247cad1f293745f4c2b9a83d0528c20a45836c39870ee49552a06bbf52bb280f"
+      },
+      "server/license-pass-operator-bulk-create.mjs": {
+        "before": null,
+        "after": "484686bc2af66001c019e802f4bbc9a276b31db4e92d88d8fbb4be7f19151881"
+      },
+      "server/license-pass-operator-bulk-executor.mjs": {
+        "before": null,
+        "after": "ebe896c706d3708fd3cc561a248ece08deb1a029e355526593234a4611294ce7"
+      },
+      "server/license-pass-operator-bulk-revoke.mjs": {
+        "before": null,
+        "after": "2cd0a4c347574cb124ea1178be0f079f31b4ae5d4be3286c5192b2358769ff5e"
+      },
+      "server/license-pass-operator-bulk-rpc-batch.mjs": {
+        "before": null,
+        "after": "b1511476a33c09419b9984dad2aa0b299edc3a17564e478a30dcaddfdd564c9a"
+      },
+      "server/license-pass-operator-bulk-targets.mjs": {
+        "before": null,
+        "after": "fa0f5e1da0b6afd01b6df6dce52da4ca4186316e495085fda49bdf4725ac7b97"
+      },
+      "server/license-pass-ops-alert.mjs": {
+        "before": null,
+        "after": "77e6aaf165e1d9612901bb60329df2063df56dfd2d747ead5d6fa874e9747bc6"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2",
+        "after": "6afdacf12af390b6aee7312a08eb015ae5b5213237695a0c93aeaf01c9937177"
+      },
+      "server/license-pass-reissue-provider.mjs": {
+        "before": null,
+        "after": "f8fbf97a4833f636d8e1a09331413843f9e4a245b47a592c7cb80e4359cb8ac9"
+      },
+      "server/license-pass-reissue.mjs": {
+        "before": null,
+        "after": "660fc52db4b682665f9939ffb206b6957d6e1e353f5f3dc9b08e59dc77ca878b"
+      },
+      "server/license-pass-revoke.mjs": {
+        "before": null,
+        "after": "dd3fcf58f4621d8be2f5a53b2ad4be8338a297c01714317624849b1591b5ad7f"
+      },
+      "server/license-pass.mjs": {
+        "before": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1",
+        "after": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd"
+      },
+      "server/live-data.mjs": {
+        "before": "ac66c40d1c517eea5bed627197c58db459d3c743a84f7d827ece83a5148b48b4",
+        "after": "63a4928440aa71895112bbdf70a3d29a3ca436529146f97d8f71e17befa14958"
+      },
+      "server/provider-http.mjs": {
+        "before": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b",
+        "after": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79"
+      },
+      "server/reward-review-service.mjs": {
+        "before": "33c9b89886575989490cd44062c1397975b2dc0a4b9f3650107bc6ea3c707e48",
+        "after": "f8265f6427a55717b9ed55e3a10b47583de94c29763940b313d820de35913be3"
+      },
+      "server/runtime/cloudflare-runtime.mjs": {
+        "before": "03e7cfbe7480e4b5f649bd1ebac38cc44dda39b38e11d7b6f18436642ec36944",
+        "after": "e9921b59e29da53c47e06d7324737e1e9acaffc7b63533ae69b225e7a04b5817"
+      },
+      "server/source-routes.mjs": {
+        "before": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a",
+        "after": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5"
+      },
+      "server/storage/d1-license-pass-admin-terms.mjs": {
+        "before": null,
+        "after": "ec61ae4649aeab141fa1945abe44b610ef18781400135cb586b65c53c00f14db"
+      },
+      "server/storage/d1-license-pass-bulk-ledger.mjs": {
+        "before": null,
+        "after": "2b5ec7dcbb8e415832962b09d2d859bd1bb9798186c83817d9ae2caa1fc1030e"
+      },
+      "server/storage/d1-license-pass-operator-bulk-pacing.mjs": {
+        "before": null,
+        "after": "d7071a46f21700105e5b25b6cdad21167f47cdb89160d716a33f6c66cda024b4"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "4de83c9ee0ca7c193a49b0492b163dc455981aa5c1b0d542265325c825b15c8c",
+        "after": "32e61f6c5b73c8734c0885efb7cb7714f3b1e0f0e002bec5ac3f14ebabb2720d"
+      },
+      "server/storage/d1-session-store.mjs": {
+        "before": "cc3e66b95e3911eb5e893b3c1dd8d24050a45470f1f0ac031ec6aaa64cfa839b",
+        "after": "01dec041155dca668d881ea77437e27c9811283b3c8f17345179b7bd0a956f36"
+      },
+      "server/wallet-session.mjs": {
+        "before": "e775845e867d90202028b6179b3d362f43780ccfee40dcdacf91f85bb40d1b10",
+        "after": "281f39c0bbcace823e0793e76551eeadb524a4ea9c77291047722fdc8644748e"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/lease-actions.mjs": {
+        "before": null,
+        "after": "009d895ded4a3b53a5b25e74c79ba2e5b69c754bfd7751e140dff927ecf8e1a1"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102",
+        "after": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4"
+      },
+      "server/license-pass-bulk.mjs": {
+        "before": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15",
+        "after": "cabec995a0681641c3bcbb522b4aeb7b3442abcf04f1f4f5a3c6519b4bc32168"
+      },
+      "server/license-pass-operator-bulk-rpc-batch.mjs": {
+        "before": null,
+        "after": "b1511476a33c09419b9984dad2aa0b299edc3a17564e478a30dcaddfdd564c9a"
+      },
+      "server/license-pass-ops-alert.mjs": {
+        "before": null,
+        "after": "77e6aaf165e1d9612901bb60329df2063df56dfd2d747ead5d6fa874e9747bc6"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2",
+        "after": "6afdacf12af390b6aee7312a08eb015ae5b5213237695a0c93aeaf01c9937177"
+      },
+      "server/license-pass-reissue-provider.mjs": {
+        "before": null,
+        "after": "f8fbf97a4833f636d8e1a09331413843f9e4a245b47a592c7cb80e4359cb8ac9"
+      },
+      "server/license-pass-reissue.mjs": {
+        "before": null,
+        "after": "660fc52db4b682665f9939ffb206b6957d6e1e353f5f3dc9b08e59dc77ca878b"
+      },
+      "server/license-pass-revoke.mjs": {
+        "before": null,
+        "after": "dd3fcf58f4621d8be2f5a53b2ad4be8338a297c01714317624849b1591b5ad7f"
+      },
+      "server/license-pass.mjs": {
+        "before": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1",
+        "after": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd"
+      },
+      "server/live-data.mjs": {
+        "before": "ac66c40d1c517eea5bed627197c58db459d3c743a84f7d827ece83a5148b48b4",
+        "after": "63a4928440aa71895112bbdf70a3d29a3ca436529146f97d8f71e17befa14958"
+      },
+      "server/provider-http.mjs": {
+        "before": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b",
+        "after": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79"
+      },
+      "server/source-routes.mjs": {
+        "before": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a",
+        "after": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/audit-log.mjs": {
+        "before": "58fc472b0eb75b69176f092ba295f198b48a2b1e00d6cd149b59d7db84be988e",
+        "after": "ff4b5191ec731a6e0690a226c5d3c306a355fd9a8e2c77c27cdc8dfa80906755"
+      },
+      "server/lease-actions.mjs": {
+        "before": null,
+        "after": "009d895ded4a3b53a5b25e74c79ba2e5b69c754bfd7751e140dff927ecf8e1a1"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102",
+        "after": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4"
+      },
+      "server/license-pass-bulk.mjs": {
+        "before": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15",
+        "after": "cabec995a0681641c3bcbb522b4aeb7b3442abcf04f1f4f5a3c6519b4bc32168"
+      },
+      "server/license-pass-operator-bulk-rpc-batch.mjs": {
+        "before": null,
+        "after": "b1511476a33c09419b9984dad2aa0b299edc3a17564e478a30dcaddfdd564c9a"
+      },
+      "server/license-pass-ops-alert.mjs": {
+        "before": null,
+        "after": "77e6aaf165e1d9612901bb60329df2063df56dfd2d747ead5d6fa874e9747bc6"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2",
+        "after": "6afdacf12af390b6aee7312a08eb015ae5b5213237695a0c93aeaf01c9937177"
+      },
+      "server/license-pass-reissue-provider.mjs": {
+        "before": null,
+        "after": "f8fbf97a4833f636d8e1a09331413843f9e4a245b47a592c7cb80e4359cb8ac9"
+      },
+      "server/license-pass-reissue.mjs": {
+        "before": null,
+        "after": "660fc52db4b682665f9939ffb206b6957d6e1e353f5f3dc9b08e59dc77ca878b"
+      },
+      "server/license-pass-revoke.mjs": {
+        "before": null,
+        "after": "dd3fcf58f4621d8be2f5a53b2ad4be8338a297c01714317624849b1591b5ad7f"
+      },
+      "server/license-pass.mjs": {
+        "before": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1",
+        "after": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd"
+      },
+      "server/provider-http.mjs": {
+        "before": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b",
+        "after": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79"
+      },
+      "server/source-routes.mjs": {
+        "before": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a",
+        "after": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/lease-actions.mjs": {
+        "before": null,
+        "after": "009d895ded4a3b53a5b25e74c79ba2e5b69c754bfd7751e140dff927ecf8e1a1"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": "a0e8d95ecec671273a10ee790842c646e2c01ae93c79e77526e9035cbcbac102",
+        "after": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4"
+      },
+      "server/license-pass-bulk.mjs": {
+        "before": "74f038a8e0b0b2137b5ddde8aa8aed40ff2520654fd9be3a4ff2739d364d9f15",
+        "after": "cabec995a0681641c3bcbb522b4aeb7b3442abcf04f1f4f5a3c6519b4bc32168"
+      },
+      "server/license-pass-operator-bulk-rpc-batch.mjs": {
+        "before": null,
+        "after": "b1511476a33c09419b9984dad2aa0b299edc3a17564e478a30dcaddfdd564c9a"
+      },
+      "server/license-pass-ops-alert.mjs": {
+        "before": null,
+        "after": "77e6aaf165e1d9612901bb60329df2063df56dfd2d747ead5d6fa874e9747bc6"
+      },
+      "server/license-pass-provider.mjs": {
+        "before": "90fcc0d07af7a4af6618003c430b218fe86cfc39872c495bc3bf1a27ff5c37d2",
+        "after": "6afdacf12af390b6aee7312a08eb015ae5b5213237695a0c93aeaf01c9937177"
+      },
+      "server/license-pass-reissue-provider.mjs": {
+        "before": null,
+        "after": "f8fbf97a4833f636d8e1a09331413843f9e4a245b47a592c7cb80e4359cb8ac9"
+      },
+      "server/license-pass-reissue.mjs": {
+        "before": null,
+        "after": "660fc52db4b682665f9939ffb206b6957d6e1e353f5f3dc9b08e59dc77ca878b"
+      },
+      "server/license-pass-revoke.mjs": {
+        "before": null,
+        "after": "dd3fcf58f4621d8be2f5a53b2ad4be8338a297c01714317624849b1591b5ad7f"
+      },
+      "server/license-pass.mjs": {
+        "before": "596363313560621289b435ff0b5c603d8b2f0e696ae328855ce82488b7e26df1",
+        "after": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd"
+      },
+      "server/provider-http.mjs": {
+        "before": "c75b705c0028a1b08521b0241e926b39f443c6ab9bf77b10cd180a189a8f4f7b",
+        "after": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79"
+      },
+      "server/source-routes.mjs": {
+        "before": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a",
+        "after": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5"
+      }
+    }
+  }
+}

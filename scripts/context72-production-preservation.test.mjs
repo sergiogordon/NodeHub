@@ -32,7 +32,18 @@ assert.deepEqual(bulkPrepared.addedRuntimeFiles,['server/license-pass-bulk.mjs']
 assert.equal(bulkPrepared.productionDeploymentVerified,false);
 assert.equal(bulkPrepared.productionMigrationApplied,false);
 for(const migration of bulkPrepared.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulk=(root,entry)=>revertGraph(localGraph(root,entry),bulkPrepared.graphs[entry]);
+const post166=JSON.parse(readFileSync(new URL('../docs/context72-production/post-166-merged-main-snapshot-delta.json',import.meta.url)));
+assert.equal(post166.baselineSource,'a950000c07de0279cfb36c56d224b8a99cb66965');
+assert.equal(post166.baselineTree,'be8138715fc94e4b79a89864ec3a28aef1ea104c');
+assert.equal(post166.scope,'source-only-post-166-merged-main-snapshot-unsealed');
+assert.deepEqual(post166.allowedPaths,["server/audit-log.mjs","server/bff.mjs","server/lease-action-preview.mjs","server/lease-actions.mjs","server/license-pass-admin-terms.mjs","server/license-pass-admin-tools.mjs","server/license-pass-admission.mjs","server/license-pass-bulk.mjs","server/license-pass-operator-bulk-audited-create.mjs","server/license-pass-operator-bulk-audited-revoke.mjs","server/license-pass-operator-bulk-bind-targets.mjs","server/license-pass-operator-bulk-create.mjs","server/license-pass-operator-bulk-executor.mjs","server/license-pass-operator-bulk-revoke.mjs","server/license-pass-operator-bulk-rpc-batch.mjs","server/license-pass-operator-bulk-targets.mjs","server/license-pass-ops-alert.mjs","server/license-pass-provider.mjs","server/license-pass-reissue-provider.mjs","server/license-pass-reissue.mjs","server/license-pass-revoke.mjs","server/license-pass.mjs","server/live-data.mjs","server/provider-http.mjs","server/reward-review-service.mjs","server/runtime/cloudflare-runtime.mjs","server/source-routes.mjs","server/storage/d1-license-pass-admin-terms.mjs","server/storage/d1-license-pass-bulk-ledger.mjs","server/storage/d1-license-pass-operator-bulk-pacing.mjs","server/storage/d1-license-pass-store.mjs","server/storage/d1-session-store.mjs","server/wallet-session.mjs"]);
+assert.deepEqual(post166.addedRuntimeFiles,["server/license-pass-admin-terms.mjs","server/license-pass-admin-tools.mjs","server/license-pass-operator-bulk-audited-create.mjs","server/license-pass-operator-bulk-audited-revoke.mjs","server/license-pass-operator-bulk-bind-targets.mjs","server/license-pass-operator-bulk-create.mjs","server/license-pass-operator-bulk-executor.mjs","server/license-pass-operator-bulk-revoke.mjs","server/license-pass-operator-bulk-rpc-batch.mjs","server/license-pass-operator-bulk-targets.mjs","server/license-pass-ops-alert.mjs","server/license-pass-reissue-provider.mjs","server/license-pass-reissue.mjs","server/license-pass-revoke.mjs","server/storage/d1-license-pass-admin-terms.mjs","server/storage/d1-license-pass-bulk-ledger.mjs","server/storage/d1-license-pass-operator-bulk-pacing.mjs"]);
+assert.equal(post166.productionPackageSeal,false);
+assert.equal(post166.productionDeploymentVerified,false);
+assert.equal(post166.productionMigrationApplied,false);
+for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
+const graphBeforePost166=(root,entry)=>revertGraph(localGraph(root,entry),post166.graphs[entry]);
+const graphBeforeBulk=(root,entry)=>revertGraph(graphBeforePost166(root,entry),bulkPrepared.graphs[entry]);
 const graphBeforeBurst=(root,entry)=>revertGraph(graphBeforeBulk(root,entry),burstCapacity.graphs[entry]);
 const graphBeforeReadyPoolAutomation=(root,entry)=>revertGraph(graphBeforeBurst(root,entry),readyPoolAutomation.graphs[entry]);
 const graphBeforeGrokLease=(root,entry)=>revertGraph(graphBeforeReadyPoolAutomation(root,entry),grokLeaseExtend.graphs[entry]);
@@ -837,7 +848,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(bulkPrepared.graphs[entry]??{})) {
    assert.ok(bulkPrepared.allowedPaths.includes(path),'bulk preparation stays within its declared runtime scope');
    assert.equal(expected[path]??null,change.before,'bulk preparation starts from reviewed PR165');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'bulk preparation binds exact candidate bytes');
+   assert.equal(change.after,post166.graphs[entry]?.[path]?.before??localGraph(root,entry)[path]??null,'bulk preparation binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(post166.graphs[entry]??{})) {
+   assert.ok(post166.allowedPaths.includes(path)||post166.addedRuntimeFiles.includes(path),'post-166 snapshot stays within its declared runtime scope');
+   assert.equal(expected[path]??null,change.before,'post-166 snapshot starts from the reviewed graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'post-166 snapshot binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
