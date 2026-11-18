@@ -17,6 +17,15 @@ assert.deepEqual(staleReport.addedMigrations,[]);
 assert.equal(staleReport.productionPackageSeal,false);
 assert.equal(staleReport.productionDeploymentVerified,false);
 assert.equal(staleReport.productionMigrationApplied,false);
+const staleRevoke=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-stale-lease-revoke-delta.json',import.meta.url)));
+assert.equal(staleRevoke.baselineSource,'868f39a5a0db69d3a758872fd301ef791f43a8c2');
+assert.deepEqual(staleRevoke.allowedPaths,['server/bff.mjs','server/grok-stale-lease-report.mjs','server/route-registry.mjs']);
+assert.deepEqual(staleRevoke.addedRuntimeFiles,['server/grok-stale-lease-revoke.mjs','server/storage/d1-grok-stale-revoke-store.mjs']);
+assert.deepEqual(staleRevoke.addedMigrations.map(migration=>migration.path),['migrations/0063_grok_stale_lease_revoke.sql']);
+for(const migration of staleRevoke.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
+assert.equal(staleRevoke.productionPackageSeal,false);
+assert.equal(staleRevoke.productionDeploymentVerified,false);
+assert.equal(staleRevoke.productionMigrationApplied,false);
 const existingStock=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-existing-stock-delta.json',import.meta.url)));
 const grokLeaseExtend=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-lease-extend-delta.json',import.meta.url)));
 const readyPoolAutomation=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-ready-pool-automation-delta.json',import.meta.url)));
@@ -50,7 +59,8 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeStaleReport=(root,entry)=>revertGraph(localGraph(root,entry),staleReport.graphs[entry]);
+const graphBeforeStaleRevoke=(root,entry)=>revertGraph(localGraph(root,entry),staleRevoke.graphs[entry]);
+const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
 const graphBeforeBulk=(root,entry)=>revertGraph(graphBeforePost166(root,entry),bulkPrepared.graphs[entry]);
 const graphBeforeBurst=(root,entry)=>revertGraph(graphBeforeBulk(root,entry),burstCapacity.graphs[entry]);
@@ -869,7 +879,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(staleReport.graphs[entry]??{})) {
    assert.ok(staleReport.allowedPaths.includes(path)||staleReport.addedRuntimeFiles.includes(path),'stale report stays within its signed automation runtime');
    assert.equal(expected[path]??null,change.before,'stale report starts from the pinned source graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'stale report binds exact candidate bytes');
+   assert.equal(change.after,graphBeforeStaleRevoke(root,entry)[path]??null,'stale report binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(staleRevoke.graphs[entry]??{})) {
+   assert.ok(staleRevoke.allowedPaths.includes(path)||staleRevoke.addedRuntimeFiles.includes(path),'stale revoke stays within its signed automation runtime');
+   assert.equal(expected[path]??null,change.before,'stale revoke starts from the pinned source graph');
+   assert.equal(change.after,localGraph(root,entry)[path]??null,'stale revoke binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

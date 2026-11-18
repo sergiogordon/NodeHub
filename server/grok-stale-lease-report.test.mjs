@@ -214,6 +214,24 @@ test("non-leased licenses are excluded and never read", async () => {
   assert.equal(calls.length, 1 + 2 * 2);
 });
 
+test("lease_ref is filled from the lease read when the inventory row carries no lease code (null in production)", async () => {
+  const liveData = {
+    async readAuthenticatedSource(_session, source, _pagination, extra) {
+      if (source === "licenses.ids") return [{ id: "prod1", alias: null, isBound: true, isLeased: true }];
+      if (source === "licenses.list") return [{ id: extra.licenseId, ownerWalletAddress: "0x01", leaseUserId: "user-prod1" }];
+      if (source === "lease.id-by-license") return { leaseCode: leaseCode("prod1"), startAt: "2026-02-01T00:00:00.000Z", endAt: "2027-02-01T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 60 };
+      throw new Error(`unexpected source ${source}`);
+    },
+    async readLicenseDailyHistory() { return []; },
+  };
+  const report = createGrokStaleLeaseReport({ liveData, requireTenantSession: async tenantId => ({ tenantId }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW, sleep: async () => {} });
+  const [item] = (await run(report)).items;
+  assert.match(item.lease_ref, /^lr_[0-9a-f]{16}$/);
+  assert.equal(item.lease_code_masked, `****${leaseCode("prod1").slice(-4)}`);
+  assert.equal(item.lease_start, "2026-02-01T00:00:00.000Z");
+  assert.equal(JSON.stringify(item).includes(leaseCode("prod1")), false);
+});
+
 test("the stale-report route is registered as a read-only grok_hmac GET without human approval", () => {
   assert.deepEqual({ ...NODEHUB_LOCAL_ROUTES[GROK_STALE_REPORT_ROUTE] }, { method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false });
 });

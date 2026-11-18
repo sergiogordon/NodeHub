@@ -20,12 +20,13 @@ export const GROK_STALE_REPORT_DEFAULT_LIMIT = 25;
 export const GROK_STALE_REPORT_MAX_LIMIT = 50;
 export const GROK_STALE_REPORT_CONCURRENCY = 3;
 export const GROK_STALE_REPORT_CALL_DELAY_MS = 100;
-// One identity read per page plus two reads per license (inventory row and
-// daily history). A full 50-license page needs 101; the budget stops short of
-// the Worker subrequest ceiling and returns a resumable partial page instead.
+// One identity read per page plus up to three reads per license (inventory
+// row, daily history, and the lease read when the row carries no lease code).
+// A full 50-license page can need 151; the budget stops short of the Worker
+// subrequest ceiling and returns a resumable partial page instead.
 export const GROK_STALE_REPORT_CALL_BUDGET = 90;
 export const GROK_STALE_REPORT_MIN_RETRY_MS = 1_000;
-const CALLS_PER_LICENSE = 2;
+const CALLS_PER_LICENSE = 3;
 
 const DAY = 86_400_000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -128,6 +129,11 @@ export function maskLeaseCode(code) {
   if (typeof code !== "string" || !code) return null;
   // Showing four characters of a short code would reveal most of a bearer.
   return code.length >= 8 ? `****${code.slice(-4)}` : "****";
+}
+
+/** The key `lease_ref` is computed with; shared with the revoke path. */
+export function staleReportLeaseRefKey(secret) {
+  return deriveKey(secret, LEASE_REF_KEY_LABEL);
 }
 
 export function leaseRefFor(key, tenantId, leaseCode) {
@@ -300,12 +306,24 @@ export function createGrokStaleLeaseReport({
       } catch (error) {
         if (isRateLimit(error) || isFatal(error)) throw error;
       }
-      const leaseCode = nullableString(row?.leaseId);
+      // `licenses_get_licenses` rows do not carry the lease code in
+      // production (the captured row has no `leaseId`), which left
+      // `lease_ref` null. The single-license lease read does.
+      let lease = null;
+      if (row !== null && nullableString(row.leaseId) === null) {
+        try {
+          const value = await paced(() => liveData.readAuthenticatedSource(session, "lease.id-by-license", undefined, { licenseId }));
+          if (value && typeof value === "object" && !Array.isArray(value)) lease = value;
+        } catch (error) {
+          if (isRateLimit(error) || isFatal(error)) throw error;
+        }
+      }
+      const leaseCode = nullableString(row?.leaseId) ?? nullableString(lease?.leaseCode);
       const checkinRaw = nullableString(row?.validationLastSuccessAt);
       const checkinMs = checkinRaw === null ? null : Date.parse(checkinRaw);
       const checkinUnparseable = checkinRaw !== null && !Number.isFinite(checkinMs);
-      const leaseStart = nullableString(row?.leaseFrom);
-      const leaseEnd = nullableString(row?.leaseTo);
+      const leaseStart = nullableString(row?.leaseFrom) ?? nullableString(lease?.startAt);
+      const leaseEnd = nullableString(row?.leaseTo) ?? nullableString(lease?.endAt);
       return {
         license_id: licenseId,
         lease_ref: leaseRefFor(refKey, tenantId, leaseCode),

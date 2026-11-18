@@ -116,6 +116,16 @@ import {
   staleReportQueryShapeValid,
 } from "./grok-stale-lease-report.mjs";
 import {
+  createGrokStaleLeaseRevoke,
+  GROK_STALE_REVOKE_DRY_RUN_ROUTE,
+  GROK_STALE_REVOKE_EXECUTE_ROUTE,
+  GROK_STALE_REVOKE_MAX_BODY_BYTES,
+  grokStaleRevokeConfig,
+  parseStaleRevokeDryRunBody,
+  parseStaleRevokeExecuteBody,
+} from "./grok-stale-lease-revoke.mjs";
+import { createD1GrokStaleRevokeStore, createMemoryGrokStaleRevokeStore, createUnavailableGrokStaleRevokeStore } from "./storage/d1-grok-stale-revoke-store.mjs";
+import {
   createEarningsDailyAutomation,
   EARNINGS_DAILY_DEFAULT_TIME_ZONE,
   EARNINGS_DAILY_ROUTE,
@@ -2321,6 +2331,20 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     authorizeAccount,
     config: grokBroadcastConfig,
   });
+  // Execute stays off unless GROK_STALE_REVOKE_EXECUTE_ENABLED=1; the audit
+  // ledger is D1-only, and a live deployment without the binding fails closed.
+  const grokStaleLeaseRevoke = createGrokStaleLeaseRevoke({
+    liveData,
+    requireTenantSession: walletSessions.requireTenantSession,
+    authorizeAccount,
+    request: providerRequest,
+    store: env.DB
+      ? createD1GrokStaleRevokeStore({ db: env.DB })
+      : runtimeConfig.mode === "live" ? createUnavailableGrokStaleRevokeStore() : createMemoryGrokStaleRevokeStore(),
+    config: grokBroadcastConfig,
+    revokeConfig: grokStaleRevokeConfig(env),
+    auditLog,
+  });
   const grokLicensePassReadyPool = createGrokLicensePassReadyPool({
     licensePass,
     config: grokLicensePassReadyPoolConfig(env),
@@ -3143,6 +3167,44 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           defaultCode: "GROK_STALE_REPORT_FAILED",
           internalCode: "GROK_STALE_REPORT_INTERNAL",
           logEvent: "grok_stale_report_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === GROK_STALE_REVOKE_DRY_RUN_ROUTE || url.pathname === GROK_STALE_REVOKE_EXECUTE_ROUTE) {
+      const executeRoute = url.pathname === GROK_STALE_REVOKE_EXECUTE_ROUTE;
+      try {
+        if (req.method !== "POST") {
+          json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+          return;
+        }
+        if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+          throw new ProviderError("GROK_STALE_REVOKE_REQUEST_INVALID", 400);
+        }
+        const rawBody = await readRawBody(req, GROK_STALE_REVOKE_MAX_BODY_BYTES);
+        await verifyAndClaimGrokRequest({
+          secret: grokBroadcastConfig.grokSecret,
+          timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+          signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+          method: "POST",
+          path: url.pathname,
+          rawBody,
+        });
+        let parsed;
+        try { parsed = JSON.parse(rawBody); }
+        catch { throw new ProviderError("GROK_STALE_REVOKE_REQUEST_INVALID", 400); }
+        const data = executeRoute
+          ? await grokStaleLeaseRevoke.execute(parseStaleRevokeExecuteBody(parsed))
+          : await grokStaleLeaseRevoke.dryRun(parseStaleRevokeDryRunBody(parsed));
+        json(res, 200, data, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "GROK_STALE_REVOKE_FAILED",
+          internalCode: "GROK_STALE_REVOKE_INTERNAL",
+          logEvent: executeRoute ? "grok_stale_revoke_execute_route_error" : "grok_stale_revoke_dry_run_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);

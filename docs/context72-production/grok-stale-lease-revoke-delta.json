@@ -1,0 +1,64 @@
+{
+  "baselineSource": "868f39a5a0db69d3a758872fd301ef791f43a8c2",
+  "purpose": "Signed Grok stale-lease revoke: read-only dry run, flag-gated execute, D1 audit ledger; stale-report lease_ref fallback.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/grok-stale-lease-report.mjs",
+    "server/route-registry.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/grok-stale-lease-revoke.mjs",
+    "server/storage/d1-grok-stale-revoke-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0063_grok_stale_lease_revoke.sql",
+      "sha256": "c57f22013d238c3c03019ef3340055d368d67be53009e54e9b5323a622b1ef2d"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "c0a72205f6241d68e8bc006b8c78aa5dc381ceb592b611db831b0c3721837a17",
+        "after": "c7b51ebcf81727157b6ccb0c078395940ef76bf9797ab89b3dd97ee9bfb788e0"
+      },
+      "server/grok-stale-lease-report.mjs": {
+        "before": "35d88ec95263a35cb1f93b19104b664b24b85c9ffd0330e6c8a379dcd113d69b",
+        "after": "7c60b7cbfd5f0c0a4d660e5548736edb35abaa3e26ba13d53999fef40a2cd012"
+      },
+      "server/grok-stale-lease-revoke.mjs": {
+        "before": null,
+        "after": "2bea7ba509cfda067664542d532ad24b38e2ed2cb81bd20cd0396a592981fa03"
+      },
+      "server/route-registry.mjs": {
+        "before": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225",
+        "after": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8"
+      },
+      "server/storage/d1-grok-stale-revoke-store.mjs": {
+        "before": null,
+        "after": "424458cd40e0567c6e13401991549839d4a3b6957538864b3f35fc6b61715098"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225",
+        "after": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225",
+        "after": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225",
+        "after": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8"
+      }
+    }
+  }
+}

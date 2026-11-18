@@ -1,9 +1,12 @@
 # Stale lease revocation proposal
 
-**Status: proposal only.** No revoke endpoint, migration file, or environment
-change is part of this work. The implemented, read-only half is
-`GET /api/automation/grok-licenses/stale-report` (`docs/grok-stale-report.md`).
-Any revoke implementation needs its own review.
+**Status: implemented.** The exact endpoint contract is in
+`docs/grok-stale-lease-revoke.md`. Read that document first; this one is kept
+as the design record. Where the two differ, the implementation document wins:
+the endpoints are `POST …/revoke/dry-run` and `POST …/revoke/execute` (not a
+`mode` field), the input is `license_ids` (the server re-reads and binds each
+`lease_ref`), the token lifetime is 15 minutes, the ledger is migration 0063,
+and execute is behind `GROK_STALE_REVOKE_EXECUTE_ENABLED`.
 
 Ending a lease has irreversible holder consequences that the captured contract
 does not establish. The existing single-license command is `licenses.end-lease`

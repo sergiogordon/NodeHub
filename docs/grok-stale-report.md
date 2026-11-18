@@ -115,8 +115,11 @@ or a full lease code.
   leaseCode`, keyed by a key derived from `NODEHUB_GROK_BOT_HMAC_SECRET` with a
   domain-separation label. It is stable across requests and pages, cannot be
   reversed to a lease code by brute force without the secret, and differs per
-  tenant. Rotating the Grok secret changes every `lease_ref`. `null` when the
-  inventory row has no lease code.
+  tenant. Rotating the Grok secret changes every `lease_ref`. Production
+  `licenses_get_licenses` rows carry no `leaseId`, so when the row has no code
+  the report reads `lease.id-by-license` for that license and uses its
+  `leaseCode` (and its `startAt`/`endAt` for missing lease dates). `null` only
+  when neither read yields a code.
 * `lease_code_masked`: `****` + last 4 characters; just `****` for codes shorter
   than 8 characters.
 * No native lease id is reported: the inventory row's `leaseId` **is** the lease
@@ -163,12 +166,14 @@ A candidate is a report, not a decision; see
 
 ## Pacing and partial pages
 
-Per page: one `licenses.ids` read, then two reads per leased license
-(`licenses.list` filtered to that license, and `statistics_license_daily`).
+Per page: one `licenses.ids` read, then two or three reads per leased license
+(`licenses.list` filtered to that license, `statistics_license_daily`, and
+`lease.id-by-license` when the row has no lease code).
 
 * Concurrency 3; at least 100 ms between upstream call starts.
-* Call budget 90 per request (a full 50-license page needs 101). Calls are
-  reserved before they start.
+* Call budget 90 per request. Three calls are reserved per license before it
+  starts, so a page processes at most 29 licenses and returns a resumable
+  `budget_exhausted` page beyond that.
 * A provider `429` (`ProviderError` `PROVIDER_HTTP_429` with `retryAfterMs` from
   `Retry-After`, `server/provider-http.mjs`) stops new work.
 
