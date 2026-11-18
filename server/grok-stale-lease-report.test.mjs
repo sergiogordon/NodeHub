@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createBffRequestHandler } from "./bff.mjs";
 import { grokBroadcastGlobalConfig } from "./grok-broadcast-automation.mjs";
-import { createGrokStaleLeaseReport, GROK_STALE_REPORT_ROUTE } from "./grok-stale-lease-report.mjs";
+import { classifyStale, createGrokStaleLeaseReport, GROK_STALE_REPORT_ROUTE } from "./grok-stale-lease-report.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { NODEHUB_LOCAL_ROUTES } from "./route-registry.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
@@ -141,7 +141,7 @@ test("the serialized report never contains a full lease code", async () => {
   assert.equal((await run(report)).items[0].lease_ref, item.lease_ref, "lease_ref must be stable across requests");
 });
 
-test("null and missing uptime days count as unknown, never as zero", async () => {
+test("null and missing uptime days are reported as unknown, never as zero, and do not block staleness", async () => {
   const licenses = [
     { id: "zero", isLeased: true },
     { id: "nulls", isLeased: true },
@@ -166,11 +166,12 @@ test("null and missing uptime days count as unknown, never as zero", async () =>
   assert.equal(byId.zero.stale_confidence, "partial");
   assert.equal(byId.zero.last_checkin.at, null);
 
-  // Only null observations: no evidence of zero uptime, so not a candidate.
+  // Only null observations: unknown days are still counted as unknown, but
+  // under the stale rule they count as no uptime, so this is a candidate.
   assert.equal(byId.nulls.uptime_history.days_zero, 0);
   assert.equal(byId.nulls.uptime_history.days_unknown, 90);
-  assert.equal(byId.nulls.stale_candidate, false);
-  assert.equal(byId.nulls.stale_confidence, "insufficient");
+  assert.equal(byId.nulls.stale_candidate, true);
+  assert.equal(byId.nulls.stale_confidence, "partial");
 
   assert.equal(byId.alive.stale_candidate, false);
   assert.ok(byId.alive.stale_reasons.includes("positive_uptime_observed"));
@@ -214,6 +215,43 @@ test("non-leased licenses are excluded and never read", async () => {
   assert.equal(calls.length, 1 + 2 * 2);
 });
 
+test("lease_ref is filled from the lease read when the inventory row carries no lease code (null in production)", async () => {
+  const liveData = {
+    async readAuthenticatedSource(_session, source, _pagination, extra) {
+      if (source === "licenses.ids") return [{ id: "prod1", alias: null, isBound: true, isLeased: true }];
+      if (source === "licenses.list") return [{ id: extra.licenseId, ownerWalletAddress: "0x01", leaseUserId: "user-prod1" }];
+      if (source === "lease.id-by-license") return { leaseCode: leaseCode("prod1"), startAt: "2026-02-01T00:00:00.000Z", endAt: "2027-02-01T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 60 };
+      throw new Error(`unexpected source ${source}`);
+    },
+    async readLicenseDailyHistory() { return []; },
+  };
+  const report = createGrokStaleLeaseReport({ liveData, requireTenantSession: async tenantId => ({ tenantId }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW, sleep: async () => {} });
+  const [item] = (await run(report)).items;
+  assert.match(item.lease_ref, /^lr_[0-9a-f]{16}$/);
+  assert.equal(item.lease_code_masked, `****${leaseCode("prod1").slice(-4)}`);
+  assert.equal(item.lease_start, "2026-02-01T00:00:00.000Z");
+  assert.equal(JSON.stringify(item).includes(leaseCode("prod1")), false);
+});
+
 test("the stale-report route is registered as a read-only grok_hmac GET without human approval", () => {
   assert.deepEqual({ ...NODEHUB_LOCAL_ROUTES[GROK_STALE_REPORT_ROUTE] }, { method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false });
+});
+
+test("stale rule: lease start >= 90 days ago, no check-in and no positive uptime in the window; unknown start holds (catches report and dry run drifting)", () => {
+  const cutoffMs = Date.parse("2026-08-20T00:00:00.000Z");
+  const empty = { days_with_positive_uptime: 0, days_zero: 0, days_unknown: 90 };
+  const base = { inventoryAvailable: true, lastCheckinMs: null, checkinUnparseable: false, history: empty, cutoffMs };
+  const at = iso => Date.parse(iso);
+  // Never checked in, no uptime rows at all: stale.
+  assert.equal(classifyStale({ ...base, leaseStartMs: at("2026-08-19T00:00:00.000Z") }).stale_candidate, true);
+  // Started inside the last 90 days.
+  const recent = classifyStale({ ...base, leaseStartMs: at("2026-08-19T00:00:01.000Z") });
+  assert.equal(recent.stale_candidate, false);
+  assert.ok(recent.stale_reasons.includes("lease_start_after_cutoff"));
+  // Unknown start.
+  const unknown = classifyStale({ ...base, leaseStartMs: NaN });
+  assert.equal(unknown.stale_candidate, false);
+  assert.ok(unknown.stale_reasons.includes("lease_start_unknown"));
+  // A failed history read is the only uptime case that is insufficient.
+  assert.equal(classifyStale({ ...base, history: null, leaseStartMs: at("2026-01-01T00:00:00.000Z") }).stale_confidence, "insufficient");
 });

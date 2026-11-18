@@ -20,12 +20,13 @@ export const GROK_STALE_REPORT_DEFAULT_LIMIT = 25;
 export const GROK_STALE_REPORT_MAX_LIMIT = 50;
 export const GROK_STALE_REPORT_CONCURRENCY = 3;
 export const GROK_STALE_REPORT_CALL_DELAY_MS = 100;
-// One identity read per page plus two reads per license (inventory row and
-// daily history). A full 50-license page needs 101; the budget stops short of
-// the Worker subrequest ceiling and returns a resumable partial page instead.
+// One identity read per page plus up to three reads per license (inventory
+// row, daily history, and the lease read when the row carries no lease code).
+// A full 50-license page can need 151; the budget stops short of the Worker
+// subrequest ceiling and returns a resumable partial page instead.
 export const GROK_STALE_REPORT_CALL_BUDGET = 90;
 export const GROK_STALE_REPORT_MIN_RETRY_MS = 1_000;
-const CALLS_PER_LICENSE = 2;
+const CALLS_PER_LICENSE = 3;
 
 const DAY = 86_400_000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -130,6 +131,11 @@ export function maskLeaseCode(code) {
   return code.length >= 8 ? `****${code.slice(-4)}` : "****";
 }
 
+/** The key `lease_ref` is computed with; shared with the revoke path. */
+export function staleReportLeaseRefKey(secret) {
+  return deriveKey(secret, LEASE_REF_KEY_LABEL);
+}
+
 export function leaseRefFor(key, tenantId, leaseCode) {
   if (typeof leaseCode !== "string" || !leaseCode) return null;
   return `lr_${createHmac("sha256", key).update(`${tenantId}\n${leaseCode}`, "utf8").digest("hex").slice(0, 16)}`;
@@ -179,24 +185,46 @@ export function summarizeUptime(rows, { since, until, includeDaily }) {
   };
 }
 
-export function classifyStale({ inventoryAvailable, lastCheckinMs, checkinUnparseable, history, cutoffMs }) {
+/** Lease start for the stale rule: the live lease read first, then the inventory row. */
+export function leaseStartOf(row, lease) {
+  return nullableString(lease?.startAt) ?? nullableString(row?.leaseFrom);
+}
+
+/**
+ * The stale rule (shared by this report and the revoke dry run/execute). A
+ * lease is a stale candidate only when ALL hold:
+ * 1. Its start is known and at least 90 days ago (`leaseStartMs <= cutoffMs - 1 day`,
+ *    i.e. on or before today - 90 days, 00:00 UTC).
+ * 2. No check-in at or after the window cutoff (today - 89 days). Never checked
+ *    in counts as no check-in.
+ * 3. No day in the 90-day window with positive uptime. A missing or null day
+ *    counts as no uptime.
+ * Evidence is insufficient only when a read failed or returned an unparseable
+ * value (no inventory row, history read failed, unparseable check-in).
+ * `stale_confidence` is informational: `high` when every window day was
+ * observed, `partial` when some were missing, `insufficient` as above.
+ */
+export function classifyStale({ inventoryAvailable, lastCheckinMs, checkinUnparseable, history, cutoffMs, leaseStartMs, fullWindow = true }) {
   const reasons = [];
+  // A `since` later than the earliest allowed day shortens the window, which
+  // cannot prove 90 days without activity.
+  if (!fullWindow) reasons.push("window_shorter_than_90_days");
+  const leaseStartKnown = Number.isFinite(leaseStartMs);
+  if (!leaseStartKnown) reasons.push("lease_start_unknown");
+  else reasons.push(leaseStartMs <= cutoffMs - DAY ? "lease_start_before_cutoff" : "lease_start_after_cutoff");
   if (!inventoryAvailable) reasons.push("inventory_row_unavailable");
   else if (checkinUnparseable) reasons.push("checkin_unparseable");
   else if (lastCheckinMs === null) reasons.push("checkin_missing");
   else reasons.push(lastCheckinMs < cutoffMs ? "checkin_before_cutoff" : "checkin_after_cutoff");
-  // A history with no known uptime day is not evidence of zero uptime.
-  const historyAvailable = history !== null && history.days_with_positive_uptime + history.days_zero > 0;
   if (history === null) reasons.push("uptime_history_unavailable");
-  else if (!historyAvailable) reasons.push("uptime_all_days_unknown");
   else if (history.days_with_positive_uptime > 0) reasons.push("positive_uptime_observed");
   else reasons.push("no_positive_uptime_in_window");
-  if (historyAvailable && history.days_unknown > 0) reasons.push("uptime_days_unknown");
-  const checkinStale = inventoryAvailable && !checkinUnparseable && (lastCheckinMs === null || lastCheckinMs < cutoffMs);
-  const staleCandidate = checkinStale && historyAvailable && history.days_with_positive_uptime === 0;
-  const confidence = !inventoryAvailable || checkinUnparseable || !historyAvailable
-    ? "insufficient"
-    : history.days_unknown === 0 ? "high" : "partial";
+  if (history !== null && history.days_unknown > 0) reasons.push("uptime_days_unknown");
+  const evidenceReadable = inventoryAvailable && !checkinUnparseable && history !== null;
+  const checkinStale = evidenceReadable && (lastCheckinMs === null || lastCheckinMs < cutoffMs);
+  const staleCandidate = fullWindow && checkinStale && history.days_with_positive_uptime === 0
+    && leaseStartKnown && leaseStartMs <= cutoffMs - DAY;
+  const confidence = !evidenceReadable ? "insufficient" : history.days_unknown === 0 ? "high" : "partial";
   return { stale_candidate: staleCandidate, stale_confidence: confidence, stale_reasons: reasons };
 }
 
@@ -300,12 +328,24 @@ export function createGrokStaleLeaseReport({
       } catch (error) {
         if (isRateLimit(error) || isFatal(error)) throw error;
       }
-      const leaseCode = nullableString(row?.leaseId);
+      // `licenses_get_licenses` rows do not carry the lease code in
+      // production (the captured row has no `leaseId`), which left
+      // `lease_ref` null. The single-license lease read does.
+      let lease = null;
+      if (row !== null && nullableString(row.leaseId) === null) {
+        try {
+          const value = await paced(() => liveData.readAuthenticatedSource(session, "lease.id-by-license", undefined, { licenseId }));
+          if (value && typeof value === "object" && !Array.isArray(value)) lease = value;
+        } catch (error) {
+          if (isRateLimit(error) || isFatal(error)) throw error;
+        }
+      }
+      const leaseCode = nullableString(row?.leaseId) ?? nullableString(lease?.leaseCode);
       const checkinRaw = nullableString(row?.validationLastSuccessAt);
       const checkinMs = checkinRaw === null ? null : Date.parse(checkinRaw);
       const checkinUnparseable = checkinRaw !== null && !Number.isFinite(checkinMs);
-      const leaseStart = nullableString(row?.leaseFrom);
-      const leaseEnd = nullableString(row?.leaseTo);
+      const leaseStart = leaseStartOf(row, lease);
+      const leaseEnd = nullableString(row?.leaseTo) ?? nullableString(lease?.endAt);
       return {
         license_id: licenseId,
         lease_ref: leaseRefFor(refKey, tenantId, leaseCode),
@@ -322,7 +362,7 @@ export function createGrokStaleLeaseReport({
           window_start: query.since, window_end: query.until, days_requested: null, days_observed: null,
           days_with_positive_uptime: null, days_zero: null, days_unknown: null, source: UPTIME_SOURCE, unavailable: true,
         },
-        ...classifyStale({ inventoryAvailable: row !== null, lastCheckinMs: checkinUnparseable ? null : checkinMs, checkinUnparseable, history, cutoffMs }),
+        ...classifyStale({ inventoryAvailable: row !== null, lastCheckinMs: checkinUnparseable ? null : checkinMs, checkinUnparseable, history, cutoffMs, leaseStartMs: Date.parse(leaseStart ?? ""), fullWindow: Math.round((parseDate(query.until) - cutoffMs) / DAY) + 1 >= GROK_STALE_REPORT_WINDOW_DAYS }),
       };
     }
 
