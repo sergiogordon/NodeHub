@@ -6,7 +6,10 @@ as the design record. Where the two differ, the implementation document wins:
 the endpoints are `POST …/revoke/dry-run` and `POST …/revoke/execute` (not a
 `mode` field), the input is `license_ids` (the server re-reads and binds each
 `lease_ref`), the token lifetime is 15 minutes, the ledger is migration 0063,
-and execute is behind `GROK_STALE_REVOKE_EXECUTE_ENABLED`.
+and execute is behind `GROK_STALE_REVOKE_EXECUTE_ENABLED`. The stale rule is no longer
+"`stale_confidence: "high"` only": it is lease start ≥ 90 days ago, no check-in
+and no positive uptime in the window, with missing uptime counted as none. Claim
+status now comes from CCV's signed claim-status endpoint.
 
 Ending a lease has irreversible holder consequences that the captured contract
 does not establish. The existing single-license command is `licenses.end-lease`

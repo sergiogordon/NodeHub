@@ -20,7 +20,7 @@ assert.equal(staleReport.productionMigrationApplied,false);
 const staleRevoke=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-stale-lease-revoke-delta.json',import.meta.url)));
 assert.equal(staleRevoke.baselineSource,'868f39a5a0db69d3a758872fd301ef791f43a8c2');
 assert.deepEqual(staleRevoke.allowedPaths,['server/bff.mjs','server/grok-stale-lease-report.mjs','server/route-registry.mjs']);
-assert.deepEqual(staleRevoke.addedRuntimeFiles,['server/grok-stale-lease-revoke.mjs','server/storage/d1-grok-stale-revoke-store.mjs']);
+assert.deepEqual(staleRevoke.addedRuntimeFiles,['server/ccv-claim-status-client.mjs','server/grok-stale-lease-revoke.mjs','server/storage/d1-grok-stale-revoke-store.mjs']);
 assert.deepEqual(staleRevoke.addedMigrations.map(migration=>migration.path),['migrations/0063_grok_stale_lease_revoke.sql']);
 for(const migration of staleRevoke.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
 assert.equal(staleRevoke.productionPackageSeal,false);

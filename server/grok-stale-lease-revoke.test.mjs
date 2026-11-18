@@ -45,7 +45,7 @@ function harness({ licenses, store = createMemoryGrokStaleRevokeStore(), claimSt
       if (source === "licenses.ids") return [...state.values()].map(row => ({ id: row.id, alias: null, isBound: true, isLeased: row.leaseCode !== null }));
       const row = state.get(extra.licenseId);
       if (source === "licenses.list") return [{ id: row.id, ownerWalletAddress: "0x01", leaseUserId: `user-${row.id}`, validationLastSuccessAt: row.checkin ?? null }];
-      if (source === "lease.id-by-license") return row.leaseCode === null ? null : { leaseCode: row.leaseCode, startAt: "2026-01-01T00:00:00.000Z", endAt: "2027-01-01T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 60 };
+      if (source === "lease.id-by-license") return row.leaseCode === null ? null : { leaseCode: row.leaseCode, startAt: row.startAt === undefined ? "2026-01-01T00:00:00.000Z" : row.startAt, endAt: "2027-01-01T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 60 };
       throw new Error(`unexpected ${source}`);
     },
     async readLicenseDailyHistory(_session, { licenseId }) { return state.get(licenseId).history; },
@@ -90,8 +90,8 @@ test("default resolver holds every lease as claim_status_unknown and issues no t
   assert.equal(result.claim_status_source, "unavailable");
 });
 
-test("open/approved/needs-review claims, License Pass membership, and unreadable claim values are held", async () => {
-  const statuses = { c1: "open", c2: "approved", c3: "needs_review", c4: "maybe", lp: "none", ok: "none" };
+test("claim buckets map to holds; only none and rejected_only release (catches a paid past claim or a new CCV value releasing)", async () => {
+  const statuses = { c1: "open", c2: "paid_or_qualified", c3: "needs_review", c4: "approved", c5: "unknown", lp: "none", ok: "none", rj: "rejected_only" };
   const h = harness({
     licenses: Object.keys(statuses).map(id => ({ id })),
     store: createMemoryGrokStaleRevokeStore({ licensePassIds: ["lp"] }),
@@ -99,15 +99,28 @@ test("open/approved/needs-review claims, License Pass membership, and unreadable
   });
   const result = await dry(h, Object.keys(statuses));
   assert.deepEqual(Object.fromEntries(result.skipped.map(item => [item.license_id, item.reason])), {
-    c1: "early_match_claim_open", c2: "early_match_claim_approved", c3: "early_match_claim_needs_review",
-    c4: "claim_status_unknown", lp: "license_pass_lease",
+    c1: "early_match_claim_open", c2: "early_match_claim_paid_or_qualified", c3: "early_match_claim_needs_review",
+    c4: "claim_status_unknown", c5: "claim_status_unknown", lp: "license_pass_lease",
   });
-  assert.deepEqual(result.would_revoke.map(item => item.license_id), ["ok"]);
+  assert.deepEqual(result.would_revoke.map(item => item.license_id), ["ok", "rj"]);
   const item = result.would_revoke[0];
   assert.equal(item.lease_code_masked, "****WXYZ");
   assert.equal(JSON.stringify(result).includes(code("ok")), false, "full lease code must never be returned");
   // A caller cannot inject its own claim status.
   assert.throws(() => parseStaleRevokeDryRunBody({ tenantId: TENANT, license_ids: ["ok"], claim_status: "none" }), { code: "GROK_STALE_REVOKE_REQUEST_INVALID" });
+});
+
+test("stale rule: missing uptime and no check-in ever is stale; unknown or recent lease start holds (catches the old insufficient-evidence hold and new leases being revoked)", async () => {
+  const h = harness({ licenses: [
+    { id: "empty", history: [] },
+    { id: "nostart", startAt: null },
+    { id: "recent", startAt: "2026-09-01T00:00:00.000Z" },
+  ] });
+  const result = await dry(h, ["empty", "nostart", "recent"]);
+  assert.deepEqual(result.would_revoke.map(item => item.license_id), ["empty"]);
+  assert.deepEqual(Object.fromEntries(result.skipped.map(item => [item.license_id, item.reasons])), {
+    nostart: ["lease_start_unknown"], recent: ["lease_too_recent"],
+  });
 });
 
 test("batch cap: more than 10 license ids is rejected before any read", () => {

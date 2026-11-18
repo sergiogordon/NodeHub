@@ -124,6 +124,7 @@ import {
   parseStaleRevokeDryRunBody,
   parseStaleRevokeExecuteBody,
 } from "./grok-stale-lease-revoke.mjs";
+import { createCcvClaimStatusResolver } from "./ccv-claim-status-client.mjs";
 import { createD1GrokStaleRevokeStore, createMemoryGrokStaleRevokeStore, createUnavailableGrokStaleRevokeStore } from "./storage/d1-grok-stale-revoke-store.mjs";
 import {
   createEarningsDailyAutomation,
@@ -2343,6 +2344,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       : runtimeConfig.mode === "live" ? createUnavailableGrokStaleRevokeStore() : createMemoryGrokStaleRevokeStore(),
     config: grokBroadcastConfig,
     revokeConfig: grokStaleRevokeConfig(env),
+    // CCV's signed claim-status endpoint. Without CCV_NODEHUB_CLAIM_STATUS_SECRET
+    // it answers nothing, and every lease is held as claim_status_unknown.
+    claimStatuses: createCcvClaimStatusResolver({ env, fetchImpl: upstreamFetch, now }),
     auditLog,
   });
   const grokLicensePassReadyPool = createGrokLicensePassReadyPool({

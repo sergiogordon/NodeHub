@@ -143,23 +143,34 @@ or a full lease code.
 
 ### Stale rule
 
-`cutoff` is `since` at 00:00 UTC.
+`cutoff` is `since` at 00:00 UTC. This is the same rule the revoke dry run and
+execute apply (`classifyStale` in `server/grok-stale-lease-report.mjs`), so a
+`stale_candidate` here is what the dry run would not skip for staleness.
 
 * `stale_candidate` is `true` only when all hold:
-  1. the inventory row was read and `last_checkin.at` is `null` or earlier than `cutoff`;
-  2. `days_with_positive_uptime === 0`;
-  3. history is available: the read succeeded **and** at least one day has a
-     known (non-null) uptime. A window that is entirely unknown is not evidence
-     of zero uptime.
-* `stale_confidence`: `"high"` iff history is available and `days_unknown === 0`;
-  `"partial"` if available with unknown days; `"insufficient"` if the inventory
-  row, the check-in value, or the history is unavailable.
-* `stale_reasons` (in order): one check-in reason (`checkin_missing`,
+  1. `lease_start` is known and on or before `cutoff` − 1 day (today − 90 days,
+     00:00 UTC): the lease was assigned at least 90 days ago. The start comes
+     from the lease read (`startAt`), else the row's `leaseFrom`. An unknown or
+     unparseable start is never a candidate.
+  2. the inventory row was read and `last_checkin.at` is `null` (never checked
+     in) or earlier than `cutoff`;
+  3. the history read succeeded and `days_with_positive_uptime === 0`. A missing
+     date or a `null` uptime counts as **no uptime**: a window with no known day
+     at all is a candidate.
+  4. the window is the full 90 days (`since` omitted or equal to the earliest
+     allowed day). A shorter window cannot prove 90 days without activity.
+* `stale_confidence` is informational: `"high"` when every window day was
+  observed with a known uptime, `"partial"` when some were missing or null,
+  `"insufficient"` only when evidence could not be read (no inventory row, an
+  unparseable check-in, or the history read failed).
+* `stale_reasons` (in order): `window_shorter_than_90_days` when it applies; one
+  lease-start reason (`lease_start_before_cutoff`, `lease_start_after_cutoff`,
+  `lease_start_unknown`); one check-in reason (`checkin_missing`,
   `checkin_before_cutoff`, `checkin_after_cutoff`, `checkin_unparseable`,
-  `inventory_row_unavailable`), one uptime reason (`no_positive_uptime_in_window`,
-  `positive_uptime_observed`, `uptime_all_days_unknown`,
-  `uptime_history_unavailable`), and `uptime_days_unknown` when some days are
-  unknown.
+  `inventory_row_unavailable`); one uptime reason
+  (`no_positive_uptime_in_window`, `positive_uptime_observed`,
+  `uptime_history_unavailable`); and `uptime_days_unknown` when some days are
+  unknown. `uptime_all_days_unknown` is no longer emitted.
 
 A candidate is a report, not a decision; see
 `docs/grok-stale-lease-revoke-proposal.md`.

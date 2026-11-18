@@ -11,10 +11,11 @@ Implementation: `server/grok-stale-lease-revoke.mjs`. Audit store:
 `migrations/0063_grok_stale_lease_revoke.sql`. Route wiring: `server/bff.mjs`.
 Registry: `server/route-registry.mjs`.
 
-**Today every lease is held.** NodeHub has no source of early-match claim status
-(see "Claim holds"), so the dry run returns `claim_status_unknown` for every
-lease. It issues no confirm token, and execute has nothing to revoke. Revokes
-can only happen once a claim-status source is wired in.
+Claim status comes from CCV's signed, read-only claim-status endpoint (see
+"Claim holds"), through `server/ccv-claim-status-client.mjs`. **Until
+`CCV_NODEHUB_CLAIM_STATUS_SECRET` is set on both Workers, every lease is held**
+as `claim_status_unknown`, the dry run issues no confirm token, and execute has
+nothing to revoke.
 
 ## Endpoints
 
@@ -53,7 +54,7 @@ Request:
 Reads made: one `licenses.ids` call, then three per license (`licenses.list` for
 that license, `lease.id-by-license`, and `statistics_license_daily` for 90 days),
 spaced at least 100 ms apart. It also runs one D1 query for License Pass
-membership and one call to the claim resolver.
+membership and one signed CCV claim-status request for the batch.
 
 Response `200`:
 
@@ -64,7 +65,7 @@ Response `200`:
   "generated_at": "2026-11-17T12:00:00.000Z",
   "cutoff": "2026-08-20T00:00:00.000Z",
   "window_days": 90,
-  "claim_status_source": "unavailable",
+  "claim_status_source": "ccv",
   "would_revoke": [
     {
       "license_id": "<license id>",
@@ -80,7 +81,7 @@ Response `200`:
   ],
   "skipped": [
     { "license_id": "<license id>", "lease_ref": "lr_…", "lease_code_masked": "****ABCD",
-      "reason": "claim_status_unknown", "reasons": ["claim_status_unknown", "stale_evidence_insufficient"] }
+      "reason": "early_match_claim_paid_or_qualified", "reasons": ["early_match_claim_paid_or_qualified", "recent_checkin"] }
   ],
   "confirm_token": "gsrc1.<payload>.<mac>",
   "confirm_expires_at": "2026-11-17T12:15:00.000Z",
@@ -91,6 +92,7 @@ Response `200`:
 }
 ```
 
+* `claim_status_source` is `"ccv"` when the CCV secret is configured, else `"unavailable"`.
 * `lease_ref` and `lease_code_masked` use the stale report's definitions: the same keyed reference and the same last-4 mask. The response never includes a full lease code.
 * `confirm_token` is `null` when `would_revoke` is empty.
 * A provider `429` or `401` stops the walk. The current license and every later one are skipped with `upstream_error`, and `partial_reason` is set to `rate_limited` or `session_unavailable`.
@@ -108,15 +110,31 @@ code that applied.
 | `upstream_error` | Inventory row, lease, or uptime read failed; or a `429` or `401` stopped the walk |
 | `license_pass_lease` | License appears in `license_pass_pool`, `license_pass_reservations`, or `license_pass_ready_leases` for the tenant, in any state |
 | `license_pass_status_unknown` | The License Pass membership query failed (for example, D1 unavailable) |
-| `early_match_claim_open` / `early_match_claim_approved` / `early_match_claim_needs_review` | The claim resolver reports that claim state |
-| `claim_status_unknown` | The resolver has no answer, returned anything other than `none`, or failed. **This is every lease today.** |
+| `early_match_claim_paid_or_qualified` | CCV: some claim for the license was ever approved for payout or paid (`paid_or_qualified`) |
+| `early_match_claim_open` | CCV: a claim is new and unreviewed (`open`) |
+| `early_match_claim_needs_review` | CCV: a claim is waiting on review (`needs_review`) |
+| `claim_status_unknown` | CCV answered `unknown` (license not in CCV, ambiguous linkage, CCV-side read error), returned an unrecognized value, or gave no answer (secret missing, timeout, non-200, bad response, stale `as_of`) |
 | `lease_changed` | (execute) The current lease's `lease_ref` differs from the one bound in the token |
 | `prior_attempt_unresolved` | (execute) An earlier batch dispatched this lease and its outcome is `dispatching`, `revoked`, or `unconfirmed` |
+| `lease_start_unknown` | Neither the lease read (`startAt`) nor the inventory row (`leaseFrom`) gives a parseable lease start |
+| `lease_too_recent` | The lease started after today − 90 days, 00:00 UTC |
 | `recent_checkin` | `last_checkin.at` is at or after the cutoff (today − 89 days, 00:00 UTC) |
 | `recent_uptime` | At least one day in the 90-day window has positive uptime |
-| `stale_evidence_insufficient` | Not a stale-report candidate with `stale_confidence: "high"`. Any unknown or missing uptime day, an unparseable check-in, or a missing row counts. |
+| `stale_evidence_insufficient` | Only when stale evidence could not be read: the inventory row is missing, the check-in value is unparseable, or the uptime history read failed (each normally also gives `upstream_error`). Missing or `null` uptime days no longer produce it. |
 
 A lease is proposed for revoke only if none of these codes apply.
+
+### Stale rule
+
+The dry run and execute use the stale report's `classifyStale`
+(`docs/grok-stale-report.md`, "Stale rule"), so the report's `stale_candidate`
+and the dry run agree. A lease is stale only when **all** hold:
+
+1. `lease_start` is known and on or before today − 90 days (00:00 UTC). Unknown → `lease_start_unknown`.
+2. No check-in at or after the cutoff (today − 89 days). Never checked in counts as no check-in. Otherwise → `recent_checkin`.
+3. No day in the 90-day window with positive uptime. A missing or `null` day counts as no uptime. Otherwise → `recent_uptime`.
+
+Execute re-checks all three live, per license, before the end-lease call.
 
 ### Confirm token
 
@@ -179,7 +197,7 @@ Response `200`:
   "ok": true,
   "mode": "execute",
   "executed_at": "2026-11-17T12:05:00.000Z",
-  "claim_status_source": "unavailable",
+  "claim_status_source": "ccv",
   "results": [
     { "license_id": "<id>", "lease_ref": "lr_…", "status": "revoked", "reason": null },
     { "license_id": "<id>", "lease_ref": "lr_…", "status": "skipped", "reason": "recent_checkin", "reasons": ["recent_checkin"] }
@@ -224,27 +242,59 @@ closed. The dry run also queries the License Pass tables, which already exist.
 
 ## Claim holds
 
-NodeHub cannot see early-match claim state:
+Per license, CCV looks at **all** of its early-match claims, past and present,
+and answers one bucket. NodeHub maps it to a hold:
 
-* `server/early-match-verify.mjs` only receives claims inside a CCV verify request and returns projections. It stores nothing.
-* `migrations/0039_early_match_inventory.sql` (`early_match_snapshots`, `early_match_license_rows`, `early_match_audience_rows`) stores license, lease, and lessee snapshots, not claims.
-* The CCV calls NodeHub makes (`server/license-pass-admission.mjs`: `nodehub-admission`, `nodehub-revocation`) are License Pass proofs, not claim lists. NodeHub has no CCV Supabase sync.
+| CCV claim state | CCV bucket | NodeHub |
+| --- | --- | --- |
+| `payout_status = paid`, `review_status = paid`, `review_status = approved_for_payout`, a non-failed payout attempt, or a paid-ledger row (ever, even if a later claim was rejected) | `paid_or_qualified` | hold `early_match_claim_paid_or_qualified` |
+| `review_status = needs_review` | `needs_review` | hold `early_match_claim_needs_review` |
+| `review_status = new` | `open` | hold `early_match_claim_open` |
+| any other or future status; license not in CCV; ambiguous linkage; CCV read error | `unknown` | hold `claim_status_unknown` |
+| only `rejected_below_threshold` / `rejected_duplicate` / `rejected_unclear` / `rejected_other` (unpaid) | `rejected_only` | **release** |
+| no claims | `none` | **release** |
+| (no answer: secret missing, timeout, non-200, bad signature, bad or stale response) | — | hold `claim_status_unknown` |
 
-So the only resolver wired in is `unknownClaimStatuses`
-(`claim_status_source: "unavailable"`). It returns no answer, and every lease is
-held as `claim_status_unknown`. That covers the leases that are not in CCV
-Supabase (about 623 at the last count) as well as the ones that are. The
-resolver interface is `claimStatuses.read({ tenantId, licenseIds }) →
-Map<licenseId, "open" | "approved" | "needs_review" | "none" | "unknown">`. Only
-an explicit `"none"` releases a lease. Anything else, a missing entry, or a
-thrown error holds it.
+Precedence when a license has several claims: `paid_or_qualified`, then
+`needs_review`, `open`, `unknown`, `rejected_only`, `none`. Only `none` and
+`rejected_only` release a lease. Anything NodeHub does not recognize holds
+(`claimHoldReason` in `server/grok-stale-lease-revoke.mjs`).
 
-Releasing the hold needs one of these:
+### Linkage (CCV side)
 
-1. **A signed CCV claim-status endpoint.** For example, `POST <CCV origin>/api/public/nodehub-early-match-claims` taking `{ accountId, licenseIds[] }` (at most 10). It returns per-license status `open|approved|needs_review|none` for every claim lifecycle, plus `as_of`. A license CCV has never seen must come back as `unknown`, not `none`. The response must be authenticated, either with an HMAC under a new shared secret stored as a Worker Secret or with the same proof scheme the admission endpoint uses. Freshness should be bounded (for example, `as_of` within 5 minutes), and execute should call it again for each license.
-2. **A synchronized hold ledger in D1**, pushed by CCV. It needs a defined freshness limit, and a stale or missing sync must mean `unknown`.
+For each license L, compared case-insensitively:
 
-Neither is part of this change. No secret or config was added.
+1. **Direct:** claims (including archived and soft-deleted) whose `canonical_license_id`, `submitted_license_id`, or `ocr_license_id` is L, plus `early_match_paid_license_ids` rows for L.
+2. **Lessee:** CCV's `licenses` rows for L (any status) give the lessee emails (`assigned_email`, and the emails of the owning lead and of leads linked to the row). A claim from one of those emails (`submitted_email` or `paypal_email`) that names **no** license could be L's: if it is not rejected, L is `unknown`. A lessee claim that names a different license is not L's.
+3. **Not in CCV:** L with no `licenses` row, or no resolvable lessee email, is `unknown` unless a direct claim gives a more specific hold. This covers the ~623 leased licenses CCV never issued.
+4. Any Supabase error, a truncated result (500 rows), or more than 20 lessee emails in a batch makes the whole batch `unknown`.
+
+### CCV endpoint contract
+
+`POST https://unetwork.crowncapitalventures.us/api/integrations/nodehub/early-match-claim-status`
+(CCV repo: `docs/nodehub-claim-status.md`).
+
+| Header | Value |
+| --- | --- |
+| `content-type` | `application/json` |
+| `x-ccv-claim-status-timestamp` | Unix epoch milliseconds; CCV accepts ±5 minutes |
+| `x-ccv-claim-status-signature` | lowercase hex `HMAC-SHA256(CCV_NODEHUB_CLAIM_STATUS_SECRET, "<timestamp>.POST./api/integrations/nodehub/early-match-claim-status.<raw body>")` |
+
+* Request: `{"license_ids": [...]}`, 1–10 ids.
+* Response `200`: `{"version":1,"as_of":"<ISO>","results":[{"license_id","claim_status","claim_count"}]}`. No emails, wallets, names, amounts, or claim ids.
+* CCV answers `503` when its secret is unset, `401` for a missing, wrong, or out-of-window signature, `400` for a bad body or more than 10 ids, and `403` on staging (`CCV_STAGING=true`).
+* CCV does only service-role Supabase reads: no writes, Slack, email, or webhooks.
+* Shared test vector, pinned in both repos: secret `nodehub-claim-status-test-vector-secret-0001`, timestamp `1763467200000`, body `{"license_ids":["LicA_01","lic-b-02"]}` → `51c9bd64f55b131ce7fd6bdeec7a630d12f484a472b6f179d3052c5c1a2282aa`.
+
+### NodeHub client
+
+`server/ccv-claim-status-client.mjs`, wired in `server/bff.mjs`:
+
+* Batches of at most 10 ids, one signed request each, 3 s timeout, no redirects, response capped at 4 KiB.
+* `as_of` must be within 5 minutes of NodeHub's clock and `version` must be `1`. Ids NodeHub did not ask about are ignored; a duplicate entry or an unrecognized status becomes `unknown`.
+* Any failure leaves the batch's licenses without an answer, which holds them as `claim_status_unknown`.
+* Without `CCV_NODEHUB_CLAIM_STATUS_SECRET` (or with one under 32 characters), the client makes no request and reports `claim_status_source: "unavailable"`: every lease is held, as before.
+* Execute calls CCV again for each license immediately before its end-lease.
 
 ## Flags
 
@@ -253,6 +303,8 @@ Neither is part of this change. No secret or config was added.
 | `GROK_STALE_REVOKE_EXECUTE_ENABLED` | absent (off) | `1` makes execute reachable. Anything else returns `403 GROK_STALE_REVOKE_FEATURE_DISABLED`. |
 | `UNETWORK_LIVE_MUTATIONS` | deployment | Must be `1`, the same deployment opt-in every provider write needs |
 | `NODEHUB_GROK_BROADCAST_KILL_SWITCH` | off | `1` disables dry run and execute |
+| `CCV_NODEHUB_CLAIM_STATUS_SECRET` | absent (every lease held) | **Worker Secret.** Shared HMAC key for the CCV claim-status endpoint. Must be the same value on **both** Workers, `ccv-unetwork` and NodeHub production `nodehub`, before anything is released. Never in `wrangler.jsonc`, `.env`, or the repository. |
+| `CCV_CLAIM_STATUS_BASE_URL` | `https://unetwork.crowncapitalventures.us` (code default) | Optional, non-secret. A bare `https` origin; anything else disables the client (every lease held). Not set in `wrangler.jsonc`. |
 
 Do not add `GROK_STALE_REVOKE_EXECUTE_ENABLED` to `wrangler.jsonc` for
 production. Set it as a Worker variable only for the execute window, then
@@ -260,10 +312,12 @@ remove it.
 
 ## Rollout
 
-1. **Migration.** `npx wrangler d1 migrations apply <db> --remote` for 0063, as an operator step after review. Do not touch 0047.
-2. **Deploy with execute off.** Merge, then run the `NodeHub production (manual)` Workers Builds trigger for the merged SHA and `cf:smoke`. Execute returns `403 feature_disabled`.
-3. **Dry run.** Use stale-report candidates, 10 per call. Today every lease returns `claim_status_unknown`; stop here until a claim source exists (see "Claim holds").
-4. **Serg approves the list.** He reviews `would_revoke` by `license_id`, `lease_ref`, and masked code.
-5. **Enable execute.** Set `GROK_STALE_REVOKE_EXECUTE_ENABLED=1` as a Worker variable.
-6. **Execute in batches of 10.** Use a fresh dry run and token for each batch, and run execute within 15 minutes. Review `unconfirmed` and `failed` results before the next batch. A `prior_attempt_unresolved` hold needs manual reconciliation.
-7. **Disable execute** when finished.
+1. **Set the secret on both Workers.** Generate one value (at least 32 characters) and set `CCV_NODEHUB_CLAIM_STATUS_SECRET` as a Worker Secret on `ccv-unetwork` and on NodeHub production `nodehub`. Nothing is released until both have it.
+2. **Deploy CCV** with the claim-status endpoint. Without the secret it answers `503`; on staging it answers `403`.
+3. **Apply 0063.** `npx wrangler d1 migrations apply <db> --remote`, as an operator step after review. Do not touch 0047.
+4. **Deploy NodeHub with execute off.** Merge, then run the `NodeHub production (manual)` Workers Builds trigger for the merged SHA and `cf:smoke`. Execute returns `403 GROK_STALE_REVOKE_FEATURE_DISABLED`.
+5. **Dry run.** Use stale-report candidates, 10 per call. Check that `claim_status_source` is `"ccv"`; if it is `"unavailable"`, the secret is missing and every lease is held.
+6. **Serg approves the list.** He reviews `would_revoke` by `license_id`, `lease_ref`, and masked code.
+7. **Enable execute.** Set `GROK_STALE_REVOKE_EXECUTE_ENABLED=1` as a Worker variable.
+8. **Execute in batches of 10.** Use a fresh dry run and token for each batch, and run execute within 15 minutes. Review `unconfirmed` and `failed` results before the next batch. A `prior_attempt_unresolved` hold needs manual reconciliation.
+9. **Disable execute** when finished.

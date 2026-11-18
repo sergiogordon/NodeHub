@@ -5,6 +5,7 @@ import {
   GROK_STALE_REPORT_WINDOW_DAYS,
   classifyStale,
   leaseRefFor,
+  leaseStartOf,
   maskLeaseCode,
   staleReportLeaseRefKey,
   summarizeUptime,
@@ -23,9 +24,9 @@ import {
  * each `licenses_end_license_lease`, and writes a durable audit row before and
  * after every provider call (`migrations/0063_grok_stale_lease_revoke.sql`).
  *
- * Claim status is never accepted from the caller. NodeHub has no authoritative
- * early-match claim source today, so the default resolver answers "unknown"
- * for every lease and every lease is held for `claim_status_unknown`.
+ * Claim status is never accepted from the caller. It comes from CCV's signed
+ * claim-status endpoint; without that source every lease is held for
+ * `claim_status_unknown`.
  */
 export const GROK_STALE_REVOKE_DRY_RUN_ROUTE = "/api/automation/grok-licenses/revoke/dry-run";
 export const GROK_STALE_REVOKE_EXECUTE_ROUTE = "/api/automation/grok-licenses/revoke/execute";
@@ -42,10 +43,12 @@ export const GROK_STALE_REVOKE_REASONS = Object.freeze([
   "upstream_error",
   "license_pass_lease",
   "license_pass_status_unknown",
+  "early_match_claim_paid_or_qualified",
   "early_match_claim_open",
-  "early_match_claim_approved",
   "early_match_claim_needs_review",
   "claim_status_unknown",
+  "lease_start_unknown",
+  "lease_too_recent",
   "lease_changed",
   "prior_attempt_unresolved",
   "recent_checkin",
@@ -59,11 +62,21 @@ const LICENSE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const LEASE_REF = /^lr_[0-9a-f]{16}$/;
 const TOKEN = /^gsrc1\.([A-Za-z0-9_-]{1,2400})\.([A-Za-z0-9_-]{43})$/;
 const TOKEN_KEY_LABEL = "nodehub/grok-stale-revoke/confirm/v1";
-const CLAIM_REASON = Object.freeze({
+/**
+ * CCV claim bucket → hold reason. Only `none` and `rejected_only` release a
+ * lease; any other value, a missing entry, or a resolver error holds it.
+ */
+export const CLAIM_STATUS_RELEASES = Object.freeze(new Set(["none", "rejected_only"]));
+export const CLAIM_STATUS_REASON = Object.freeze({
+  paid_or_qualified: "early_match_claim_paid_or_qualified",
   open: "early_match_claim_open",
-  approved: "early_match_claim_approved",
   needs_review: "early_match_claim_needs_review",
 });
+
+export function claimHoldReason(status) {
+  if (CLAIM_STATUS_RELEASES.has(status)) return null;
+  return Object.hasOwn(CLAIM_STATUS_REASON, status) ? CLAIM_STATUS_REASON[status] : "claim_status_unknown";
+}
 
 export function grokStaleRevokeConfig(env = {}) {
   return Object.freeze({
@@ -73,8 +86,11 @@ export function grokStaleRevokeConfig(env = {}) {
 }
 
 /**
- * The only claim resolver wired today. NodeHub stores early-match inventory and
- * audience snapshots, not claims, so it cannot prove that no claim exists.
+ * Fallback resolver when no claim source is configured. NodeHub stores
+ * early-match inventory and audience snapshots, not claims, so on its own it
+ * cannot prove that no claim exists. The BFF wires the CCV resolver
+ * (`server/ccv-claim-status-client.mjs`), which degrades to this when its
+ * secret is absent.
  */
 export const unknownClaimStatuses = Object.freeze({
   source: "unavailable",
@@ -273,7 +289,7 @@ export function createGrokStaleLeaseRevoke({
       lease_ref: leaseRef,
       lease_code_masked: maskLeaseCode(leaseCode),
       lessee: { user_id: nullableString(row?.leaseUserId) },
-      lease_start: nullableString(lease?.startAt) ?? nullableString(row?.leaseFrom),
+      lease_start: leaseStartOf(row, lease),
       lease_end: nullableString(lease?.endAt) ?? nullableString(row?.leaseTo),
       last_checkin: { at: checkinUnparseable || checkinMs === null ? null : new Date(checkinMs).toISOString() },
       uptime: history === null ? null : {
@@ -292,17 +308,27 @@ export function createGrokStaleLeaseRevoke({
     if (failed || leaseRef === null) reasons.push("upstream_error");
     if (passIds === null) reasons.push("license_pass_status_unknown");
     else if (passIds.has(licenseId)) reasons.push("license_pass_lease");
-    const claim = claims.get(licenseId);
-    if (claim !== "none") reasons.push(CLAIM_REASON[claim] ?? "claim_status_unknown");
+    const claimReason = claimHoldReason(claims.get(licenseId));
+    if (claimReason) reasons.push(claimReason);
     if (boundRef && leaseRef !== null && leaseRef !== boundRef) reasons.push("lease_changed");
-    const stale = classifyStale({ inventoryAvailable: row !== null, lastCheckinMs: checkinUnparseable ? null : checkinMs, checkinUnparseable, history, cutoffMs: win.cutoffMs });
-    const recentCheckin = stale.stale_reasons.includes("checkin_after_cutoff");
-    const recentUptime = stale.stale_reasons.includes("positive_uptime_observed");
-    if (recentCheckin) reasons.push("recent_checkin");
-    if (recentUptime) reasons.push("recent_uptime");
-    // Only a fully observed 90-day window is evidence: an unknown day may have
-    // been an online day.
-    if (!recentCheckin && !recentUptime && !(stale.stale_candidate && stale.stale_confidence === "high")) reasons.push("stale_evidence_insufficient");
+    // The stale rule is the stale report's (`classifyStale`), so the report's
+    // `stale_candidate` and this dry run agree.
+    const stale = classifyStale({
+      inventoryAvailable: row !== null, lastCheckinMs: checkinUnparseable ? null : checkinMs, checkinUnparseable, history,
+      cutoffMs: win.cutoffMs, leaseStartMs: Date.parse(view.lease_start ?? ""),
+    });
+    const has = code => stale.stale_reasons.includes(code);
+    if (has("lease_start_unknown")) reasons.push("lease_start_unknown");
+    if (has("lease_start_after_cutoff")) reasons.push("lease_too_recent");
+    if (has("checkin_after_cutoff")) reasons.push("recent_checkin");
+    if (has("positive_uptime_observed")) reasons.push("recent_uptime");
+    // Missing or unknown uptime days count as no uptime. This code is left
+    // only for an evidence read that failed or returned an unparseable value.
+    const staleHolds = ["lease_start_unknown", "lease_too_recent", "recent_checkin", "recent_uptime"].filter(code => reasons.includes(code));
+    if (!stale.stale_candidate && (staleHolds.length === 0 || (stale.stale_confidence === "insufficient" && !has("checkin_after_cutoff") && !has("positive_uptime_observed")))) {
+      // Never release a lease the stale rule did not mark as a candidate.
+      reasons.push("stale_evidence_insufficient");
+    }
     return { reasons, view };
   }
 
