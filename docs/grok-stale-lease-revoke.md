@@ -290,7 +290,7 @@ For each license L, compared case-insensitively:
 
 `server/ccv-claim-status-client.mjs`, wired in `server/bff.mjs`:
 
-* Batches of at most 10 ids, one signed request each, 3 s timeout, no redirects, response capped at 4 KiB.
+* Batches of at most 10 ids, one signed request each, 10 s timeout (a 3 s timeout aborted most production batches), no redirects, response capped at 4 KiB.
 * `as_of` must be within 5 minutes of NodeHub's clock and `version` must be `1`. Ids NodeHub did not ask about are ignored; a duplicate entry or an unrecognized status becomes `unknown`.
 * Any failure leaves the batch's licenses without an answer, which holds them as `claim_status_unknown`.
 * Without `CCV_NODEHUB_CLAIM_STATUS_SECRET` (or with one under 32 characters), the client makes no request and reports `claim_status_source: "unavailable"`: every lease is held, as before.

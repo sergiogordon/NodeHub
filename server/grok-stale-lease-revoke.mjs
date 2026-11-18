@@ -350,11 +350,14 @@ export function createGrokStaleLeaseRevoke({
     const { refKey, tokenKey } = assertTenant(tenantId);
     const startedAt = now();
     const win = window(startedAt);
+    // The CCV lookup never rejects (failures come back as an empty map), so it
+    // can overlap the provider reads instead of adding its latency.
+    const claimsPending = claimMap(tenantId, licenseIds);
     const session = await sessionFor(tenantId);
     const paced = pacer();
     const identities = await readIdentities(session, paced);
     const passIds = await licensePassSet(tenantId, licenseIds);
-    const claims = await claimMap(tenantId, licenseIds);
+    const claims = await claimsPending;
     const wouldRevoke = [];
     const skipped = [];
     let stop = null;

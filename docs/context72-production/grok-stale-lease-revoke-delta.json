@@ -28,7 +28,7 @@
       },
       "server/ccv-claim-status-client.mjs": {
         "before": null,
-        "after": "add4ef828c78d49ac9f3b3f83764137a37f35c04ba19fbebed8c5e8a5653d8ba"
+        "after": "fe61bf126749c63f700592e4b6cabb7b1d9bbba94bb5c17e274ac9184848b113"
       },
       "server/grok-stale-lease-report.mjs": {
         "before": "35d88ec95263a35cb1f93b19104b664b24b85c9ffd0330e6c8a379dcd113d69b",
@@ -36,7 +36,7 @@
       },
       "server/grok-stale-lease-revoke.mjs": {
         "before": null,
-        "after": "ad8487c209782a5bd00893a448cb69dac5f3be7d0a918805fe212655951dbe5e"
+        "after": "784761762b1f575ef65c63b8979a0ab0a185a601e8d1ddc340e429fe66309540"
       },
       "server/route-registry.mjs": {
         "before": "6509602dabdb6482a4ed15a07f838a37bb708356556f815a6d9b33c04cb90225",
