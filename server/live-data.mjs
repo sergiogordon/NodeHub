@@ -967,10 +967,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return identities.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased }));
   }
 
-  async function readLicenseDailyHistory(session, { licenseId, startDate, endDate, verifiedMembership } = {}) {
+  async function readLicenseDailyHistory(session, { licenseId, startDate, endDate, verifiedMembership } = {}, requestOptions) {
     const range = validateLicenseHistoryRange({ licenseId, startDate, endDate });
     if (!Array.isArray(verifiedMembership) || !verifiedMembership.some(row => row?.id === licenseId)) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
-    const rows = await readSource("statistics.license-daily", session, undefined, { licenseId, startDate, endDate });
+    const rows = await readSource("statistics.license-daily", session, undefined, { licenseId, startDate, endDate }, requestOptions);
     return normalizeLicenseHistory(rows, range);
   }
 
@@ -1212,5 +1212,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.massMessageRecipients", session);
   }
 
-  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassBulkTarget, readLicensePassLease, readQuarantineLease, readQuarantineListRow, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, readAuthenticatedSource: (session, source, pagination, extra) => readSource(source, session, pagination, extra), invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassBulkTarget, readLicensePassLease, readQuarantineLease, readQuarantineListRow, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, readAuthenticatedSource: (session, source, pagination, extra, requestOptions) => readSource(source, session, pagination, extra, requestOptions), invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

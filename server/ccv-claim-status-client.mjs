@@ -11,6 +11,7 @@ import { createHmac } from "node:crypto";
  */
 export const CCV_CLAIM_STATUS_DEFAULT_BASE_URL = "https://unetwork.crowncapitalventures.us";
 export const CCV_CLAIM_STATUS_PATH = "/api/integrations/nodehub/early-match-claim-status";
+export const CCV_BULK_CLAIM_STATUS_PATH = `${CCV_CLAIM_STATUS_PATH}/bulk`;
 export const CCV_CLAIM_STATUS_SECRET_ENV = "CCV_NODEHUB_CLAIM_STATUS_SECRET";
 export const CCV_CLAIM_STATUS_BASE_URL_ENV = "CCV_CLAIM_STATUS_BASE_URL";
 export const CCV_CLAIM_STATUS_BATCH = 10;
@@ -38,7 +39,7 @@ function baseUrlFrom(value) {
   } catch { return null; }
 }
 
-async function readBounded(response) {
+async function readBounded(response, maxBytes) {
   if (!response.body) return null;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -49,7 +50,7 @@ async function readBounded(response) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > CCV_CLAIM_STATUS_MAX_RESPONSE_BYTES) { await reader.cancel(); return null; }
+      if (size > maxBytes) { await reader.cancel(); return null; }
       text += decoder.decode(value, { stream: true });
     }
   } finally { reader.releaseLock(); }
@@ -60,13 +61,15 @@ async function readBounded(response) {
  * Returns a resolver `{ source, read({ licenseIds }) → Map<licenseId, status> }`.
  * A license missing from the map is held as `claim_status_unknown`.
  */
-export function createCcvClaimStatusResolver({ env = {}, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = CCV_CLAIM_STATUS_TIMEOUT_MS } = {}) {
+export function createCcvClaimStatusResolver({ env = {}, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = CCV_CLAIM_STATUS_TIMEOUT_MS, bulk = false } = {}) {
   const secret = typeof env[CCV_CLAIM_STATUS_SECRET_ENV] === "string" ? env[CCV_CLAIM_STATUS_SECRET_ENV].trim() : "";
   const origin = baseUrlFrom(env[CCV_CLAIM_STATUS_BASE_URL_ENV]);
   if (secret.length < MIN_SECRET_LENGTH || origin === null || typeof fetchImpl !== "function") {
     return Object.freeze({ source: "unavailable", async read() { return new Map(); } });
   }
-  const url = `${origin}${CCV_CLAIM_STATUS_PATH}`;
+  const path = bulk ? CCV_BULK_CLAIM_STATUS_PATH : CCV_CLAIM_STATUS_PATH;
+  const url = `${origin}${path}`;
+  const batchSize = bulk ? 100 : CCV_CLAIM_STATUS_BATCH;
 
   async function readBatch(ids) {
     const body = JSON.stringify({ license_ids: ids });
@@ -80,12 +83,12 @@ export function createCcvClaimStatusResolver({ env = {}, fetchImpl = globalThis.
           "content-type": "application/json",
           accept: "application/json",
           "x-ccv-claim-status-timestamp": timestamp,
-          "x-ccv-claim-status-signature": signCcvClaimStatusRequest(secret, timestamp, "POST", CCV_CLAIM_STATUS_PATH, body),
+          "x-ccv-claim-status-signature": signCcvClaimStatusRequest(secret, timestamp, "POST", path, body),
         },
         body, redirect: "manual", credentials: "omit", cache: "no-store", signal: controller.signal,
       });
       if (response.status !== 200) return new Map();
-      const text = await readBounded(response);
+      const text = await readBounded(response, bulk ? 24_000 : CCV_CLAIM_STATUS_MAX_RESPONSE_BYTES);
       if (text === null) return new Map();
       const parsed = JSON.parse(text);
       const asOf = Date.parse(parsed?.as_of ?? "");
@@ -94,11 +97,16 @@ export function createCcvClaimStatusResolver({ env = {}, fetchImpl = globalThis.
       const seen = new Map();
       for (const result of parsed.results) {
         const id = result?.license_id;
+        if (bulk && (!wanted.has(id) || seen.has(id) || !CCV_CLAIM_STATUSES.includes(result.claim_status)
+          || !Number.isSafeInteger(result.claim_count) || result.claim_count < 0
+          || (result.claim_status === "none" && result.claim_count !== 0)
+          || (result.claim_status !== "none" && result.claim_status !== "unknown" && result.claim_count === 0))) return new Map();
         if (typeof id !== "string" || !wanted.has(id)) continue;
         // A duplicate entry is contradictory: drop the license to unknown.
         if (seen.has(id)) { seen.set(id, "unknown"); continue; }
         seen.set(id, CCV_CLAIM_STATUSES.includes(result.claim_status) ? result.claim_status : "unknown");
       }
+      if (bulk && seen.size !== wanted.size) return new Map();
       return seen;
     } catch { return new Map(); }
     finally { clearTimeout(timer); controller.abort(); }
@@ -108,9 +116,10 @@ export function createCcvClaimStatusResolver({ env = {}, fetchImpl = globalThis.
     source: "ccv",
     async read({ licenseIds }) {
       const ids = [...new Set(Array.isArray(licenseIds) ? licenseIds : [])];
+      if (bulk && ids.length > batchSize) return new Map();
       const out = new Map();
-      for (let index = 0; index < ids.length; index += CCV_CLAIM_STATUS_BATCH) {
-        for (const [id, status] of await readBatch(ids.slice(index, index + CCV_CLAIM_STATUS_BATCH))) out.set(id, status);
+      for (let index = 0; index < ids.length; index += batchSize) {
+        for (const [id, status] of await readBatch(ids.slice(index, index + batchSize))) out.set(id, status);
       }
       return out;
     },
