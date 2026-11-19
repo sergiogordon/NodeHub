@@ -17,6 +17,15 @@ assert.deepEqual(staleReport.addedMigrations,[]);
 assert.equal(staleReport.productionPackageSeal,false);
 assert.equal(staleReport.productionDeploymentVerified,false);
 assert.equal(staleReport.productionMigrationApplied,false);
+const bulkStaleReport=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-bulk-stale-lease-report-delta.json',import.meta.url)));
+assert.equal(bulkStaleReport.baselineSource,'99b48be8292b48b97c8363bcda0635f2cbc4ca88');
+assert.deepEqual(bulkStaleReport.allowedPaths,['server/bff.mjs','server/ccv-claim-status-client.mjs','server/live-data.mjs','server/route-registry.mjs']);
+assert.deepEqual(bulkStaleReport.addedRuntimeFiles,['server/grok-bulk-stale-lease-report.mjs','server/storage/d1-grok-bulk-stale-report-store.mjs']);
+assert.deepEqual(bulkStaleReport.addedMigrations.map(migration=>migration.path),['migrations/0064_grok_bulk_stale_lease_report.sql']);
+for(const migration of bulkStaleReport.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
+assert.equal(bulkStaleReport.productionPackageSeal,false);
+assert.equal(bulkStaleReport.productionDeploymentVerified,false);
+assert.equal(bulkStaleReport.productionMigrationApplied,false);
 const staleRevoke=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-stale-lease-revoke-delta.json',import.meta.url)));
 assert.equal(staleRevoke.baselineSource,'868f39a5a0db69d3a758872fd301ef791f43a8c2');
 assert.deepEqual(staleRevoke.allowedPaths,['server/bff.mjs','server/grok-stale-lease-report.mjs','server/route-registry.mjs']);
@@ -59,7 +68,8 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeStaleRevoke=(root,entry)=>revertGraph(localGraph(root,entry),staleRevoke.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(localGraph(root,entry),bulkStaleReport.graphs[entry]);
+const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
 const graphBeforeBulk=(root,entry)=>revertGraph(graphBeforePost166(root,entry),bulkPrepared.graphs[entry]);
@@ -885,9 +895,16 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(staleRevoke.graphs[entry]??{})) {
    assert.ok(staleRevoke.allowedPaths.includes(path)||staleRevoke.addedRuntimeFiles.includes(path),'stale revoke stays within its signed automation runtime');
    assert.equal(expected[path]??null,change.before,'stale revoke starts from the pinned source graph');
-   assert.equal(change.after,localGraph(root,entry)[path]??null,'stale revoke binds exact candidate bytes');
+   assert.equal(change.after,graphBeforeBulkStaleReport(root,entry)[path]??null,'stale revoke binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
-  assert.deepEqual(localGraph(root,entry),expected);
+  const current=localGraph(root,entry);
+  for(const [path,change] of Object.entries(bulkStaleReport.graphs[entry]??{})) {
+   assert.ok(bulkStaleReport.allowedPaths.includes(path)||bulkStaleReport.addedRuntimeFiles.includes(path),'bulk stale report stays within its signed audit runtime');
+   assert.equal(expected[path]??null,change.before,'bulk stale report starts from the pinned source graph');
+   assert.equal(change.after,current[path]??null,'bulk stale report binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  assert.deepEqual(current,expected);
  });
 }

@@ -1,0 +1,73 @@
+{
+  "baselineSource": "99b48be8292b48b97c8363bcda0635f2cbc4ca88",
+  "purpose": "Signed read-only bulk stale-lease report with resumable D1 audit state.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/ccv-claim-status-client.mjs",
+    "server/live-data.mjs",
+    "server/route-registry.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/grok-bulk-stale-lease-report.mjs",
+    "server/storage/d1-grok-bulk-stale-report-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0064_grok_bulk_stale_lease_report.sql",
+      "sha256": "69c2902464c223d48e32a9dfceeb4fcd66d6dfc626d9c869c4285d2db0abcb02"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "46a0bb66e6d2e2624e8f17c758824b368cf2a7159210ea27fa1906d24b408a2b",
+        "after": "c597509fb9795ad9fdd83c8880d4b11ee7cd4a9b8c51eca1198a356a7fd39526"
+      },
+      "server/ccv-claim-status-client.mjs": {
+        "before": "fe61bf126749c63f700592e4b6cabb7b1d9bbba94bb5c17e274ac9184848b113",
+        "after": "adf7c9be3ed37b6e17b2b3413ad9412e18190dd222db2d3e04cb7261183da90c"
+      },
+      "server/grok-bulk-stale-lease-report.mjs": {
+        "before": null,
+        "after": "471187d2535e93b512a3ef93fb84ec26631636652371d2dc658274b0014c431f"
+      },
+      "server/live-data.mjs": {
+        "before": "63a4928440aa71895112bbdf70a3d29a3ca436529146f97d8f71e17befa14958",
+        "after": "5932ab11120b746bddf060c95b6caa833d2b3f4135307d53e6c18313bf22c7d3"
+      },
+      "server/route-registry.mjs": {
+        "before": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8",
+        "after": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50"
+      },
+      "server/storage/d1-grok-bulk-stale-report-store.mjs": {
+        "before": null,
+        "after": "b79be3efed0721335b7b10b84b0b0cbc319411f503f38ee8d812e3ffde6dfc82"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "63a4928440aa71895112bbdf70a3d29a3ca436529146f97d8f71e17befa14958",
+        "after": "5932ab11120b746bddf060c95b6caa833d2b3f4135307d53e6c18313bf22c7d3"
+      },
+      "server/route-registry.mjs": {
+        "before": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8",
+        "after": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8",
+        "after": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "9e901efa68cc4477b03b9760244d68d2bda3c2eed5e5777be69ff2a8182559c8",
+        "after": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50"
+      }
+    }
+  }
+}
