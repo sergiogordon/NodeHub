@@ -116,6 +116,16 @@ import {
   staleReportQueryShapeValid,
 } from "./grok-stale-lease-report.mjs";
 import {
+  bulkStaleReportCsv,
+  createGrokBulkStaleLeaseReport,
+  GROK_BULK_STALE_REPORT_ROUTE,
+  GROK_BULK_STALE_REPORT_RESULTS_ROUTE,
+  GROK_BULK_STALE_REPORT_STATUS_ROUTE,
+  parseBulkStaleReportQuery,
+  parseBulkStaleReportRequest,
+} from "./grok-bulk-stale-lease-report.mjs";
+import { createD1GrokBulkStaleReportStore } from "./storage/d1-grok-bulk-stale-report-store.mjs";
+import {
   createGrokStaleLeaseRevoke,
   GROK_STALE_REVOKE_DRY_RUN_ROUTE,
   GROK_STALE_REVOKE_EXECUTE_ROUTE,
@@ -2332,6 +2342,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     authorizeAccount,
     config: grokBroadcastConfig,
   });
+  const grokBulkStaleLeaseReport = createGrokBulkStaleLeaseReport({
+    liveData,
+    requireTenantSession: walletSessions.requireTenantSession,
+    authorizeAccount,
+    store: env.DB ? createD1GrokBulkStaleReportStore(env.DB) : null,
+    config: grokBroadcastConfig,
+    claimStatuses: createCcvClaimStatusResolver({ env, fetchImpl: upstreamFetch, now, bulk: true, timeoutMs: 15_000 }),
+    now,
+  });
   // Execute stays off unless GROK_STALE_REVOKE_EXECUTE_ENABLED=1; the audit
   // ledger is D1-only, and a live deployment without the binding fails closed.
   const grokStaleLeaseRevoke = createGrokStaleLeaseRevoke({
@@ -3143,6 +3162,58 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           logEvent: "grok_broadcast_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if ([GROK_BULK_STALE_REPORT_ROUTE, GROK_BULK_STALE_REPORT_STATUS_ROUTE, GROK_BULK_STALE_REPORT_RESULTS_ROUTE].includes(url.pathname)) {
+      try {
+        const advance = url.pathname === GROK_BULK_STALE_REPORT_ROUTE;
+        const results = url.pathname === GROK_BULK_STALE_REPORT_RESULTS_ROUTE;
+        const method = advance ? "POST" : "GET";
+        if (req.method !== method) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (advance && (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? ""))) {
+          throw new ProviderError("GROK_BULK_STALE_REPORT_REQUEST_INVALID", 400);
+        }
+        const rawBody = advance ? await readRawBody(req, 1024) : "";
+        await verifyAndClaimGrokRequest({
+          secret: grokBroadcastConfig.grokSecret,
+          timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+          signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+          method,
+          path: `${url.pathname}${url.search}`,
+          rawBody,
+        });
+        if (advance) {
+          let body;
+          try { body = JSON.parse(rawBody); }
+          catch { throw new ProviderError("GROK_BULK_STALE_REPORT_REQUEST_INVALID", 400); }
+          const data = await grokBulkStaleLeaseReport.advance(parseBulkStaleReportRequest(body));
+          if (data.retry_after_ms > 0) res.setHeader("retry-after", String(Math.ceil(data.retry_after_ms / 1000)));
+          json(res, data.status === "complete" ? 200 : 202, data, requestId, allowedOrigin);
+        } else {
+          const input = parseBulkStaleReportQuery(url.searchParams, { results });
+          const data = await grokBulkStaleLeaseReport.read(input, results);
+          if (input.format === "csv") {
+            res.statusCode = 200;
+            res.setHeader("content-type", "text/csv; charset=utf-8");
+            res.setHeader("content-disposition", `attachment; filename="bulk-stale-${input.runId}.csv"`);
+            res.setHeader("cache-control", "no-store");
+            res.setHeader("x-content-type-options", "nosniff");
+            res.setHeader("x-request-id", requestId);
+            res.end(bulkStaleReportCsv(data.items));
+          } else {
+            json(res, 200, data, requestId, allowedOrigin);
+          }
+        }
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "GROK_BULK_STALE_REPORT_FAILED",
+          internalCode: "GROK_BULK_STALE_REPORT_INTERNAL",
+          logEvent: "grok_bulk_stale_report_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify({ event: resolved.log.event, requestId }));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
       }
       return;
