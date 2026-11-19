@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   CCV_CLAIM_STATUS_DEFAULT_BASE_URL,
   CCV_CLAIM_STATUS_PATH,
+  CCV_CLAIM_STATUS_TIMEOUT_MS,
   createCcvClaimStatusResolver,
   signCcvClaimStatusRequest,
 } from "./ccv-claim-status-client.mjs";
@@ -67,4 +68,10 @@ test("batches of at most 10 ids per signed request (catches the CCV 400 on 11+ i
     fetchImpl: fetchReturning({ version: 1, as_of: new Date(NOW).toISOString(), results: [] }, { calls }) });
   await resolver.read({ licenseIds: ids });
   assert.deepEqual(calls.map(call => JSON.parse(call.init.body).license_ids.length), [10, 2]);
+});
+
+test("the default timeout outlasts CCV's measured batch latency (catches the 3 s timeout that aborted most production batches and held their leases as claim_status_unknown)", () => {
+  // Production 10-id batches measured p90 3.8 s, max 5.7 s on Nov 18, 2026.
+  assert.ok(CCV_CLAIM_STATUS_TIMEOUT_MS >= 8_000);
+  assert.ok(CCV_CLAIM_STATUS_TIMEOUT_MS <= 15_000);
 });

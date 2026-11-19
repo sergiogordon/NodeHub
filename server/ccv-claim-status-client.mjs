@@ -14,7 +14,10 @@ export const CCV_CLAIM_STATUS_PATH = "/api/integrations/nodehub/early-match-clai
 export const CCV_CLAIM_STATUS_SECRET_ENV = "CCV_NODEHUB_CLAIM_STATUS_SECRET";
 export const CCV_CLAIM_STATUS_BASE_URL_ENV = "CCV_CLAIM_STATUS_BASE_URL";
 export const CCV_CLAIM_STATUS_BATCH = 10;
-export const CCV_CLAIM_STATUS_TIMEOUT_MS = 3000;
+// CCV's production answer for a 10-id batch measured p50 3.0 s, p90 3.8 s,
+// max 5.7 s (Nov 18, 2026). At 3 s most batches were aborted and every lease
+// in them held as claim_status_unknown.
+export const CCV_CLAIM_STATUS_TIMEOUT_MS = 10_000;
 export const CCV_CLAIM_STATUS_MAX_RESPONSE_BYTES = 4096;
 const MAX_AS_OF_SKEW_MS = 5 * 60_000;
 const MIN_SECRET_LENGTH = 32;
