@@ -954,6 +954,21 @@ Behaviour (`server/runtime/origin-proxy.mjs`, `server/runtime/cloudflare-runtime
   Vercel serves them.
 - `scheduled` and `queue` handlers are unchanged.
 
+### Hostname cutover (merge only after the DNS switch)
+
+`manage.unetworknodes.io` moves from a Worker custom domain to a DNS-only
+CNAME to Vercel. This change removes that custom-domain route from
+`wrangler.jsonc` so a later `wrangler deploy` cannot reattach the hostname to
+the Worker and pull traffic back from Vercel. Merge it immediately after the
+cutover is verified, not before: while the Worker still owns the hostname,
+deploying without the route would detach it outside the planned window.
+
+Cutover state (2026-11-20): Worker `nodehub` version `5e7b0732` serves the
+API on `origin.manage.unetworknodes.io`; Vercel project `nodehub` serves the
+frontend and proxies `/api/*` and `/widget.js`. Rollback: delete the Vercel
+CNAME, restore the route below in `wrangler.jsonc` (or reattach the custom
+domain in the dashboard), and redeploy; the Worker still serves the static app.
+
 ### Release order
 
 1. Serg sets `NODEHUB_ORIGIN_SECRET` as a Worker secret on `nodehub` (outside
