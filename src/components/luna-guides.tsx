@@ -6,6 +6,9 @@ import {
   ocrConsentFields,
   type OCRProfile,
 } from "./luna-ocr-consent";
+
+// Must equal GUIDE_MAX_FILE_BYTES in server/luna-guides.mjs (checked by a test).
+const GUIDE_MAX_FILE_BYTES = 2_883_584;
 type PageRef = {
   page: number;
   revision: string;
@@ -273,8 +276,8 @@ export function LunaGuides({
       setError(messages.KNOWLEDGE_TEXT_ONLY);
       return;
     }
-    if (!mime || picked.size > 8388608) {
-      setError("Use a PDF, TXT or MD file up to 8 MiB.");
+    if (!mime || picked.size > GUIDE_MAX_FILE_BYTES) {
+      setError("Use a PDF, TXT or MD file up to 2.75 MiB.");
       return;
     }
     const reader = new FileReader();
@@ -334,7 +337,7 @@ export function LunaGuides({
       <p className="panel-note">
         {state?.textOnly
           ? "Complete UTF-8 text and Markdown guides: up to 240,000 characters. Two source blocks process per durable batch while this screen is open. Closing this screen keeps the checkpoint."
-          : "PDF, text and Markdown guides: up to 8 MiB, 80 pages and 240,000 characters. Two pages process per durable batch while this screen is open. Native text is free. Visual extraction requires separate tenant consent and approved provider access. Closing this screen keeps the checkpoint."}
+          : "PDF, text and Markdown guides: up to 2.75 MiB, 80 pages and 240,000 characters. Two pages process per durable batch while this screen is open. Native text is free. Visual extraction requires separate tenant consent and approved provider access. Closing this screen keeps the checkpoint."}
       </p>
       <p className="panel-note">
         {state?.textOnly ? (

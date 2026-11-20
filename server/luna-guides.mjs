@@ -45,6 +45,15 @@ function sectionText(text, size = 1100) {
     ? sections
     : ["[No readable text: review original page]"];
 }
+// Guide uploads travel as one JSON request with the file base64-encoded. The
+// public front door is Vercel Routing Middleware, which rejects request bodies
+// over 4 MB before they reach the Worker, so every limit below is derived to
+// keep the whole request under that cap with room for the JSON envelope.
+export const VERCEL_MIDDLEWARE_MAX_REQUEST_BYTES = 4_000_000;
+export const GUIDE_MAX_FILE_BYTES = 2_883_584; // 2.75 MiB
+export const GUIDE_MAX_BASE64_CHARS = Math.ceil(GUIDE_MAX_FILE_BYTES / 3) * 4;
+export const GUIDE_UPLOAD_MAX_BODY_BYTES = 3_900_000;
+
 export function createGuideService({
   store,
   assertOwner,
@@ -84,7 +93,7 @@ export function createGuideService({
       textOnly,
       reservedCents: await store.budget(s.tenantId),
       budgetCents: 400,
-      maxFileBytes: 8388608,
+      maxFileBytes: GUIDE_MAX_FILE_BYTES,
       maxPages: 80,
       batchPages: 2,
       maxGuideChars: 240000,
@@ -99,7 +108,7 @@ export function createGuideService({
     if (
       !["application/pdf", "text/plain", "text/markdown"].includes(body.mime) ||
       typeof body.file !== "string" ||
-      body.file.length > 11184812 ||
+      body.file.length > GUIDE_MAX_BASE64_CHARS ||
       typeof body.name !== "string" ||
       body.name.length > 120 ||
       /[\x00-\x1f]/.test(body.name)
@@ -108,7 +117,7 @@ export function createGuideService({
     const bytes = Buffer.from(body.file, "base64");
     if (
       !bytes.length ||
-      bytes.length > 8388608 ||
+      bytes.length > GUIDE_MAX_FILE_BYTES ||
       bytes.toString("base64") !== body.file
     )
       throw fail("GUIDE_FILE_INVALID");

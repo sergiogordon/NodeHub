@@ -35,6 +35,14 @@ assert.equal(widgetOverlap.productionPackageSeal,false);
 assert.equal(widgetOverlap.productionDeploymentVerified,false);
 assert.equal(widgetOverlap.productionMigrationApplied,false);
 const originProxy=JSON.parse(readFileSync(new URL('../docs/context72-production/vercel-origin-proxy-delta.json',import.meta.url)));
+const guideUploadLimit=JSON.parse(readFileSync(new URL('../docs/context72-production/guide-upload-vercel-limit-delta.json',import.meta.url)));
+assert.equal(guideUploadLimit.baselineSource,'ba6edaf79986e09a685d69a4c5f6d8a09561ff55');
+assert.deepEqual(guideUploadLimit.allowedPaths,['server/bff.mjs','server/luna-guides.mjs']);
+assert.deepEqual(guideUploadLimit.addedRuntimeFiles,[]);
+assert.deepEqual(guideUploadLimit.addedMigrations,[]);
+assert.equal(guideUploadLimit.productionPackageSeal,false);
+assert.equal(guideUploadLimit.productionDeploymentVerified,false);
+assert.equal(guideUploadLimit.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -84,7 +92,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(localGraph(root,entry),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -918,7 +926,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(bulkStaleReport.graphs[entry]??{})) {
    assert.ok(bulkStaleReport.allowedPaths.includes(path)||bulkStaleReport.addedRuntimeFiles.includes(path),'bulk stale report stays within its signed audit runtime');
    assert.equal(expected[path]??null,change.before,'bulk stale report starts from the pinned source graph');
-   assert.equal(change.after,widgetOverlap.graphs[entry]?.[path]?.before??current[path]??null,'bulk stale report binds exact candidate bytes');
+   assert.equal(change.after,widgetOverlap.graphs[entry]?.[path]?.before??originProxy.graphs[entry]?.[path]?.before??guideUploadLimit.graphs[entry]?.[path]?.before??current[path]??null,'bulk stale report binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(widgetOverlap.graphs[entry]??{})) {
@@ -931,6 +939,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(originProxy.allowedPaths.includes(path),'origin proxy stays within the Worker runtime boundary');
    assert.equal(expected[path]??null,change.before,'origin proxy starts from the pinned source graph');
    assert.equal(current[path]??null,change.after,'origin proxy binds exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(guideUploadLimit.graphs[entry]??{})) {
+   assert.ok(guideUploadLimit.allowedPaths.includes(path),'guide upload limit stays within the reviewed files');
+   assert.equal(expected[path]??null,change.before,'guide upload limit starts from the pinned source graph');
+   assert.equal(current[path]??null,change.after,'guide upload limit binds exact candidate bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(current,expected);

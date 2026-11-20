@@ -1,0 +1,43 @@
+{
+  "baselineSource": "ba6edaf79986e09a685d69a4c5f6d8a09561ff55",
+  "purpose": "Keep guide uploads under the 4 MB Vercel Routing Middleware request limit: 2.75 MiB file, 3,900,000-byte JSON body.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/luna-guides.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "c597509fb9795ad9fdd83c8880d4b11ee7cd4a9b8c51eca1198a356a7fd39526",
+        "after": "85b0b33eb8815f7a1f44a0e17cdf583cc763ff1ba52b318fcec29726ac540855"
+      },
+      "server/luna-guides.mjs": {
+        "before": "8cf15ec4efe4899cce6d1b06788a9218e0bc5eb1069a81aa46a917d1ea3f6a86",
+        "after": "13f6cf5f0279b1b68eb4fc1b045ec3e9c283bd0a8d03f26438df9f109ca7b30a"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/luna-guides.mjs": {
+        "before": "8cf15ec4efe4899cce6d1b06788a9218e0bc5eb1069a81aa46a917d1ea3f6a86",
+        "after": "13f6cf5f0279b1b68eb4fc1b045ec3e9c283bd0a8d03f26438df9f109ca7b30a"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/luna-guides.mjs": {
+        "before": "8cf15ec4efe4899cce6d1b06788a9218e0bc5eb1069a81aa46a917d1ea3f6a86",
+        "after": "13f6cf5f0279b1b68eb4fc1b045ec3e9c283bd0a8d03f26438df9f109ca7b30a"
+      }
+    },
+    "server/owner-context72-community-worker.mjs": {
+      "server/luna-guides.mjs": {
+        "before": "8cf15ec4efe4899cce6d1b06788a9218e0bc5eb1069a81aa46a917d1ea3f6a86",
+        "after": "13f6cf5f0279b1b68eb4fc1b045ec3e9c283bd0a8d03f26438df9f109ca7b30a"
+      }
+    }
+  }
+}

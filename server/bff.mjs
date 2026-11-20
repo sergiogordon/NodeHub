@@ -167,7 +167,7 @@ import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportCo
 import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
-import { createGuideService } from './luna-guides.mjs';
+import { createGuideService, GUIDE_UPLOAD_MAX_BODY_BYTES } from './luna-guides.mjs';
 import { createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
 import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
@@ -3615,7 +3615,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           else if(req.method==='GET'&&pageNumber)data=await lunaGuides.page(session,jobId,Number(pageNumber));
           else if(req.method==='POST') {
             if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED',415);
-            const body=await readJsonBody(req,!jobId?11200000:100000);await flushStorage();assertSession();
+            const body=await readJsonBody(req,!jobId?GUIDE_UPLOAD_MAX_BODY_BYTES:100000);await flushStorage();assertSession();
             if(!jobId)data=await lunaGuides.upload(session,body,{assertSession});
             else if(command==='step')data=await lunaGuides.step(session,jobId,{assertSession});
             else if(command==='action')data=await lunaGuides.action(session,{...body,jobId},{assertSession});
