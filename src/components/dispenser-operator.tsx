@@ -45,9 +45,38 @@ export function dispenserTermsLine(terms: Pick<LicensePassLeaseTerms, "sharePerc
   return `${terms.sharePercentage}/${100 - terms.sharePercentage} · ${duration} · ${terms.minUptimePercentage}% uptime`;
 }
 
+export function DispenserOverlapCredential({ credential }: { credential: string }) {
+  return <div className="license-pass-manual-body">
+    <p className="panel-note" role="status">Copy the overlap credential now. It is shown once. The primary credential stays active.</p>
+    <CopyField label="Overlap credential" value={credential} masked />
+  </div>;
+}
+
+export type DispenserOverlapAction = "issue-overlap" | "promote-secondary" | "drop-secondary";
+
+export function DispenserOverlapActions({ widget, disabled, onAction }: {
+  widget: LicensePassConfigData["widget"];
+  disabled: boolean;
+  onAction: (action: DispenserOverlapAction) => void;
+}) {
+  if (widget?.policyVersion !== 2 || !widget.hasToken) return null;
+  if (!widget.hasSecondaryToken) {
+    return <Button type="button" variant="outline" disabled={disabled} onClick={() => onAction("issue-overlap")}>Issue overlap credential</Button>;
+  }
+  return <>
+    <Button type="button" variant="outline" disabled={disabled} onClick={() => {
+      if (window.confirm("Promote the secondary credential? The current primary credential will stop working.")) onAction("promote-secondary");
+    }}>Promote secondary</Button>
+    <Button type="button" variant="outline" disabled={disabled} onClick={() => {
+      if (window.confirm("Drop the secondary credential? Integrations using it will stop working.")) onAction("drop-secondary");
+    }}>Drop secondary</Button>
+  </>;
+}
+
 export type DispenserOperatorProps = {
   config: LicensePassConfigData;
   token: string | null;
+  overlapCredential: string | null;
   working: boolean;
   liveDisabled: boolean;
   rotateDisabled: boolean;
@@ -57,6 +86,8 @@ export type DispenserOperatorProps = {
   onBindTokenChange: (value: string) => void;
   onPauseOrResume: () => void;
   onRotate: () => void;
+  overlapDisabled: boolean;
+  onOverlapAction: (action: DispenserOverlapAction) => void;
   onRefreshInventory: () => void;
   onStockExisting?: (licenseIds: string[]) => void;
   onRefreshPass: () => void;
@@ -66,6 +97,7 @@ export type DispenserOperatorProps = {
 export function DispenserOperator({
   config,
   token,
+  overlapCredential,
   working,
   liveDisabled,
   rotateDisabled,
@@ -75,6 +107,8 @@ export function DispenserOperator({
   onBindTokenChange,
   onPauseOrResume,
   onRotate,
+  overlapDisabled,
+  onOverlapAction,
   onRefreshInventory,
   onStockExisting,
   onRefreshPass,
@@ -162,6 +196,7 @@ export function DispenserOperator({
           <summary><Ellipsis size={16} aria-hidden="true" />More</summary>
           <div className="license-pass-more-panel">
             <Button type="button" variant="outline" onClick={startRotate} disabled={rotateDisabled || working}>Rotate integration token</Button>
+            <DispenserOverlapActions widget={widget} disabled={overlapDisabled || working} onAction={action => { closeMenu(); onOverlapAction(action); }} />
             <Button type="button" variant="outline" onClick={() => { closeMenu(); onRefreshInventory(); }} disabled={refreshDisabled || working}>Refresh inventory</Button>
             <Button type="button" variant="outline" onClick={() => { closeMenu(); onRefreshPass(); }} disabled={working}>Refresh pass</Button>
             {config.existingCodesOnly && onStockExisting ? <details className="license-pass-manual-setup">
@@ -188,6 +223,7 @@ export function DispenserOperator({
       </dl>
     </header>
     <div className="license-pass-operator-handoff">
+      {overlapCredential ? <DispenserOverlapCredential credential={overlapCredential} /> : null}
       {confirmingRotate ? <div className="license-pass-rotate-confirm" role="group" aria-label="Rotate integration token" tabIndex={-1} ref={confirmRef}>
         <p>Rotating replaces the integration token. Anything using the current token stops until you update it. The new token is shown once on this page and is not stored in the browser.</p>
         <div className="license-pass-operator-actions">

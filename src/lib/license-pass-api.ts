@@ -42,6 +42,7 @@ export type LicensePassConfigData = {
     state: "open" | "closed";
     tokenIssuedAt: string | null;
     hasToken: boolean;
+    hasSecondaryToken?: boolean;
     scriptUrl: string | null;
     claimUrl: string | null;
     hostedRequestPathPrefix?: string;

@@ -1793,6 +1793,15 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return rows[0] ?? null;
   }
 
+  let overlapSchema = false;
+  async function overlapSchemaAvailable() {
+    if (!overlapSchema) {
+      const index = await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'license_pass_definitions_secondary_token'").first();
+      overlapSchema = Boolean(index);
+    }
+    return overlapSchema;
+  }
+
   function definitionRow(row) {
     let groupOverrides;
     try { groupOverrides = row.group_overrides_json === undefined ? [] : JSON.parse(row.group_overrides_json); } catch { throw invalid(); }
@@ -1805,7 +1814,10 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       ownerSubjectId: row.owner_subject_id ?? null,
       ownerWalletAddress: row.owner_wallet_address ?? null,
     });
-    return { ...configRow(row), ...normalizePassPolicy({ hardLimit: row.hard_limit, allowedOrigins: JSON.parse(row.allowed_origins), passExpiresAt: row.pass_expires_at }), ...walletPolicy, inventoryRevision: row.inventory_revision ?? 1, revision: row.revision, legacy: row.legacy === 1 };
+    return { ...configRow(row),
+      secondaryTokenHash: maybeText(row.secondary_token_hash, HEX_64),
+      secondaryTokenIssuedAt: maybeStamp(row.secondary_token_issued_at),
+      ...normalizePassPolicy({ hardLimit: row.hard_limit, allowedOrigins: JSON.parse(row.allowed_origins), passExpiresAt: row.pass_expires_at }), ...walletPolicy, inventoryRevision: row.inventory_revision ?? 1, revision: row.revision, legacy: row.legacy === 1 };
   }
   async function listDefinitions(tenantId) {
     assertPattern(tenantId, TENANT_ID);
@@ -1818,8 +1830,10 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const result = await db.prepare("SELECT tenant_id, widget_id FROM license_pass_definitions WHERE state = 'open' AND scalable_mode = 1 AND explicit_opt_in = 1 AND hard_limit = 0 ORDER BY tenant_id, widget_id").all();
     return rowsOf(result).map(row => Object.freeze({ tenantId: row.tenant_id, widgetId: row.widget_id }));
   }
-  async function writeDefinition(config, expectedRevision = 0) {
+  async function writeDefinition(config, expectedRevision = 0, { expectedTokenHash } = {}) {
     const values = configValues(config);
+    const tokenFence = expectedTokenHash === undefined ? "" : " AND token_hash IS ?";
+    const tokenFenceValues = expectedTokenHash === undefined ? [] : [maybeText(expectedTokenHash, HEX_64)];
     const policy = normalizePassPolicy(config);
     const walletPolicy = normalizeWalletInventoryPolicy(config);
     const inventoryRevision = integer(config.inventoryRevision ?? 1, 1, Number.MAX_SAFE_INTEGER);
@@ -1838,6 +1852,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       const { readyLeaseLimit: _limit, ...otherWalletPolicy } = walletPolicy;
       const { readyLeaseLimit: _beforeLimit, ...beforeWalletPolicy } = before ? normalizeWalletInventoryPolicy(before) : {};
       if (before?.tenantId === config.tenantId && before.revision === expectedRevision
+        && (expectedTokenHash === undefined || before.tokenHash === expectedTokenHash)
         && JSON.stringify(withoutUpdatedAt(configValues(before))) === JSON.stringify(withoutUpdatedAt(values))
         && JSON.stringify(normalizePassPolicy(before)) === JSON.stringify(policy)
         && JSON.stringify(beforeWalletPolicy) === JSON.stringify(otherWalletPolicy)
@@ -1862,8 +1877,23 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       const readyFields = readyLimit === null ? "" : ", ready_lease_limit = ?";
       const readyValues = readyLimit === null ? [] : [readyLimit];
       const immutableOwner = walletSchema ? " AND (owner_subject_id IS NULL OR owner_subject_id = ?) AND (owner_wallet_address IS NULL OR owner_wallet_address = ?)" : "";
-      result = await db.prepare(`UPDATE license_pass_definitions SET ${columns.slice(2).map(field => `${field} = ?`).join(",")}, hard_limit = ?, allowed_origins = ?, pass_expires_at = ?, revision = revision + 1${walletFields}${readyFields} WHERE tenant_id = ? AND widget_id = ? AND revision = ?${immutableOwner}`).bind(...values.slice(2), policy.hardLimit, JSON.stringify(policy.allowedOrigins), policy.passExpiresAt, ...walletValues, ...readyValues, config.tenantId, config.widgetId, expectedRevision, ...(walletSchema ? [walletPolicy.ownerSubjectId, walletPolicy.ownerWalletAddress] : [])).run();
+      result = await db.prepare(`UPDATE license_pass_definitions SET ${columns.slice(2).map(field => `${field} = ?`).join(",")}, hard_limit = ?, allowed_origins = ?, pass_expires_at = ?, revision = revision + 1${walletFields}${readyFields} WHERE tenant_id = ? AND widget_id = ? AND revision = ?${immutableOwner}${tokenFence}`).bind(...values.slice(2), policy.hardLimit, JSON.stringify(policy.allowedOrigins), policy.passExpiresAt, ...walletValues, ...readyValues, config.tenantId, config.widgetId, expectedRevision, ...(walletSchema ? [walletPolicy.ownerSubjectId, walletPolicy.ownerWalletAddress] : []), ...tokenFenceValues).run();
     }
+    return changesOf(result) === 1;
+  }
+
+  async function writeWidgetCredentials(previous, next) {
+    if (!await overlapSchemaAvailable()) throw new Error("LICENSE_PASS_OVERLAP_SCHEMA_REQUIRED");
+    // Credential-only edits leave policy and inventory revisions intact so
+    // in-flight reservations can settle. Check both credential slots on write.
+    const result = await db.prepare(`UPDATE license_pass_definitions
+      SET token_hash = ?, token_issued_at = ?, secondary_token_hash = ?, secondary_token_issued_at = ?, updated_at = ?
+      WHERE tenant_id = ? AND widget_id = ? AND revision = ? AND token_hash = ? AND secondary_token_hash IS ?`)
+      .bind(assertPattern(next.tokenHash, HEX_64), stamp(next.tokenIssuedAt),
+        maybeText(next.secondaryTokenHash, HEX_64), maybeStamp(next.secondaryTokenIssuedAt), stamp(next.updatedAt),
+        assertPattern(previous.tenantId, TENANT_ID), assertPattern(previous.widgetId, WIDGET_ID),
+        integer(previous.revision, 1, Number.MAX_SAFE_INTEGER), assertPattern(previous.tokenHash, HEX_64),
+        maybeText(previous.secondaryTokenHash, HEX_64)).run();
     return changesOf(result) === 1;
   }
 
@@ -1927,6 +1957,10 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     if (await legacyFrozenSchema()) return selectConfig(CONFIG_SELECT_BY_TOKEN, hash);
     const row = await db.prepare("SELECT * FROM license_pass_definitions WHERE token_hash = ?").bind(hash).first();
     if (row) return definitionRow(row);
+    if (await overlapSchemaAvailable()) {
+      const secondary = await db.prepare("SELECT * FROM license_pass_definitions WHERE secondary_token_hash = ?").bind(hash).first();
+      if (secondary) return definitionRow(secondary);
+    }
     const legacy = await selectConfig(CONFIG_SELECT_BY_TOKEN, hash);
     if (legacy && await db.prepare("SELECT 1 FROM license_pass_definitions WHERE widget_id = ?").bind(legacy.widgetId).first()) return null;
     return legacy;
@@ -2239,12 +2273,14 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const publishedIds = scalable ? publishedClaimIds(publishedLicenseIds) : null;
     const readySchema = await readyLeaseSchemaAvailable();
     const operationSchema = await readyOperationSchemaAvailable();
+    const tokenGuard = await overlapSchemaAvailable() ? "? IN (d.token_hash, d.secondary_token_hash)" : "d.token_hash = ?";
+    const withTokenGuard = sql => sql.replace(/d\.token_hash\s*=\s*\?/, tokenGuard);
     const walletClaimPriority = await readyCreateCooldownSchemaAvailable() && await walletLeaseObservationSchemaAvailable();
     const claimPriorityNow = stamp(createdAt);
     try {
       if (scalable) {
         const claim = publishedIds === true
-          ? db.prepare(renderWalletClaimSql(WALLET_PUBLISHED_TABLE_CLAIM, readySchema, walletClaimPriority, operationSchema)).bind(
+          ? db.prepare(withTokenGuard(renderWalletClaimSql(WALLET_PUBLISHED_TABLE_CLAIM, readySchema, walletClaimPriority, operationSchema))).bind(
             reservationId, expiresAt, updatedAt,
             tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
             tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
@@ -2253,7 +2289,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
             ...(walletClaimPriority ? [claimPriorityNow, claimPriorityNow] : []),
           )
           : publishedIds
-          ? db.prepare(renderWalletClaimSql(WALLET_PUBLISHED_CLAIM, readySchema, walletClaimPriority, operationSchema)).bind(
+          ? db.prepare(withTokenGuard(renderWalletClaimSql(WALLET_PUBLISHED_CLAIM, readySchema, walletClaimPriority, operationSchema))).bind(
             reservationId, expiresAt, updatedAt,
             tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
             tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
@@ -2262,7 +2298,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
             reservation.inventoryRevision, reservation.tokenHash, createdAt,
             ...(walletClaimPriority ? [claimPriorityNow, claimPriorityNow] : []),
           )
-          : db.prepare(renderWalletClaimSql(WALLET_DEFINITION_CLAIM, readySchema, walletClaimPriority, operationSchema)).bind(
+          : db.prepare(withTokenGuard(renderWalletClaimSql(WALLET_DEFINITION_CLAIM, readySchema, walletClaimPriority, operationSchema))).bind(
             reservationId, expiresAt, updatedAt,
             tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
             tenantId, widgetId, owner.ownerSubjectId, owner.ownerWalletAddress,
@@ -2281,7 +2317,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
       } else {
         await db.batch([
           reservation.policyVersion === 2
-            ? db.prepare(guardReadyLeases(DEFINITION_CLAIM, readySchema)).bind(reservationId, expiresAt, updatedAt, tenantId, widgetId, widgetId, tenantId, updatedAt, reservation.configRevision, reservation.tokenHash, tenantId, widgetId)
+            ? db.prepare(withTokenGuard(guardReadyLeases(DEFINITION_CLAIM, readySchema))).bind(reservationId, expiresAt, updatedAt, tenantId, widgetId, widgetId, tenantId, updatedAt, reservation.configRevision, reservation.tokenHash, tenantId, widgetId)
             : db.prepare(guardReadyLeases(POOL_CLAIM, readySchema)).bind(reservationId, expiresAt, updatedAt, tenantId, reservationId, tenantId, reservationId),
           db.prepare(RESERVATION_INSERT_FROM_CLAIM_BASE).bind(reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, tenantId, reservationId),
           db.prepare(JOB_INSERT_FROM_CLAIM_BASE).bind(jobId, createdAt, updatedAt, tenantId, reservationId),
@@ -3573,6 +3609,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     if (reservation.scalableMode !== true) return { assigned: false, entry: null, existing: null };
     const owner = ownerBinding({ owner_subject_id: reservation.ownerSubjectId ?? null, owner_wallet_address: reservation.ownerWalletAddress ?? null });
     if (!owner.ownerSubjectId || !owner.ownerWalletAddress) return { assigned: false, entry: null, existing: null };
+    const tokenGuard = await overlapSchemaAvailable() ? "? IN (d.token_hash, d.secondary_token_hash)" : "d.token_hash = ?";
     // Select and reserve in the same SQL write. A burst cannot read the same
     // first row while earlier requests are waiting for asynchronous encryption.
     let reserved;
@@ -3590,7 +3627,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
                 AND d.state = 'open' AND d.scalable_mode = 1 AND d.explicit_opt_in = 1 AND d.hard_limit = 0
                 AND d.owner_subject_id = ? AND d.owner_wallet_address = ?
                 AND p.owner_subject_id = d.owner_subject_id AND p.owner_wallet_address = d.owner_wallet_address
-                AND d.token_hash = ? AND d.revision = ? AND d.inventory_revision = ?
+                AND ${tokenGuard} AND d.revision = ? AND d.inventory_revision = ?
                 AND (d.pass_expires_at IS NULL OR d.pass_expires_at > ?)
                 AND (? = 0 OR (r.share_percentage = d.share_percentage AND r.duration_months = d.duration_months))
                 AND (? = 0 OR NOT EXISTS (SELECT 1 FROM license_pass_reservations previous WHERE previous.claim_hash=? AND (previous.tenant_id<>? OR previous.widget_id<>?)))
@@ -3635,6 +3672,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     listOpenScalableWidgetDefinitions,
     durable: true,
     writeDefinition,
+    writeWidgetCredentials,
     writeReadyLeaseLimit,
     countAdmissions,
     readConfig,

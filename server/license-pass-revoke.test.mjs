@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { verifyCCVRevocation } from "./license-pass-admission.mjs";
 import { d1ReadyHarness, openWalletPass, SITE } from "./test-fixtures/license-pass-burst.mjs";
 import { createInMemoryLicensePassStore, LICENSE_PASS_ROUTE_INVENTORY, LICENSE_PASS_REVOKE_ROUTE } from "./license-pass.mjs";
 import { confirmRevokeListProof, licenseLeaseEnded, licenseLeaseMatchesAllocation, licensePassRevokeEnabledFromEnv, revokedPoolLeaseState } from "./license-pass-revoke.mjs";
@@ -1079,4 +1080,19 @@ test("operator confirms omitted list booleans using unleased identity", async t 
     assert.equal(result.status, "revoked");
     assert.equal(reads, 3);
   });
+});
+
+test("a reservation issued before overlap is revocable with the new credential while CCV attests the primary hash", async t => {
+  let proofHash;
+  const s = await issuedPass(t, { attest: demand => verifyCCVRevocation(demand, async () => Response.json({
+    version: 1, revoked: true, widgetTokenHash: proofHash,
+  })) });
+  const { data: overlap } = await s.h.feature.ownerPassUpdate({ tenantId: s.h.tenantId }, {
+    action: "issue-overlap", widgetId: s.config.widgetId, expectedRevision: s.config.revision,
+  });
+  proofHash = s.config.tokenHash;
+  const result = await s.h.feature.revoke(s.revokeBody({ token: overlap.token }), options);
+  assert.equal(result.status, "revoked");
+  assert.equal(s.provider.endCalls.length, 1);
+  assert.equal((await s.h.db.prepare("SELECT reservation_id FROM license_pass_reservations").first()).reservation_id, s.reservation.reservation_id);
 });

@@ -183,7 +183,8 @@ export const LICENSE_PASS_ROUTE_INVENTORY = Object.freeze({
   ['/api/operator/license-pass/bulk-revoke']: Object.freeze({ method: 'POST', scope: 'operator_revoke', readOnly: false }),
 });
 
-export const LICENSE_PASS_ACTIONS = Object.freeze(["save", "publish", "open", "close", "add-pool", "remove-pool", "wallet-create", "wallet-configure", "refresh-pool", "bind-token", "stock-existing"]);
+const OVERLAP_ACTIONS = Object.freeze(["issue-overlap", "promote-secondary", "drop-secondary"]);
+export const LICENSE_PASS_ACTIONS = Object.freeze(["save", "publish", "open", "close", "add-pool", "remove-pool", "wallet-create", "wallet-configure", "refresh-pool", "bind-token", "stock-existing", ...OVERLAP_ACTIONS]);
 export const LICENSE_PASS_JOB_KIND_PROVIDER_GENERATION = "provider_generation";
 export const LICENSE_PASS_MAX_POOL_BATCH = 25;
 export const LICENSE_PASS_MAX_ACTIVITY = 100;
@@ -343,6 +344,17 @@ export function timingSafeHexEqual(left, right) {
   return difference === 0;
 }
 
+function matchesWidgetToken(config, hash) {
+  return timingSafeHexEqual(hash, config?.tokenHash) || timingSafeHexEqual(hash, config?.secondaryTokenHash);
+}
+
+function widgetProofCredentials(config) {
+  return {
+    tokenHash: config.tokenHash,
+    ...(config.secondaryTokenHash ? { secondaryTokenHash: config.secondaryTokenHash } : {}),
+  };
+}
+
 /**
  * The safe pass metadata a visitor or owner sees. Deliberately an explicit
  * shape rather than the stored record: no tenant, no claim hash, no entry id,
@@ -466,6 +478,7 @@ function configView(config, { origin, widgetScriptPath }) {
     createdAt: config.createdAt,
     updatedAt: config.updatedAt,
     hasToken: config.tokenHash !== null,
+    hasSecondaryToken: Boolean(config.secondaryTokenHash),
     scriptUrl: origin ? `${origin}${widgetScriptPath}` : null,
     claimUrl: origin ? `${origin}${LICENSE_PASS_CLAIM_ROUTE}` : null,
     hostedRequestPathPrefix: LICENSE_PASS_HOSTED_REQUEST_PATH_PREFIX,
@@ -567,13 +580,28 @@ export function createInMemoryLicensePassStore() {
         .filter(row => row.scalableMode === true && row.explicitOptIn === true && row.hardLimit === 0 && row.state === "open")
         .map(row => Object.freeze({ tenantId: row.tenantId, widgetId: row.widgetId }));
     },
-    async writeDefinition(config, expectedRevision = 0) {
+    async writeDefinition(config, expectedRevision = 0, { expectedTokenHash } = {}) {
       const previous = definitions.get(config.widgetId);
       if (previous && (previous.tenantId !== config.tenantId || previous.revision !== expectedRevision)) return false;
       if (!previous && expectedRevision !== 0) return false;
+      if (previous && expectedTokenHash !== undefined && previous.tokenHash !== expectedTokenHash) return false;
       if (!previous && [...definitions.values()].filter(row => row.tenantId === config.tenantId).length >= 20) return false;
-      if (config.tokenHash && [...definitions.values(), ...configs.values()].some(row => row.widgetId !== config.widgetId && row.tokenHash === config.tokenHash)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
-      definitions.set(config.widgetId, clone({ ...config, revision: expectedRevision + 1 }));
+      if (config.tokenHash && [...definitions.values(), ...configs.values()].some(row => row.widgetId !== config.widgetId && matchesWidgetToken(row, config.tokenHash))) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+      if (config.tokenHash && config.tokenHash === previous?.secondaryTokenHash) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+      definitions.set(config.widgetId, clone({
+        ...config, revision: expectedRevision + 1,
+        secondaryTokenHash: previous?.secondaryTokenHash ?? null,
+        secondaryTokenIssuedAt: previous?.secondaryTokenIssuedAt ?? null,
+      }));
+      return true;
+    },
+    async writeWidgetCredentials(previous, next) {
+      const current = definitions.get(previous.widgetId);
+      if (!current || current.tenantId !== previous.tenantId || current.revision !== previous.revision
+        || current.tokenHash !== previous.tokenHash || (current.secondaryTokenHash ?? null) !== (previous.secondaryTokenHash ?? null)) return false;
+      if (next.secondaryTokenHash && (next.secondaryTokenHash === next.tokenHash
+        || [...definitions.values(), ...configs.values()].some(row => matchesWidgetToken(row, next.secondaryTokenHash)))) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+      definitions.set(current.widgetId, clone({ ...current, ...next }));
       return true;
     },
     async countAdmissions(tenantId, widgetId) {
@@ -590,7 +618,7 @@ export function createInMemoryLicensePassStore() {
     },
     async readConfigByTokenHash(tokenHash) {
       if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(tokenHash)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
-      const definition = [...definitions.values()].find(row => row.tokenHash === tokenHash);
+      const definition = [...definitions.values()].find(row => matchesWidgetToken(row, tokenHash));
       if (definition) return clone(definition);
       const tenantId = tokenOwners.get(tokenHash);
       const legacy = configs.get(tenantId);
@@ -608,7 +636,7 @@ export function createInMemoryLicensePassStore() {
       // place, or the published token would stop resolving.
       if (config.tokenHash) {
         const owner = tokenOwners.get(config.tokenHash);
-        if (owner && owner !== config.tenantId) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+        if ((owner && owner !== config.tenantId) || [...definitions.values()].some(row => row.secondaryTokenHash === config.tokenHash)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
       }
       if (previous?.tokenHash && previous.tokenHash !== config.tokenHash && tokenOwners.get(previous.tokenHash) === config.tenantId) tokenOwners.delete(previous.tokenHash);
       if (config.tokenHash) tokenOwners.set(config.tokenHash, config.tenantId);
@@ -769,7 +797,7 @@ export function createInMemoryLicensePassStore() {
         const snapshotFresh = Number.isFinite(nowMs) && Number.isFinite(refreshedAt) && nowMs >= refreshedAt && nowMs - refreshedAt <= 30_000;
         if (!config || config.tenantId !== reservation.tenantId || config.state !== "open" || config.scalableMode !== true
           || config.explicitOptIn !== true || config.hardLimit !== 0 || config.revision !== reservation.configRevision
-          || config.inventoryRevision !== reservation.inventoryRevision || config.tokenHash !== reservation.tokenHash
+          || config.inventoryRevision !== reservation.inventoryRevision || !matchesWidgetToken(config, reservation.tokenHash)
           || config.ownerSubjectId !== reservation.ownerSubjectId || normalizedWalletAddress(config.ownerWalletAddress) !== normalizedWalletAddress(reservation.ownerWalletAddress)
           || !snapshot || snapshot.state !== "ready" || snapshot.ownerSubjectId !== config.ownerSubjectId
           || snapshot.ownerWalletAddress !== config.ownerWalletAddress || snapshot.inventoryRevision !== config.inventoryRevision
@@ -778,7 +806,7 @@ export function createInMemoryLicensePassStore() {
       } else if (reservation.policyVersion === 2) {
         const config = definitions.get(reservation.widgetId);
         const admitted = [...reservations.values()].filter(row => row.tenantId === reservation.tenantId && row.widgetId === reservation.widgetId).length;
-        if (!config || config.tenantId !== reservation.tenantId || config.state !== "open" || config.revision !== reservation.configRevision || config.tokenHash !== reservation.tokenHash || (config.passExpiresAt && config.passExpiresAt <= reservation.createdAt) || admitted >= config.hardLimit) return { reserved: false, entry: null, existing: null };
+        if (!config || config.tenantId !== reservation.tenantId || config.state !== "open" || config.revision !== reservation.configRevision || !matchesWidgetToken(config, reservation.tokenHash) || (config.passExpiresAt && config.passExpiresAt <= reservation.createdAt) || admitted >= config.hardLimit) return { reserved: false, entry: null, existing: null };
       }
       const claimNowMs = Date.parse(reservation.createdAt);
       let candidate;
@@ -1927,7 +1955,7 @@ export function createLicensePass({
     }
     if (publicResponse) {
       if (!scalable) assertPassPolicy(config, { origin: requestOrigin, now: now() });
-      if (!timingSafeHexEqual(config.tokenHash, presentedTokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+      if (!matchesWidgetToken(config, presentedTokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
     }
     let terms = resolveLicensePassTerms({ requested: reservation.termsSnapshot ?? (config ? {
       sharePercentage: config.sharePercentage,
@@ -2147,7 +2175,7 @@ export function createLicensePass({
         }
         if (publicResponse) {
           if (!scalable) assertPassPolicy(latest, { origin: requestOrigin, now: now() });
-          if (!timingSafeHexEqual(latest.tokenHash, presentedTokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+          if (!matchesWidgetToken(latest, presentedTokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
         }
         if (effectiveWriteGate({ scalable })?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
         const sessionStarted = performance.now();
@@ -2287,7 +2315,7 @@ export function createLicensePass({
     const token = assertPattern(body?.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401);
     const hash = await hashLicensePassToken(token);
     const config = typeof store.readConfigByTokenHash === "function" ? await store.readConfigByTokenHash(hash) : null;
-    if (!config || config.tokenHash === null || !timingSafeHexEqual(hash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+    if (!config || config.tokenHash === null || !matchesWidgetToken(config, hash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
     return config.widgetId;
   }
 
@@ -2674,7 +2702,7 @@ export function createLicensePass({
       if (allowEmpty) return null;
       throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
     }
-    if (!timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+    if (!matchesWidgetToken(config, tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
     // Legacy cap-one passes keep their separately reviewed policy and replay.
     if (config.scalableMode !== true) return null;
     // Opted-in prepared dispensers use stock only on the visitor path. An
@@ -2714,7 +2742,7 @@ export function createLicensePass({
         const budget = store.durable !== true || await store.consumeReadyProofBudget?.({ tenantId: config.tenantId, widgetId: config.widgetId, clientKey: safeClientKey(clientKey), nowAt: now() });
         if (budget === false) throw invalid('LICENSE_PASS_RATE_LIMITED', 429);
         const proof = budget === true && await verifyReadyAdmission?.({ tenantId: config.tenantId, widgetId: config.widgetId,
-          requestKey, email: normalizeLicensePassRequestEmail(body?.email), tokenHash: config.tokenHash });
+          requestKey, email: normalizeLicensePassRequestEmail(body?.email), ...widgetProofCredentials(config) });
         verifiedDemand = proof === true || proof?.admitted === true;
         if (env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED === "1" && proof?.admitted === true) attestedLeadId = proof.leadId ?? null;
       } catch (error) {
@@ -3320,10 +3348,33 @@ export function createLicensePass({
      */
     async ownerUpdate(context, body, { multiPass = false, creating = false, widgetId = null } = {}) {
       const { session, tenantId } = await requireSession(context);
-      const action = assertPattern(body?.action, /^[a-z-]{3,16}$/);
+      const action = assertPattern(body?.action, /^[a-z-]{3,17}$/);
       if (!LICENSE_PASS_ACTIONS.includes(action)) throw invalid("LICENSE_PASS_ACTION_INVALID");
       const at = stamp();
       let config = creating ? null : await currentConfig(tenantId, widgetId);
+      if (OVERLAP_ACTIONS.includes(action)) {
+        if (config?.policyVersion !== 2) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+        const owner = await assertWalletOwnerSession(session, tenantId, { requireFeature: false });
+        if (config.scalableMode === true && (config.ownerSubjectId !== owner.subjectId
+          || normalizedWallet(config.ownerWalletAddress) !== owner.walletAddress)) throw invalid("LICENSE_PASS_OWNER_REQUIRED", 403);
+        if (body.expectedRevision !== config.revision) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
+        if (!config.tokenHash) throw invalid("LICENSE_PASS_TOKEN_REQUIRED", 409);
+        const issuing = action === "issue-overlap";
+        if (issuing === Boolean(config.secondaryTokenHash)) throw invalid("LICENSE_PASS_OVERLAP_CONFLICT", 409);
+        const token = issuing ? mintedWidgetToken() : null;
+        const promoting = action === "promote-secondary";
+        const next = {
+          tokenHash: promoting ? config.secondaryTokenHash : config.tokenHash,
+          tokenIssuedAt: promoting ? config.secondaryTokenIssuedAt : config.tokenIssuedAt,
+          secondaryTokenHash: issuing ? await hashLicensePassToken(token) : null,
+          secondaryTokenIssuedAt: issuing ? at : null,
+          updatedAt: at,
+        };
+        if (typeof store.writeWidgetCredentials !== "function") throw invalid("LICENSE_PASS_OVERLAP_UNAVAILABLE", 503);
+        if (!await store.writeWidgetCredentials(config, next)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
+        record({ eventType: "license_pass_widget_credentials_updated", accountId: tenantId, metadata: { action } });
+        return { data: { ...(await ownerData(tenantId, config.widgetId)), token } };
+      }
       if (licensePassIssuingFrozenFromEnv(env) && licensePassOwnerActionBlockedDuringIssuingFreeze(action, { scalableMode: config?.scalableMode === true })) {
         throw invalid("LICENSE_PASS_WRITES_FROZEN", 503);
       }
@@ -3337,6 +3388,7 @@ export function createLicensePass({
       const useDefinition = multiPass || config?.policyVersion === 2 || scalableAction;
       if (config?.policyVersion === 2 && (!Number.isSafeInteger(body?.expectedRevision) || body.expectedRevision !== config.revision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
       let expectedRevision = config?.policyVersion === 2 ? config.revision : 0;
+      let expectedTokenHash = config?.tokenHash;
       const writeConfig = async (next) => {
         if (next.scalableMode === true) {
           const owner = await assertWalletOwnerSession(session, tenantId, { requireFeature: action !== "close" });
@@ -3345,8 +3397,9 @@ export function createLicensePass({
             || next.explicitOptIn !== true && next.state === "open") throw invalid("LICENSE_PASS_POLICY_REQUIRED", 403);
         } else assertCap1PilotPolicy(env, next, { issuing: false, now: now(), allowExpired: action === "close" });
         if (useDefinition) {
-          if (!await store.writeDefinition(next, expectedRevision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
+          if (!await store.writeDefinition(next, expectedRevision, { expectedTokenHash })) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
           expectedRevision += 1;
+          expectedTokenHash = next.tokenHash;
         } else await store.writeConfig(next);
       };
       let widgetToken = null;
@@ -3491,6 +3544,7 @@ export function createLicensePass({
             const refreshed = await refreshWalletConfig(session, config, { forceRefresh: true });
             config = refreshed.config;
             expectedRevision = config.revision;
+            expectedTokenHash = config.tokenHash;
           }
         }
         config = { ...config, state: action === "open" ? "open" : "closed", updatedAt: at };
@@ -3774,7 +3828,7 @@ export function createLicensePass({
       const config = await store.readConfigByWidget(widgetId);
       if (!config || config.tokenHash === null) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
       const presented = await hashLicensePassToken(token);
-      if (!timingSafeHexEqual(presented, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+      if (!matchesWidgetToken(config, presented)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
       if (config.state !== "open") throw invalid("LICENSE_PASS_WIDGET_CLOSED", 403);
       const scalable = config.scalableMode === true;
       if (scalable) {
@@ -3850,7 +3904,7 @@ export function createLicensePass({
         ...(config.policyVersion === 2 ? {
           policyVersion: 2,
           configRevision: config.revision,
-          tokenHash: config.tokenHash,
+          tokenHash: presented,
           ...(scalable ? {
             scalableMode: true,
             ownerSubjectId: config.ownerSubjectId,
@@ -3933,7 +3987,7 @@ export function createLicensePass({
         if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
         try { assertWalletInventoryPolicy(config, { origin: requestOrigin, now: now() }); } catch { return null; }
         const tokenHash = await hashLicensePassToken(body.token);
-        if (!timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+        if (!matchesWidgetToken(config, tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
         const key = assertPattern(body?.requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
         await ownerIdentity(config.tenantId);
         const claimHash = body?.email !== undefined && body?.email !== null
@@ -3965,7 +4019,7 @@ export function createLicensePass({
       assertCap1PilotPolicy(env, capConfig, { issuing: false, now: now(), allowExpired: true });
       if (requestOrigin !== CAP1_PILOT_ORIGIN) throw invalid("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
       const tokenHash = await hashLicensePassToken(body.token);
-      if (!timingSafeHexEqual(tokenHash, capConfig.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+      if (!matchesWidgetToken(capConfig, tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
       const key = assertPattern(body?.requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
       await ownerIdentity(capConfig.tenantId);
       const claimHash = await hashLicensePassToken(key);
@@ -4020,7 +4074,7 @@ export function createLicensePass({
         if (env.NODEHUB_LICENSE_PASS_OPERATOR_REVOKE_ENABLED !== "1" || !requiresCCVAdmission(config) || typeof store.bindOperatorLead !== "function") return;
         try {
           const proof = await verifyReadyAdmission?.({ tenantId: config.tenantId, widgetId: config.widgetId, requestKey: body.requestKey,
-            email: normalizeLicensePassRequestEmail(body.email), tokenHash: config.tokenHash });
+            email: normalizeLicensePassRequestEmail(body.email), ...widgetProofCredentials(config) });
           if (proof?.admitted === true && proof.leadId) await store.bindOperatorLead({ leadId: proof.leadId, tenantId: config.tenantId, reservationId, createdAt: stamp() });
         } catch { /* Missing CCV evidence leaves the lead unresolvable. */ }
       };
@@ -4099,7 +4153,7 @@ export function createLicensePass({
         ]);
         if (!reservation) throw invalid("LICENSE_PASS_REQUEST_FAILED", 502);
         if (!config || config.state !== "open") throw invalid("LICENSE_PASS_WIDGET_CLOSED", 403);
-        if (!timingSafeHexEqual(currentHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+        if (!matchesWidgetToken(config, currentHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
         if (reservation.widgetId !== config.widgetId || reservation.tenantId !== config.tenantId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);
         if (reservation.state === "assigned") {
           const issued = await activateReservation({ session: null, tenantId: config.tenantId, reservationId: passId, publicResponse: true, requestOrigin, presentedTokenHash: currentHash, priorPhases });
@@ -4380,7 +4434,7 @@ export function createLicensePass({
         email = normalizeLicensePassRequestEmail(body.email);
         const tokenHash = await hashLicensePassToken(assertPattern(body.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401));
         config = typeof store.readConfigByTokenHash === "function" ? await store.readConfigByTokenHash(tokenHash) : null;
-        if (!config || config.tokenHash === null || !timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+        if (!config || config.tokenHash === null || !matchesWidgetToken(config, tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
         const emptyOrigins = Array.isArray(config.allowedOrigins) && config.allowedOrigins.length === 0;
         if (config.scalableMode !== true || (!emptyOrigins && !requiresCCVAdmission(config))) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
         if (emptyOrigins && requestOrigin !== CCV_ADMISSION_ORIGIN) throw invalid("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
@@ -4434,7 +4488,7 @@ export function createLicensePass({
         let attested;
         try {
           attested = typeof verifyRevocation === "function"
-            && await verifyRevocation({ tenantId: config.tenantId, widgetId: config.widgetId, requestKey, email, tokenHash: config.tokenHash }) === true;
+            && await verifyRevocation({ tenantId: config.tenantId, widgetId: config.widgetId, requestKey, email, ...widgetProofCredentials(config) }) === true;
         } catch { attested = false; }
         if (!attested) throw invalid("LICENSE_PASS_REVOKE_NOT_AUTHORIZED", 403);
 

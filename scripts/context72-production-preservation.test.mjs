@@ -26,6 +26,14 @@ for(const migration of bulkStaleReport.addedMigrations) assert.equal(createHash(
 assert.equal(bulkStaleReport.productionPackageSeal,false);
 assert.equal(bulkStaleReport.productionDeploymentVerified,false);
 assert.equal(bulkStaleReport.productionMigrationApplied,false);
+const widgetOverlap=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-widget-overlap-delta.json',import.meta.url)));
+assert.equal(widgetOverlap.baselineSource,'30ac74550efa5fca28a1144ea429bc274f962a90');
+assert.deepEqual(widgetOverlap.allowedPaths,['server/audit-log.mjs','server/license-pass-admission.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(widgetOverlap.addedMigrations.map(migration=>migration.path),['migrations/0065_license_pass_widget_overlap.sql']);
+for(const migration of widgetOverlap.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
+assert.equal(widgetOverlap.productionPackageSeal,false);
+assert.equal(widgetOverlap.productionDeploymentVerified,false);
+assert.equal(widgetOverlap.productionMigrationApplied,false);
 const staleRevoke=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-stale-lease-revoke-delta.json',import.meta.url)));
 assert.equal(staleRevoke.baselineSource,'868f39a5a0db69d3a758872fd301ef791f43a8c2');
 assert.deepEqual(staleRevoke.allowedPaths,['server/bff.mjs','server/grok-stale-lease-report.mjs','server/route-registry.mjs']);
@@ -68,7 +76,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(localGraph(root,entry),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(localGraph(root,entry),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -902,8 +910,14 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(bulkStaleReport.graphs[entry]??{})) {
    assert.ok(bulkStaleReport.allowedPaths.includes(path)||bulkStaleReport.addedRuntimeFiles.includes(path),'bulk stale report stays within its signed audit runtime');
    assert.equal(expected[path]??null,change.before,'bulk stale report starts from the pinned source graph');
-   assert.equal(change.after,current[path]??null,'bulk stale report binds exact candidate bytes');
+   assert.equal(change.after,widgetOverlap.graphs[entry]?.[path]?.before??current[path]??null,'bulk stale report binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(widgetOverlap.graphs[entry]??{})) {
+   assert.ok(widgetOverlap.allowedPaths.includes(path),'widget overlap stays within the credential runtime');
+   assert.equal(expected[path]??null,change.before,'widget overlap starts from the pinned source graph');
+   assert.equal(current[path]??null,change.after,'widget overlap binds exact candidate bytes');
+   expected[path]=change.after;
   }
   assert.deepEqual(current,expected);
  });

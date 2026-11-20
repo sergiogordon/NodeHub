@@ -14,7 +14,7 @@ import { LicenseDirectoryPagination } from "./license-directory-pagination";
 import { preferredWalletDispenserPass } from "../lib/license-pass-selection";
 import { DEFAULT_VISITOR_TERMS, DispenserOnboardingStepCreate, hasWalletDispenserPass } from "./dispenser-onboarding";
 import { LicensePassAdminTools } from "./license-pass-admin-tools";
-import { DispenserOperator } from "./dispenser-operator";
+import { DispenserOverlapActions, DispenserOverlapCredential, type DispenserOverlapAction, DispenserOperator } from "./dispenser-operator";
 
 type SnapshotView = { licenses?: LicenseRecord[]; coverage?: { state?: string | null; detailsComplete?: boolean; metadataComplete?: boolean } | null };
 type SnapshotResource = { data: SnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
@@ -62,6 +62,7 @@ const shortId = (value: string) => value.length > 20 ? `${value.slice(0, 9)}…$
 const errorText = (error: unknown, operation: "load" | "save" = "save") => {
   if (error instanceof LicensePassApiError) {
     if (error.code === "LICENSE_PASS_WRITES_FROZEN") return "License issuance is temporarily paused. You can still configure a paused pass and copy integration details.";
+    if (error.code === "LICENSE_PASS_OVERLAP_CONFLICT") return "The overlap credential changed. Refresh the pass to see its current state.";
     if (error.code === "LICENSE_PASS_EDIT_CONFLICT") return "This pass changed in another tab. Refresh it before saving again.";
     if (error.code === "LICENSE_PASS_DOMAINS_INVALID") return "Enter exact HTTPS site origins, one per line, without paths or wildcards.";
     if (error.code === "LICENSE_PASS_HARD_LIMIT_INVALID") return "The hard limit must be a whole number from 0 to 10,000.";
@@ -142,6 +143,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const [publicTerms, setPublicTerms] = useState("Each successful request issues one lease code. Keep it private and redeem it in the official Unetwork app.");
   const [leaseTerms, setLeaseTerms] = useState({ sharePercentage: 45, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false });
   const [oneTimeToken, setOneTimeToken] = useState<string | null>(null);
+  const [overlapCredential, setOverlapCredential] = useState<string | null>(null);
   const [bindTokenDraft, setBindTokenDraft] = useState("");
   const [loading, setLoading] = useState(true);
   const [activityLoading, setActivityLoading] = useState(false);
@@ -176,6 +178,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     setGroupOverrides(groupOverrideDrafts(next));
     setGroupToAdd("");
     setOneTimeToken(null);
+    setOverlapCredential(null);
     setCopied(false);
     setPoolNotice(null);
     setActivity(null);
@@ -341,7 +344,9 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     setError(null);
     setPoolNotice(null);
     setActivityNotice(null);
-    if ("action" in body && body.action === "publish") setOneTimeToken(null);
+    const action = "action" in body ? body.action : null;
+    if (action === "publish" || action === "promote-secondary") setOneTimeToken(null);
+    if (action === "issue-overlap" || action === "promote-secondary" || action === "drop-secondary") setOverlapCredential(null);
     try {
       const next = await updateScopedLicensePass({ ...body, ...(creating || !config?.widget ? {} : { widgetId: config.widget.widgetId, expectedRevision: config.widget.revision }) });
       if (generation !== epoch.current) return;
@@ -349,7 +354,8 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       setCreating(false);
       setName(next.widget?.name ?? "");
       setPublicTerms(next.widget?.terms ?? "");
-      if (next.token) setOneTimeToken(next.token);
+      if (action === "issue-overlap") setOverlapCredential(next.token ?? null);
+      else if (next.token) setOneTimeToken(next.token);
       if (body && "action" in body && body.action === "bind-token" && "token" in body && typeof body.token === "string" && body.token.length > 0) {
         setOneTimeToken(body.token);
         setBindTokenDraft("");
@@ -423,6 +429,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const issueToken = () => void mutate(walletMode
     ? { action: "publish", name: name.trim() || "Wallet license dispenser", terms: publicTerms.trim() }
     : { action: "publish", policy, name: name.trim() || "License dispenser", terms: publicTerms.trim(), leaseTerms });
+  const updateOverlap = (action: DispenserOverlapAction) => void mutate({ action });
   const bindExistingToken = () => {
     const token = bindTokenDraft.trim();
     if (!token) return;
@@ -511,6 +518,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       {showOperator && config?.widget ? <DispenserOperator
         config={config}
         token={oneTimeToken}
+        overlapCredential={overlapCredential}
         working={working}
         liveDisabled={(config.widget.state === "open" ? mutationBlocked : issuingMutationBlocked) || !walletOptIn || config.walletModeEnabled !== true || !config.widget.hasToken}
         rotateDisabled={mutationBlocked || !name.trim() || config.walletModeEnabled !== true || !walletOptIn}
@@ -520,6 +528,8 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         onBindTokenChange={setBindTokenDraft}
         onPauseOrResume={setState}
         onRotate={issueToken}
+        overlapDisabled={mutationBlocked}
+        onOverlapAction={updateOverlap}
         onRefreshInventory={refreshWalletInventory}
         onStockExisting={licenseIds => void mutate({ action: "stock-existing", licenseIds, exclusiveStock: true })}
         onRefreshPass={() => void load(config.widget?.widgetId)}
@@ -609,12 +619,14 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         <div className="license-pass-config-actions">
           <Button onClick={saveConfig} disabled={mutationBlocked || !name.trim() || !publicTerms.trim() || (scalableControls && (config?.walletModeEnabled !== true || !config?.walletOptions?.available || !walletOptIn))}>{working ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}{creating || !config?.widget ? scalableControls ? "Create paused wallet pass" : "Create paused pass" : scalableControls ? "Save wallet configuration" : "Save configuration"}</Button>
           {!showOperator && <Button variant="outline" onClick={issueToken} disabled={mutationBlocked || creating || !config?.widget || !name.trim() || (scalableControls && (config?.walletModeEnabled !== true || !walletOptIn))}>{config?.widget?.hasToken ? "Rotate integration token" : "Create integration token"}</Button>}
+          {!showOperator && !creating && config?.widget && <DispenserOverlapActions widget={config.widget} disabled={mutationBlocked || working} onAction={updateOverlap} />}
           {!showOperator && !creating && config?.widget && scalableControls && <label className="license-pass-field license-pass-bind-token" htmlFor="license-pass-bind-token-settings"><span className="ui-label">Saved integration token</span><Input id="license-pass-bind-token-settings" name="integration-token-bind-settings" type="password" autoComplete="off" spellCheck={false} value={bindTokenDraft} onChange={event => setBindTokenDraft(event.target.value)} placeholder="Paste a saved token" /><Button variant="outline" type="button" onClick={bindExistingToken} disabled={mutationBlocked || !bindTokenDraft.trim() || config?.walletModeEnabled !== true || !walletOptIn}>Bind token</Button></label>}
           {!showOperator && !creating && config?.widget && <Button variant="outline" onClick={setState} disabled={(config.widget.state === "open" ? mutationBlocked : issuingMutationBlocked) || (scalableControls && (!walletOptIn || config?.walletModeEnabled !== true))}>{config.widget.state === "open" ? "Pause pass" : "Resume pass"}</Button>}
           {!showOperator && !creating && config?.widget && scalableControls && <Button variant="outline" onClick={refreshWalletInventory} disabled={issuingMutationBlocked || config?.walletModeEnabled !== true || !walletOptIn}><RefreshCw size={16} aria-hidden="true" />Refresh wallet inventory</Button>}
           <Button variant="outline" disabled={working} onClick={() => resetEditor(config)}>Cancel edits</Button>
         </div>
         {config?.writeGate && !config.writeGate.enabled && <p className="state-callout license-pass-gate-note" role="status">Pool membership and settings save durably. Issuing remains disabled until the provider write gate, deployment switches and one-owner pilot are reviewed. A valid owner session is still required; unattended refresh is an activation blocker.</p>}
+        {!showOperator && overlapCredential && <DispenserOverlapCredential credential={overlapCredential} />}
         {!showOperator && oneTimeToken && <div className="coverage-callout license-pass-token-callout" role="status"><ShieldCheck size={16} aria-hidden="true" /><div><strong>Copy this integration token now</strong><p className="panel-note">It is shown once. This browser integration token is visible to visitors. Keep it out of analytics. It authorizes only this pass; domain checks are an additional restriction.</p><code>{oneTimeToken}</code></div></div>}
         {!showOperator && (snippet ? <div className="license-pass-snippet"><div><strong>Website embed</strong><p className="panel-note">Paste this where the dispenser should appear. A visitor requests a lease code and the code is shown in the frame.</p></div><Button variant="outline" onClick={copySnippet}><Clipboard size={16} aria-hidden="true" />{copied ? "Copied" : "Copy snippet"}</Button><pre>{snippet}</pre></div> : config?.widget?.hasToken && <p className="panel-note license-pass-snippet-note" role="status">The integration snippet is hidden after the token was issued. Rotate the integration token to generate a replacement snippet.</p>)}
       </CardContent></Card>
