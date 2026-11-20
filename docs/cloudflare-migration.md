@@ -963,11 +963,27 @@ the Worker and pull traffic back from Vercel. Merge it immediately after the
 cutover is verified, not before: while the Worker still owns the hostname,
 deploying without the route would detach it outside the planned window.
 
-Cutover state (2026-11-20): Worker `nodehub` version `5e7b0732` serves the
-API on `origin.manage.unetworknodes.io`; Vercel project `nodehub` serves the
-frontend and proxies `/api/*` and `/widget.js`. Rollback: delete the Vercel
-CNAME, restore the route below in `wrangler.jsonc` (or reattach the custom
-domain in the dashboard), and redeploy; the Worker still serves the static app.
+Cutover state (2026-11-20): Worker `nodehub` serves the API on
+`origin.manage.unetworknodes.io`; Vercel project `nodehub` serves the frontend
+and proxies `/api/*` and `/widget.js`.
+
+Rollback, in this order:
+
+1. Freeze Worker deploys (no `wrangler deploy`, no Workers Builds trigger).
+   With this change merged, a deploy would detach a dashboard-restored
+   `manage.unetworknodes.io` custom domain again.
+2. Delete the Vercel CNAME and reattach the Worker custom domain
+   `manage.unetworknodes.io`. Verify TLS and `npm run cf:smoke`; the Worker
+   still serves the static app.
+3. Revert this change (restore the `manage.unetworknodes.io` route) and merge
+   the revert before the next Worker deploy. Confirm that release's deploy
+   output lists `manage.unetworknodes.io (custom domain)`, then lift the
+   freeze.
+4. Keep the proxy-capable Worker version running while DNS caches drain:
+   clients still resolving to Vercel keep calling the origin host. Roll back
+   Worker code to a pre-proxy version only as a separate step, after Vercel
+   request logs show no `manage.unetworknodes.io` traffic for at least 60
+   minutes.
 
 ### Release order
 
