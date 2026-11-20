@@ -241,6 +241,13 @@
         // are the fixed `unitynodes.io` pair the provider's web3 exchange
         // requires, and only the statement's origin names this host.
         "UNETWORK_ALLOWED_ORIGINS": "https://manage.unetworknodes.io"
+        //
+        // Vercel front door (not enabled): to accept the authenticated Vercel
+        // proxy, add `"NODEHUB_ORIGIN_HOST": "<origin hostname>"` here, attach
+        // that hostname to this Worker, and set the Worker secret
+        // NODEHUB_ORIGIN_SECRET. Leave both unset and behaviour is unchanged.
+        // The hostname is intentionally not set until it is confirmed.
+        // See docs/cloudflare-migration.md "Vercel front door".
       },
       "triggers": {
         "crons": ["*/15 * * * *"]

@@ -18,6 +18,7 @@ import { contentSecurityPolicy } from "../static-policy.mjs";
 import { clientAddressOf, runNodeHandler } from "./http-bridge.mjs";
 import { isApplicationRequestPath } from "./application-paths.mjs";
 import { HSTS_MAX_AGE, INTERNAL_ERROR_BODY } from "./node-runtime.mjs";
+import { ORIGIN_AUTH_HEADER, canonicalizeProxiedRequest, originProxyConfigFromEnv, secretsMatch, withoutProxyHeaders } from "./origin-proxy.mjs";
 
 const ASSET_TYPES = Object.freeze({
   ".js": "text/javascript; charset=utf-8",
@@ -158,12 +159,34 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
   const api = requestHandler ?? createBffRequestHandler({ env, config, upstreamFetch, bufferedResponse: true });
   const site = createCloudflareAssetSite({ assets });
   const host = new URL(config.allowedOrigins[0]).host;
+  // Optional Vercel front door: null (feature off) unless both the origin host
+  // and its secret are configured, in which case behaviour is unchanged.
+  const originProxy = originProxyConfigFromEnv(env, host);
 
-  async function handle(request, executionContext) {
+  async function handle(incoming, executionContext) {
     // Cloudflare terminates TLS in front of the Worker, so the request URL
     // carries the canonical hostname the client actually asked for.
-    if (new URL(request.url).host !== host) return new Response(null, { status: 421 });
+    let request;
+    const requestHost = new URL(incoming.url).host;
+    let proxied = false;
+    if (requestHost !== host) {
+      // The origin host is accepted only from the Vercel middleware. Every
+      // other failure is indistinguishable from a foreign host.
+      if (!originProxy || requestHost !== originProxy.host
+        || !(await secretsMatch(incoming.headers.get(ORIGIN_AUTH_HEADER), originProxy.secret))) {
+        return new Response(null, { status: 421 });
+      }
+      proxied = true;
+    }
     try {
+      if (proxied) {
+        // Static files and entry documents are served by Vercel; this host
+        // exposes the BFF only.
+        if (!isApplicationRequestPath(new URL(incoming.url).pathname)) {
+          return new Response(null, { status: 404, headers: { "cache-control": "no-store", "strict-transport-security": HSTS_MAX_AGE } });
+        }
+        request = canonicalizeProxiedRequest(incoming, host);
+      } else request = withoutProxyHeaders(incoming);
       let response;
       if (isApplicationRequestPath(new URL(request.url).pathname)) {
         const operation = runNodeHandler(api, request, { remoteAddress: clientAddressOf(request), waitUntil: executionContext?.waitUntil?.bind(executionContext) });

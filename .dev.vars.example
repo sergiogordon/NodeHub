@@ -12,3 +12,9 @@ NODEHUB_STORAGE_KEY=000000000000000000000000000000000000000000000000000000000000
 # Billing stays disabled in local Worker development unless an operator
 # deliberately configures Stripe test-mode secrets and test Prices.
 STRIPE_BILLING_MODE=disabled
+# Optional: simulate the Vercel front door locally. The Worker accepts requests
+# for this host only when they carry `x-nodehub-origin-auth: <secret>`. Both
+# values below are placeholders; in production the secret is a Worker Secret and
+# the host is a plain var. Leave both unset to disable the feature.
+# NODEHUB_ORIGIN_HOST=origin.example.test
+# NODEHUB_ORIGIN_SECRET=replace-with-a-long-random-value
