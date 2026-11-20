@@ -923,7 +923,7 @@ cutover points at Vercel; the Worker is reached on a separate origin hostname.
 
 | Item | Where | Meaning |
 | --- | --- | --- |
-| `NODEHUB_ORIGIN_HOST` | Worker plain var | Origin hostname, e.g. `origin.manage.unetworknodes.io`. Not set in `wrangler.jsonc` until the hostname is confirmed. |
+| `NODEHUB_ORIGIN_HOST` | Worker plain var | `origin.manage.unetworknodes.io`, set in `wrangler.jsonc` `env.production.vars`; the same hostname is attached as a second `custom_domain` route. |
 | `NODEHUB_ORIGIN_SECRET` | Worker secret | Shared secret. Never in the repository or `wrangler.jsonc`. |
 | `x-nodehub-origin-auth` | request header from Vercel middleware | Must equal the secret. |
 | `x-nodehub-client-ip` | request header from Vercel middleware | One client IP. |
@@ -954,9 +954,24 @@ Behaviour (`server/runtime/origin-proxy.mjs`, `server/runtime/cloudflare-runtime
   Vercel serves them.
 - `scheduled` and `queue` handlers are unchanged.
 
-Enabling it is an operator step outside this repository: attach the origin
-hostname to the Worker, set `NODEHUB_ORIGIN_HOST`, `wrangler secret put
-NODEHUB_ORIGIN_SECRET`, and configure the same secret in the Vercel project.
+### Release order
+
+1. Serg sets `NODEHUB_ORIGIN_SECRET` as a Worker secret on `nodehub` (outside
+   the repository), and the same value in the Vercel project.
+2. Merge this change.
+3. Run the existing manual Workers Builds trigger for the merged SHA; the
+   deploy attaches the `origin.manage.unetworknodes.io` custom domain.
+4. Confirm `cf:smoke` against `https://manage.unetworknodes.io` is green, and
+   that `https://origin.manage.unetworknodes.io/api/health` returns 421 without
+   the `x-nodehub-origin-auth` header.
+
+Until the secret exists the origin host answers 421 to every request (the
+feature needs both variables). The origin hostname was NXDOMAIN with no CAA
+records before this change; the custom domain creates the DNS record itself.
+`origin.manage.unetworknodes.io` is a two-level subdomain, which a
+`*.unetworknodes.io` Universal certificate does not cover, so confirm on
+readback that the custom domain's own certificate is active before pointing
+Vercel at it.
 
 ### The retired Vercel project
 
