@@ -166,6 +166,10 @@
         {
           "pattern": "manage.unetworknodes.io",
           "custom_domain": true
+        },
+        {
+          "pattern": "origin.manage.unetworknodes.io",
+          "custom_domain": true
         }
       ],
       "vars": {
@@ -240,7 +244,12 @@
         // The SIWE message is unaffected by this value. Its `domain` and `uri`
         // are the fixed `unitynodes.io` pair the provider's web3 exchange
         // requires, and only the statement's origin names this host.
-        "UNETWORK_ALLOWED_ORIGINS": "https://manage.unetworknodes.io"
+        "UNETWORK_ALLOWED_ORIGINS": "https://manage.unetworknodes.io",
+        // Vercel front door: the Worker also answers on this origin hostname,
+        // but only for requests carrying x-nodehub-origin-auth equal to the
+        // Worker secret NODEHUB_ORIGIN_SECRET (set outside the repository).
+        // Until that secret exists the origin host answers 421.
+        "NODEHUB_ORIGIN_HOST": "origin.manage.unetworknodes.io"
       },
       "triggers": {
         "crons": ["*/15 * * * *"]

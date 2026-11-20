@@ -340,3 +340,128 @@ test("rescheduled queue generations use the returned work ID and delay only afte
   await runtime.queue({ messages: [message] });
   assert.deepEqual(actions, [['send', 'work-license-pass-ready-synthetic01-2', 60], 'ack']);
 });
+
+// --- Vercel front door: authenticated origin-host proxy -------------------
+
+const ORIGIN_HOST = "origin.nodehub.test";
+const PROXY_SECRET = "test-only-origin-secret";
+const AUTH = "x-nodehub-origin-auth";
+const CLIENT_IP = "x-nodehub-client-ip";
+
+function proxyRuntime(envExtra = { NODEHUB_ORIGIN_HOST: ORIGIN_HOST, NODEHUB_ORIGIN_SECRET: PROXY_SECRET }) {
+  const seen = [];
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(envExtra),
+    assets: builtAssets,
+    requestHandler: async (req, res) => {
+      seen.push({ url: req.url, host: req.headers.host, remote: req.socket.remoteAddress, headers: { ...req.headers } });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+    },
+  });
+  return { runtime, seen };
+}
+
+const onOrigin = (path, headers = {}, init = {}) => new Request(`https://${ORIGIN_HOST}${path}`, { ...init, headers });
+
+test("origin host matrix: only the authenticated proxy is accepted", async () => {
+  const { runtime, seen } = proxyRuntime();
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/api/health`))).status, 200, "canonical");
+  assert.equal((await runtime.fetch(onOrigin("/api/health", { [AUTH]: PROXY_SECRET }))).status, 200, "origin + correct secret");
+  assert.equal((await runtime.fetch(onOrigin("/api/health"))).status, 421, "origin without secret");
+  assert.equal((await runtime.fetch(onOrigin("/api/health", { [AUTH]: "wrong" }))).status, 421, "origin wrong secret");
+  assert.equal((await runtime.fetch(onOrigin("/api/health", { [AUTH]: "" }))).status, 421, "origin empty secret");
+  assert.equal((await runtime.fetch(new Request("https://evil.example/api/health", { headers: { [AUTH]: PROXY_SECRET } }))).status, 421, "foreign host with valid secret");
+  const refused = await runtime.fetch(onOrigin("/api/health"));
+  assert.equal(await refused.text(), "");
+  assert.equal(seen.length, 2, "refused requests never reach the BFF");
+});
+
+test("origin host is refused when the feature is not fully configured", async () => {
+  for (const extra of [
+    {},
+    { NODEHUB_ORIGIN_HOST: ORIGIN_HOST },
+    { NODEHUB_ORIGIN_HOST: ORIGIN_HOST, NODEHUB_ORIGIN_SECRET: "" },
+    { NODEHUB_ORIGIN_SECRET: PROXY_SECRET },
+    { NODEHUB_ORIGIN_HOST: "not a host/", NODEHUB_ORIGIN_SECRET: PROXY_SECRET },
+  ]) {
+    const { runtime } = proxyRuntime(extra);
+    assert.equal((await runtime.fetch(onOrigin("/api/health", { [AUTH]: PROXY_SECRET }))).status, 421, JSON.stringify(Object.keys(extra)));
+    assert.equal((await runtime.fetch(new Request(`${ORIGIN}/api/health`))).status, 200);
+  }
+});
+
+test("the auth header has no effect on the canonical host and never reaches the BFF", async () => {
+  const { runtime, seen } = proxyRuntime();
+  const response = await runtime.fetch(new Request(`${ORIGIN}/api/health`, { headers: { [AUTH]: PROXY_SECRET, [CLIENT_IP]: "198.51.100.7", "cf-connecting-ip": "203.0.113.9" } }));
+  assert.equal(response.status, 200);
+  assert.equal(seen[0].host, HOST);
+  assert.equal(seen[0].remote, "203.0.113.9", "client-ip header ignored on the canonical host");
+  assert.equal(AUTH in seen[0].headers, false);
+  assert.equal(CLIENT_IP in seen[0].headers, false);
+  // A wrong secret on the canonical host is also simply ignored.
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/api/health`, { headers: { [AUTH]: "wrong" } }))).status, 200);
+});
+
+test("proxied requests look like they arrived on the canonical origin", async () => {
+  const { runtime, seen } = proxyRuntime();
+  await runtime.fetch(onOrigin("/api/session?x=1", {
+    [AUTH]: PROXY_SECRET, origin: ORIGIN, cookie: "__Host-nodehub_session=abc", "content-type": "application/json",
+  }, { method: "POST", body: "{\"a\":1}" }));
+  const [request] = seen;
+  assert.equal(request.host, HOST, "Host used for the allowed-origin lookup and __Host- cookie scope");
+  assert.equal(request.url, "/api/session?x=1");
+  assert.equal(request.headers.origin, ORIGIN);
+  assert.equal(request.headers.cookie, "__Host-nodehub_session=abc");
+  assert.equal(AUTH in request.headers, false);
+  assert.equal(CLIENT_IP in request.headers, false);
+});
+
+test("a real BFF handler answers a proxied request exactly as it answers the canonical host", async () => {
+  const env = publicEnv({ NODEHUB_ORIGIN_HOST: ORIGIN_HOST, NODEHUB_ORIGIN_SECRET: PROXY_SECRET });
+  const runtime = createCloudflareRuntime({ env, assets: builtAssets });
+  const direct = await runtime.fetch(new Request(`${ORIGIN}/api/health`));
+  const proxied = await runtime.fetch(onOrigin("/api/health", { [AUTH]: PROXY_SECRET }));
+  assert.equal(proxied.status, direct.status);
+  const strip = ({ requestId: _ignored, ...rest }) => rest;
+  assert.deepEqual(strip(await proxied.json()), strip(await direct.json()));
+});
+
+test("the client IP header is honoured only for authenticated proxy requests", async () => {
+  const { runtime, seen } = proxyRuntime();
+  await runtime.fetch(onOrigin("/api/health", { [AUTH]: PROXY_SECRET, [CLIENT_IP]: "198.51.100.7", "cf-connecting-ip": "192.0.2.1" }));
+  await runtime.fetch(onOrigin("/api/health", { [AUTH]: PROXY_SECRET, [CLIENT_IP]: "2001:db8::1" }));
+  assert.equal(seen[0].remote, "198.51.100.7");
+  assert.equal(seen[0].headers["cf-connecting-ip"], "198.51.100.7");
+  assert.equal(seen[1].remote, "2001:db8::1");
+
+  // Unauthenticated: the origin host refuses; canonical ignores the header.
+  assert.equal((await runtime.fetch(onOrigin("/api/health", { [CLIENT_IP]: "198.51.100.7" }))).status, 421);
+  await runtime.fetch(new Request(`${ORIGIN}/api/health`, { headers: { [CLIENT_IP]: "198.51.100.7" } }));
+  assert.equal(seen[2].remote, "127.0.0.1");
+});
+
+test("an invalid proxy client IP falls back to the existing behaviour", async () => {
+  const { runtime, seen } = proxyRuntime();
+  for (const bad of ["not-an-ip", "198.51.100.7, 203.0.113.1", "198.51.100.7:443", "999.1.1.1", "[2001:db8::1]", "", "1.2.3"]) {
+    await runtime.fetch(onOrigin("/api/health", { [AUTH]: PROXY_SECRET, [CLIENT_IP]: bad, "cf-connecting-ip": "192.0.2.1" }));
+  }
+  assert.ok(seen.every((entry) => entry.remote === "192.0.2.1"), JSON.stringify(seen.map((entry) => entry.remote)));
+  await runtime.fetch(onOrigin("/api/health", { [AUTH]: PROXY_SECRET, [CLIENT_IP]: "bad" }));
+  assert.equal(seen.at(-1).remote, "127.0.0.1", "no cf-connecting-ip either: default");
+});
+
+test("static and entry paths return 404 on the origin host; only /api/* and /widget.js reach the BFF", async () => {
+  const { runtime, seen } = proxyRuntime();
+  for (const path of ["/", "/index.html", "/privacy", "/assets/app-abc123.js", "/robots.txt", "/llms.txt", "/nope"]) {
+    const response = await runtime.fetch(onOrigin(path, { [AUTH]: PROXY_SECRET }));
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.get("strict-transport-security"), "max-age=31536000");
+    assert.equal(await response.text(), "");
+  }
+  assert.equal(seen.length, 0);
+  assert.equal((await runtime.fetch(onOrigin("/widget.js", { [AUTH]: PROXY_SECRET }))).status, 200);
+  assert.equal(seen.length, 1);
+  // The canonical host still serves static files.
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/`))).status, 200);
+});

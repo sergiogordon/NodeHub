@@ -906,9 +906,72 @@ by a deploy, so `NODEHUB_STORAGE_KEY` and the provider keys are not used by this
 workflow.
 
 The Vercel project left over from pre-Cloudflare hosting remains detached from
-the repository. This workflow publishes the Worker; it does not change
+the repository unless and until the [Vercel front door](#vercel-front-door) is
+set up. This workflow publishes the Worker; it does not change
 Cloudflare's native build configuration. See [The retired Vercel
 project](#the-retired-vercel-project).
+
+## Vercel front door
+
+Vercel is a serving target again, for the frontend only: it serves the static
+build and its Routing Middleware proxies `/api/*` and `/widget.js` to this
+Worker. The Worker stays the API, cron, queue and D1 host; no backend code runs
+on Vercel. The public host (`manage.unetworknodes.io`) is whatever the DNS
+cutover points at Vercel; the Worker is reached on a separate origin hostname.
+
+### Origin-host trust contract
+
+| Item | Where | Meaning |
+| --- | --- | --- |
+| `NODEHUB_ORIGIN_HOST` | Worker plain var | `origin.manage.unetworknodes.io`, set in `wrangler.jsonc` `env.production.vars`; the same hostname is attached as a second `custom_domain` route. |
+| `NODEHUB_ORIGIN_SECRET` | Worker secret | Shared secret. Never in the repository or `wrangler.jsonc`. |
+| `x-nodehub-origin-auth` | request header from Vercel middleware | Must equal the secret. |
+| `x-nodehub-client-ip` | request header from Vercel middleware | One client IP. |
+
+Behaviour (`server/runtime/origin-proxy.mjs`, `server/runtime/cloudflare-runtime.mjs`):
+
+- If either variable is unset or empty (or the host is not a valid hostname, or
+  equals the canonical host), the feature is off and the Worker behaves exactly
+  as before: any non-canonical host gets 421.
+- A request whose host equals `NODEHUB_ORIGIN_HOST` is accepted only when
+  `x-nodehub-origin-auth` matches the secret, compared in constant time with
+  WebCrypto (SHA-256 of both sides, then XOR). Anything else is a bare 421,
+  identical to a foreign host. The header has no effect on the canonical host or
+  any other host, and is stripped before the BFF sees the request.
+- An authenticated request is rewritten to the canonical origin before the BFF
+  runs: URL host and `Host` header become the canonical host, so the
+  allowed-origin lookup, CSRF/Origin checks, `__Host-` cookies and the SIWE
+  message behave identically to a direct canonical request. The browser's
+  `Origin` and `Cookie` headers pass through untouched, so Vercel must forward
+  them.
+- Client IP: only for authenticated requests, a valid single IPv4/IPv6
+  `x-nodehub-client-ip` replaces `cf-connecting-ip` (which would otherwise be
+  Vercel's egress address). An invalid value (list, port, brackets, garbage)
+  falls back to the existing behaviour. On every other request the header is
+  ignored. This is the single helper `canonicalizeProxiedRequest`.
+- On the origin host only `/api/*` and `/widget.js` reach the BFF; every other
+  path (entry documents, `/assets/*`, `robots.txt`, ...) returns 404 because
+  Vercel serves them.
+- `scheduled` and `queue` handlers are unchanged.
+
+### Release order
+
+1. Serg sets `NODEHUB_ORIGIN_SECRET` as a Worker secret on `nodehub` (outside
+   the repository), and the same value in the Vercel project.
+2. Merge this change.
+3. Run the existing manual Workers Builds trigger for the merged SHA; the
+   deploy attaches the `origin.manage.unetworknodes.io` custom domain.
+4. Confirm `cf:smoke` against `https://manage.unetworknodes.io` is green, and
+   that `https://origin.manage.unetworknodes.io/api/health` returns 421 without
+   the `x-nodehub-origin-auth` header.
+
+Until the secret exists the origin host answers 421 to every request (the
+feature needs both variables). The origin hostname was NXDOMAIN with no CAA
+records before this change; the custom domain creates the DNS record itself.
+`origin.manage.unetworknodes.io` is a two-level subdomain, which a
+`*.unetworknodes.io` Universal certificate does not cover, so confirm on
+readback that the custom domain's own certificate is active before pointing
+Vercel at it.
 
 ### The retired Vercel project
 

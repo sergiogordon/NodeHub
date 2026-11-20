@@ -1,0 +1,27 @@
+{
+  "baselineSource": "83db5e28f30f8b2db018de15e406cd98f7414b7e",
+  "purpose": "Accept the authenticated Vercel front-door proxy on a separate origin host. Off unless NODEHUB_ORIGIN_HOST and NODEHUB_ORIGIN_SECRET are both set.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/runtime/cloudflare-runtime.mjs",
+    "server/runtime/origin-proxy.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/runtime/origin-proxy.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/runtime/cloudflare-runtime.mjs": {
+        "before": "e9921b59e29da53c47e06d7324737e1e9acaffc7b63533ae69b225e7a04b5817",
+        "after": "ce70993dcdf1022e50847b27f7674024ecfc70721d2e5f249b7b3591dc7b302f"
+      },
+      "server/runtime/origin-proxy.mjs": {
+        "before": null,
+        "after": "77f67612f419ce4836a4437d500d7f33196d288df33838640146480cdc530efd"
+      }
+    }
+  }
+}

@@ -299,6 +299,32 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     assert.equal(foreign.status, 421);
   });
 
+  it("an authenticated origin-host proxy request gets the same SIWE message, __Host- cookie and origin checks", async () => {
+    const ORIGIN_HOST = "origin.unetworknodes.test";
+    const proxyEnv = { ...env, NODEHUB_ORIGIN_HOST: ORIGIN_HOST, NODEHUB_ORIGIN_SECRET: "route-test-origin-secret" };
+    const viaProxy = (path, { headers = {}, ...rest } = {}) => worker.fetch(new Request(`https://${ORIGIN_HOST}${path}`, {
+      ...rest,
+      headers: { ...headers, "x-nodehub-origin-auth": "route-test-origin-secret", "x-nodehub-client-ip": "198.51.100.20" },
+    }), proxyEnv);
+    const body = JSON.stringify({ address: account.address, chainId: CHAIN_ID });
+    const direct = await call(env, "/api/auth/challenge", { method: "POST", clientIp: "203.0.113.50", headers: { origin: WORKER_ORIGIN, "content-type": "application/json" }, body });
+    const proxied = await viaProxy("/api/auth/challenge", { method: "POST", headers: { origin: WORKER_ORIGIN, "content-type": "application/json" }, body });
+    assert.equal(proxied.status, 200, await proxied.clone().text());
+    const stable = (message) => message.replace(/^Nonce: .*$/m, "").replace(/^Issued At: .*$/m, "").replace(/^Expiration Time: .*$/m, "").replace(/^Not Before: .*$/m, "");
+    assert.equal(stable((await proxied.json()).message), stable((await direct.json()).message), "SIWE domain/uri/statement are identical");
+    assert.equal(proxied.headers.getSetCookie().length, 1);
+    assert.match(proxied.headers.getSetCookie()[0], /^__Host-nodehub_challenge=/);
+    assert.doesNotMatch(proxied.headers.getSetCookie()[0], /Domain=/i);
+    // A cross-origin Origin header is still refused, exactly as on the canonical host.
+    const crossOrigin = await viaProxy("/api/auth/challenge", { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" }, body });
+    const crossOriginDirect = await call(env, "/api/auth/challenge", { method: "POST", clientIp: "203.0.113.51", headers: { origin: "https://evil.example", "content-type": "application/json" }, body });
+    assert.equal(crossOrigin.status, crossOriginDirect.status);
+    assert.notEqual(crossOrigin.status, 200);
+    // No secret: refused like a foreign host.
+    const unauthenticated = await worker.fetch(new Request(`https://${ORIGIN_HOST}/api/health`), proxyEnv);
+    assert.equal(unauthenticated.status, 421);
+  });
+
   it("POST /api/auth/challenge issues a SIWE challenge cookie through the Worker", async () => {
     const callsBefore = upstreamCalls.length;
     const response = await call(env, "/api/auth/challenge", {
