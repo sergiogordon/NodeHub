@@ -29,7 +29,7 @@ export default [
     },
   },
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: ["src/**/*.{ts,tsx}", "middleware.ts"],
     languageOptions: { parser: tseslint.parser, globals: globals.browser, parserOptions: { ecmaFeatures: { jsx: true } } },
     // TypeScript's strict compiler handles names and types. These rules catch
     // control-flow and syntax mistakes without duplicating compiler diagnostics.

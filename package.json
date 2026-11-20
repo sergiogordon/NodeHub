@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server/production.mjs",
-    "lint": "eslint src server scripts",
+    "lint": "eslint src server scripts middleware.ts",
     "typecheck": "tsc --noEmit",
     "dev": "vite",
     "dev:bff": "node server/index.mjs",
@@ -15,6 +15,9 @@
     "dev:bff:fixture": "BFF_MODE=fixture node server/index.mjs",
     "dev:bff:demo": "BFF_MODE=fixture BFF_DEMO_SESSION=1 node server/index.mjs",
     "build": "tsc --noEmit && vite build",
+    "build:vercel": "npm run build && cp dist/index.html dist/404.html",
+    "vercel:config": "node scripts/vercel-config.mjs",
+    "parity:vercel": "node scripts/vercel-parity-check.mjs",
     "preview": "vite preview",
     "test:bff": "node --experimental-strip-types --test --test-concurrency=4 server/*.test.mjs server/storage/*.test.mjs server/support-providers/*.test.mjs",
     "test:ci": "node --test --test-concurrency=4 scripts/*.test.mjs",
@@ -51,6 +54,7 @@
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.3",
+    "@vercel/functions": "^3.11.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "jpeg-js": "0.4.4",
