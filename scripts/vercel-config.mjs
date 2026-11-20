@@ -7,6 +7,7 @@
 //   node scripts/vercel-config.mjs --check  # exit 1 if vercel.json is stale
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { HSTS_MAX_AGE } from "../server/runtime/node-runtime.mjs";
 import { contentSecurityPolicy } from "../server/static-policy.mjs";
 
 const h = (key, value) => ({ key, value });
@@ -18,7 +19,7 @@ export const SECURITY_HEADERS = Object.freeze([
   h("x-frame-options", "DENY"),
   h("permissions-policy", "camera=(), geolocation=(), microphone=()"),
   h("content-security-policy", contentSecurityPolicy([])),
-  h("strict-transport-security", "max-age=63072000"),
+  h("strict-transport-security", HSTS_MAX_AGE),
 ]);
 
 // Mirrors ROOT_ASSETS in the Worker runtime.

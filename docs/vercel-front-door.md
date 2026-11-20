@@ -41,7 +41,7 @@ npm run parity:vercel -- https://manage.unetworknodes.io https://<vercel-deploym
 It compares status plus content-type, cache-control, CSP, HSTS, nosniff, referrer-policy,
 frame-options and permissions-policy for `/`, a hashed `/assets/*` file, `/robots.txt`, `/sitemap.xml`,
 `/llms.txt`, `/api/health` and `/does-not-exist`, and exits non-zero on any difference.
-Expect an HSTS diff if the Cloudflare zone does not already send it.
+HSTS on Vercel uses the Worker's `HSTS_MAX_AGE` (imported from `server/runtime/node-runtime.mjs`), so it should match.
 
 ## Rollback
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { HSTS_MAX_AGE } from "../server/runtime/node-runtime.mjs";
 import { contentSecurityPolicy } from "../server/static-policy.mjs";
 import { buildVercelConfig, renderVercelConfig } from "./vercel-config.mjs";
 
@@ -19,7 +20,7 @@ test("vercel CSP equals the Worker's hash-less policy", () => {
   assert.equal(header(rule, "x-content-type-options"), "nosniff");
   assert.equal(header(rule, "x-frame-options"), "DENY");
   assert.equal(header(rule, "referrer-policy"), "no-referrer");
-  assert.ok(header(rule, "strict-transport-security")?.startsWith("max-age="));
+  assert.equal(header(rule, "strict-transport-security"), HSTS_MAX_AGE);
   assert.match(contentSecurityPolicy([]), /frame-ancestors 'none'/);
 });
 
