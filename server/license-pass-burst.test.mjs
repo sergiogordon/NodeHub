@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { verifyCCVAdmission } from './license-pass-admission.mjs';
+import { hashLicensePassToken } from './license-pass.mjs';
 import { d1ReadyHarness, openWalletPass, SITE } from './test-fixtures/license-pass-burst.mjs';
 
 async function configure(h, limit = 50) {
   const pass = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: h.rows.size });
   await h.feature.setReadyLeaseLimitAutomation({ tenantId: h.tenantId, widgetName: pass.widget.name, readyLeaseLimit: limit, expectedRevision: pass.widget.revision });
   const config = await h.store.readConfigByWidget(pass.widget.widgetId);
-  return { ...pass, admit: (requestKey,email) => h.admissions.set(requestKey,{ email, tenantId:h.tenantId, widgetId:pass.widget.widgetId, tokenHash:config.tokenHash }) };
+  return { ...pass, widget: { ...pass.widget, revision: config.revision }, admit: (requestKey,email) => h.admissions.set(requestKey,{ email, tenantId:h.tenantId, widgetId:pass.widget.widgetId, tokenHash:config.tokenHash }) };
 }
 
 async function stock(h, pass, count) {
@@ -577,4 +579,92 @@ fixture('D1 fifty independent store instances fulfill fifty independently admitt
  assert.equal(new Set(results.map(row=>row.data.leaseCode)).size,50);
  assert.equal(h.metrics.createAttempts,0);
  assert.equal(h.metrics.sessions,0);
+});
+
+const overlapAction = (h, widget, action, feature = h.feature) => feature.ownerPassUpdate({ tenantId: h.tenantId }, {
+  action, widgetId: widget.widgetId, expectedRevision: widget.revision,
+});
+
+fixture("overlap credentials claim separate stock and replay the same request against one widget", { licenseCount: 2 }, async (h, pass) => {
+  await stock(h, pass, 2);
+  const { data } = await overlapAction(h, pass.widget, "issue-overlap");
+  const hash = await hashLicensePassToken(data.token);
+  const feature = h.newFeature({
+    verifyReadyAdmission: demand => verifyCCVAdmission(demand, async () => Response.json({
+      version: 1, admitted: true, widgetTokenHash: hash,
+    })),
+  });
+  const first = { ...body(pass, 1), requestKey: crypto.randomUUID() };
+  const second = { ...body(pass, 2), requestKey: crypto.randomUUID(), widgetId: undefined, token: data.token };
+  const primary = await feature.request(first, options);
+  const secondary = await feature.request(second, options);
+  assert.ok(primary.data.leaseCode !== secondary.data.leaseCode);
+  const replay = await feature.recoverAssignedRequest({ ...first, token: data.token, widgetId: undefined }, options);
+  assert.ok(replay.data.leaseCode === primary.data.leaseCode);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_reservations WHERE widget_id = ?").bind(pass.widget.widgetId).first()).n, 2);
+  assert.ok(!JSON.stringify(await feature.ownerList({ tenantId: h.tenantId })).includes(data.token));
+});
+
+fixture("a secondary credential and a CCV proof for a different widget cannot cross widget boundaries", { licenseCount: 2 }, async (h, pass) => {
+  await stock(h, pass, 1);
+  const second = await openWalletPass(h.feature, { tenantId: h.tenantId, inventoryLimit: h.rows.size });
+  const { data } = await overlapAction(h, second.widget, "issue-overlap");
+  const otherHash = await hashLicensePassToken(data.token);
+  const feature = h.newFeature({
+    verifyReadyAdmission: demand => verifyCCVAdmission(demand, async () => Response.json({
+      version: 1, admitted: true, widgetTokenHash: otherHash,
+    })),
+  });
+  const request = { ...body(pass, 1), requestKey: crypto.randomUUID() };
+  await assert.rejects(() => feature.request({ ...request, token: data.token }, options), { code: "LICENSE_PASS_TOKEN_INVALID" });
+  await assert.rejects(() => feature.request(request, options), { code: "LICENSE_PASS_ADMISSION_REQUIRED" });
+  const config = await h.store.readConfigByWidget(pass.widget.widgetId);
+  await assert.rejects(() => h.store.writeDefinition({ ...config, tokenHash: otherHash }, config.revision), /license_pass_widget_credential_conflict/);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS n FROM license_pass_reservations").first()).n, 0);
+});
+
+fixture("drop and promote retire only the intended credential and preserve publish and bind behavior", { licenseCount: 1 }, async (h, pass) => {
+  const events = [];
+  const feature = h.newFeature({ auditLog: { record: event => events.push(event) } });
+  const find = async token => h.store.readConfigByTokenHash(await hashLicensePassToken(token));
+  const action = (widget, name) => overlapAction(h, widget, name, feature);
+  const attempts = await Promise.allSettled([action(pass.widget, "issue-overlap"), action(pass.widget, "issue-overlap")]);
+  assert.equal(attempts.filter(result => result.status === "rejected" && ["LICENSE_PASS_EDIT_CONFLICT", "LICENSE_PASS_OVERLAP_CONFLICT"].includes(result.reason.code)).length, 1);
+  const overlap = attempts.find(result => result.status === "fulfilled").value.data;
+  await assert.rejects(() => action(overlap.widget, "issue-overlap"), { code: "LICENSE_PASS_OVERLAP_CONFLICT" });
+  const dropped = (await action(overlap.widget, "drop-secondary")).data;
+  assert.equal(dropped.token, null);
+  assert.equal(dropped.widget.hasSecondaryToken, false);
+  assert.equal(await find(overlap.token), null);
+  assert.equal((await find(pass.token)).widgetId, pass.widget.widgetId);
+
+  const next = (await action(dropped.widget, "issue-overlap")).data;
+  await assert.rejects(() => feature.ownerPassUpdate({ tenantId: h.tenantId }, {
+    action: "bind-token", widgetId: next.widget.widgetId, expectedRevision: next.widget.revision, token: next.token,
+  }), { code: "LICENSE_PASS_TOKEN_INVALID" });
+  const rotated = (await action(next.widget, "publish")).data;
+  assert.equal(await find(pass.token), null);
+  assert.equal((await find(rotated.token)).widgetId, pass.widget.widgetId);
+  assert.equal((await find(next.token)).widgetId, pass.widget.widgetId);
+  const stale = await h.store.readConfigByWidget(rotated.widget.widgetId);
+  const promoted = (await action(rotated.widget, "promote-secondary")).data;
+  assert.equal(await h.store.writeDefinition({ ...stale, name: "Stale edit" }, stale.revision, { expectedTokenHash: stale.tokenHash }), false);
+  assert.equal(promoted.token, null);
+  assert.equal(promoted.widget.hasSecondaryToken, false);
+  assert.equal(promoted.widget.revision, rotated.widget.revision);
+  assert.equal(await find(rotated.token), null);
+  assert.equal((await find(next.token)).widgetId, pass.widget.widgetId);
+  assert.deepEqual(events.filter(event => event.eventType === "license_pass_widget_credentials_updated").map(event => event.metadata),
+    ["issue-overlap", "drop-secondary", "issue-overlap", "promote-secondary"].map(action => ({ action })));
+});
+
+fixture("a same-tenant non-owner cannot issue, promote or drop overlap credentials", { licenseCount: 1 }, async (h, pass) => {
+  const { data: overlap } = await overlapAction(h, pass.widget, "issue-overlap");
+  const feature = h.newFeature({
+    sessions: { requireSession: async () => ({ tenantId: h.tenantId, subjectId: "non-owner", walletAddress: h.ownerWallet }) },
+  });
+  for (const action of ["issue-overlap", "promote-secondary", "drop-secondary"]) {
+    await assert.rejects(() => overlapAction(h, overlap.widget, action, feature), { code: "LICENSE_PASS_OWNER_REQUIRED" });
+  }
+  assert.equal((await h.feature.ownerList({ tenantId: h.tenantId })).data.widget.hasSecondaryToken, true);
 });

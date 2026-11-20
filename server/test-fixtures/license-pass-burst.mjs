@@ -158,7 +158,7 @@ export function d1ReadyHarness({ licenseCount = 4, failLicenseIds = new Set(), r
   return {
     feature, env:dependencies.env,
     tenantId, ownerWallet, leases, faults, admissions, failLicenseIds, now: () => clock,
-    newFeature: () => createLicensePass(dependencies),
+    newFeature: (overrides = {}) => createLicensePass({ ...dependencies, ...overrides }),
     newIsolate: () => createLicensePass({ ...dependencies, store:createD1LicensePassStore({db,storageKey}) }),
     metrics,
     resetMetrics: () => { for (const key in metrics) metrics[key] = 0; },

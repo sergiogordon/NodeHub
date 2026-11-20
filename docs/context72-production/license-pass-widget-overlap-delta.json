@@ -1,0 +1,73 @@
+{
+  "baselineSource": "30ac74550efa5fca28a1144ea429bc274f962a90",
+  "purpose": "Keep two active License Pass widget credentials during CCV cutover.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/license-pass-admission.mjs",
+    "server/license-pass.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0065_license_pass_widget_overlap.sql",
+      "sha256": "ef64c3d01ee675a69a1b6e68e37b1d32763bc1dbb92de678816b4625f0175b8c"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "ff4b5191ec731a6e0690a226c5d3c306a355fd9a8e2c77c27cdc8dfa80906755",
+        "after": "28366c6ab93fd2fc6bab38c9a34ca7803bc0c5c456dece4117d2e7f039dc6b28"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4",
+        "after": "4af25a6844cff3c93969aa16f692797cb2b53f3f756c75a0384fc9b48131500d"
+      },
+      "server/license-pass.mjs": {
+        "before": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd",
+        "after": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "32e61f6c5b73c8734c0885efb7cb7714f3b1e0f0e002bec5ac3f14ebabb2720d",
+        "after": "45b0eabfae46cbe0d428cdafc93ce9da1432d39d2b8299743d1b00d0e4eea526"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-admission.mjs": {
+        "before": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4",
+        "after": "4af25a6844cff3c93969aa16f692797cb2b53f3f756c75a0384fc9b48131500d"
+      },
+      "server/license-pass.mjs": {
+        "before": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd",
+        "after": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/audit-log.mjs": {
+        "before": "ff4b5191ec731a6e0690a226c5d3c306a355fd9a8e2c77c27cdc8dfa80906755",
+        "after": "28366c6ab93fd2fc6bab38c9a34ca7803bc0c5c456dece4117d2e7f039dc6b28"
+      },
+      "server/license-pass-admission.mjs": {
+        "before": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4",
+        "after": "4af25a6844cff3c93969aa16f692797cb2b53f3f756c75a0384fc9b48131500d"
+      },
+      "server/license-pass.mjs": {
+        "before": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd",
+        "after": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-admission.mjs": {
+        "before": "8f59ed8589f410df71183e3aeab36d4f70a6b9f8b44c962df96aecaaba134af4",
+        "after": "4af25a6844cff3c93969aa16f692797cb2b53f3f756c75a0384fc9b48131500d"
+      },
+      "server/license-pass.mjs": {
+        "before": "d9cec830a843ea804a47a24bf002ecaa0c735293e00943b17e60d616fb9228fd",
+        "after": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf"
+      }
+    }
+  }
+}

@@ -106,6 +106,7 @@ describe("audit boundary", () => {
       "billing_action",
       "authorization_denied",
       "license_pass_published",
+      "license_pass_widget_credentials_updated",
       "license_pass_pool_updated",
       "license_pass_ready_limit_updated",
       "license_pass_generation_refused",
