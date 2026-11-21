@@ -73,7 +73,7 @@
  * deliberately unused.
  */
 import { LICENSE_INDEX_MAX_RECORDS } from "../license-directory.mjs";
-import { parseStorageKey } from "./cloudflare-crypto.mjs";
+import { isStorageKeyring, parseStorageKey } from "./cloudflare-crypto.mjs";
 
 /**
  * Records per stored chunk, and the number the migration's chunk-index bound is
@@ -312,7 +312,7 @@ export function createD1LicenseIndexStore({
   // encrypted, so the key is never used after it is validated.
   if (storageKey !== undefined && storageKey !== null) {
     const rawKey = typeof storageKey === "string" ? parseStorageKey(storageKey) : storageKey;
-    if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
+    if (!isStorageKeyring(rawKey) && (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32)) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
   }
   if (!Number.isSafeInteger(maxRecords) || maxRecords < RECORDS_PER_CHUNK || maxRecords > LICENSE_INDEX_MAX_RECORDS) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
   if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 60_000) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");

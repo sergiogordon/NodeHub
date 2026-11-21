@@ -67,7 +67,8 @@
  * The statement constants live at module scope and are prepared per call, so the
  * adapter owns no state of its own.
  */
-import { deriveStorageKey, deriveHmacKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+import { deriveStorageKey, deriveHmacKey, isStorageKeyring, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 import { normalizePassPolicy, normalizeWalletInventoryPolicy, validatedPassTerms, normalizedWalletAddress } from "../license-pass-policy.mjs";
 import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT } from "../license-pass-inventory.mjs";
 import { ProviderError } from "../provider-http.mjs";
@@ -1355,7 +1356,9 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
   // credential from reaching the database in the clear.
   let rawKey = null;
   if (storageKey !== undefined && storageKey !== null) {
-    if (typeof storageKey !== "string") throw invalid();
+    // The Secret string, or the rotation keyring built from it and
+    // NODEHUB_STORAGE_KEY_NEXT; nothing else is key material here.
+    if (typeof storageKey !== "string" && !isStorageKeyring(storageKey)) throw invalid();
     // `parseStorageKey` is the one validator for the Worker Secret format, and
     // its own code is reported as this store's storage code so a caller can
     // branch on one value for every malformed option this factory refuses.
@@ -1364,7 +1367,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     } catch {
       throw invalid();
     }
-    if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw invalid();
+    if (!isStorageKeyring(rawKey) && (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32)) throw invalid();
   }
 
   // One derivation per instance, memoized as a promise so concurrent first uses
@@ -3667,7 +3670,19 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return resumeReadyLeaseClaim({ tenantId, widgetId, reservationId, updatedAt });
   }
 
+  // `lease_code` is the only envelope column, in two tables, each bound to its
+  // own row identity. The reissue lock compares a reservation's stored
+  // envelope; a re-key landing inside that window only makes the lock attempt
+  // report REISSUE_BUSY, which is the retryable answer it already has.
+  const rekeying = rekeyMethods(db, [
+    createRekeyTarget({ db, name: "license_pass_reservations", table: "license_pass_reservations", key: async () => leaseCodeKey(),
+      columns: [{ name: "lease_code", aad: row => leaseCodeAad(row.tenant_id, row.reservation_id) }] }),
+    createRekeyTarget({ db, name: "license_pass_ready_leases", table: "license_pass_ready_leases", key: async () => leaseCodeKey(),
+      columns: [{ name: "lease_code", aad: row => readyLeaseAad(row.tenant_id, row.entry_id) }] }),
+  ]);
+
   return {
+    ...rekeying,
     listDefinitions,
     listOpenScalableWidgetDefinitions,
     durable: true,

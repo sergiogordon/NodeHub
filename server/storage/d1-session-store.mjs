@@ -49,7 +49,8 @@
  * another session (or the other token column) fails to decrypt instead of
  * silently becoming that session's token.
  */
-import { deriveStorageKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+import { deriveStorageKey, isStorageKeyring, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 import { ProviderError } from "../provider-http.mjs";
 
 /**
@@ -354,7 +355,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
   if (storageKey === undefined || storageKey === null) throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
   const rawKey = typeof storageKey === "string" ? parseStorageKey(storageKey) : storageKey;
-  if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
+  if (!isStorageKeyring(rawKey) && (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32)) throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
   if (!Number.isSafeInteger(keyVersion) || keyVersion <= 0) throw new Error("WALLET_SESSION_STORAGE_KEY_VERSION_INVALID");
 
   const challenges = new WorkingSet();
@@ -1172,7 +1173,21 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     }
   }
 
+  // The two token columns are sealed under different purpose keys, so each
+  // column names its own. A rotation that lands between a guarded refresh's
+  // read and its `encrypted_refresh_token = ?` update makes that one update
+  // miss, which the flush already reports as SIGN_IN_REQUIRED.
+  const rekeying = rekeyMethods(db, [
+    createRekeyTarget({ db, name: "auth_challenges", table: "auth_challenges",
+      columns: [{ name: "message", key: () => derivedKey(MESSAGE_LABEL), aad: row => challengeAad(row.id) }] }),
+    createRekeyTarget({ db, name: "sessions", table: "sessions", columns: [
+      { name: "encrypted_access_token", key: () => derivedKey(ACCESS_LABEL), aad: row => tokenAad(row.id, "access_token") },
+      { name: "encrypted_refresh_token", key: () => derivedKey(REFRESH_LABEL), aad: row => tokenAad(row.id, "refresh_token") },
+    ] }),
+  ]);
+
   return Object.freeze({
+    ...rekeying,
     challenges,
     sessions,
     persist,

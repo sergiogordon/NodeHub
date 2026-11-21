@@ -28,6 +28,11 @@ test("the Cloudflare deployment proves durable storage with a D1 binding plus th
   assert.throws(() => assertProductionConfig({ ...workerEnv, AUTOMATION_QUEUE: undefined }, config), /AUTOMATION_QUEUE_REQUIRED/);
   assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: undefined }, config), /ENCRYPTED_STORAGE_REQUIRED/);
   assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: "e".repeat(63) }, config), /ENCRYPTED_STORAGE_REQUIRED/);
+  // Storage key rotation: a malformed new key, or a "rotation" to the same
+  // key, is refused; a malformed old key next to a new one is refused too.
+  assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY_NEXT: "e".repeat(63) }, config), /ENCRYPTED_STORAGE_REQUIRED/);
+  assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY_NEXT: workerEnv.NODEHUB_STORAGE_KEY }, config), /ENCRYPTED_STORAGE_REQUIRED/);
+  assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: "e".repeat(63), NODEHUB_STORAGE_KEY_NEXT: "f".repeat(64) }, config), /ENCRYPTED_STORAGE_REQUIRED/);
   assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_DEPLOYMENT: "something-else" }, config), /LIVE_MODE_LOCAL_ONLY/);
   assert.throws(() => assertProductionConfig(workerEnv, { ...config, allowedOrigins: ["http://app.nodehub.example"] }), /HTTPS_REQUIRED/);
   assert.throws(() => assertProductionConfig(workerEnv, { ...config, demoSessionEnabled: true }), /FORBIDDEN/);
@@ -56,6 +61,10 @@ test("the Cloudflare deployment is accepted only because every store access cont
   assert.equal(DURABLE_TENANT_DIRECTORY, true);
   assert.equal(DURABLE_EARNING_HISTORY, true);
   assert.doesNotThrow(() => assertProductionConfig(workerEnv, config));
+  // A storage key rotation (old + new key) and the post-migration next-only
+  // shape are both encrypted storage.
+  assert.doesNotThrow(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY_NEXT: "f".repeat(64) }, config));
+  assert.doesNotThrow(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: undefined, NODEHUB_STORAGE_KEY_NEXT: "f".repeat(64) }, config));
 });
 
 test("the durability gate refuses the Cloudflare shape while a store is not durable", () => {

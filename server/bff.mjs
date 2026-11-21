@@ -26,6 +26,8 @@ import { automationRouteErrorResponse } from "./automation-route-error.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { storageKeyFromEnv } from "./storage/cloudflare-crypto.mjs";
+import { STORAGE_REKEY_ROUTE, handleStorageRekeyRequest } from "./storage-rekey.mjs";
 import { createD1AuthSecurityStore } from "./storage/d1-auth-security-store.mjs";
 import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
@@ -439,12 +441,14 @@ function d1DatabaseFromEnv(env) {
 /**
  * The Cloudflare profile keeps one Worker Secret and derives a per-purpose key
  * from it, so the same 64-hex-character material the Node profile uses for
- * `*_STORE_KEY` works here without a second secret format.
+ * `*_STORE_KEY` works here without a second secret format. With only
+ * `NODEHUB_STORAGE_KEY` set this is that string, unchanged. During a key
+ * rotation (`NODEHUB_STORAGE_KEY_NEXT`) it is the keyring every store accepts:
+ * new writes are sealed under the new key and old rows stay readable until
+ * the operator re-key has rewritten them (see `server/storage-rekey.mjs`).
  */
 function requireStorageKey(env) {
-  const value = env.NODEHUB_STORAGE_KEY;
-  if (typeof value !== "string" || !/^[a-f0-9]{64}$/i.test(value)) throw new Error("NODEHUB_STORAGE_KEY_REQUIRED");
-  return value;
+  return storageKeyFromEnv(env);
 }
 
 /**
@@ -2487,7 +2491,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     // This bearer-only endpoint does not participate in browser CORS.
-    if ([LICENSE_PASS_OPERATOR_REVOKE_ROUTE, '/api/operator/license-pass/bulk-revoke'].includes(url.pathname) && req.method === "OPTIONS") {
+    if ([LICENSE_PASS_OPERATOR_REVOKE_ROUTE, '/api/operator/license-pass/bulk-revoke', STORAGE_REKEY_ROUTE].includes(url.pathname) && req.method === "OPTIONS") {
       json(res, 405, { status: "refused", reasonCode: "METHOD_NOT_ALLOWED", old_code_rejection: "unverified" }, requestId);
       return;
     }
@@ -4327,6 +4331,23 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : 'BULK_REQUEST_UNAVAILABLE';
         json(res, Number.isInteger(error?.status) ? error.status : 503, errorBody(code), requestId);
       }
+      return;
+    }
+
+    // Bearer-only storage re-key (NODEHUB_OPERATOR_REKEY_TOKEN_SHA256). It
+    // touches only encrypted D1 columns, answers names and counts, and is
+    // disabled unless its own token hash is configured.
+    if (url.pathname === STORAGE_REKEY_ROUTE) {
+      const { status, body } = await handleStorageRekeyRequest({
+        method: req.method,
+        authorization: req.headers.authorization,
+        contentType: req.headers["content-type"],
+        hasQuery: [...url.searchParams.keys()].length > 0,
+        readBody: () => readJsonBody(req, 4096),
+        env,
+        fixture: fixtureRequest,
+      });
+      json(res, status, body, requestId);
       return;
     }
 

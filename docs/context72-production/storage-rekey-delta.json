@@ -1,0 +1,273 @@
+{
+  "baselineSource": "46ef8d46d7463ed8673f3fb4c59fc7545c05466d",
+  "purpose": "Storage key rotation inside the Worker: v2 envelopes under NODEHUB_STORAGE_KEY_NEXT, v1 still readable with NODEHUB_STORAGE_KEY, next-only mode rejects v1, per-store rekey() targets and the bearer-only /api/operator/storage/rekey route (NODEHUB_OPERATOR_REKEY_TOKEN_SHA256).",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/broadcast-community-production-api.mjs",
+    "server/owner-community-policy.mjs",
+    "server/owner-context72-broadcast-community-production-api.mjs",
+    "server/owner-manual-production-worker.mjs",
+    "server/production-config.mjs",
+    "server/storage-rekey.mjs",
+    "server/storage/cloudflare-crypto.mjs",
+    "server/storage/d1-auth-security-store.mjs",
+    "server/storage/d1-broadcast-community-store.mjs",
+    "server/storage/d1-community-generation-budget.mjs",
+    "server/storage/d1-earning-history-store.mjs",
+    "server/storage/d1-fleet-scan-store.mjs",
+    "server/storage/d1-lease-extension-store.mjs",
+    "server/storage/d1-license-index-store.mjs",
+    "server/storage/d1-license-pass-store.mjs",
+    "server/storage/d1-luna-guides.mjs",
+    "server/storage/d1-luna-knowledge.mjs",
+    "server/storage/d1-messaging-outbox.mjs",
+    "server/storage/d1-rekey.mjs",
+    "server/storage/d1-session-store.mjs",
+    "server/storage/d1-support-ai-settings.mjs",
+    "server/storage/d1-support-brain-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/storage-rekey.mjs",
+    "server/storage/d1-rekey.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "85b0b33eb8815f7a1f44a0e17cdf583cc763ff1ba52b318fcec29726ac540855",
+        "after": "f23906c017e934bf6da001ed73f45e1d912e1eb69d3d5b86fa7a405ab92c5f6f"
+      },
+      "server/owner-community-policy.mjs": {
+        "before": null,
+        "after": "4d0e8b43221c632400caf41b17b2c1230fdac38d8e16925c01b1b78d3ee18d2a"
+      },
+      "server/production-config.mjs": {
+        "before": "0493d5624c2eedc8d4855397e3c7fa49dbf844d2d1b4928c6cc63a2b9e7cbac9",
+        "after": "33d046b40feb914bc320fc5b6812d187bf0bf3407bd90c099e7cd854b8655118"
+      },
+      "server/storage-rekey.mjs": {
+        "before": null,
+        "after": "bd512f8f1b78ee1aa7632528106a3bebda3a9d515d6af7b952fefb8742f63090"
+      },
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161",
+        "after": "1b438da98096b92ae5da51f15bf44e1f941b1296495958ec86d35e206300cd4b"
+      },
+      "server/storage/d1-auth-security-store.mjs": {
+        "before": "332d24c3d2b1083a9e09d50c5faab4dd5bbc8cb145db26bbadd943e44db32780",
+        "after": "00c3d40e163a5903068890518f0ecc66ae6f08a36440001a63b52b3dddd54884"
+      },
+      "server/storage/d1-broadcast-community-store.mjs": {
+        "before": "3422d82b56353b163c9aa7bf9a32d1207fdaf08338754f907d0cc6616352d7b9",
+        "after": "97976d66b18877292cf50fe92e0abb7bd058d24a833c208df65daf23e3d3da4d"
+      },
+      "server/storage/d1-community-generation-budget.mjs": {
+        "before": null,
+        "after": "82419aa07144672ac6295c2b939ddd3bf9ac6173bee290db18415df36fcb4c32"
+      },
+      "server/storage/d1-earning-history-store.mjs": {
+        "before": "8e5d223ead039fd9479bf7abfd8bbd7e47de9fae391c32dfeb57f21e8516e97a",
+        "after": "e1f4f78e17cf57f7d8eb455a7f81fdf0e8c7fa083232d20b17e0d6182aeb766b"
+      },
+      "server/storage/d1-fleet-scan-store.mjs": {
+        "before": "108e7ea8881ab9956ed3006ce4793886d0c05f635cc8aa2fe2585236fb038449",
+        "after": "f0fd77933907c36ab22b948feefc726c494b1eef82fec350af47df168c73d1f5"
+      },
+      "server/storage/d1-lease-extension-store.mjs": {
+        "before": "fc50da0ae3f9dd88bee4f6a2eaec3f48a83d202da047c2338e7dcd831e0433e3",
+        "after": "1872170b5282405dbec9de9e28767bcf94fdd1a31566bd0b38f07a50a02b1ac0"
+      },
+      "server/storage/d1-license-index-store.mjs": {
+        "before": "90b734494a78f42916571b7d73732c757da61f55983c838dcfdf3db44e7e599a",
+        "after": "d5a8446aacb601e8fc647c822eb292bd3dcfed53bf17ac4d6d7130c2d3474485"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "45b0eabfae46cbe0d428cdafc93ce9da1432d39d2b8299743d1b00d0e4eea526",
+        "after": "6915c91fa976b0ab1d6fb444bdc17a943723e71033a1b453c78bd61c0e6fff0b"
+      },
+      "server/storage/d1-luna-guides.mjs": {
+        "before": "a1f06c25f015f8bbc0f2c8f4a25eaa52f55ae8aa0f6d42f0ea069e959e24e474",
+        "after": "eef2a49c0252d399113691195b8f493c8051eed98a333de5071403ca1a0c8438"
+      },
+      "server/storage/d1-luna-knowledge.mjs": {
+        "before": "b8c645e3d2dbfb7cafb6f10777caa1d8d1106e8546094a449e7cf9ff6e1ded87",
+        "after": "31086ae83fc82bc2b40d85766336fd7a0eb55da3732542a0240c12d49269baa4"
+      },
+      "server/storage/d1-messaging-outbox.mjs": {
+        "before": "1f59c66de4bcd18e1ffcc23532386186dc24e15ad89d04fc78bc7f5a5337213e",
+        "after": "09a13d48e3c0458088afbbe52792705eeb7d9eacc59284a33793d38da095953f"
+      },
+      "server/storage/d1-rekey.mjs": {
+        "before": null,
+        "after": "dfe5fd81cfdfdf7a13af87c024eab29c25019aaa7d130e71cbd9393669212e9a"
+      },
+      "server/storage/d1-session-store.mjs": {
+        "before": "01dec041155dca668d881ea77437e27c9811283b3c8f17345179b7bd0a956f36",
+        "after": "5a520043c50615c5b7a1e514563f80d9a636a96ec256d7676cebad8cf5307a07"
+      },
+      "server/storage/d1-support-ai-settings.mjs": {
+        "before": "b57b7466a21b96082a5c37738f8ed3cb68971dd00bf24d94e8103b9e1655f2d9",
+        "after": "aa824d36f6b2e89f99b18c3f92716a87ac975f4277a1ee718325f3962830e320"
+      },
+      "server/storage/d1-support-brain-store.mjs": {
+        "before": "9507dfd628026c1fee2541b440d52650c16288238dc8f48e86edda547263a62a",
+        "after": "c3d44cebe29baf54d4b9eac08d673b948b1ada3c6ddeb2b3616407b1f2fb9a31"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161",
+        "after": "1b438da98096b92ae5da51f15bf44e1f941b1296495958ec86d35e206300cd4b"
+      },
+      "server/storage/d1-luna-guides.mjs": {
+        "before": "a1f06c25f015f8bbc0f2c8f4a25eaa52f55ae8aa0f6d42f0ea069e959e24e474",
+        "after": "eef2a49c0252d399113691195b8f493c8051eed98a333de5071403ca1a0c8438"
+      },
+      "server/storage/d1-rekey.mjs": {
+        "before": null,
+        "after": "dfe5fd81cfdfdf7a13af87c024eab29c25019aaa7d130e71cbd9393669212e9a"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/broadcast-community-production-api.mjs": {
+        "before": "a1133a8fbfc5c7f732aed8686801526240d9d9929b0b99ae2d891130955a6c9b",
+        "after": "d231d8dc932771ad902bedf0c4f363f6ded8c1943f2204e60bb270efb043d7e5"
+      },
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161",
+        "after": "1b438da98096b92ae5da51f15bf44e1f941b1296495958ec86d35e206300cd4b"
+      },
+      "server/storage/d1-community-generation-budget.mjs": {
+        "before": "acee118f6c66994913dc5df4becde2dfa2ff2d2203e267f2e475245be72f6867",
+        "after": "82419aa07144672ac6295c2b939ddd3bf9ac6173bee290db18415df36fcb4c32"
+      },
+      "server/storage/d1-luna-guides.mjs": {
+        "before": "a1f06c25f015f8bbc0f2c8f4a25eaa52f55ae8aa0f6d42f0ea069e959e24e474",
+        "after": "eef2a49c0252d399113691195b8f493c8051eed98a333de5071403ca1a0c8438"
+      },
+      "server/storage/d1-rekey.mjs": {
+        "before": null,
+        "after": "dfe5fd81cfdfdf7a13af87c024eab29c25019aaa7d130e71cbd9393669212e9a"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "85b0b33eb8815f7a1f44a0e17cdf583cc763ff1ba52b318fcec29726ac540855",
+        "after": "f23906c017e934bf6da001ed73f45e1d912e1eb69d3d5b86fa7a405ab92c5f6f"
+      },
+      "server/broadcast-community-production-api.mjs": {
+        "before": "a1133a8fbfc5c7f732aed8686801526240d9d9929b0b99ae2d891130955a6c9b",
+        "after": "d231d8dc932771ad902bedf0c4f363f6ded8c1943f2204e60bb270efb043d7e5"
+      },
+      "server/owner-context72-broadcast-community-production-api.mjs": {
+        "before": "e46c0aaf5ea213a7010cdd527fd8d6fa307ac5fb2f5f7da4adf91c4a0b21ac62",
+        "after": "9a9754919b5b10626ff0142d8f77f2fde1df5d15dd0f8c77f7f1722a1f5c6dac"
+      },
+      "server/owner-manual-production-worker.mjs": {
+        "before": "6f0c56f3072b025a3929b4b0c8ae819f676ef6df9a5860a3ea2e6def6a55e235",
+        "after": "9a548ab8e20ba0193b1fe62633c90740c01c5e85e8818f4a3c7a9afbdaa0e287"
+      },
+      "server/production-config.mjs": {
+        "before": "0493d5624c2eedc8d4855397e3c7fa49dbf844d2d1b4928c6cc63a2b9e7cbac9",
+        "after": "33d046b40feb914bc320fc5b6812d187bf0bf3407bd90c099e7cd854b8655118"
+      },
+      "server/storage-rekey.mjs": {
+        "before": null,
+        "after": "bd512f8f1b78ee1aa7632528106a3bebda3a9d515d6af7b952fefb8742f63090"
+      },
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161",
+        "after": "1b438da98096b92ae5da51f15bf44e1f941b1296495958ec86d35e206300cd4b"
+      },
+      "server/storage/d1-auth-security-store.mjs": {
+        "before": "332d24c3d2b1083a9e09d50c5faab4dd5bbc8cb145db26bbadd943e44db32780",
+        "after": "00c3d40e163a5903068890518f0ecc66ae6f08a36440001a63b52b3dddd54884"
+      },
+      "server/storage/d1-broadcast-community-store.mjs": {
+        "before": "3422d82b56353b163c9aa7bf9a32d1207fdaf08338754f907d0cc6616352d7b9",
+        "after": "97976d66b18877292cf50fe92e0abb7bd058d24a833c208df65daf23e3d3da4d"
+      },
+      "server/storage/d1-community-generation-budget.mjs": {
+        "before": "acee118f6c66994913dc5df4becde2dfa2ff2d2203e267f2e475245be72f6867",
+        "after": "82419aa07144672ac6295c2b939ddd3bf9ac6173bee290db18415df36fcb4c32"
+      },
+      "server/storage/d1-earning-history-store.mjs": {
+        "before": "8e5d223ead039fd9479bf7abfd8bbd7e47de9fae391c32dfeb57f21e8516e97a",
+        "after": "e1f4f78e17cf57f7d8eb455a7f81fdf0e8c7fa083232d20b17e0d6182aeb766b"
+      },
+      "server/storage/d1-fleet-scan-store.mjs": {
+        "before": "108e7ea8881ab9956ed3006ce4793886d0c05f635cc8aa2fe2585236fb038449",
+        "after": "f0fd77933907c36ab22b948feefc726c494b1eef82fec350af47df168c73d1f5"
+      },
+      "server/storage/d1-lease-extension-store.mjs": {
+        "before": "fc50da0ae3f9dd88bee4f6a2eaec3f48a83d202da047c2338e7dcd831e0433e3",
+        "after": "1872170b5282405dbec9de9e28767bcf94fdd1a31566bd0b38f07a50a02b1ac0"
+      },
+      "server/storage/d1-license-index-store.mjs": {
+        "before": "90b734494a78f42916571b7d73732c757da61f55983c838dcfdf3db44e7e599a",
+        "after": "d5a8446aacb601e8fc647c822eb292bd3dcfed53bf17ac4d6d7130c2d3474485"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "45b0eabfae46cbe0d428cdafc93ce9da1432d39d2b8299743d1b00d0e4eea526",
+        "after": "6915c91fa976b0ab1d6fb444bdc17a943723e71033a1b453c78bd61c0e6fff0b"
+      },
+      "server/storage/d1-luna-guides.mjs": {
+        "before": "a1f06c25f015f8bbc0f2c8f4a25eaa52f55ae8aa0f6d42f0ea069e959e24e474",
+        "after": "eef2a49c0252d399113691195b8f493c8051eed98a333de5071403ca1a0c8438"
+      },
+      "server/storage/d1-luna-knowledge.mjs": {
+        "before": "b8c645e3d2dbfb7cafb6f10777caa1d8d1106e8546094a449e7cf9ff6e1ded87",
+        "after": "31086ae83fc82bc2b40d85766336fd7a0eb55da3732542a0240c12d49269baa4"
+      },
+      "server/storage/d1-messaging-outbox.mjs": {
+        "before": "1f59c66de4bcd18e1ffcc23532386186dc24e15ad89d04fc78bc7f5a5337213e",
+        "after": "09a13d48e3c0458088afbbe52792705eeb7d9eacc59284a33793d38da095953f"
+      },
+      "server/storage/d1-rekey.mjs": {
+        "before": null,
+        "after": "dfe5fd81cfdfdf7a13af87c024eab29c25019aaa7d130e71cbd9393669212e9a"
+      },
+      "server/storage/d1-session-store.mjs": {
+        "before": "01dec041155dca668d881ea77437e27c9811283b3c8f17345179b7bd0a956f36",
+        "after": "5a520043c50615c5b7a1e514563f80d9a636a96ec256d7676cebad8cf5307a07"
+      },
+      "server/storage/d1-support-ai-settings.mjs": {
+        "before": "b57b7466a21b96082a5c37738f8ed3cb68971dd00bf24d94e8103b9e1655f2d9",
+        "after": "aa824d36f6b2e89f99b18c3f92716a87ac975f4277a1ee718325f3962830e320"
+      },
+      "server/storage/d1-support-brain-store.mjs": {
+        "before": "9507dfd628026c1fee2541b440d52650c16288238dc8f48e86edda547263a62a",
+        "after": "c3d44cebe29baf54d4b9eac08d673b948b1ada3c6ddeb2b3616407b1f2fb9a31"
+      }
+    },
+    "server/owner-context72-community-worker.mjs": {
+      "server/broadcast-community-production-api.mjs": {
+        "before": "a1133a8fbfc5c7f732aed8686801526240d9d9929b0b99ae2d891130955a6c9b",
+        "after": "d231d8dc932771ad902bedf0c4f363f6ded8c1943f2204e60bb270efb043d7e5"
+      },
+      "server/owner-context72-broadcast-community-production-api.mjs": {
+        "before": "e46c0aaf5ea213a7010cdd527fd8d6fa307ac5fb2f5f7da4adf91c4a0b21ac62",
+        "after": "9a9754919b5b10626ff0142d8f77f2fde1df5d15dd0f8c77f7f1722a1f5c6dac"
+      },
+      "server/storage/cloudflare-crypto.mjs": {
+        "before": "2fe7e5a447a7ef1406a48ad0e17be568a31f3adefb4ce2e4d5f41c1ab67d3161",
+        "after": "1b438da98096b92ae5da51f15bf44e1f941b1296495958ec86d35e206300cd4b"
+      },
+      "server/storage/d1-community-generation-budget.mjs": {
+        "before": "acee118f6c66994913dc5df4becde2dfa2ff2d2203e267f2e475245be72f6867",
+        "after": "82419aa07144672ac6295c2b939ddd3bf9ac6173bee290db18415df36fcb4c32"
+      },
+      "server/storage/d1-luna-guides.mjs": {
+        "before": "a1f06c25f015f8bbc0f2c8f4a25eaa52f55ae8aa0f6d42f0ea069e959e24e474",
+        "after": "eef2a49c0252d399113691195b8f493c8051eed98a333de5071403ca1a0c8438"
+      },
+      "server/storage/d1-rekey.mjs": {
+        "before": null,
+        "after": "dfe5fd81cfdfdf7a13af87c024eab29c25019aaa7d130e71cbd9393669212e9a"
+      }
+    }
+  }
+}

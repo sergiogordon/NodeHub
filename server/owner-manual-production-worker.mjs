@@ -7,6 +7,7 @@ import { createOwnerManualApi as createOwnerContext72ManualApi } from './owner-c
 import { selectOwnerContextFactory } from './owner-context72-production-select.mjs';
 import { ownerBetaRpcCall, ownerBetaRpcReply } from './owner-beta-rpc.mjs';
 import { ProviderError } from './provider-http.mjs';
+import { storageKeyFromEnv } from './storage/cloudflare-crypto.mjs';
 
 // The existing production handler object retains HTTP, cron and queue behavior.
 // The existing production key is used only inside this Worker. No secret crosses
@@ -23,7 +24,9 @@ function manualApi(env) {
   }
   return selectOwnerContextFactory(env, createOwnerManualApi, createOwnerContext72ManualApi)({
     canonicalDb: env.DB, betaDb: env.BETA_PROOF_DB,
-    storageKey: env.NODEHUB_STORAGE_KEY,
+    // The same old/new key resolution as the main handler, so this entrypoint
+    // reads v2 rows during and after a storage key rotation.
+    storageKey: storageKeyFromEnv(env),
     knowledgeCapability: {
       snapshot: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'snapshot', ...args),
       setTesting: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'setTesting', ...args),

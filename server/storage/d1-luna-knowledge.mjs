@@ -5,6 +5,7 @@ import {
   openString,
 } from "./cloudflare-crypto.mjs";
 import { randomUUID } from "node:crypto";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 const fail = (code, status = 503) =>
   Object.assign(new Error(code), { code, status });
 export function createD1KnowledgeStore({ db, storageKey } = {}) {
@@ -145,5 +146,8 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
       }
     },
   };
+  // One row can hold up to 120 sealed chunks (~1.4 MB), so one row per page.
+  Object.assign(store, rekeyMethods(db, [createRekeyTarget({ db, name: "luna_knowledge", table: "luna_knowledge", key: () => key, maxPageSize: 1,
+    columns: [{ name: "payload", chunked: true, aad: (row, index) => aad(row.tenant_id, row.revision) + ":" + index }] })]));
   return Object.freeze(store);
 }

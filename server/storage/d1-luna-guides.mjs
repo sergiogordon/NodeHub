@@ -5,6 +5,7 @@ import {
   sealString,
   openString,
 } from "./cloudflare-crypto.mjs";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 const fail = (code, status = 409) =>
   Object.assign(new Error(code), { code, status });
 export function createD1GuideStore({ db, storageKey } = {}) {
@@ -327,5 +328,14 @@ export function createD1GuideStore({ db, storageKey } = {}) {
       }
     },
   };
+  // The same (kind, id) identities `seal()` is called with for each table.
+  const guideTarget = (table, kind, id, maxPageSize) => createRekeyTarget({ db, name: table, table, key: () => key, maxPageSize,
+    columns: [{ name: "payload", chunked: true, aad: (row, index) => aad(row.tenant_id, kind, id(row)) + ":" + index }] });
+  Object.assign(store, rekeyMethods(db, [
+    guideTarget("luna_guide_jobs", "job", row => row.id + ":" + row.revision, 10),
+    guideTarget("luna_guide_files", "file", row => row.job_id + ":" + row.chunk_index, 5),
+    guideTarget("luna_guide_pages", "page", row => row.revision, 10),
+    guideTarget("luna_guide_sections", "section", row => row.page_revision + ":" + row.ordinal, 10),
+  ]));
   return Object.freeze(store);
 }

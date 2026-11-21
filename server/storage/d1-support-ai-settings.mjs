@@ -1,4 +1,5 @@
 import { parseStorageKey, deriveStorageKey, sealString, openString } from "./cloudflare-crypto.mjs";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 
 const SELECT = "SELECT tenant_id, subject_id, revision, payload, updated_at FROM support_ai_settings WHERE tenant_id = ?";
 const identity = async row => {
@@ -34,5 +35,6 @@ export function createD1SupportAISettingsStore({ db, storageKey } = {}) {
     if (!Number.isSafeInteger(row?.count) || row.count < 0) throw failed("LUNA_BUDGET_UNAVAILABLE");
     return row.count;
   }
-  return Object.freeze({ load, save, reservedRuns });
+  const rekeying = rekeyMethods(db, [createRekeyTarget({ db, name: "support_ai_settings", table: "support_ai_settings", key: () => key, columns: [{ name: "payload", aad: identity }] })]);
+  return Object.freeze({ load, save, reservedRuns, ...rekeying });
 }

@@ -9,6 +9,7 @@
  * are encrypted and bound to the confirmation hash.
  */
 import { deriveStorageKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const LICENSE_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -202,5 +203,9 @@ export function createD1LeaseExtensionStore({ db, storageKey } = {}) {
     return Boolean(updated);
   }
 
-  return Object.freeze({ createPreview, claim, beginSubmit, finish, reject, cancelBeforeRequest });
+  // Each ciphertext column is bound to its confirmation and its own field name.
+  const rekeying = rekeyMethods(db, [createRekeyTarget({ db, name: "lease_extension_actions", table: "lease_extension_actions", key,
+    columns: ["selection", "before", "proposed", "result"].map(field => ({ name: `${field}_ciphertext`, aad: row => aad(row.confirmation_hash, field) })) })]);
+
+  return Object.freeze({ createPreview, claim, beginSubmit, finish, reject, cancelBeforeRequest, ...rekeying });
 }
