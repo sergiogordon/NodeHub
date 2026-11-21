@@ -23,7 +23,8 @@
  * migrations D1 never saw are applied. Each migration file and its ledger row
  * are one transaction: a failing file leaves neither behind.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { openLibsqlD1 } from "../server/storage/libsql-d1.mjs";
@@ -151,6 +152,11 @@ function describeTarget(url) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  // A new local database file needs its directory; remote URLs are untouched.
+  if (options.apply && options.url.startsWith("file:")) {
+    const path = options.url.startsWith("file://") ? fileURLToPath(options.url) : resolve(options.url.slice("file:".length));
+    mkdirSync(dirname(path), { recursive: true });
+  }
   const db = await openLibsqlD1({ url: options.url, authToken: process.env.TURSO_AUTH_TOKEN });
   try {
     const result = await runMigrations(db, { migrations: readMigrationFiles(options.directory), apply: options.apply, log: (line) => console.log(line) });
