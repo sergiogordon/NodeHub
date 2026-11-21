@@ -55,6 +55,12 @@ export function handle(request: Request, env: Env = process.env): Response | und
   const ip = clientIp(request.headers);
   if (ip) headers.set(CLIENT_IP_HEADER, ip);
 
+  // Demo baseline only: the browser marks this site's own requests with this
+  // site's origin, but the API's same-origin checks (wallet sign-in) expect its
+  // own host. Present those requests with the API origin. A request from any
+  // other site keeps its origin and is still refused upstream.
+  if (request.headers.get("origin") === url.origin) headers.set("origin", origin.origin);
+
   const destination = new URL(url.pathname + url.search, origin);
   return rewrite(destination, { request: { headers } });
 }
