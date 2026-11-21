@@ -159,7 +159,7 @@ import {
   parseGrokLicensePassReplenishBody,
 } from "./grok-license-pass-ready-pool.mjs";
 import { createD1GrokLeaseExtendStore, createMemoryGrokLeaseExtendStore } from "./grok-lease-extend-store.mjs";
-import { assertGrokTenantId, GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
+import { assertGrokTenantId, GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, parseGrokBotSecret, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
@@ -2460,8 +2460,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // integrations fail closed unless the shared D1 replay table is present.
     if (runtimeConfig.mode === "live" && !env.DB) throw new ProviderError("ULO_REPLY_GROK_REPLAY_UNAVAILABLE", 503);
     const now = Date.now();
+    // NODEHUB_GROK_BOT_HMAC_SECRET_NEXT, when set, is accepted alongside the
+    // primary so the Grok callers can rotate without a coordinated cutover.
     const proof = verifyGrokBotRequest({
-      secret, timestampHeader, signatureHeader, method, path, rawBody, now: () => now,
+      secret, nextSecret: parseGrokBotSecret(env.NODEHUB_GROK_BOT_HMAC_SECRET_NEXT),
+      timestampHeader, signatureHeader, method, path, rawBody, now: () => now,
     });
     let claimed;
     try { claimed = await grokHmacReplayStore.claim({ ...proof, now }); }

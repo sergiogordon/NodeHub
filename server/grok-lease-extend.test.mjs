@@ -308,3 +308,44 @@ test("the route stays disabled until its own flag is set", async t => {
   assert.equal(response.status, 503);
   assert.equal(payload.error.code, "LEASE_EXTEND_DISABLED");
 });
+
+test("NODEHUB_GROK_BOT_HMAC_SECRET_NEXT lets a caller sign with the next secret during a rotation", async t => {
+  const NEXT_SECRET = "q".repeat(48);
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  t.after(() => db.close());
+  const baseEnv = {
+    NODE_ENV: "development",
+    BFF_MODE: "live",
+    DB: db,
+    NODEHUB_STORAGE_KEY: "8b".repeat(32),
+    UNETWORK_ALLOWED_ORIGINS: "http://localhost:8787",
+    NODEHUB_GROK_BOT_HMAC_SECRET: SECRET,
+    NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT,
+    NODEHUB_GROK_LEASE_EXTEND: "1",
+  };
+  const sendWith = async (env, secret) => {
+    const handler = createBffRequestHandler({ env, upstreamFetch: async () => Response.json({}) });
+    const timestamp = Date.now();
+    const raw = JSON.stringify(body({ preview: true }));
+    const response = await runNodeHandler(handler, new Request("http://localhost:8787/api/automation/leases/extend", {
+      method: "POST",
+      headers: {
+        host: "localhost:8787",
+        "content-type": "application/json",
+        "x-grok-timestamp": String(timestamp),
+        "x-grok-signature": signGrokBotRequest({ secret, timestamp, method: "POST", path: "/api/automation/leases/extend", rawBody: raw }),
+      },
+      body: raw,
+    }));
+    return { status: response.status, code: (await response.json()).error?.code };
+  };
+  // Without the overlap the next secret is just a wrong secret.
+  assert.deepEqual(await sendWith(baseEnv, NEXT_SECRET), { status: 401, code: "ULO_REPLY_GROK_AUTH_INVALID" });
+  // With it, both secrets get past authentication (and stop at the missing provider session).
+  const overlapEnv = { ...baseEnv, NODEHUB_GROK_BOT_HMAC_SECRET_NEXT: NEXT_SECRET };
+  assert.deepEqual(await sendWith(overlapEnv, NEXT_SECRET), { status: 503, code: "PROVIDER_SESSION_UNAVAILABLE" });
+  assert.deepEqual(await sendWith(overlapEnv, SECRET), { status: 503, code: "PROVIDER_SESSION_UNAVAILABLE" });
+  // A short next value is ignored rather than weakening verification.
+  assert.deepEqual(await sendWith({ ...baseEnv, NODEHUB_GROK_BOT_HMAC_SECRET_NEXT: "short" }, "short"), { status: 401, code: "ULO_REPLY_GROK_AUTH_INVALID" });
+});

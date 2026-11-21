@@ -1,0 +1,35 @@
+{
+  "baselineSource": "72291a05d71a483d62750e539adcdf8792b88464",
+  "purpose": "Grok HMAC rotation overlap: verifyGrokBotRequest also accepts a signature made with NODEHUB_GROK_BOT_HMAC_SECRET_NEXT when that variable is set (at least 32 characters). Only signature verification overlaps; keys derived from the primary secret are unchanged. With the variable unset, behaviour is identical to before.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/ulo-reply-hmac.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "28e3868244401db8dbf433b77736b4acd8750c3748aeb51e4bf501334edaadfb",
+        "after": "8526007f575a28096691bee733824264320cb80853cd3b8430c8247169df803c"
+      },
+      "server/ulo-reply-hmac.mjs": {
+        "before": "207e3cf882077b7779980952b457637493e927c52291274ab295bc898939248b",
+        "after": "7567b482e5bf4cb29ccc8e97e12c4870c8491367d7ae071c22eeed2857340cb2"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "28e3868244401db8dbf433b77736b4acd8750c3748aeb51e4bf501334edaadfb",
+        "after": "8526007f575a28096691bee733824264320cb80853cd3b8430c8247169df803c"
+      },
+      "server/ulo-reply-hmac.mjs": {
+        "before": "207e3cf882077b7779980952b457637493e927c52291274ab295bc898939248b",
+        "after": "7567b482e5bf4cb29ccc8e97e12c4870c8491367d7ae071c22eeed2857340cb2"
+      }
+    }
+  }
+}
