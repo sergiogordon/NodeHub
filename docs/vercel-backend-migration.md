@@ -1,8 +1,8 @@
 # Backend migration: Cloudflare Worker + D1 to Vercel
 
-Status: **plan, not started.** Written 2026-11-20. Nothing here has been run
-against production. Every production step (secrets, database, DNS, cron,
-promote) needs Serg's explicit OK at the time, per `CLAUDE.md`.
+Status: **cut over on 2026-11-21.** Written 2026-11-20 as a plan; the
+production cutover ran on 2026-11-21 between 14:31 and 14:34 UTC with Serg's
+approval. See "Cutover record" below for what actually ran and how to roll back.
 
 Since the 2026-11-21 front-door cutover, Vercel serves the frontend and proxies
 `/api/*` and `/widget.js` to the Cloudflare Worker `nodehub`. This plan moves
@@ -200,6 +200,60 @@ Order matters: never let two crons write against two databases.
   exporting the changed rows back, or accepting their loss. Keep the window
   short and avoid License Pass writes until the new host is proven.
 - Keep the Worker and D1 untouched (frozen, cron off) for 14 days.
+
+## Cutover record (2026-11-21)
+
+What ran, in order (UTC). No `wrangler deploy` was used, so the Worker's
+custom domain and routes were never touched.
+
+1. **Re-key:** done earlier the same day (509 rows, 0 unreadable, 0 `v1` left).
+2. **Vercel prepared, not promoted:** `NODEHUB_ORIGIN_URL` removed from the
+   Production environment, `CCV_NODEHUB_CLAIM_STATUS_SECRET` rotated (new value
+   on both NodeHub and `ccv-website`), and an unpromoted production build
+   `nodehub-a0aqhe6e2` (`dpl_AQEMkQNzxm5LBqV21FZHjFiBJesG`, code `1b21542`)
+   created with those settings.
+3. **14:31 Worker frozen** through the Cloudflare API (`PATCH
+   /workers/scripts/nodehub/settings`): `NODEHUB_LICENSE_PASS_WRITES_FROZEN=1`,
+   every other binding `inherit` (all 13 secrets kept). New Worker version
+   `b99b5b80`; the version before it is `244c2f4c`.
+4. **14:31 Worker cron removed** with `PUT /workers/scripts/nodehub/schedules []`.
+5. **14:32 D1 exported** through the D1 export API (full dump, schema and data).
+   D1 deliberately never applied `0047_stripe_live_checkout_reservations.sql`,
+   so Turso was rebuilt from the dump rather than from `migrations/`, keeping
+   the schema identical (60 ledger rows).
+6. **Imported into Turso `nodehub-production`:** 93 tables, 113 indexes and
+   triggers, 56,621 rows; per-table counts match and `PRAGMA
+   foreign_key_check` is clean. Not copied: `sessions`, `auth_challenges`,
+   `session_refresh_control`, `auth_session_activity` (everyone signs in again).
+   Batches run through libSQL `migrate()`, which turns foreign keys off the way
+   the D1 dump defers them.
+7. **14:34 promoted** `nodehub-a0aqhe6e2`. `/api/*`, `/widget.js`, the cron and
+   the queue consumer now run as Vercel Functions on Turso.
+8. **Verified:** `cf:smoke` 6/6, `origin.manage.unetworknodes.io` returns 421
+   without auth, the operator re-key status on the new host reports mode
+   `next-only` with 0 rows left on the old key (and 0 sessions, which shows it
+   reads Turso), and Worker analytics show no requests after 14:34.
+
+Not on the new host yet (each feature refuses safely until its secret is set):
+`NODEHUB_GROK_BOT_HMAC_SECRET` (signed Grok automation calls) and
+`GOOGLE_VISION_SERVICE_ACCOUNT_JSON` (OCR). The old values were write-only
+Worker secrets; set new ones with `vercel env add <NAME> production --sensitive`
+and update the caller (the Grok bot's secret store, or a new Google service
+account key) at the same time.
+
+### Rollback from here
+
+1. Promote the previous production deployment `nodehub-gnul7yqde`
+   (`dpl_5FQtDZvXDexoyu3fpZFRT7pxkqNX`), which still proxies to the Worker.
+2. Unfreeze the Worker: deploy version `244c2f4c` (or PATCH the flag back to
+   `0`) and restore the schedule with `PUT .../schedules [{"cron":"*/15 * * * *"}]`.
+3. Anything written to Turso after 14:34 UTC is not in D1. Export those rows
+   back, or accept losing them. Set `CCV_NODEHUB_CLAIM_STATUS_SECRET` back on
+   CCV only if the Worker has to answer claim checks again (it still holds the
+   old value).
+
+Keep the Worker and D1 frozen, with the cron off, for 14 days before the
+decommission below.
 
 ## Decommission (after 14 days healthy)
 
