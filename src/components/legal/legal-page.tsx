@@ -1,6 +1,4 @@
-import { useEffect } from "react";
 import { BrandMark } from "../brand-mark";
-import { applyPublicMetadata } from "../../lib/public-metadata";
 import "./legal-page.css";
 
 export type LegalDocument = "privacy" | "terms";
@@ -9,7 +7,9 @@ const LAST_UPDATED = "2026-10-27";
 const OPERATOR_NAME = "Crown Capital Ventures LLC";
 const CONTACT_EMAIL = "help@crowncapitalventures.us";
 
-const metadata = {
+/** Each document's own title and description (the Vite build applies them
+ * client-side; Next.js renders them through the Metadata API). */
+export const LEGAL_METADATA = {
   privacy: {
     title: "Privacy policy | NodeHub",
     description:
@@ -373,10 +373,6 @@ function TermsAndConditions() {
 // `documentId`, not `document`: the latter would shadow the DOM global inside
 // this component and silently turn any future DOM access into a string op.
 export function LegalPage({ documentId }: { documentId: LegalDocument }) {
-  useEffect(() => {
-    applyPublicMetadata({ ...metadata[documentId], path: `/${documentId}` });
-  }, [documentId]);
-
   return (
     <div className="public-document-page">
       <a className="public-document-skip" href="#main-content">Skip to content</a>
