@@ -45,9 +45,10 @@ function documentTemplate(attribute: string, path: string): HTMLTemplateElement 
 }
 
 function templateBody(element: HTMLTemplateElement): string | null {
-  // The HTML parser files a template's text under `content`; React (rendering
-  // or revealing a streamed boundary) can leave it as a direct child instead.
-  return element.content.textContent || element.textContent || null;
+  // The body is an attribute (see app/(workspace)/server-reads.tsx): text
+  // inside a <template> breaks hydration. An empty value means the server read
+  // failed and the browser reads the route itself.
+  return element.getAttribute('data-nodehub-body') || null;
 }
 
 function documentStreamed(): Promise<void> {

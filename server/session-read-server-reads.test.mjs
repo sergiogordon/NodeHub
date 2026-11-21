@@ -26,7 +26,7 @@ function fakeDocument({ streamed = {}, expected = [], readyState = 'complete' } 
     templates,
     querySelectorAll(selector) {
       const attribute = selector.match(/template\[([^\]]+)\]/)[1];
-      return templates.filter(t => t.attribute === attribute).map(t => ({ getAttribute: () => t.path, content: { textContent: t.text }, textContent: t.text }));
+      return templates.filter(t => t.attribute === attribute).map(t => ({ getAttribute: name => (name === 'data-nodehub-body' ? t.text : t.path) }));
     },
     addEventListener(_name, listener) { listeners.push(listener); },
     finish() { this.readyState = 'interactive'; for (const listener of listeners.splice(0)) listener(); },
