@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { isAbsoluteStorageFilePath } from "./storage/file-path.mjs";
 import { assertDurableStoresForPublicHosting } from "./storage/readiness.mjs";
+import { storageKeyFromEnv } from "./storage/cloudflare-crypto.mjs";
 
 const NODE_DEPLOYMENT = "single-process";
 const CLOUDFLARE_DEPLOYMENT = "cloudflare-workers";
@@ -42,7 +43,10 @@ export function assertProductionConfig(env, config, { durableStores = {} } = {})
     const db = env.DB;
     if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("PRODUCTION_D1_BINDING_REQUIRED");
     if (!env.AUTOMATION_QUEUE || typeof env.AUTOMATION_QUEUE.send !== "function") throw new Error("PRODUCTION_AUTOMATION_QUEUE_REQUIRED");
-    if (typeof env.NODEHUB_STORAGE_KEY !== "string" || !KEY_PATTERN.test(env.NODEHUB_STORAGE_KEY)) throw new Error("PRODUCTION_ENCRYPTED_STORAGE_REQUIRED");
+    // The old key alone (as before), old and new key during a rotation, or the
+    // new key alone after it. A malformed key, or a "rotation" to the same key,
+    // is refused here before any request is served.
+    try { storageKeyFromEnv(env); } catch { throw new Error("PRODUCTION_ENCRYPTED_STORAGE_REQUIRED"); }
     // A Worker must never be told to read a filesystem path it cannot own, and
     // a leftover per-store key is the same misconfiguration: the runtime would
     // reject the ambiguity, but the deployment should never get that far.

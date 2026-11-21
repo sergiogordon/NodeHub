@@ -39,7 +39,7 @@
  * Secret is accepted for wiring parity, but it is not needed to read or write
  * observed counts.
  */
-import { parseStorageKey } from "./cloudflare-crypto.mjs";
+import { isStorageKeyring, parseStorageKey } from "./cloudflare-crypto.mjs";
 
 const DAY_MS = 86_400_000;
 const DEFAULT_MAX_SNAPSHOTS = 366;
@@ -160,7 +160,7 @@ export function createD1EarningLicenseSnapshotStore({ db, storageKey, now = Date
   // Nothing is encrypted here, so the key is never used after it is validated.
   if (storageKey !== undefined && storageKey !== null) {
     const rawKey = typeof storageKey === "string" ? parseStorageKey(storageKey) : storageKey;
-    if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw new Error("EARNING_SNAPSHOT_STORAGE_CONFIG_INVALID");
+    if (!isStorageKeyring(rawKey) && (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32)) throw new Error("EARNING_SNAPSHOT_STORAGE_CONFIG_INVALID");
   }
   validateMaxSnapshots(maxSnapshots);
 

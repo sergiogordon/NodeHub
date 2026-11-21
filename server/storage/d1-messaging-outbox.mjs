@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { deriveStorageKey, parseStorageKey, sealString, openString } from "./cloudflare-crypto.mjs";
 import { ProviderError } from "../provider-http.mjs";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const aad = row => `messaging-outbox:v1:${digest([row.confirmation_hash, row.tenant_id, row.subject_id, row.session_hash, row.scope_hash, row.input_hash, row.state, row.created_at, row.expires_at, row.updated_at])}`;
@@ -98,5 +99,7 @@ export function createD1MessagingOutbox({ db, storageKey, now = Date.now } = {})
       .bind(...bindings).run();
     if (result?.success === false || result?.meta?.changes !== 1) throw new ProviderError("MESSAGING_AUTHORIZATION_CHANGED", 409);
   }
-  return Object.freeze({ ready, put, load, unresolved, latestVerified, transition, fenceDispatch });
+  // state/updated_at (the compare-and-set fields) are left untouched by re-key.
+  const rekeying = rekeyMethods(db, [createRekeyTarget({ db, name: "messaging_outbox", table: "messaging_outbox", key: () => key, columns: [{ name: "payload", aad }] })]);
+  return Object.freeze({ ready, put, load, unresolved, latestVerified, transition, fenceDispatch, ...rekeying });
 }

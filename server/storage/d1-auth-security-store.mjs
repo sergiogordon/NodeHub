@@ -1,4 +1,4 @@
-import { deriveHmacKey, parseStorageKey } from "./cloudflare-crypto.mjs";
+import { deriveHmacKey, isStorageKeyring, parseStorageKey } from "./cloudflare-crypto.mjs";
 
 const CLIENT_KEY_LABEL = "wallet-login-rate-limit-client-v1";
 const CLIENT_ID_PATTERN = /^[\s\S]{1,256}$/;
@@ -48,7 +48,7 @@ export function createD1AuthSecurityStore({ db, storageKey } = {}) {
   if (!db || typeof db !== "object" || typeof db.prepare !== "function") throw new Error("AUTH_SECURITY_STORAGE_CONFIG_INVALID");
   if (storageKey === undefined || storageKey === null) throw new Error("AUTH_SECURITY_STORAGE_CONFIG_INVALID");
   const rawKey = typeof storageKey === "string" ? parseStorageKey(storageKey) : storageKey;
-  if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw new Error("AUTH_SECURITY_STORAGE_CONFIG_INVALID");
+  if (!isStorageKeyring(rawKey) && (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32)) throw new Error("AUTH_SECURITY_STORAGE_CONFIG_INVALID");
 
   let clientKey;
   function hmacKey() {

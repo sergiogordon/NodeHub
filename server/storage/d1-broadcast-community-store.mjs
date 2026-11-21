@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { deriveStorageKey, parseStorageKey, sealString, openString } from './cloudflare-crypto.mjs';
 import { communityFailure } from '../broadcast-community-policy.mjs';
+import { createRekeyTarget, rekeyMethods } from './d1-rekey.mjs';
 
 const recordAad = r => JSON.stringify(['community-record-v1', r.tenant_id, r.kind, r.record_key, r.revision, r.updated_at]);
 const jobAad = r => JSON.stringify(['community-job-v1', r.tenant_id, r.job_id, r.recipient_hash, r.input_hash, r.policy_revision, r.contact_revision, r.state, r.revision, r.reason, r.day_key, r.reserved, r.created_at, r.updated_at, r.lease_until]);
@@ -184,6 +185,12 @@ export function createD1BroadcastCommunityStore({ db, storageKey, now = Date.now
         r.tenant_id,r.recipient_hash,contactRevision,r.tenant_id,activationRevision,sessionProof.id,r.tenant_id,subjectId,now(),now()+30000,subjectId,...knowledge.bindings).run());
     return {row:r,value:job.value};
   }
+  // Re-key keeps revision/updated_at untouched, so every revision fence above
+  // still holds; the AAD builders are the same ones the reads use.
+  const rekeying = rekeyMethods(db, [
+    createRekeyTarget({ db, name: 'community_records', table: 'community_records', key: () => key, columns: [{ name: 'payload', aad: recordAad }] }),
+    createRekeyTarget({ db, name: 'community_jobs', table: 'community_jobs', key: () => key, columns: [{ name: 'payload', aad: jobAad }] }),
+  ]);
   return Object.freeze({ loadRecord, saveRecord, saveActivation, loadJob, putJob, recipientStatus, transition, claimReview, list, metrics, reserveModel, planTenants, findPlan,
-    findDelivery,deliveryCandidate,reserveDelivery,claimDeliveryContact,fenceDelivery });
+    findDelivery,deliveryCandidate,reserveDelivery,claimDeliveryContact,fenceDelivery, ...rekeying });
 }

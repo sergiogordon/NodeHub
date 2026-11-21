@@ -9,7 +9,16 @@ import { isOwnerManualRun, assertProductionRun } from '../owner-manual-run-bound
  */
 import { createInMemorySupportBrainStore } from "../support-brain.mjs";
 import { parseStorageKey, deriveStorageKey, sealString, openString } from "./cloudflare-crypto.mjs";
+import { createRekeyTarget, rekeyMethods } from "./d1-rekey.mjs";
 import { SUPPORT_PILOT, supportPilotForTenant } from "../support-pilot-budget.mjs";
+
+// A run still in progress is completed with a compare-and-set on its stored
+// envelope (`RUN_COMPLETE`, and the owner-manual adapter's complete/feedback).
+// Rewriting that envelope under the request would make the completion miss,
+// so a recent in-progress run is deferred to a later re-key run; its own
+// completion is written as v2 anyway. One that has sat for longer than this is
+// abandoned and is re-keyed like any other row.
+const REKEY_IN_PROGRESS_GRACE_MS = 15 * 60_000;
 
 const POLICY_SELECT = "SELECT tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at FROM support_policy_entries ORDER BY tenant_id, category, effective_at DESC, policy_id";
 const CONTEXT_SELECT = "SELECT tenant_id, thread_id, conversation_id, license_id, participant_identity, recent_messages, durable_summary, unresolved_issue, previous_guidance, support_ticket_number, last_operator_response, latest_inbound_message_id, latest_inbound_at, last_processed_message_id, updated_at FROM support_thread_contexts ORDER BY tenant_id, updated_at DESC";
@@ -200,6 +209,15 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
     if (runIdentity(runParams(value)) !== runIdentity(params)) throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
     return value;
   };
+  const rekeying = rekeyMethods(db, [createRekeyTarget({ db, name: "support_runs", table: "support_runs", key,
+    where: "scope_id NOT LIKE 'community-budget-%'",
+    columns: [{ name: "payload", aad: row => runAad(rowParams(row)) }],
+    defer: (row, plaintexts) => {
+      let value;
+      try { value = JSON.parse(plaintexts.payload); } catch { return false; }
+      const updated = Date.parse(row.updated_at);
+      return value?.reason === "RUN_IN_PROGRESS" && (!Number.isFinite(updated) || Date.now() - updated < REKEY_IN_PROGRESS_GRACE_MS);
+    } })]);
   const memory = createInMemorySupportBrainStore();
   const pending = [];
   let flushTail = Promise.resolve();
@@ -221,6 +239,7 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
   };
   const store = {
     ...memory,
+    ...rekeying,
     kind: "d1",
     async hydrate() {
       if (hydrated) return;

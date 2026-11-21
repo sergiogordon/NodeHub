@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { parseStorageKey,deriveStorageKey,sealString } from './cloudflare-crypto.mjs';
 import { pilotReservation,supportPilotForTenant } from '../support-pilot-budget.mjs';
 import { communityFailure } from '../owner-community-policy.mjs';
+import { createRekeyTarget, rekeyMethods } from './d1-rekey.mjs';
+
+// The reservation envelope's record identity, in the column order `reserve()`
+// seals it with: tenant, run, scope, idempotency, conversation, license,
+// created, updated.
+const reservationAad = row => JSON.stringify(['community-generation-v1', row.tenant_id, row.run_id, row.scope_id, row.idempotency_key, row.conversation_id, row.license_id, row.created_at, row.updated_at]);
 
 /** Claim-only adapter over the canonical shared run ledger. Separate encryption
  * domain and scope namespace make this reservation unavailable to reply stores.
@@ -11,7 +17,10 @@ import { communityFailure } from '../owner-community-policy.mjs';
  * This module cannot install, grant, recover, complete or send a support run. */
 export function createD1CommunityGenerationBudget({db,storageKey,assertCanonicalOwner,reservationFence,now=Date.now}={}) {
   const key=deriveStorageKey(parseStorageKey(storageKey),'community-generation-reservations-v1');
-  return Object.freeze({async reserve(session,job,requestedKey) {
+  // Only this domain's rows: support_runs is shared with the support-run key.
+  const rekeying=rekeyMethods(db,[createRekeyTarget({db,name:'support_runs.community_budget',table:'support_runs',key:()=>key,
+    where:"scope_id LIKE 'community-budget-%'",columns:[{name:'payload',aad:reservationAad}]})]);
+  return Object.freeze({...rekeying,async reserve(session,job,requestedKey) {
     await assertCanonicalOwner(session);
     if (job?.row?.tenant_id!==session.tenantId || !/^[a-f0-9]{64}$/.test(job.row.job_id??'') || !job.value?.knowledgeEvidence || typeof requestedKey!=='string' || requestedKey.length>160) throw communityFailure('COMMUNITY_BUDGET_BINDING_INVALID',409);
     const fence=await reservationFence(session,job);

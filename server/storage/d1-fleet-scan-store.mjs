@@ -74,7 +74,7 @@
  */
 import { ProviderError } from "../provider-http.mjs";
 import { FLEET_SCAN_JOB_RETENTION_MS, MAX_FLEET_SCAN_JOBS } from "../fleet-scan-service.mjs";
-import { parseStorageKey } from "./cloudflare-crypto.mjs";
+import { isStorageKeyring, parseStorageKey } from "./cloudflare-crypto.mjs";
 
 const STATUSES = new Set(["pending", "running", "succeeded", "failed"]);
 const TERMINAL_STATUSES = new Set(["succeeded", "failed"]);
@@ -295,7 +295,7 @@ export function createD1FleetScanJobStore({ db, storageKey, now = Date.now, maxJ
   // encrypted, so the key is never used after it is validated.
   if (storageKey !== undefined && storageKey !== null) {
     const rawKey = typeof storageKey === "string" ? parseStorageKey(storageKey) : storageKey;
-    if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw new Error("FLEET_SCAN_JOB_STORAGE_CONFIG_INVALID");
+    if (!isStorageKeyring(rawKey) && (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32)) throw new Error("FLEET_SCAN_JOB_STORAGE_CONFIG_INVALID");
   }
   // The in-memory store's own limits, and its own codes.
   if (!Number.isSafeInteger(maxJobs) || maxJobs < 1 || maxJobs > MAX_FLEET_SCAN_JOBS) throw new Error("FLEET_SCAN_JOB_LIMIT_INVALID");
