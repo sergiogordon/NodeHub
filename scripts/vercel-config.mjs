@@ -1,28 +1,30 @@
-// Generates vercel.json so the front-door headers cannot drift from the Worker's
-// policy: the CSP comes from the same `contentSecurityPolicy` the Worker uses
-// (index.html has no inline scripts, so the hash-less policy is the right one;
-// scripts/vercel-config.test.mjs fails if that stops being true).
+// Front-door configuration for the Vercel project, which builds the Next.js app.
+//
+// vercel.json only names the framework and build command. The header policy
+// lives here and is applied by next.config.ts, so `next start` locally and
+// Vercel serve the same headers. The CSP is not static any more: proxy.ts sets
+// it per request with a nonce (contentSecurityPolicyWithNonce), because Next.js
+// emits inline bootstrap scripts that a hash-less `script-src 'self'` refuses.
 //
 //   node scripts/vercel-config.mjs          # rewrite vercel.json
 //   node scripts/vercel-config.mjs --check  # exit 1 if vercel.json is stale
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { HSTS_MAX_AGE } from "../server/runtime/node-runtime.mjs";
-import { contentSecurityPolicy } from "../server/static-policy.mjs";
 
 const h = (key, value) => ({ key, value });
 
-// Mirrors STATIC_SECURITY_HEADERS in server/runtime/cloudflare-runtime.mjs.
+// Mirrors STATIC_SECURITY_HEADERS in server/runtime/cloudflare-runtime.mjs,
+// minus the CSP, which proxy.ts owns.
 export const SECURITY_HEADERS = Object.freeze([
   h("x-content-type-options", "nosniff"),
   h("referrer-policy", "no-referrer"),
   h("x-frame-options", "DENY"),
   h("permissions-policy", "camera=(), geolocation=(), microphone=()"),
-  h("content-security-policy", contentSecurityPolicy([])),
   h("strict-transport-security", HSTS_MAX_AGE),
 ]);
 
-// Mirrors ROOT_ASSETS in the Worker runtime.
+// Mirrors ROOT_ASSETS in the Worker runtime (served from public/).
 export const ROOT_ASSETS = Object.freeze({
   "/robots.txt": { type: "text/plain; charset=utf-8", cache: "public, max-age=3600" },
   "/sitemap.xml": { type: "application/xml; charset=utf-8", cache: "public, max-age=3600" },
@@ -31,40 +33,33 @@ export const ROOT_ASSETS = Object.freeze({
   "/docs/license-pass": { type: "text/markdown; charset=utf-8", cache: "public, max-age=300" },
 });
 
-// Mirrors ENTRY_PATHS in the Worker runtime (served 200 from index.html).
-export const ENTRY_PATHS = Object.freeze(["/", "/index.html", "/privacy", "/privacy/", "/terms", "/terms/"]);
+// Document routes the app renders (app/page.tsx, app/privacy, app/terms).
+// Anything else renders app/not-found.tsx with status 404.
+export const ENTRY_PATHS = Object.freeze(["/", "/privacy", "/terms"]);
+
+/** `headers()` for next.config.ts. /api/* and /widget.js get the Worker's own headers. */
+export function nextHeaders() {
+  return [
+    { source: "/((?!api/|widget\\.js).*)", headers: SECURITY_HEADERS.map((x) => ({ ...x })) },
+    // public/assets holds versioned file names (e.g. overview-light-v4.webp).
+    { source: "/assets/:path*", headers: [h("cache-control", "public, max-age=31536000, immutable")] },
+    ...Object.entries(ROOT_ASSETS).map(([source, { type, cache }]) => ({
+      source,
+      headers: [h("content-type", type), h("cache-control", cache)],
+    })),
+  ];
+}
+
+/** `rewrites()` for next.config.ts: exact paths only, never a catch-all. */
+export function nextRewrites() {
+  return [{ source: "/docs/license-pass", destination: "/docs/license-pass.md" }];
+}
 
 export function buildVercelConfig() {
-  const noStore = [h("cache-control", "no-store")];
   return {
     $schema: "https://openapi.vercel.sh/vercel.json",
-    framework: "vite",
+    framework: "nextjs",
     buildCommand: "npm run build:vercel",
-    outputDirectory: "dist",
-    // Page-like entry documents. Everything else extensionless falls through to
-    // dist/404.html (the branded index, served with status 404).
-    rewrites: [
-      { source: "/privacy", destination: "/index.html" },
-      { source: "/privacy/", destination: "/index.html" },
-      { source: "/terms", destination: "/index.html" },
-      { source: "/terms/", destination: "/index.html" },
-      { source: "/docs/license-pass", destination: "/docs/license-pass.md" },
-    ],
-    headers: [
-      // /api/* and /widget.js are proxied to the Worker, which sets its own headers.
-      { source: "/((?!api/|widget\\.js).*)", headers: SECURITY_HEADERS.map((x) => ({ ...x })) },
-      ...ENTRY_PATHS.filter((p) => p.endsWith(".html")).map((source) => ({
-        source,
-        headers: [h("content-type", "text/html; charset=utf-8"), ...noStore],
-      })),
-      // Extensionless page-like URLs, including the 404 document for unknown ones.
-      { source: "/((?!assets/|api/|docs/license-pass$)[^.]*)", headers: [h("content-type", "text/html; charset=utf-8"), ...noStore] },
-      { source: "/assets/(.*)", headers: [h("cache-control", "public, max-age=31536000, immutable")] },
-      ...Object.entries(ROOT_ASSETS).map(([source, { type, cache }]) => ({
-        source,
-        headers: [h("content-type", type), h("cache-control", cache)],
-      })),
-    ],
   };
 }
 

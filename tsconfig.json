@@ -17,5 +17,5 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "include": ["src", "middleware.ts"]
+  "include": ["src", "proxy.ts"]
 }
