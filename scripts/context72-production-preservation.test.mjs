@@ -53,7 +53,7 @@ assert.equal(storageRekey.productionDeploymentVerified,false);
 assert.equal(storageRekey.productionMigrationApplied,false);
 const vercelFunctions=JSON.parse(readFileSync(new URL('../docs/context72-production/vercel-functions-deployment-delta.json',import.meta.url)));
 assert.equal(vercelFunctions.baselineSource,'fab0850b1c532e1c6ce1a432de4615b54bf76655');
-assert.deepEqual(vercelFunctions.allowedPaths,['server/production-config.mjs']);
+assert.deepEqual(vercelFunctions.allowedPaths,['server/bff.mjs','server/production-config.mjs']);
 assert.deepEqual(vercelFunctions.addedRuntimeFiles,[]);
 assert.deepEqual(vercelFunctions.addedMigrations,[]);
 assert.equal(vercelFunctions.productionPackageSeal,false);

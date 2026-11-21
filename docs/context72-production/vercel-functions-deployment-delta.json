@@ -1,10 +1,11 @@
 {
   "baselineSource": "fab0850b1c532e1c6ce1a432de4615b54bf76655",
-  "purpose": "Add the NODEHUB_DEPLOYMENT=vercel-functions shape to assertProductionConfig (libSQL URL and token, automation queue, NODEHUB_STORAGE_KEY_NEXT or NODEHUB_STORAGE_KEY, CRON_SECRET, no filesystem stores, same durability gate). The cloudflare-workers and single-process branches are unchanged; the Vercel runtime and libSQL adapter are new files outside every pinned graph.",
+  "purpose": "Add the NODEHUB_DEPLOYMENT=vercel-functions shape to assertProductionConfig (libSQL URL and token, automation queue, NODEHUB_STORAGE_KEY_NEXT or NODEHUB_STORAGE_KEY, CRON_SECRET, no filesystem stores, same durability gate). The cloudflare-workers and single-process branches are unchanged; the Vercel runtime and libSQL adapter are new files outside every pinned graph. Reviewed messaging and the text-only knowledge default apply to both durable hosted shapes (cloudflare-workers, vercel-functions).",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
   "productionMigrationApplied": false,
   "allowedPaths": [
+    "server/bff.mjs",
     "server/production-config.mjs"
   ],
   "addedRuntimeFiles": [],
@@ -14,12 +15,20 @@
       "server/production-config.mjs": {
         "before": "33d046b40feb914bc320fc5b6812d187bf0bf3407bd90c099e7cd854b8655118",
         "after": "4c0a5202dc31cdd9d1fa23ef9708accf0641ff18a8736cf4042f8ec52aeaaf75"
+      },
+      "server/bff.mjs": {
+        "before": "f23906c017e934bf6da001ed73f45e1d912e1eb69d3d5b86fa7a405ab92c5f6f",
+        "after": "28e3868244401db8dbf433b77736b4acd8750c3748aeb51e4bf501334edaadfb"
       }
     },
     "server/owner-manual-production-worker.mjs": {
       "server/production-config.mjs": {
         "before": "33d046b40feb914bc320fc5b6812d187bf0bf3407bd90c099e7cd854b8655118",
         "after": "4c0a5202dc31cdd9d1fa23ef9708accf0641ff18a8736cf4042f8ec52aeaaf75"
+      },
+      "server/bff.mjs": {
+        "before": "f23906c017e934bf6da001ed73f45e1d912e1eb69d3d5b86fa7a405ab92c5f6f",
+        "after": "28e3868244401db8dbf433b77736b4acd8750c3748aeb51e4bf501334edaadfb"
       }
     }
   }

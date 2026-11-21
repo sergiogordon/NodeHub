@@ -55,7 +55,6 @@
     "build:next": "next build",
     "start:next": "next start",
     "libsql:migrate": "node scripts/libsql-migrate.mjs",
-    "libsql:migrate": "node scripts/libsql-migrate.mjs",
     "dev:vercel": "node scripts/vercel-runtime-local.mjs"
   },
   "dependencies": {
