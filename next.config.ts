@@ -6,6 +6,10 @@ import { nextHeaders, nextRewrites } from "./scripts/vercel-config.mjs";
 // Next.js app for the Vercel front door. See docs/nextjs-migration.md.
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Partial Prerendering: static shells plus per-request resumes. See
+  // docs/nextjs-migration.md ("Phase 4").
+  cacheComponents: true,
+  partialPrefetching: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
   typescript: { tsconfigPath: "tsconfig.next.json" },

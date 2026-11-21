@@ -76,7 +76,7 @@ account captures"); Next.js serves the landing page immediately and a signed-in
 visitor is redirected once the check answers. The captures are labelled
 synthetic, and server rendering the page is the point of this phase.
 
-### Static pages and the nonce
+### Static pages and the nonce (superseded by phase 4)
 
 Decision: the public pages are server-rendered **per request**, not prerendered,
 and the CSP is unchanged (`script-src 'self' 'nonce-…'`, no `'unsafe-inline'`).
@@ -136,12 +136,94 @@ Known pre-existing quirk, unchanged: `#/tasks?range=7d` (and so
 the tasks allowlist there has `q` and `page` but not `range`. On Next.js the
 section still opens (the path names it) with the query dropped.
 
-## Phase 4: PPR (Cache Components)
+## Phase 4: PPR (Cache Components) (shipped)
 
-- `cacheComponents: true`. The workspace layout and page frames prerender; each
-  wallet's data streams in a `<Suspense>` boundary that reads `cookies()`.
-- Until the backend moves, Server Components reach the API through the same
-  origin contract the proxy uses (`NODEHUB_ORIGIN_URL` + `x-nodehub-origin-auth`),
-  server side only.
-- A public network-stats page with `"use cache"` + `cacheLife`, revalidated by
-  the `*/15` cron with `revalidateTag`.
+- `next.config.ts`: `cacheComponents: true` (with `partialPrefetching: true`,
+  which Next.js 16.4 asks for alongside it; the app has no `<Link>`s, so it
+  changes nothing today). Every document route is now Partial Prerender (◐):
+  a static shell built at `next build`, plus a per-request resume.
+- What prerenders: the root layout, the full landing page, `/privacy`,
+  `/terms`, the 404 page, and for every workspace route the workspace layout
+  and frame (navigation and section heading). The landing copy and the legal
+  text are in the static shell, so they are in the page source.
+- What streams per request: an empty `connection()` hole in the root layout
+  (see below), and on `/overview` and `/licenses` the visitor's own data.
+
+### Partial Prerendering and the nonce
+
+Next.js documents nonces and PPR as incompatible, because a static shell is
+built without a request. Measured on this app (Next.js 16.4.6), the conflict is
+narrower: with a request-time hole in the page, Next.js emits *all* of its
+inline RSC payload scripts in the resume, and stamps them with the request's
+nonce. A prerendered shell then contains exactly two inline scripts, both
+build-time constants:
+
+1. the app's head script (`app/head-script.ts`: theme before paint, old
+   `#/...` link redirect), and
+2. React's reveal-timing script, `requestAnimationFrame(function(){$RT=performance.now()});`.
+
+So the policy is `script-src 'self' 'nonce-<per request>' 'sha256-<head script>'
+'sha256-<React script>'` plus the Worker's analytics sources, still with no
+`'unsafe-inline'`. proxy.ts computes both hashes from the same constants the
+page uses (`STATIC_SHELL_SCRIPT_HASHES`), and
+`scripts/next-static-shell.test.mjs` reads every prerendered shell after each
+`next build` (it runs in `npm run verify`) and fails if any inline script is
+neither one of them. A React upgrade that changes its script, or a page that
+loses its request-time hole (which would put nonce-less RSC scripts in the
+shell), fails that test instead of breaking hydration in production.
+
+The empty hole is `<Suspense><RequestTime /></Suspense>` in `app/layout.tsx`
+(`await connection()`). Removing it would make the public pages fully static
+and their RSC scripts nonce-less, so keep it. Documents stay
+`Cache-Control: private, no-store`; Next.js's built-in `_global-error` page is
+the one exception that is still fully static (it only renders if the root
+layout itself throws; its markup shows, its scripts are refused).
+
+### Server data with streaming
+
+- `app/(workspace)/origin-read.ts` (`import "server-only"`) reads a route from
+  the NodeHub API on the server through the same origin contract proxy.ts uses:
+  `NODEHUB_ORIGIN_URL`, `x-nodehub-origin-auth: NODEHUB_ORIGIN_SECRET`,
+  `x-nodehub-client-ip`, and the visitor's own `Cookie`. The secret stays in
+  the server process; only response bodies the browser could read itself are
+  sent on. It accepts only an allowlist (`SERVER_READS`), only a complete `ok`
+  envelope for the exact route, and gives up after 4 s.
+- `app/(workspace)/server-reads.tsx`: a page names its reads in the static
+  frame (`<template data-nodehub-read-expected>`), and a `<Suspense>` boundary
+  streams each body as `<template data-nodehub-read>` (empty on any failure).
+- `src/lib/session-read-cache.ts`: the first browser read of such a route in
+  this document takes the streamed body from the DOM instead of the network
+  (waiting, at most until the document finishes streaming, if it has not
+  arrived). Bodies are read from the DOM, not passed through React props,
+  because React can hydrate a streamed boundary seconds after the workspace
+  has already asked for its data. A body is used once and only by the first
+  session the document opens; any later session, refresh or write drops them.
+  The Vite build never has such templates, so it always reads from the network.
+
+| Section | Server data (streamed) | Still client-fetched |
+| --- | --- | --- |
+| Overview | `/api/dashboard/summary`, `/api/statistics?page=1` | dashboard layouts, fleet scan, daily allocations, messages inbox, tasks warm-up |
+| Licenses | `/api/licenses/pending-rewards` | the license catalog (`/api/licenses/inventory`): its request (`view=head`, `since=…`, full) depends on the catalog cached in this browser's IndexedDB, which the server cannot see |
+| All other sections | none | everything, as before |
+
+The UI itself still renders on the client (`src/App.tsx` owns session, wallet
+and every section component); server data removes the browser round trips,
+not the client render. Converting a section to Server Component UI would mean
+moving its session-dependent state out of `App.tsx` first.
+
+### Not built
+
+- A public network-stats page: there is no public, non-wallet statistics
+  endpoint. The only anonymous upstream reads are `kyc.countries` and
+  `bridge.config` (`server/public-canary.mjs`); every statistics route is
+  account-scoped. Revisit if the API adds one (then `"use cache"` +
+  `cacheLife`, revalidated by the `*/15` cron through `revalidateTag`).
+
+### Remaining work
+
+- More sections on server data: Rewards (`/api/rewards/*?page=1`), Bridge
+  (`/api/bridge`) and Account/Security/Settings (`/api/account/status`) are
+  plain GET entry reads and could join `SERVER_READS` the same way.
+- Server-rendered section UI, once session state is lifted out of `App.tsx`.
+- Drop the Vite build when the Worker no longer serves `dist/` (see the top of
+  this file).
