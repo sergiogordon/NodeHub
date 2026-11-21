@@ -6,6 +6,9 @@ import { nextHeaders, nextRewrites } from "./scripts/vercel-config.mjs";
 // Next.js app for the Vercel front door. See docs/nextjs-migration.md.
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // The native local-file libSQL client must not be bundled; the remote path
+  // only needs @libsql/hrana-client (docs/vercel-runtime.md).
+  serverExternalPackages: ["@libsql/client", "libsql"],
   // Partial Prerendering: static shells plus per-request resumes. See
   // docs/nextjs-migration.md ("Phase 4").
   cacheComponents: true,

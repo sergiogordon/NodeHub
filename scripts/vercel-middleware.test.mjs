@@ -49,8 +49,8 @@ test("falls back to the first x-forwarded-for entry, and never forwards a spoofe
   assert.equal(u.get("x-nodehub-origin-auth"), "test-secret");
 });
 
-test("fails closed with 503 no-store when env is missing or invalid", () => {
-  for (const env of [{}, { NODEHUB_ORIGIN_URL: ENV.NODEHUB_ORIGIN_URL }, { NODEHUB_ORIGIN_SECRET: "s" }, { ...ENV, NODEHUB_ORIGIN_URL: "not a url" }, { ...ENV, NODEHUB_ORIGIN_SECRET: "" }]) {
+test("fails closed with 503 no-store when the origin is configured but incomplete or invalid", () => {
+  for (const env of [{ NODEHUB_ORIGIN_URL: ENV.NODEHUB_ORIGIN_URL }, { ...ENV, NODEHUB_ORIGIN_URL: "not a url" }, { ...ENV, NODEHUB_ORIGIN_SECRET: "" }, { ...ENV, NODEHUB_ORIGIN_URL: "ftp://origin.example.test" }]) {
     const res = handle(req("/api/x"), env);
     assert.equal(res.status, 503);
     assert.equal(res.headers.get("cache-control"), "no-store");
@@ -58,11 +58,25 @@ test("fails closed with 503 no-store when env is missing or invalid", () => {
   }
 });
 
+test("with no origin configured the API passes through to the Vercel route handlers", () => {
+  for (const env of [{}, { NODEHUB_ORIGIN_SECRET: "s" }, { NODEHUB_ORIGIN_URL: "  " }]) {
+    const res = handle(req("/api/x", { "x-nodehub-origin-auth": "spoofed" }), env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-middleware-next"), "1");
+    assert.equal(res.headers.get("x-middleware-rewrite"), null);
+    assert.equal(res.headers.get("x-middleware-request-x-nodehub-origin-auth"), null);
+    assert.equal(res.headers.get("content-security-policy"), null);
+  }
+});
+
 test("default export reads process.env", () => {
   const saved = { ...process.env };
   delete process.env.NODEHUB_ORIGIN_URL;
   delete process.env.NODEHUB_ORIGIN_SECRET;
-  try { assert.equal(proxy(req("/api/x")).status, 503); } finally { Object.assign(process.env, saved); }
+  try { assert.equal(proxy(req("/api/x")).headers.get("x-middleware-next"), "1"); } finally { Object.assign(process.env, saved); }
+  process.env.NODEHUB_ORIGIN_URL = ENV.NODEHUB_ORIGIN_URL;
+  delete process.env.NODEHUB_ORIGIN_SECRET;
+  try { assert.equal(proxy(req("/api/x")).status, 503); } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
 });
 
 test("documents get a per-request nonce on both the request and the response CSP", () => {

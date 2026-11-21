@@ -1,5 +1,21 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "buildCommand": "npm run build:vercel"
+  "buildCommand": "npm run build:vercel",
+  "crons": [
+    {
+      "path": "/api/vercel/cron/automation",
+      "schedule": "*/15 * * * *"
+    }
+  ],
+  "functions": {
+    "app/api/vercel/queue/automation/route.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "nodehub-automation"
+        }
+      ]
+    }
+  }
 }

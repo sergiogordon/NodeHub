@@ -1,10 +1,11 @@
 // Next.js proxy (the Next.js 16 name for middleware; Node.js runtime).
 //
 // Two jobs, decided by path:
-//   1. /api/* and /widget.js are forwarded to the NodeHub Worker origin with the
-//      two headers the Worker uses to trust the request. See
-//      docs/vercel-front-door.md. This logic is unchanged from the pre-Next.js
-//      Routing Middleware.
+//   1. /api/* and /widget.js: while NODEHUB_ORIGIN_URL is set they are forwarded
+//      to the NodeHub Worker origin with the two headers the Worker uses to
+//      trust the request (docs/vercel-front-door.md). Once it is unset (the
+//      backend cutover), they pass through to the Next.js route handlers that
+//      run the same BFF on Vercel Functions (docs/vercel-runtime.md).
 //   2. Every document gets a fresh CSP nonce. Next.js reads it from the request's
 //      Content-Security-Policy header and stamps it on its inline bootstrap
 //      scripts. `x-nonce` is also passed on (overwriting any client value)
@@ -72,8 +73,11 @@ export function handle(request: Request, env: Env = process.env): Response | und
   if (!isProxiedPath(url.pathname)) return undefined;
 
   const originUrl = env.NODEHUB_ORIGIN_URL?.trim();
+  // No origin configured: the API runs here (app/api/[...path], Vercel
+  // Functions). Pass the request through untouched to the route handler.
+  if (!originUrl) return NextResponse.next();
   const secret = env.NODEHUB_ORIGIN_SECRET;
-  if (!originUrl || !secret) return unavailable();
+  if (!secret) return unavailable();
   let origin: URL;
   try {
     origin = new URL(originUrl);

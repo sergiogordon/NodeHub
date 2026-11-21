@@ -53,9 +53,12 @@ test("security headers are not applied to proxied API paths", () => {
   assert.ok(!re.test("/widget.js"));
 });
 
-test("no crons, no redirects and no catch-all rewrite", () => {
-  assert.equal(vercel.crons, undefined);
-  assert.equal(buildVercelConfig().crons, undefined);
+test("exactly the automation cron and queue trigger, no redirects and no catch-all rewrite", () => {
+  assert.deepEqual(vercel.crons, [{ path: "/api/vercel/cron/automation", schedule: "*/15 * * * *" }]);
+  assert.deepEqual(Object.keys(vercel.functions), ["app/api/vercel/queue/automation/route.ts"]);
+  assert.deepEqual(vercel.functions["app/api/vercel/queue/automation/route.ts"].experimentalTriggers, [{ type: "queue/v2beta", topic: "nodehub-automation" }]);
+  assert.ok(existsSync(join(root, "app/api/vercel/queue/automation/route.ts")));
+  assert.ok(existsSync(join(root, "app/api/vercel/cron/automation/route.ts")));
   assert.equal(vercel.redirects, undefined);
   for (const r of nextRewrites()) {
     assert.ok(!/[(*:]/.test(r.source), `rewrite source must be an exact path: ${r.source}`);

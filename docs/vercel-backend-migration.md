@@ -139,8 +139,9 @@ transaction.
    rejects filesystem store paths, the same way `cloudflare-workers` does.
 5. `vercel.ts`/`vercel.json`: the cron entry, function durations, and the queue
    consumer.
-6. `middleware.ts`: stop proxying once the function serves `/api/*` (a later,
-   separate change, so rollback stays one promote away).
+6. `proxy.ts` forwards `/api/*` only while `NODEHUB_ORIGIN_URL` is set. The cutover
+   is removing that env var and redeploying; rollback is setting it again (or
+   promoting the previous deployment).
 7. Add a delta under `docs/context72-production/` for the new runtime source
    graph, the way #192 and #194 did. Do not weaken
    `scripts/context72-production-preservation.test.mjs`.
