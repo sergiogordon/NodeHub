@@ -1,6 +1,7 @@
 import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
 import { Analytics } from "@vercel/analytics/next";
+import { SpeedInsights } from "@vercel/speed-insights/next";
 import "../src/index.css";
 import { CookieConsentBanner } from "../src/components/cookie-consent";
 import { AccentBootstrap } from "./accent-bootstrap";
@@ -38,6 +39,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <AccentBootstrap />
         <Suspense fallback={null}><RequestTime /></Suspense>
         <Analytics />
+        <SpeedInsights />
       </body>
     </html>
   );

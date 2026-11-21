@@ -65,6 +65,7 @@
     "@vercel/analytics": "^2.0.1",
     "@vercel/functions": "^3.11.3",
     "@vercel/queue": "^0.11.0",
+    "@vercel/speed-insights": "^2.1.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "jpeg-js": "0.4.4",
