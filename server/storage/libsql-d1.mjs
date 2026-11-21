@@ -172,6 +172,7 @@ export function createRemoteLibsqlExecutor({ url, authToken, client } = {}) {
   async function run(statements, { transaction }) {
     const protocolVersion = await version();
     const stream = hrana.openStream();
+    let closed = false;
     try {
       const batch = stream.batch(false);
       // Per stream and outside the transaction, or SQLite ignores it.
@@ -202,7 +203,12 @@ export function createRemoteLibsqlExecutor({ url, authToken, client } = {}) {
       }
       // Observe every step so a rejected one never becomes an unhandled rejection.
       const settled = Promise.allSettled([pragmaPromise, beginPromise, ...statementPromises, commitPromise].filter(Boolean));
-      await batch.execute();
+      // Close right after queuing the batch, as @libsql/client does, so the
+      // HTTP transport pipelines open + batch + close into one request.
+      const executed = batch.execute();
+      stream.closeGracefully();
+      closed = true;
+      await executed;
       await settled;
       await pragmaPromise;
       if (beginPromise) await beginPromise;
@@ -218,17 +224,15 @@ export function createRemoteLibsqlExecutor({ url, authToken, client } = {}) {
       if (commitPromise && (await commitPromise) === undefined) throw new Error("LIBSQL_D1_BATCH_ROLLED_BACK");
       return results;
     } finally {
-      stream.closeGracefully();
+      if (!closed) stream.closeGracefully();
     }
   }
 
   async function exec(sql) {
     const stream = hrana.openStream();
-    try {
-      await stream.sequence(`${FOREIGN_KEYS_ON};\n${sql}`);
-    } finally {
-      stream.closeGracefully();
-    }
+    const done = stream.sequence(`${FOREIGN_KEYS_ON};\n${sql}`);
+    stream.closeGracefully();
+    await done;
   }
 
   return Object.freeze({ run, exec, close: () => hrana.close() });
