@@ -78,7 +78,7 @@ import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs"
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
 import { createD1AiRunLedger } from "./storage/d1-ai-run-ledger.mjs";
 import { createMeteredAiRun } from "./ai-run-meter.mjs";
-import { effectivePlanId, getPlanDefinition } from "./entitlements.mjs";
+import { DEFAULT_PLAN_ID, effectivePlanId, getPlanDefinition } from "./entitlements.mjs";
 import { supportPilotForTenant } from "./support-pilot-budget.mjs";
 import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery, lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
@@ -1002,6 +1002,33 @@ function fixtureResponse(pathname, res, requestId, allowedOrigin, demoSessionEna
     sources: fixtureSourceStatus(pathname),
   });
   json(res, 200, body, requestId, allowedOrigin);
+}
+
+const DEMO_BILLING_MESSAGE = "Billing isn't available in the demo. Sign in with your wallet to manage a plan.";
+
+function demoBillingData(pathname) {
+  if (pathname === BILLING_INVOICES_ROUTE) return { invoices: [], available: false };
+  const plan = getPlanDefinition(DEFAULT_PLAN_ID);
+  return {
+    mode: "disabled",
+    configured: false,
+    liveBillingBlocked: false,
+    currentPlan: {
+      id: plan?.id ?? DEFAULT_PLAN_ID,
+      label: plan?.label ?? "Free",
+      recommendedFor: plan?.recommendedFor ?? null,
+      monthlyAiRuns: plan?.limits.monthlyAiRuns ?? null,
+      monthlyPrice: plan?.monthlyPrice ?? null,
+    },
+    subscription: { status: "not_configured", currentPeriodEnd: null, cancelAtPeriodEnd: false, customerLinked: false },
+    availablePlans: [],
+    checkoutAvailable: false,
+    portalAvailable: false,
+    portalUnavailableReason: null,
+    invoiceHistoryAvailable: false,
+    configurationMessage: DEMO_BILLING_MESSAGE,
+    checkoutUnavailableReason: DEMO_BILLING_MESSAGE,
+  };
 }
 
 function demoFixtureData(pathname) {
@@ -2757,6 +2784,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (req.method !== (isRead ? "GET" : "POST")) throw new StripeBillingError("METHOD_NOT_ALLOWED", 405);
         if (!isRead && requestOrigin !== hostOrigin) throw new StripeBillingError("BILLING_ORIGIN_REQUIRED", 403);
         if (!isRead && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new StripeBillingError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        // The public demo has no tenant or Stripe customer. Answer the reads with
+        // billing switched off (a 401 here made the client end the demo), and
+        // refuse checkout and portal without calling Stripe.
+        if (demoSessionForRequest) {
+          if (!isRead) throw new StripeBillingError("BILLING_DEMO_UNAVAILABLE", 403);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: demoBillingData(url.pathname) }, requestId, allowedOrigin);
+          return;
+        }
         const session = await walletSessions.requireSession(sessionContext);
         await refreshTenantBillingForSession(session);
         billingSession = session;

@@ -221,3 +221,48 @@ test("License Pass replay skips public-demo session refresh and persistence", as
   assert.equal(upstreamCalls, 0);
   assert.deepEqual(readFileSync(sessionFile), before);
 });
+
+test("the public demo answers billing reads without ending the demo session", async t => {
+  let upstreamCalls = 0;
+  const server = createBffServer({
+    config: { mode: "live", publicDemoEnabled: true, allowedOrigins: ["https://localhost:5173"] },
+    upstreamFetch: async () => { upstreamCalls += 1; throw new Error("public demo must not call upstream"); },
+  });
+  const base = await start(server);
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const headers = { host: "localhost:5173", origin: "https://localhost:5173" };
+  const startResponse = await call(base, "/api/demo/session", { headers });
+  const cookie = startResponse.headers.get("set-cookie")?.split(";", 1)[0];
+  assert.ok(cookie);
+  const demoHeaders = { ...headers, cookie };
+
+  // A 401 here made the client treat the demo as a signed-out session.
+  const status = await call(base, "/api/billing/status", { headers: demoHeaders });
+  assert.equal(status.status, 200);
+  const statusBody = await status.json();
+  assert.equal(statusBody.data.mode, "disabled");
+  assert.equal(statusBody.data.configured, false);
+  assert.equal(statusBody.data.checkoutAvailable, false);
+  assert.equal(statusBody.data.portalAvailable, false);
+  assert.equal(statusBody.data.currentPlan.id, "free");
+  assert.deepEqual(statusBody.data.availablePlans, []);
+  assert.match(statusBody.data.configurationMessage, /demo/i);
+
+  const invoices = await call(base, "/api/billing/invoices", { headers: demoHeaders });
+  assert.equal(invoices.status, 200);
+  assert.deepEqual((await invoices.json()).data, { invoices: [], available: false });
+
+  // Writes stay refused, with a code that is not a sign-in failure.
+  const checkout = await call(base, "/api/billing/checkout", {
+    method: "POST",
+    headers: { ...demoHeaders, "content-type": "application/json", "idempotency-key": "demo-checkout-1" },
+    body: JSON.stringify({ planId: "pro" }),
+  });
+  assert.equal(checkout.status, 403);
+  assert.equal((await checkout.json()).error.code, "BILLING_DEMO_UNAVAILABLE");
+
+  // Without the demo cookie, billing still requires a real session.
+  const anonymous = await call(base, "/api/billing/status", { headers });
+  assert.equal(anonymous.status, 401);
+  assert.equal(upstreamCalls, 0);
+});
