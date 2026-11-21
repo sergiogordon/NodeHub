@@ -3,6 +3,7 @@
 // public components on the server instead (app/), so nothing here may be the
 // only place a public page's content or behaviour lives.
 import { lazy, Suspense, useEffect, useState } from "react";
+import { Analytics } from "@vercel/analytics/react";
 import { LandingPage } from "./components/landing/landing-page";
 import { CookieConsentBanner } from "./components/cookie-consent";
 import { LEGAL_METADATA, LegalPage } from "./components/legal/legal-page";
@@ -70,5 +71,5 @@ export function PublicEntry() {
   else content = workspace
     ? <WorkspaceBoundary><Suspense fallback={<WorkspaceOpening />}><Workspace /></Suspense></WorkspaceBoundary>
     : <PublicHome />;
-  return <><CookieConsentBanner />{content}</>;
+  return <><CookieConsentBanner />{content}<Analytics /></>;
 }
