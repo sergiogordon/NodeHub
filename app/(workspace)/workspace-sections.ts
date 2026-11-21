@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DASHBOARD_PAGES, type DashboardPage } from "../../src/lib/dashboard-pages";
+import { DASHBOARD_PAGES, type DashboardPage } from "../../src/lib/dashboard-pages.ts";
 
 /** Every workspace route, one App Router page each (`/overview`, `/nodes`, …). */
 export const WORKSPACE_SECTIONS = DASHBOARD_PAGES.map(page => page.href.slice(2));

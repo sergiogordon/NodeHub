@@ -13,21 +13,97 @@ const TTL_MS = 30_000;
 type Snapshot = { body: string; status: number; headers: [string, string][] };
 type Entry = { promise: Promise<Snapshot>; controller: AbortController; users: number; settled: boolean; expires: number };
 let scope: string | null = null;
+let scoped = false;
 let generation = 0;
 const entries = new Map<string, Entry>();
+
+/**
+ * Server reads (Next.js only). A workspace page can read a few entry routes on
+ * the server, as the visitor, and stream each response body into the document
+ * inside its Suspense boundary as `<template data-nodehub-read="/api/...">`.
+ * The page's prerendered frame names the reads it will stream with
+ * `<template data-nodehub-read-expected="/api/...">`. The first browser read
+ * of such a route in this document takes the streamed body instead of going to
+ * the network, waiting (at most until the document has finished streaming) if
+ * the body has not arrived yet. No body, an empty marker, or a later session
+ * means an ordinary network read. Each body is used once.
+ *
+ * The bodies are read straight from the DOM rather than handed over through
+ * React, so they are usable as soon as the HTML parser has seen them, however
+ * late React gets round to hydrating the boundary.
+ */
+export const SERVER_READS = ['/api/dashboard/summary', '/api/statistics?page=1', '/api/licenses/pending-rewards'] as const;
+const serverReadable = new Set<string>(SERVER_READS);
+const readInDocument = new Set<string>();
+let serverReadsUsable = true;
+
+function documentTemplate(attribute: string, path: string): HTMLTemplateElement | null {
+  for (const element of document.querySelectorAll<HTMLTemplateElement>(`template[${attribute}]`)) {
+    if (element.getAttribute(attribute) === path) return element;
+  }
+  return null;
+}
+
+function templateBody(element: HTMLTemplateElement): string | null {
+  // The HTML parser files a template's text under `content`; React (rendering
+  // or revealing a streamed boundary) can leave it as a direct child instead.
+  return element.content.textContent || element.textContent || null;
+}
+
+function documentStreamed(): Promise<void> {
+  if (document.readyState !== 'loading') return Promise.resolve();
+  return new Promise(resolve => document.addEventListener('DOMContentLoaded', () => resolve(), { once: true }));
+}
+
+/** The server-read body for this route, or null to read it from the network. */
+const jsonResponse = (body: string) => new Response(body, { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } });
+
+/**
+ * GET through a server read when this document carries one, otherwise the
+ * network. Without a server read the network call is made synchronously, as
+ * before, so callers that abort or rescope right away see no extra tick.
+ */
+function readFirstFromDocument(path: string, init: RequestInit, fetcher: typeof fetch): Promise<Response> {
+  const first = !readInDocument.has(path);
+  readInDocument.add(path);
+  const eligible = first && serverReadsUsable && fetcher === fetch && (init.method ?? 'GET') === 'GET' && serverReadable.has(path) && typeof document !== 'undefined';
+  if (!eligible) return fetcher(path, init);
+  const streamed = documentTemplate('data-nodehub-read', path);
+  if (streamed) {
+    const body = templateBody(streamed);
+    return body !== null ? Promise.resolve(jsonResponse(body)) : fetcher(path, init);
+  }
+  if (!documentTemplate('data-nodehub-read-expected', path)) return fetcher(path, init);
+  // Named by the frame but not streamed yet: it arrives before the document finishes.
+  return documentStreamed().then(() => {
+    init.signal?.throwIfAborted();
+    const late = serverReadsUsable ? documentTemplate('data-nodehub-read', path) : null;
+    const body = late ? templateBody(late) : null;
+    return body !== null ? jsonResponse(body) : fetcher(path, init);
+  });
+}
 
 export function clearSessionReads() {
   generation++;
   for (const entry of entries.values()) entry.controller.abort();
   entries.clear();
+  serverReadsUsable = false;
 }
 export function setSessionReadScope(next: string | null) {
-  if (scope !== next) { clearSessionReads(); scope = next; }
+  if (scope === next) return;
+  // The first session this document opens is the one its server reads were
+  // made with; every later change of session drops them.
+  const first = !scoped && scope === null;
+  const usable = serverReadsUsable;
+  clearSessionReads();
+  if (first) serverReadsUsable = usable;
+  if (next !== null) scoped = true;
+  scope = next;
 }
 
 export function sessionReadFetch(path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<Response> {
   if ((init.method ?? 'GET') !== 'GET') { clearSessionReads(); return fetcher(path, init).finally(clearSessionReads); }
-  if (!scope || !allowed.has(path) || fetcher !== fetch) return fetcher(path, init);
+  if (!scope || !allowed.has(path) || fetcher !== fetch) return readFirstFromDocument(path, init, fetcher);
   const signal = init.signal;
   if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
   let entry = entries.get(path);
@@ -37,7 +113,7 @@ export function sessionReadFetch(path: string, init: RequestInit = {}, fetcher: 
     const epoch = generation;
     const next: Entry = { controller, users: 0, settled: false, expires: 0, promise: Promise.resolve({ body: "", status: 200, headers: [] }) };
     next.promise = (async () => {
-      const response = await fetcher(path, { ...init, signal: controller.signal });
+      const response = await readFirstFromDocument(path, { ...init, signal: controller.signal }, fetcher);
       const body = await response.text();
       if (generation !== epoch || controller.signal.aborted) throw new DOMException("Session changed", "AbortError");
       let valid = false;

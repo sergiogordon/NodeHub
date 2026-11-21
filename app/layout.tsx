@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { headers } from "next/headers";
+import { Suspense, type ReactNode } from "react";
+import { connection } from "next/server";
 import "../src/index.css";
 import { CookieConsentBanner } from "../src/components/cookie-consent";
 import { AccentBootstrap } from "./accent-bootstrap";
@@ -9,15 +9,25 @@ import { siteMetadata, siteViewport } from "./site-metadata";
 export const metadata = siteMetadata;
 export const viewport = siteViewport;
 
-export default async function RootLayout({ children }: { children: ReactNode }) {
-  // proxy.ts sets a fresh nonce per document. Reading it makes every page
-  // dynamic, which a per-request nonce requires: see docs/nextjs-migration.md
-  // ("Static pages and the nonce").
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
+/**
+ * An empty request-time hole in every document. With Partial Prerendering it
+ * keeps each page a static shell plus a per-request resume, and the resume is
+ * where Next.js emits its inline RSC payload scripts, stamped with the
+ * request's CSP nonce. Without a hole a page would be fully static and its
+ * inline scripts would carry no nonce at all. See docs/nextjs-migration.md
+ * ("Partial Prerendering and the nonce").
+ */
+async function RequestTime() {
+  await connection();
+  return null;
+}
+
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: HEAD_SCRIPT }} />
+        {/* A build-time constant, allowed by its hash in the CSP (proxy.ts). */}
+        <script dangerouslySetInnerHTML={{ __html: HEAD_SCRIPT }} />
       </head>
       <body>
         <div id="root">
@@ -25,6 +35,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           {children}
         </div>
         <AccentBootstrap />
+        <Suspense fallback={null}><RequestTime /></Suspense>
       </body>
     </html>
   );

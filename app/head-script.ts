@@ -1,4 +1,4 @@
-import { LEGACY_SECTIONS, WORKSPACE_SECTIONS } from "./(workspace)/workspace-sections";
+import { LEGACY_SECTIONS, WORKSPACE_SECTIONS } from "./(workspace)/workspace-sections.ts";
 
 const SECTIONS = JSON.stringify([...WORKSPACE_SECTIONS, ...Object.keys(LEGACY_SECTIONS)]);
 

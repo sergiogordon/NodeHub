@@ -7,9 +7,30 @@
 //      Routing Middleware.
 //   2. Every document gets a fresh CSP nonce. Next.js reads it from the request's
 //      Content-Security-Policy header and stamps it on its inline bootstrap
-//      scripts; the root layout reads `x-nonce` for the theme script.
+//      scripts. `x-nonce` is also passed on (overwriting any client value)
+//      for a Server Component that needs it.
+//
+// Partial Prerendering: a page's static shell is built once, so it cannot carry
+// a nonce. Its only inline scripts are the constants below, allowed by hash;
+// everything Next.js emits at request time carries the nonce.
+// scripts/next-static-shell.test.mjs checks every prerendered shell against
+// this list after each build.
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server.js";
 import { contentSecurityPolicyWithNonce } from "./server/front-door-csp.mjs";
+import { HEAD_SCRIPT } from "./app/head-script.ts";
+
+/**
+ * React's reveal-timing script, which React DOM writes into a prerendered shell
+ * that contains a Suspense boundary. It is a fixed string in react-dom; if a
+ * React upgrade changes it, the static-shell test fails and names it.
+ */
+export const REACT_SHELL_SCRIPT = "requestAnimationFrame(function(){$RT=performance.now()});";
+
+const sha256 = (source: string) => `'sha256-${createHash("sha256").update(source, "utf8").digest("base64")}'`;
+
+/** CSP hash sources for the constant inline scripts of a static shell. */
+export const STATIC_SHELL_SCRIPT_HASHES: readonly string[] = Object.freeze([HEAD_SCRIPT, REACT_SHELL_SCRIPT].map(sha256));
 
 export const config = {
   matcher: [
@@ -82,7 +103,7 @@ function freshNonce(): string {
 
 /** Pass a document request through with a per-request nonce and matching CSP. */
 export function documentResponse(request: Request, env: Env = process.env, nonce: string = freshNonce()): Response {
-  const policy = contentSecurityPolicyWithNonce(nonce, { development: env.NODE_ENV === "development" });
+  const policy = contentSecurityPolicyWithNonce(nonce, { development: env.NODE_ENV === "development", scriptHashes: STATIC_SHELL_SCRIPT_HASHES });
   const headers = new Headers(request.headers);
   // A client-sent x-nonce must never reach the layout.
   headers.set(NONCE_HEADER, nonce);
