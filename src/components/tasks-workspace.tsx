@@ -1,3 +1,4 @@
+import { subscribeWorkspaceLocation } from "../lib/workspace-location";
 import { useEffect, useState } from "react";
 import { AlertTriangle, Download, RefreshCw } from "lucide-react";
 import { Badge } from "./ui/badge";
@@ -235,8 +236,7 @@ export function TasksWorkspace({ identity, scopeKey = identity, revision, onUnau
   useEffect(() => { setViewState(parseTasksViewState()); setRetry(0); setTaskKey("all"); setStatus("all"); }, [identity, revision]);
   useEffect(() => {
     const sync = () => setViewState(parseTasksViewState());
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    return subscribeWorkspaceLocation(sync);
   }, []);
   const updateViewState = (patch: Partial<typeof viewState>) => {
     const next = { ...viewState, ...patch };

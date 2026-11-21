@@ -33,8 +33,10 @@ export const ROOT_ASSETS = Object.freeze({
   "/docs/license-pass": { type: "text/markdown; charset=utf-8", cache: "public, max-age=300" },
 });
 
-// Document routes the app renders (app/page.tsx, app/privacy, app/terms).
-// Anything else renders app/not-found.tsx with status 404.
+// Public document routes the app renders (app/page.tsx, app/privacy,
+// app/terms). The workspace routes (/overview, /nodes, ...) are listed in
+// app/(workspace)/workspace-sections.ts. Anything else renders
+// app/not-found.tsx with status 404.
 export const ENTRY_PATHS = Object.freeze(["/", "/privacy", "/terms"]);
 
 /** `headers()` for next.config.ts. /api/* and /widget.js get the Worker's own headers. */

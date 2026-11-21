@@ -22,6 +22,7 @@ import { clearResourceCache, startResourceRead, type Resource } from "./lib/reso
 import { createLicenseRouteRef, parseInsightsState, parseLicenseViewState, replaceLicenseViewState, resolveLicenseRouteRef, useDashboardPage, type LicenseDetailSection } from "./lib/navigation";
 import { shouldAutoStartLicenseRewardScan } from "./lib/license-reward-scan";
 import { DashboardShell } from "./components/dashboard-shell";
+import { navigateWorkspace } from "./lib/workspace-location";
 import type { HistoryContext } from "./components/license-history";
 import type { LicenseEvaluationState } from "./components/license-inspector";
 import { operatorContextHref, useOperatorContext } from "./lib/operator-context";
@@ -457,7 +458,7 @@ function History({ identity, revision, onUnauthorized }: { identity: string; rev
 
 export function App() {
   const active = useDashboardPage();
-  const insightsState = parseInsightsState(typeof window === "undefined" ? "" : window.location.hash);
+  const insightsState = parseInsightsState();
   const { wallet, connect, cancelConnection, refreshWallet } = useWallet();
   const [session, setSession] = useState<AccountSession>(signedOutSession);
   const [rememberDevice, setRememberDevice] = useState(false);
@@ -497,7 +498,7 @@ export function App() {
   }, [identity, sessionKey]);
   const prepareDistribution = useCallback((licenseIds: string[]) => {
     updateHandoffSelection(licenseIds);
-    window.location.hash = "#/license-pass";
+    navigateWorkspace("#/license-pass");
   }, [updateHandoffSelection]);
   const removeHandoffLicense = useCallback((licenseId: string) => {
     setHandoffState(current => ({ identity, sessionKey, licenseIds: (current.identity === identity && current.sessionKey === sessionKey ? current.licenseIds : []).filter(id => id !== licenseId) }));

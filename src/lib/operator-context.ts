@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { navigateWorkspace, readWorkspaceHash, subscribeWorkspaceLocation, workspaceHref } from "./workspace-location.ts";
 
 export const OPERATOR_WINDOWS = ["24h", "7d", "30d", "all"] as const;
 export type OperatorWindow = typeof OPERATOR_WINDOWS[number];
@@ -56,7 +57,7 @@ const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
 
 function hashValue(hash?: string) {
   if (typeof hash === "string") return hash;
-  return typeof window === "undefined" ? "" : window.location.hash;
+  return readWorkspaceHash();
 }
 
 function splitHash(hash: string) {
@@ -176,7 +177,13 @@ export function buildOperatorHash(route: string, context: OperatorContext, allow
   return safeRoute + (query ? `?${query}` : "");
 }
 
+/** A link target for a route string with the current context carried along (a path on Next.js). */
 export function operatorContextHref(href: string, patch: OperatorContextPatch = {}) {
+  return workspaceHref(operatorContextRoute(href, patch));
+}
+
+/** The route string (`#/section?query`) operatorContextHref links to. */
+export function operatorContextRoute(href: string, patch: OperatorContextPatch = {}) {
   if (!href.startsWith("#/")) return href;
   const { route, query } = splitHash(href);
   const current = parseOperatorContext();
@@ -227,7 +234,7 @@ export function licenseRewardWindowToOperatorWindow(value: string): OperatorWind
 
 export function updateOperatorContext(patch: OperatorContextPatch) {
   if (typeof window === "undefined") return;
-  const currentHash = window.location.hash;
+  const currentHash = readWorkspaceHash();
   const { route, query } = splitHash(currentHash);
   const current = parseOperatorContext(currentHash);
   const next: OperatorContext = {
@@ -247,15 +254,14 @@ export function updateOperatorContext(patch: OperatorContextPatch) {
       : route === TASKS_ROUTE && query
         ? appendTasksViewQuery(built, query)
       : built;
-  if (window.location.hash !== nextHash) window.location.hash = nextHash;
+  if (currentHash !== nextHash) navigateWorkspace(nextHash);
 }
 
 export function useOperatorContext() {
   const [context, setContext] = useState<OperatorContext>(() => parseOperatorContext());
   useEffect(() => {
     const sync = () => setContext(parseOperatorContext());
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    return subscribeWorkspaceLocation(sync);
   }, []);
   const update = useCallback((patch: OperatorContextPatch) => {
     updateOperatorContext(patch);

@@ -4,6 +4,7 @@ import { downloadCsv } from "../lib/csv";
 import { licenseDisplayName, maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
 import { createLicenseRouteRef, resolveLicenseRouteRef } from "../lib/navigation";
 import { summarizeNodeRewards, type NodeRewardGroup } from "../lib/node-rewards";
+import { navigateWorkspace, subscribeWorkspaceLocation } from "../lib/workspace-location";
 import { operatorContextHref, useOperatorContext } from "../lib/operator-context";
 import type { FleetScanResource } from "../lib/fleet-scan-resource";
 import { isCompleteFleetScan } from "../lib/fleet-scan-resource";
@@ -136,8 +137,7 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
 
   useEffect(() => {
     const sync = () => setUrlState(parseNodesViewState());
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    return subscribeWorkspaceLocation(sync);
   }, []);
 
   useEffect(() => { setPage(1); }, [query, sort]);
@@ -150,7 +150,7 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
     const next = { ...urlState, query: normalizeNodesQuery(value), filter: "all" as const, sort: "rewards-desc" as const };
     setUrlState(next);
     setOpenedNodeId(null);
-    if (typeof window !== "undefined") window.location.hash = buildNodesHash(next, { ...context, licenseId: null });
+    navigateWorkspace(buildNodesHash(next, { ...context, licenseId: null }));
   };
 
   const exportNodes = () => {

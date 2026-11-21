@@ -12,7 +12,7 @@ import type { Theme } from "../lib/theme";
 
 const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Community Manager": UsersRound, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Account: UserRound, Billing: ReceiptText, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
-function NavigationLinks({ active, onNavigate, collapsed = false, context, communityAvailable = false }: { communityAvailable?: boolean; active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
+export function NavigationLinks({ active, onNavigate, collapsed = false, context, communityAvailable = false }: { communityAvailable?: boolean; active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
     {DASHBOARD_NAVIGATION.map(group => <div key={group.label} className="nav-group">
       {!collapsed && <p className="nav-section-label mb-2 mt-5 first:mt-0">{group.label}</p>}
@@ -27,7 +27,7 @@ function NavigationLinks({ active, onNavigate, collapsed = false, context, commu
   </nav>;
 }
 
-function Brand() {
+export function Brand() {
   return <div className="brand-lockup flex items-center gap-3"><span className="brand-mark"><BrandMark /></span><div><p className="brand-name">NodeHub</p><p className="brand-subtitle mt-1">Operator console</p></div></div>;
 }
 
