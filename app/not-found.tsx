@@ -1,7 +1,10 @@
-import { Spa } from "./spa";
+import { NOT_FOUND_METADATA, NotFoundPage } from "../src/components/not-found-page";
+import { publicPageMetadata } from "./site-metadata";
 
-// Unknown paths answer 404 and render the SPA, whose pathname router shows the
-// branded not-found page (what dist/404.html did on the Vite front door).
+export const metadata = publicPageMetadata(NOT_FOUND_METADATA);
+
+// Unknown paths answer 404 with the branded page (what dist/404.html did on the
+// Vite front door), now rendered on the server.
 export default function NotFound() {
-  return <Spa />;
+  return <NotFoundPage />;
 }

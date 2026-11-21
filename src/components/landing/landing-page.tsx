@@ -1,16 +1,13 @@
-import { useEffect, useRef } from 'react';
-import { ArrowRight } from 'lucide-react';
 import { BrandMark } from '../brand-mark';
-import { ThemeToggle } from '../theme-toggle';
-import { Button } from '../ui/button';
+import { buttonVariants } from '../ui/button';
 import { ACCENT_PALETTE } from '../../lib/accent-constants';
-import { useTheme, type Theme } from '../../lib/theme';
+import { DemoButton, DemoStatus, LandingDemoProvider, LandingThemeToggle } from './landing-islands';
 import './landing.css';
 
 export interface LandingPageProps {
-  authenticated: boolean;
-  demoState: 'idle' | 'loading' | 'unavailable' | 'error';
-  onDemo: () => void;
+  authenticated?: boolean;
+  /** `#/overview` in the Vite build, `/overview` on the Next.js front door. */
+  workspaceHref: string;
 }
 
 /** Captures are versioned because `/assets/landing/*` is served immutable. */
@@ -32,41 +29,30 @@ type CaptureName = keyof typeof CAPTURES;
 const EMBED_SNIPPET = `<div data-nodehub-license-pass data-widget="your_widget_id" data-token="your_integration_token"></div>
 <script src="https://manage.unetworknodes.io/widget.js" async></script>`;
 
-function Capture({ name, alt, theme, eager = false, className }: { name: CaptureName; alt: string; theme: Theme; eager?: boolean; className?: string }) {
+/**
+ * Both theme variants are in the markup and CSS shows the one matching
+ * `data-theme`, so the server can render the page without knowing the stored
+ * theme. The hidden variant is `display: none` and lazy, so it is never fetched.
+ */
+function Capture({ name, alt, eager = false, className }: { name: CaptureName; alt: string; eager?: boolean; className?: string }) {
   const { width, height } = CAPTURES[name];
   return <div className={`landing-capture${className ? ` ${className}` : ''}`} data-capture={name}>
-    <img src={`/assets/landing/${name}-${theme}-${CAPTURE_VERSION}.webp`} alt={alt} width={width} height={height} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} decoding="async" />
+    {(['light', 'dark'] as const).map(theme => <img key={theme} data-capture-theme={theme} src={`/assets/landing/${name}-${theme}-${CAPTURE_VERSION}.webp`} alt={alt} width={width} height={height} loading="lazy" fetchPriority={eager ? 'high' : 'auto'} decoding="async" />)}
   </div>;
 }
 
-function demoStatusText(demoState: LandingPageProps['demoState']) {
-  if (demoState === 'unavailable') return 'The demo is not available on this deployment. Open NodeHub to connect your account.';
-  if (demoState === 'error') return 'The demo could not open. Try again, or open NodeHub.';
-  if (demoState === 'loading') return 'Preparing the synthetic demo workspace…';
-  return '';
-}
-
-export function LandingPage({ authenticated, demoState, onDemo }: LandingPageProps) {
-  const { theme, toggle } = useTheme();
-  const demoStatusRef = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    if (demoState === 'unavailable' || demoState === 'error') {
-      demoStatusRef.current?.focus({ preventScroll: true });
-      demoStatusRef.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
-    }
-  }, [demoState]);
+export function LandingPage({ authenticated = false, workspaceHref }: LandingPageProps) {
   const openLabel = authenticated ? 'Return to NodeHub' : 'Open NodeHub';
-  const demoLoading = demoState === 'loading';
-  const openButton = <Button asChild className="landing-button"><a href="#/overview">{openLabel}</a></Button>;
+  const openButton = <a className={buttonVariants({ className: 'landing-button' })} href={workspaceHref}>{openLabel}</a>;
 
-  return <div className="app-shell landing-page">
+  return <LandingDemoProvider workspaceHref={workspaceHref}><div className="app-shell landing-page">
     <a className="landing-skip" href="#landing-main">Skip to content</a>
     <header className="landing-header landing-container">
       <a className="landing-brand" href="#" aria-label="NodeHub home"><BrandMark className="landing-mark" /><span translate="no">NodeHub</span></a>
       <nav className="landing-nav" aria-label="Public navigation"><a href="#earnings">Product</a><a href="#messages">Messages</a><a href="#license-pass">License Pass</a><a href="#pricing">Pricing</a><a href="#pricing-faq">FAQ</a><a href="#demo">Demo</a></nav>
       <div className="landing-header-actions">
-        <ThemeToggle theme={theme} onToggle={toggle} />
-        <a className="landing-signin" href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a>
+        <LandingThemeToggle />
+        <a className="landing-signin" href={workspaceHref}>{authenticated ? 'Workspace' : 'Sign in'}</a>
         {openButton}
       </div>
     </header>
@@ -78,11 +64,11 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
           <p>NodeHub is the operator console for Unetwork node owners. See what each node and license earns, answer the operators who lease your licenses, and hand out licenses from your own site.</p>
           <div className="landing-actions">
             {openButton}
-            <Button variant="ghost" className="landing-button landing-text-button" onClick={onDemo} disabled={demoLoading}>{demoLoading ? 'Opening demo…' : 'Explore the demo'}<ArrowRight size={16} aria-hidden="true" /></Button>
+            <DemoButton variant="ghost" className="landing-button landing-text-button" label="Explore the demo" withArrow />
           </div>
           <p className="landing-hero-note">Sign in with your wallet. The demo runs on synthetic data and needs no wallet.</p>
         </div>
-        <Capture theme={theme} name="overview" eager className="landing-hero-capture" alt="NodeHub Overview with synthetic data: reward totals, a $0.61 average per earning license, and a seven-day earnings trend chart." />
+        <Capture name="overview" eager className="landing-hero-capture" alt="NodeHub Overview with synthetic data: reward totals, a $0.61 average per earning license, and a seven-day earnings trend chart." />
       </section>
 
       <section id="earnings" className="landing-section landing-container" aria-labelledby="landing-earnings">
@@ -90,7 +76,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
           <h2 id="landing-earnings">See how earnings move, day by day.</h2>
           <p>Daily rewards split into unlocked and pending, next to the number of licenses that earned on each UTC day. Point at any day for its totals.</p>
         </div>
-        <Capture theme={theme} name="earnings-chart" className="landing-chart-capture" alt="Earnings and earning licenses chart with synthetic data, showing 30 daily bars and a tooltip for September 20 with $447.47 earned by 781 licenses." />
+        <Capture name="earnings-chart" className="landing-chart-capture" alt="Earnings and earning licenses chart with synthetic data, showing 30 daily bars and a tooltip for September 20 with $447.47 earned by 781 licenses." />
         <dl className="landing-facts">
           <div><dt>Average per earning license</dt><dd>NodeHub counts complete days only, so the open UTC day never pulls it down.</dd></div>
           <div><dt>Change against the prior window</dt><dd>Appears only when returned data covers both windows.</dd></div>
@@ -104,18 +90,18 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
         </div>
         <div className="landing-pair">
           <figure>
-            <Capture theme={theme} name="nodes" alt="Rewards by node with synthetic data: five nodes with license counts, earning licenses, and seven-day rewards." />
+            <Capture name="nodes" alt="Rewards by node with synthetic data: five nodes with license counts, earning licenses, and seven-day rewards." />
             <figcaption><strong>Rewards by node.</strong> Seven-day totals summed from the earning licenses on each node. Select a node to see the licenses behind it.</figcaption>
           </figure>
           <figure>
-            <Capture theme={theme} name="licenses" alt="License inventory with synthetic data: totals for inventory, available, unassigned, and leased licenses above a searchable table." />
+            <Capture name="licenses" alt="License inventory with synthetic data: totals for inventory, available, unassigned, and leased licenses above a searchable table." />
             <figcaption><strong>License inventory.</strong> Search by alias or the last four characters, filter by status, and switch between owner (UNO) and operator (ULO) reward views.</figcaption>
           </figure>
         </div>
       </section>
 
       <section id="messages" className="landing-section landing-container landing-story" aria-labelledby="landing-messages">
-        <Capture theme={theme} name="messages" alt="Messages with a synthetic license operator conversation open, the Needs you queue, and a reply composer with Suggest reply." />
+        <Capture name="messages" alt="Messages with a synthetic license operator conversation open, the Needs you queue, and a reply composer with Suggest reply." />
         <div className="landing-story-copy">
           <h2 id="landing-messages">Operator messages, sorted by who needs you.</h2>
           <p>License operators (ULOs) who lease your licenses message you from the Unetwork app. The inbox sorts their threads into <strong>Needs you</strong>, <strong>Drafts ready</strong>, and <strong>Waiting</strong>. Open one to see the license behind it, ask for a suggested reply, or start from a template.</p>
@@ -132,9 +118,9 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
             <p className="landing-fine">Already embedding a Udash dispenser? Keep the markup and point the script at NodeHub. The loader posts the integration token into the frame, never into its URL. Lease codes issue only while provider write access is enabled.</p>
           </div>
           <div className="landing-pass-visual">
-            <Capture theme={theme} name="license-pass" alt="License Pass settings with synthetic data: an enabled public dispenser, lease terms, and the website embed snippet with its token masked." />
+            <Capture name="license-pass" alt="License Pass settings with synthetic data: an enabled public dispenser, lease terms, and the website embed snippet with its token masked." />
             <figure className="landing-pass-frame">
-              <Capture theme={theme} name="license-pass-frame" alt="The embedded License Pass frame as a visitor sees it: a Get a lease code button and three redemption steps." />
+              <Capture name="license-pass-frame" alt="The embedded License Pass frame as a visitor sees it: a Get a lease code button and three redemption steps." />
               <figcaption>What a visitor sees</figcaption>
             </figure>
           </div>
@@ -149,7 +135,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
             {ACCENT_PALETTE.map(preset => <li key={preset.id} style={{ ['--swatch' as string]: preset.hex }}><span className="sr-only">{preset.label}</span></li>)}
           </ul>
         </div>
-        <Capture theme={theme} name="overview-blue" alt="NodeHub Overview with the blue accent: blue chart bars, controls, and canvas shade, using synthetic data." />
+        <Capture name="overview-blue" alt="NodeHub Overview with the blue accent: blue chart bars, controls, and canvas shade, using synthetic data." />
       </section>
 
       <section id="pricing" className="landing-section landing-container" aria-labelledby="landing-pricing-title">
@@ -174,7 +160,7 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
               <li>Planned AI allowance is being finalized</li>
               <li>Ongoing plan; terms may change in the future with notice</li>
             </ul>
-            <Button asChild className="landing-button landing-plan-action"><a href="#/overview">{authenticated ? 'Open NodeHub' : 'Open current Owner pilot'}</a></Button>
+            <a className={buttonVariants({ className: 'landing-button landing-plan-action' })} href={workspaceHref}>{authenticated ? 'Open NodeHub' : 'Open current Owner pilot'}</a>
           </article>
 
           <article className="landing-plan" aria-labelledby="landing-plan-starter">
@@ -247,8 +233,8 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
             <p>The demo opens the real NodeHub workspace with a synthetic fleet. You don’t need a wallet or provider account, and the demo sends nothing.</p>
           </div>
           <div className="landing-demo-actions">
-            <Button className="landing-button" onClick={onDemo} disabled={demoLoading}>{demoLoading ? 'Opening demo…' : 'Open the demo'}</Button>
-            <p className="landing-demo-status" ref={demoStatusRef} tabIndex={-1} role="status" aria-live="polite">{demoStatusText(demoState)}</p>
+            <DemoButton className="landing-button" label="Open the demo" />
+            <DemoStatus />
           </div>
         </div>
       </section>
@@ -259,8 +245,8 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
         <a className="landing-brand" href="#"><BrandMark className="landing-mark" /><span translate="no">NodeHub</span></a>
         <p>An independent operator console for Unetwork node owners.</p>
       </div>
-      <nav aria-label="Footer navigation"><a href="#earnings">Product</a><a href="#license-pass">License Pass</a><a href="#pricing">Pricing</a><a href="#pricing-faq">FAQ</a><a href="#demo">Demo</a><a href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
+      <nav aria-label="Footer navigation"><a href="#earnings">Product</a><a href="#license-pass">License Pass</a><a href="#pricing">Pricing</a><a href="#pricing-faq">FAQ</a><a href="#demo">Demo</a><a href={workspaceHref}>{authenticated ? 'Workspace' : 'Sign in'}</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
       <p className="landing-relationship">NodeHub is not the Unetwork platform and does not control network rewards, task assignments, or withdrawals.</p>
     </footer>
-  </div>;
+  </div></LandingDemoProvider>;
 }

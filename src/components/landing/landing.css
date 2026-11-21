@@ -76,6 +76,13 @@
 .landing-page .landing-hero-note { margin-top: var(--landing-space-md); color: var(--text-muted); font-size: var(--landing-small); }
 .landing-capture { min-width: 0; overflow: hidden; border: var(--landing-line) solid var(--border); border-radius: var(--landing-radius); background: var(--surface); box-shadow: var(--landing-shadow); }
 .landing-capture img { display: block; width: 100%; height: auto; }
+/* Both theme variants ship in the markup (the server cannot know the stored
+   theme); only the one matching data-theme is displayed, and so fetched. */
+.landing-capture img[data-capture-theme="dark"],
+:root[data-theme="dark"] .landing-capture img[data-capture-theme="light"] { display: none; }
+:root[data-theme="dark"] .landing-capture img[data-capture-theme="dark"] { display: block; }
+/* Same box as the icon-size theme toggle it stands in for until mount. */
+.landing-theme-placeholder { display: inline-block; width: 2.75rem; height: 2.75rem; flex: none; }
 .landing-hero-capture { border-right: 0; border-radius: var(--landing-radius) 0 0 var(--landing-radius); }
 
 /* Shared section rhythm */
@@ -207,3 +214,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) { .landing-page *, .landing-page *::before, .landing-page *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+/* Next.js front door: a `#/...` workspace hash on the home path hides the
+   server-rendered landing page before paint (app/layout.tsx head script). */
+:root[data-workspace] .landing-page { display: none; }

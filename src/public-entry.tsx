@@ -1,30 +1,26 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+// The Vite build's single entry: pathname routing for the public pages, hash
+// routing (`#/...`) for the workspace. The Next.js front door renders the same
+// public components on the server instead (app/), so nothing here may be the
+// only place a public page's content or behaviour lives.
+import { lazy, Suspense, useEffect, useState } from "react";
 import { LandingPage } from "./components/landing/landing-page";
 import { CookieConsentBanner } from "./components/cookie-consent";
-import { LegalPage } from "./components/legal/legal-page";
-import { NotFoundPage } from "./components/not-found-page";
-import { getAccountSession, startDemoSession } from "./lib/session";
-import { isDemoSession, isWorkspaceHash, publicRouteForPathname, type DemoState, type PublicRoute } from "./lib/public-entry";
+import { LEGAL_METADATA, LegalPage } from "./components/legal/legal-page";
+import { NOT_FOUND_METADATA, NotFoundPage } from "./components/not-found-page";
+import { WorkspaceBoundary, WorkspaceOpening } from "./components/workspace-boundary";
+import { getAccountSession } from "./lib/session";
+import { isDemoSession, isWorkspaceHash, publicRouteForPathname, type PublicRoute } from "./lib/public-entry";
 import { applyPublicMetadata, HOME_METADATA } from "./lib/public-metadata";
 
 // Keep provider readers, wallet hooks, and workspace components off the public path.
 const Workspace = lazy(() => import("./App").then(module => ({ default: module.App })));
 
-class WorkspaceBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  render() {
-    if (this.state.failed) return <main className="p-6"><h1>NodeHub could not open</h1><p>Check your connection and reload to try again. A newer version may be available.</p><button className="ui-button mt-4" onClick={() => window.location.reload()}>Reload NodeHub</button><p className="mt-4"><a href="/">Return to NodeHub home</a></p></main>;
-    return this.props.children;
-  }
-}
+const WORKSPACE_HREF = "#/overview";
 
 function PublicHome() {
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
   const [sessionUnavailable, setSessionUnavailable] = useState(false);
-  const [demoState, setDemoState] = useState<DemoState>("idle");
-  const demoController = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     // Unknown authentication must not reveal example account captures.
@@ -34,43 +30,28 @@ function PublicHome() {
         if (session.authenticated && !isDemoSession(session)) window.location.hash = "/overview";
       }
     }).catch(() => { if (!controller.signal.aborted) setSessionUnavailable(true); }).finally(() => { if (!controller.signal.aborted) setCheckingSession(false); });
-    return () => { controller.abort(); demoController.current?.abort(); };
+    return () => controller.abort();
   }, []);
 
-  const enterDemo = async () => {
-    if (demoController.current) return;
-    const controller = new AbortController();
-    demoController.current = controller;
-    setDemoState("loading");
-    try {
-      // The BFF owns demo sessions. The browser receives an HttpOnly, same-origin
-      // demo cookie and the workspace then reads synthetic data through the same
-      // routes it uses for a real account. Never invent client-side fixtures or
-      // initiate a wallet request from the public page.
-      const session = await startDemoSession(controller.signal);
-      if (controller.signal.aborted) return;
-      if (isDemoSession(session)) window.location.hash = "/overview";
-      else setDemoState("unavailable");
-    } catch {
-      if (!controller.signal.aborted) setDemoState("error");
-    } finally {
-      if (demoController.current === controller) demoController.current = null;
-    }
-  };
-
-  if (checkingSession || authenticated) return <main className="p-6" aria-busy="true"><p role="status">Opening NodeHub…</p></main>;
+  if (checkingSession || authenticated) return <WorkspaceOpening />;
   if (sessionUnavailable) return <main className="p-6"><h1>Account status is unavailable</h1><p>Reload to reconnect and open your account.</p><button className="ui-button mt-4" onClick={() => window.location.reload()}>Reload NodeHub</button></main>;
-  return <LandingPage authenticated={false} demoState={demoState} onDemo={enterDemo} />;
+  return <LandingPage workspaceHref={WORKSPACE_HREF} />;
+}
+
+function metadataFor(route: PublicRoute) {
+  if (route === "privacy" || route === "terms") return { ...LEGAL_METADATA[route], path: `/${route}` };
+  if (route === "not-found") return NOT_FOUND_METADATA;
+  return HOME_METADATA;
 }
 
 export function PublicEntry() {
   const [publicRoute, setPublicRoute] = useState<PublicRoute>(() => publicRouteForPathname(window.location.pathname));
   const [workspace, setWorkspace] = useState(() => isWorkspaceHash(window.location.hash));
-  // The home path owns this metadata whether it draws the landing page or the
-  // workspace, so a popstate back to `/` cannot leave the previous route's
-  // title, description, or canonical in place.
+  // Each public path owns its metadata (the home path whether it draws the
+  // landing page or the workspace), so a popstate cannot leave the previous
+  // route's title, description, or canonical in place.
   useEffect(() => {
-    if (publicRoute === "home") applyPublicMetadata(HOME_METADATA);
+    applyPublicMetadata(metadataFor(publicRoute));
   }, [publicRoute]);
   useEffect(() => {
     const onHashChange = () => setWorkspace(isWorkspaceHash(window.location.hash));
@@ -87,7 +68,7 @@ export function PublicEntry() {
   else if (publicRoute === "terms") content = <LegalPage documentId="terms" />;
   else if (publicRoute === "not-found") content = <NotFoundPage />;
   else content = workspace
-    ? <WorkspaceBoundary><Suspense fallback={<main className="p-6" aria-busy="true"><p role="status">Opening NodeHub…</p></main>}><Workspace /></Suspense></WorkspaceBoundary>
+    ? <WorkspaceBoundary><Suspense fallback={<WorkspaceOpening />}><Workspace /></Suspense></WorkspaceBoundary>
     : <PublicHome />;
   return <><CookieConsentBanner />{content}</>;
 }

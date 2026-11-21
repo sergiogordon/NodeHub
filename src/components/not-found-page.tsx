@@ -1,17 +1,12 @@
-import { useEffect } from "react";
 import { BrandMark } from "./brand-mark";
-import { applyPublicMetadata } from "../lib/public-metadata";
 import "./legal/legal-page.css";
 
-export function NotFoundPage() {
-  useEffect(() => {
-    // Deliberately not `window.location.pathname`: a canonical tag must never
-    // name the missing URL as the preferred version of the page. The root
-    // clears any canonical a previous route set while the 404 status, not the
-    // tag, is what keeps this URL out of an index.
-    applyPublicMetadata({ title: "Page not found | NodeHub", description: "The NodeHub page you requested could not be found.", path: "/" });
-  }, []);
+// Deliberately path "/", never the missing URL: a canonical tag must not name
+// the missing URL as the preferred version of the page. The 404 status, not the
+// tag, is what keeps this URL out of an index.
+export const NOT_FOUND_METADATA = { title: "Page not found | NodeHub", description: "The NodeHub page you requested could not be found.", path: "/" } as const;
 
+export function NotFoundPage() {
   return <div className="public-document-page public-not-found-page">
     <a className="public-document-skip" href="#main-content">Skip to content</a>
     <header className="public-document-header">
