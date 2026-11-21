@@ -1,0 +1,26 @@
+{
+  "baselineSource": "cd7b8519866d35bfb32ca312568959f41d962fb3",
+  "purpose": "Public demo billing reads: /api/billing/status and /api/billing/invoices answer a demo session with billing switched off instead of 401 SIGN_IN_REQUIRED (which made the client end the demo), and checkout/portal refuse with 403 BILLING_DEMO_UNAVAILABLE without calling Stripe. Live sessions are unchanged.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "8526007f575a28096691bee733824264320cb80853cd3b8430c8247169df803c",
+        "after": "7e6ad542ab3dd24d2da700aa8c624baac9d5a36fba18b2a2e3d5ae2b83964ac1"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "8526007f575a28096691bee733824264320cb80853cd3b8430c8247169df803c",
+        "after": "7e6ad542ab3dd24d2da700aa8c624baac9d5a36fba18b2a2e3d5ae2b83964ac1"
+      }
+    }
+  }
+}
