@@ -163,10 +163,11 @@
         }
       },
       "routes": [
-        {
-          "pattern": "manage.unetworknodes.io",
-          "custom_domain": true
-        },
+        // manage.unetworknodes.io is served by Vercel (DNS-only CNAME) since the
+        // Vercel front-door cutover. Do not re-add it here: a deploy would
+        // reattach the hostname to this Worker and take it back from Vercel.
+        // Rollback: restore this route and redeploy, or reattach the custom
+        // domain in the dashboard, after removing the Vercel CNAME.
         {
           "pattern": "origin.manage.unetworknodes.io",
           "custom_domain": true
