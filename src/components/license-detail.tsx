@@ -13,6 +13,7 @@ import { LicenseAliasEditor } from "./license-alias-editor";
 import { LicenseManagement } from "./license-management";
 import { LicenseMessaging } from "./license-messaging";
 import type { LicenseEvaluationState } from "./license-inspector";
+import { readWorkspaceHash } from "../lib/workspace-location";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef, parseLicenseViewState, replaceLicenseViewState, resolveLicenseRouteRef, type LicenseDetailSection } from "../lib/navigation";
 
@@ -75,7 +76,7 @@ export function LicenseDetail({
   onEvaluate?: (license: License) => void;
 }) {
   const routeState = parseLicenseViewState();
-  const routeLicenseId = typeof window === "undefined" ? null : new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("license");
+  const routeLicenseId = typeof window === "undefined" ? null : new URLSearchParams(readWorkspaceHash().split("?")[1] ?? "").get("license");
   const routeIdentity = historyContext?.identity ?? "anonymous";
   const initialSection: LicenseDetailSection = resolveLicenseRouteRef(routeIdentity, routeLicenseId) === license.id && routeState.detailTab ? routeState.detailTab : "overview";
   const [section, setSection] = useState<LicenseDetailSection>(initialSection);
@@ -93,7 +94,7 @@ export function LicenseDetail({
   useEffect(() => setDisplayAlias(license.alias ?? ""), [license.id, license.alias]);
   useEffect(() => {
     const nextRouteState = parseLicenseViewState();
-    const nextLicenseId = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("license");
+    const nextLicenseId = new URLSearchParams(readWorkspaceHash().split("?")[1] ?? "").get("license");
     setSection(resolveLicenseRouteRef(routeIdentity, nextLicenseId) === license.id && nextRouteState.detailTab ? nextRouteState.detailTab : "overview");
   }, [license.id, routeIdentity]);
   // Relative labels keep ageing while the page stays open.

@@ -91,16 +91,50 @@ cheap and they read no data, so the cost of per-request rendering is small. The
 pages stay `Cache-Control: private, no-store` as before. Phase 4 revisits this
 with Partial Prerendering, where the static shell and the nonce can coexist.
 
-## Phase 3: real routes for the workspace
+## Phase 3: real routes for the workspace (shipped)
 
-- `/overview`, `/rewards`, `/licenses`, `/nodes`, `/insights`, `/trends`,
-  `/messages`, `/license-pass`, `/dispenser`, `/tasks`, `/bridge`,
-  `/network-incentives`, `/community-manager`, `/account`, `/billing`,
-  `/security`, `/settings` under one workspace layout (navigation as a shared
-  layout instead of in `App.tsx`).
-- A small client redirect keeps old `#/...` links working.
-- Insights state currently lives in the hash (`parseInsightsState`); move it to
-  search params.
+- `app/(workspace)/` has one page per section: `/overview`, `/nodes`,
+  `/licenses`, `/insights`, `/trends`, `/rewards`, `/community-manager`,
+  `/messages`, `/license-pass`, `/tasks`, `/bridge`, `/account`, `/billing`,
+  `/security`, `/settings`, plus the legacy `/dispenser` and
+  `/network-incentives`, which the workspace canonicalizes client-side to
+  `/license-pass` and `/insights?view=network` exactly as the hash build does.
+  Each page sets its title (`Overview · NodeHub`) and `noindex`; anything else
+  under a section (`/nodes/extra`) is a 404.
+- The shared `app/(workspace)/layout.tsx` hosts the client workspace
+  (`src/App.tsx` via `workspace-app.tsx`), so session, wallet, caches and the
+  navigation shell stay mounted while the route segment changes. Until the
+  workspace bundle has loaded it shows `workspace-frame.tsx`: the console's
+  navigation (real links to every section, the shell's own classes) and the
+  section heading, rendered on the server. The live `DashboardShell` still owns
+  the interactive navigation once mounted, because it depends on session and
+  wallet state that lives in `App.tsx`; splitting that state out is not part of
+  this phase.
+- `src/lib/workspace-location.ts` is the one place that knows where the route
+  lives. Everything in `src/` still speaks the route string `#/section?query`;
+  in hash mode (the Vite build, the default) that is `location.hash` as before,
+  and in path mode (set by `app/(workspace)/path-routing.ts`) it is the
+  pathname plus the route's own search keys. Readers call `readWorkspaceHash()`,
+  links use `workspaceHref()` / `operatorContextHref()`, programmatic moves use
+  `navigateWorkspace()` (native `history` for a query-only change, the Next.js
+  router for a section change), and listeners use
+  `subscribeWorkspaceLocation()` instead of `hashchange`.
+- Insights state (`view`, `period`) and the other route query keys (`window`,
+  `license`, `status`, the Nodes and Tasks view keys) are search params on
+  Next.js: `/insights?view=network&period=30D`. The license view's `license_*`
+  keys were already in `location.search` and stay there.
+- Old links: the head script (`app/head-script.ts`) replaces `/#/nodes?window=7d`
+  with `/nodes?window=7d` before anything renders (an unknown section opens
+  `/overview`). Inside the workspace, same-tab clicks on workspace links (path
+  or literal `#/...`) are routed client-side, and any `#/...` hash that still
+  appears is moved to its path with `replace`.
+- The Vite build is unchanged: hash routes, `src/public-entry.tsx`, and the
+  Worker and Node profiles serve `dist/` as before.
+
+Known pre-existing quirk, unchanged: `#/tasks?range=7d` (and so
+`/tasks?range=7d`) is not accepted by `isValidOperatorContextQuery`, because
+the tasks allowlist there has `q` and `page` but not `range`. On Next.js the
+section still opens (the path names it) with the query dropped.
 
 ## Phase 4: PPR (Cache Components)
 

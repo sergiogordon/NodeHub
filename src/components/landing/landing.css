@@ -214,6 +214,3 @@
 }
 
 @media (prefers-reduced-motion: reduce) { .landing-page *, .landing-page *::before, .landing-page *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
-/* Next.js front door: a `#/...` workspace hash on the home path hides the
-   server-rendered landing page before paint (app/layout.tsx head script). */
-:root[data-workspace] .landing-page { display: none; }

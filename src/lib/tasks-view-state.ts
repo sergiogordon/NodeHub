@@ -1,3 +1,4 @@
+import { navigateWorkspace, readWorkspaceHash } from "./workspace-location.ts";
 import { parseOperatorContext, type OperatorContext } from "./operator-context.ts";
 
 export const TASKS_ROUTE = "#/tasks";
@@ -16,7 +17,7 @@ export const DEFAULT_TASKS_VIEW_STATE: TasksViewState = Object.freeze({ query: "
 
 function hashValue(hash?: string) {
   if (typeof hash === "string") return hash;
-  return typeof window === "undefined" ? "" : window.location.hash;
+  return readWorkspaceHash();
 }
 
 function splitHash(hash: string) {
@@ -89,6 +90,5 @@ export function isValidTasksViewStateQuery(hash: string): boolean {
 export function replaceTasksViewState(state: TasksViewStatePatch) {
   if (typeof window === "undefined") return;
   const next = buildTasksHash({ ...parseTasksViewState(), ...state }, parseOperatorContext());
-  const url = `${window.location.pathname}${window.location.search}${next}`;
-  window.history.replaceState(window.history.state, "", url);
+  navigateWorkspace(next, { replace: true });
 }

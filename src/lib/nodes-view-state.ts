@@ -1,3 +1,4 @@
+import { readWorkspaceHash } from "./workspace-location.ts";
 import { buildOperatorHash, parseOperatorContext, type OperatorContext } from "./operator-context.ts";
 import { NODE_FILTER_IDS, NODE_SORT_IDS, type NodeFilter, type NodeSort } from "./nodes-analytics.ts";
 
@@ -45,7 +46,7 @@ const HAS_CONTROL_CHARACTER = /[\u0000-\u001F\u007F]/;
 
 function hashValue(hash?: string) {
   if (typeof hash === "string") return hash;
-  return typeof window === "undefined" ? "" : window.location.hash;
+  return readWorkspaceHash();
 }
 
 function splitHash(hash: string) {

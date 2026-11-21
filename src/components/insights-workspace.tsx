@@ -11,6 +11,7 @@ import { buildInsightsSelectionHash } from "../lib/insights-navigation";
 import { returnedRewardSummary } from "../lib/insights-summary";
 import "./insights-workspace.css";
 import { formatUptime } from "../lib/uptime-format";
+import { navigateWorkspace, subscribeWorkspaceLocation } from "../lib/workspace-location";
 import { operatorContextHref, useOperatorContext } from "../lib/operator-context";
 import { parseInsightsState, type InsightsPeriod, type InsightsView } from "../lib/navigation";
 import { createLicenseRouteRef } from "../lib/navigation";
@@ -145,12 +146,11 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
       const next = parseInsightsState();
       if (next.view === view) setPeriod(next.period);
     };
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    return subscribeWorkspaceLocation(sync);
   }, [view]);
   const selectPeriod = (next: InsightsPeriod) => {
     setPeriod(next);
-    window.location.hash = buildInsightsSelectionHash({ view, period: next, context });
+    navigateWorkspace(buildInsightsSelectionHash({ view, period: next, context }));
   };
   const endsAt = useMemo(() => latestRewardDate(summary.daily), [summary.daily]);
   const analysis = useMemo(() => buildInsightsAnalysis({
