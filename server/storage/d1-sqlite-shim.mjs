@@ -43,7 +43,24 @@ function statementHandle(database, sql) {
   return build([]);
 }
 
-export function createSqliteD1({ filePath = ":memory:" } = {}) {
+/**
+ * `NODEHUB_TEST_D1_BACKEND=libsql` runs the same suites against the production
+ * libSQL adapter (`libsql-d1.mjs`) over a local libSQL database instead. The
+ * default stays node:sqlite.
+ */
+export function createSqliteD1(options = {}) {
+  if (process.env.NODEHUB_TEST_D1_BACKEND === "libsql") {
+    if (!libsqlFactory) throw new Error("D1_SHIM_LIBSQL_UNAVAILABLE");
+    return libsqlFactory(options);
+  }
+  return createNodeSqliteD1(options);
+}
+
+const libsqlFactory = process.env.NODEHUB_TEST_D1_BACKEND === "libsql"
+  ? (await import("./libsql-test-d1.mjs")).createLibsqlTestD1
+  : null;
+
+function createNodeSqliteD1({ filePath = ":memory:" } = {}) {
   const database = new DatabaseSync(filePath);
   // The adapters assume the same enforcement D1 applies.
   database.exec("PRAGMA foreign_keys = ON");

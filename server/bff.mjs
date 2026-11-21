@@ -447,6 +447,12 @@ function d1DatabaseFromEnv(env) {
  * new writes are sealed under the new key and old rows stay readable until
  * the operator re-key has rewritten them (see `server/storage-rekey.mjs`).
  */
+// The two durable hosted shapes (D1 on Workers, libSQL on Vercel Functions).
+// Both are checked by assertProductionConfig for a durable database, the
+// storage key and the queue, so reviewed features gated on "a durable hosted
+// deployment" apply to either; the Node profile stays excluded.
+const DURABLE_HOSTED_DEPLOYMENTS = new Set(["cloudflare-workers", "vercel-functions"]);
+
 function requireStorageKey(env) {
   return storageKeyFromEnv(env);
 }
@@ -1418,7 +1424,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // claims. This never accepts provider idempotency or enables broadcasts,
     // automation sends, the general mutation registry or a memory-only host.
     hostedMessagingEnabled: HOSTED_MESSAGING_CONTRACT.implemented === true
-      && config.mode === "live" && env.NODEHUB_DEPLOYMENT === "cloudflare-workers"
+      && config.mode === "live" && DURABLE_HOSTED_DEPLOYMENTS.has(env.NODEHUB_DEPLOYMENT)
       && env.NODEHUB_REVIEWED_MESSAGING === "1" && !!d1DatabaseFromEnv(env),
     messagingLiveAccepted: config.messagingLiveAccepted === true,
     // Idempotent provider sends are still a loopback-only test seam. Production
@@ -2013,7 +2019,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // Cloudflare stays text-only even if the rollout variable is omitted.
   // Restoring binary imports requires an explicit, reviewed opt-out.
   const knowledgeTextOnly = env.SUPPORT_KNOWLEDGE_TEXT_ONLY === "1" ||
-    (env.NODEHUB_DEPLOYMENT === "cloudflare-workers" && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
+    (DURABLE_HOSTED_DEPLOYMENTS.has(env.NODEHUB_DEPLOYMENT) && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
   let lunaGuides;
   const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch,now}) : null;
   const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');

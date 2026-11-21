@@ -51,6 +51,14 @@ assert.deepEqual(storageRekey.addedMigrations,[]);
 assert.equal(storageRekey.productionPackageSeal,false);
 assert.equal(storageRekey.productionDeploymentVerified,false);
 assert.equal(storageRekey.productionMigrationApplied,false);
+const vercelFunctions=JSON.parse(readFileSync(new URL('../docs/context72-production/vercel-functions-deployment-delta.json',import.meta.url)));
+assert.equal(vercelFunctions.baselineSource,'fab0850b1c532e1c6ce1a432de4615b54bf76655');
+assert.deepEqual(vercelFunctions.allowedPaths,['server/bff.mjs','server/production-config.mjs']);
+assert.deepEqual(vercelFunctions.addedRuntimeFiles,[]);
+assert.deepEqual(vercelFunctions.addedMigrations,[]);
+assert.equal(vercelFunctions.productionPackageSeal,false);
+assert.equal(vercelFunctions.productionDeploymentVerified,false);
+assert.equal(vercelFunctions.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -100,7 +108,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -958,8 +966,14 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(storageRekey.graphs[entry]??{})) {
    assert.ok(storageRekey.allowedPaths.includes(path)||storageRekey.addedRuntimeFiles.includes(path),'storage re-key stays within the reviewed storage runtime');
    assert.equal(expected[path]??null,change.before,'storage re-key starts from the pinned source graph');
-   assert.equal(current[path]??null,change.after,'storage re-key binds exact candidate bytes');
+   assert.equal(vercelFunctions.graphs[entry]?.[path]?.before??current[path]??null,change.after,'storage re-key binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(vercelFunctions.graphs[entry]??{})) {
+   assert.ok(vercelFunctions.allowedPaths.includes(path),'vercel functions deployment stays within the production config');
+   assert.equal(expected[path]??null,change.before,'vercel functions deployment starts from the pinned source graph');
+   assert.equal(current[path]??null,change.after,'vercel functions deployment binds exact candidate bytes');
+   expected[path]=change.after;
   }
   assert.deepEqual(current,expected);
  });
