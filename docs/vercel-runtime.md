@@ -193,7 +193,7 @@ bearer check (it prints a generated secret, never one from the environment). Set
 
 - `server/storage/libsql-d1.test.mjs`: the adapter on a real local libSQL engine and over the
   real Hrana batch/condition code (a node:sqlite-backed stream stands in for Turso).
-- `server/storage/libsql-d1-suites.test.mjs`: re-runs every suite built on the node:sqlite
+- `server/storage/libsql-d1-suites.serial.mjs` (`npm run test:libsql`, run after `test:bff` so it never competes with timing tests): re-runs every suite built on the node:sqlite
   shim (store suites, `d1-sqlite-integration`, `d1-cross-isolate`, BFF suites) with
   `NODEHUB_TEST_D1_BACKEND=libsql`, so the same tests exercise the same SQL on libSQL. Two
   shim-internals tests are excluded and named in that file.

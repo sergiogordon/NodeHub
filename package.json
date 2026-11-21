@@ -21,7 +21,7 @@
     "preview": "vite preview",
     "test:bff": "node --experimental-strip-types --test --test-concurrency=4 server/*.test.mjs server/storage/*.test.mjs server/support-providers/*.test.mjs",
     "test:ci": "node --test --test-concurrency=4 scripts/*.test.mjs",
-    "test": "npm run test:bff && npm run test:ci && npm run test:messages:provider && npm run test:settings:account",
+    "test": "npm run test:bff && npm run test:libsql && npm run test:ci && npm run test:messages:provider && npm run test:settings:account",
     "test:settings:account": "node scripts/settings-account-check.mjs",
     "test:settings:browser": "node scripts/settings-readiness-browser-check.mjs",
     "test:billing:browser": "node scripts/billing-readiness-browser-check.mjs",
@@ -55,7 +55,8 @@
     "build:next": "next build",
     "start:next": "next start",
     "libsql:migrate": "node scripts/libsql-migrate.mjs",
-    "dev:vercel": "node scripts/vercel-runtime-local.mjs"
+    "dev:vercel": "node scripts/vercel-runtime-local.mjs",
+    "test:libsql": "node --experimental-strip-types --test --test-concurrency=1 server/storage/libsql-d1-suites.serial.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
