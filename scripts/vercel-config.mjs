@@ -57,11 +57,23 @@ export function nextRewrites() {
   return [{ source: "/docs/license-pass", destination: "/docs/license-pass.md" }];
 }
 
+// The automation schedule and queue consumer of the Vercel Functions runtime
+// (docs/vercel-runtime.md). Before the backend cutover proxy.ts forwards
+// /api/* to the Worker, so the cron request reaches the Worker and is refused
+// there; Vercel's cron does nothing until NODEHUB_ORIGIN_URL is unset.
+export const AUTOMATION_CRON = Object.freeze({ path: "/api/vercel/cron/automation", schedule: "*/15 * * * *" });
+export const AUTOMATION_QUEUE_ROUTE = "app/api/vercel/queue/automation/route.ts";
+export const AUTOMATION_TOPIC = "nodehub-automation";
+
 export function buildVercelConfig() {
   return {
     $schema: "https://openapi.vercel.sh/vercel.json",
     framework: "nextjs",
     buildCommand: "npm run build:vercel",
+    crons: [{ ...AUTOMATION_CRON }],
+    functions: {
+      [AUTOMATION_QUEUE_ROUTE]: { experimentalTriggers: [{ type: "queue/v2beta", topic: AUTOMATION_TOPIC }] },
+    },
   };
 }
 
