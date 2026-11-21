@@ -47,6 +47,10 @@ export class SignInError extends Error {
   constructor(readonly code: string) { super(authMessage(code)); }
 }
 
+// Demo baseline only: this build proxies /api to production, which writes its own
+// address into the sign-in message, so expect that origin rather than this site's.
+const AUTH_STATEMENT_ORIGIN = "https://manage.unetworknodes.io";
+
 const AUTH_REQUEST_TIMEOUT_MS = 15_000;
 
 type AuthResponse = {
@@ -157,8 +161,8 @@ export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal
   const message = challenge.message;
   if (typeof message !== "string" || !message.startsWith("unitynodes.io wants you to sign in with your Ethereum account:\n")
     || !message.includes("\nURI: https://unitynodes.io\n")
-    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.${rememberDevice ? " Remember this device for up to 30 days. Sessions expire after 7 days of inactivity." : ""}\n`)
-    || !message.endsWith(`\nResources:\n- ${window.location.origin}/`)
+    || !message.includes(`\nSign in to NodeHub at ${AUTH_STATEMENT_ORIGIN} to view my Unetwork account.${rememberDevice ? " Remember this device for up to 30 days. Sessions expire after 7 days of inactivity." : ""}\n`)
+    || !message.endsWith(`\nResources:\n- ${AUTH_STATEMENT_ORIGIN}/`)
     || !/\nNonce: [a-f0-9]{32}\n/.test(message)
     || !message.toLowerCase().includes(`\n${wallet.address.toLowerCase()}\n`)
     || !message.includes(`\nChain ID: ${wallet.chainId}\n`)) throw new SignInError("AUTH_CHALLENGE_INVALID");
