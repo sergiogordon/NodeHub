@@ -53,7 +53,8 @@
     "cf:smoke": "node scripts/cloudflare-smoke.mjs",
     "dev:next": "NODEHUB_ORIGIN_URL=${VITE_BFF_URL:-http://127.0.0.1:8787} NODEHUB_ORIGIN_SECRET=local-dev-only next dev",
     "build:next": "next build",
-    "start:next": "next start"
+    "start:next": "next start",
+    "libsql:migrate": "node scripts/libsql-migrate.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
