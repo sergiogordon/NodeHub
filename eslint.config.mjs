@@ -3,7 +3,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default [
-  { ignores: ["dist/**", "node_modules/**"] },
+  { ignores: ["dist/**", ".next/**", "node_modules/**", "next-env.d.ts"] },
   {
     files: ["server/**/*.mjs"],
     languageOptions: { globals: globals.node },
@@ -29,7 +29,7 @@ export default [
     },
   },
   {
-    files: ["src/**/*.{ts,tsx}", "middleware.ts"],
+    files: ["src/**/*.{ts,tsx}", "app/**/*.{ts,tsx}", "proxy.ts", "next.config.ts"],
     languageOptions: { parser: tseslint.parser, globals: globals.browser, parserOptions: { ecmaFeatures: { jsx: true } } },
     // TypeScript's strict compiler handles names and types. These rules catch
     // control-flow and syntax mistakes without duplicating compiler diagnostics.

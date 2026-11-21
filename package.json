@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server/production.mjs",
-    "lint": "eslint src server scripts middleware.ts",
+    "lint": "eslint src server scripts app proxy.ts next.config.ts",
     "typecheck": "tsc --noEmit",
     "dev": "vite",
     "dev:bff": "node server/index.mjs",
@@ -15,7 +15,7 @@
     "dev:bff:fixture": "BFF_MODE=fixture node server/index.mjs",
     "dev:bff:demo": "BFF_MODE=fixture BFF_DEMO_SESSION=1 node server/index.mjs",
     "build": "tsc --noEmit && vite build",
-    "build:vercel": "npm run build && cp dist/index.html dist/404.html",
+    "build:vercel": "next build",
     "vercel:config": "node scripts/vercel-config.mjs",
     "parity:vercel": "node scripts/vercel-parity-check.mjs",
     "preview": "vite preview",
@@ -34,7 +34,7 @@
     "audit:bundle": "node server/bundle-audit.mjs",
     "canary:public": "node server/public-canary.mjs",
     "audit:client": "node server/client-artifact-audit.mjs",
-    "verify": "npm run lint && npm run build && npm test && npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle && npm run canary:public",
+    "verify": "npm run lint && npm run build && npm run build:next && npm test && npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle && npm run canary:public",
     "ocr:preview": "ocr scan --preview --exclude 'package-lock.json,**/*.png,**/*.css,.opencodereview/**'",
     "ocr:provider:go": "node scripts/ocr-provider.mjs",
     "ocr:scan": "mkdir -p .opencodereview/reports && ocr scan --format json --audience agent --provider opencode-go --model deepseek-flash --output .opencodereview/reports/full-scan.json --background \"$(cat .opencodereview/background.md)\" --exclude 'package-lock.json,**/*.png,**/*.css,.opencodereview/**' --concurrency 4",
@@ -50,7 +50,10 @@
     "cf:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
     "cf:accept": "node scripts/cloudflare-local-acceptance.mjs && node scripts/license-pass-burst-acceptance.mjs",
     "cf:browser": "node scripts/browser-acceptance.mjs",
-    "cf:smoke": "node scripts/cloudflare-smoke.mjs"
+    "cf:smoke": "node scripts/cloudflare-smoke.mjs",
+    "dev:next": "NODEHUB_ORIGIN_URL=${VITE_BFF_URL:-http://127.0.0.1:8787} NODEHUB_ORIGIN_SECRET=local-dev-only next dev",
+    "build:next": "next build",
+    "start:next": "next start"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.3",
@@ -59,6 +62,7 @@
     "clsx": "^2.1.1",
     "jpeg-js": "0.4.4",
     "lucide-react": "^0.468.0",
+    "next": "^16.4.6",
     "pdf-lib": "1.17.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -69,7 +73,9 @@
   "devDependencies": {
     "@alibaba-group/open-code-review": "^1.12.1",
     "@eslint/js": "^10.0.1",
+    "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/vite": "^4.1.13",
+    "@types/node": "26.6.6",
     "@types/react": "^19.0.2",
     "@types/react-dom": "^19.0.2",
     "@vitejs/plugin-react": "^4.3.4",

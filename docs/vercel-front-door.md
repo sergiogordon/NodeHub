@@ -1,25 +1,34 @@
 # Vercel front door
 
-Vercel serves the Vite build (`dist/`) and proxies `/api/*` and `/widget.js` to the
-existing Cloudflare Worker, which stays the system of record (D1, Queue, `*/15` cron).
+Vercel builds the Next.js app (`app/`, wrapping the same `src/`) and proxies
+`/api/*` and `/widget.js` to the existing Cloudflare Worker, which stays the
+system of record (D1, Queue, `*/15` cron). The Vite build (`dist/`) is still
+produced for the Worker and Node profiles and the client audits. See
+`docs/nextjs-migration.md` for the phases.
 
 ```
-browser -> Vercel (static dist + middleware.ts) --/api/*, /widget.js--> Worker origin hostname
+browser -> Vercel (Next.js + proxy.ts) --/api/*, /widget.js--> Worker origin hostname
 ```
 
 ## Pieces
 
-- `vercel.json` is generated: `npm run vercel:config` (CI-checked by `scripts/vercel-config.test.mjs`).
-  The CSP is `contentSecurityPolicy([])` from `server/static-policy.mjs`, the same source the Worker
-  uses. `index.html` must keep zero inline scripts; the test fails if one appears.
-- Build: `npm run build:vercel` = `npm run build` + `dist/404.html` (copy of `index.html`). Unknown
-  extensionless URLs get that document with status 404 and `no-store`. There is no SPA catch-all
-  rewrite and no `crons`. `/privacy`, `/terms` (and trailing-slash forms) are exact rewrites to `index.html`.
-- `middleware.ts` (Routing Middleware, Node.js runtime, matcher `/api/:path*` and `/widget.js`)
-  rewrites to `NODEHUB_ORIGIN_URL` + path + query and sets, overwriting client values:
-  - `x-nodehub-origin-auth: <NODEHUB_ORIGIN_SECRET>`
-  - `x-nodehub-client-ip: <x-real-ip, else first x-forwarded-for>`
-  If either env var is missing or invalid it returns 503 `no-store` and never proxies.
+- `vercel.json` is generated (`npm run vercel:config`, CI-checked by `scripts/vercel-config.test.mjs`)
+  and only names the framework (`nextjs`) and `npm run build:vercel` (= `next build`).
+- `next.config.ts` applies `nextHeaders()` and `nextRewrites()` from `scripts/vercel-config.mjs`:
+  the Worker's static security headers (minus the CSP), the cache and content-type rules for
+  `public/` files, and the exact `/docs/license-pass` rewrite. No catch-all rewrite, no `crons`.
+- Pages: `/`, `/privacy`, `/terms`. Any other path renders `app/not-found.tsx` with status 404,
+  which mounts the SPA so it shows the branded not-found page (what `dist/404.html` did).
+- `proxy.ts` (Next.js proxy, Node.js runtime) does two things:
+  - Documents: a fresh nonce per request, a CSP from `contentSecurityPolicyWithNonce()` in
+    `server/front-door-csp.mjs` (the Worker's policy with `'nonce-…'` in place of hashes), set
+    on the response and on the request so Next.js stamps its inline scripts. The root layout
+    reads `x-nonce` for the theme script. `next dev` alone adds `'unsafe-eval'`.
+  - `/api/*` and `/widget.js`: rewrites to `NODEHUB_ORIGIN_URL` + path + query and sets,
+    overwriting client values:
+    - `x-nodehub-origin-auth: <NODEHUB_ORIGIN_SECRET>`
+    - `x-nodehub-client-ip: <x-real-ip, else first x-forwarded-for>`
+    If either env var is missing or invalid it returns 503 `no-store` and never proxies.
 
 ## Environment variables (Vercel project, Production only)
 
