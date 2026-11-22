@@ -1,0 +1,87 @@
+{
+  "baselineSource": "1bfdbef30843de3e9d9e189df3d76935370a30d3",
+  "purpose": "NodeHub agent (docs/eve-agent.md): owner-scoped agent API, durable action ledger, OIDC-verified agent service and in-process gateway. Off unless NODEHUB_AGENT_ENABLED=1 and the account is listed. Existing routes are unchanged; the wallet-session broker is wrapped so that only a context this process minted for one verified owner resolves without a cookie.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/bff.mjs",
+    "server/durable-license-messaging.mjs",
+    "server/storage-rekey.mjs",
+    "server/ulo-reply-automation.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/agent/config.mjs",
+    "server/agent/contexts.mjs",
+    "server/agent/oidc.mjs",
+    "server/agent/reads.mjs",
+    "server/agent/routes.mjs",
+    "server/agent/service.mjs",
+    "server/agent/store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0066_agent.sql",
+      "sha256": "6ecb1c02493b1f3d9e07085187f0878272cb0e2b7b719a2551d21af6c079ac28"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/agent/config.mjs": {
+        "before": null,
+        "after": "858d1e53ff48342f0639d49d5dfddffa2d916a10a52bdf3a23e150bd039a6142"
+      },
+      "server/agent/contexts.mjs": {
+        "before": null,
+        "after": "c26741e1b6604152b4e6004cd2885dfacad8b697173234173d211a924e115abf"
+      },
+      "server/agent/oidc.mjs": {
+        "before": null,
+        "after": "956a664703b62bdea3dd7d2c9713e36a3cf284539af0af587911ffa4cd7da50a"
+      },
+      "server/agent/reads.mjs": {
+        "before": null,
+        "after": "b9a20256e642b69bf85506bb487dad7d6040a489de13e24d855625825e089578"
+      },
+      "server/agent/routes.mjs": {
+        "before": null,
+        "after": "f720032cd7e1864763b4a1714c4819a73df0156b45424dc7dc33e94abdcf269c"
+      },
+      "server/agent/service.mjs": {
+        "before": null,
+        "after": "d2b76d2581c754a145f5c51486084c958cfde25ed6c2966e6fccbb488580b150"
+      },
+      "server/agent/store.mjs": {
+        "before": null,
+        "after": "ce45d8904577907c53de42367a4d2d5a1b34cdfb1deef266d648707c3bba2fa5"
+      },
+      "server/audit-log.mjs": {
+        "before": "28366c6ab93fd2fc6bab38c9a34ca7803bc0c5c456dece4117d2e7f039dc6b28",
+        "after": "eae460521d48751f7a90b1fd03812447723a73e9ec28156fb1a97c58b327849c"
+      },
+      "server/bff.mjs": {
+        "before": "7e6ad542ab3dd24d2da700aa8c624baac9d5a36fba18b2a2e3d5ae2b83964ac1",
+        "after": "e2b23bf0e5ff85536efcfe01f34ff9313fbbd90f846e6b09dee2fb337612f787"
+      },
+      "server/durable-license-messaging.mjs": {
+        "before": "8b19c89fe08aa9e35227998b6a644d647ef0dd959a5dda683b96d70c479eae85",
+        "after": "19aee88b867b7cf379829c3b0a7915c6029e649729c0f4e5b9710bfe1d4eb032"
+      },
+      "server/storage-rekey.mjs": {
+        "before": "bd512f8f1b78ee1aa7632528106a3bebda3a9d515d6af7b952fefb8742f63090",
+        "after": "1006b8e9de9416d785f41ce29bbc29db18a010d6f20f3991de6a4128dceae52a"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "f352f83b8f87dba7dd82bdd4a9f8bab0bafdb6864a2e46399a77178e9b2a8b0e",
+        "after": "a7e1c6d9c63014a41e3a3f4948b485dd16bbf5dcf5754367309405063f0e67c4"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/audit-log.mjs": {
+        "before": "28366c6ab93fd2fc6bab38c9a34ca7803bc0c5c456dece4117d2e7f039dc6b28",
+        "after": "eae460521d48751f7a90b1fd03812447723a73e9ec28156fb1a97c58b327849c"
+      }
+    }
+  }
+}

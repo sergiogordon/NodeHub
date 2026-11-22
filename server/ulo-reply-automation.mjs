@@ -371,6 +371,17 @@ export function createUloReplyAutomation({
     });
   }
 
+  /** The signed-in owner's own queue, for a caller that already holds the owner's session. */
+  async function listPendingForOwner({ tenantId, session }) {
+    if (!session || session.tenantId !== tenantId) throw new ProviderError("ULO_REPLY_OWNER_APPROVAL_REQUIRED", 403);
+    await assertTenantAutomationAllowed(tenantId);
+    return (await store.listPending({ tenantId })).map(item => queueItemPublicFields(item));
+  }
+
+  async function queueState({ tenantId, queueId }) {
+    return (await store.getQueue({ tenantId, queueId }))?.state ?? null;
+  }
+
   async function resolveConversationPublic({ tenantId, query }) {
     assertHmacTenantAllowed(tenantId);
     await assertTenantAutomationAllowed(tenantId);
@@ -415,7 +426,7 @@ export function createUloReplyAutomation({
     return { state: "pending", queueId, origin: ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK };
   }
 
-  async function decide({ tenantId, queueId, decision, body = null, ownerApproval, hmacAuthorized = false }) {
+  async function decide({ tenantId, queueId, decision, body = null, ownerApproval, hmacAuthorized = false, expected = null }) {
     if (hmacAuthorized === true) assertHmacTenantAllowed(tenantId);
     else await assertOwnerApproval(tenantId, ownerApproval);
     if (!["approve", "reject", "edit"].includes(decision)) throw new ProviderError("ULO_REPLY_DECISION_INVALID", 400);
@@ -463,6 +474,9 @@ export function createUloReplyAutomation({
     let safeToReturnToPending = true;
     try {
       preview = await messaging.preview(ctx, { licenseId: item.licenseId, page: item.page, body: outbound.trim() });
+      // The caller showed the owner one conversation. A different lease, person
+      // or latest message since then is not what they approved.
+      if (expected && (preview.draftScope !== expected.draftScope || (preview.latestMessageId ?? null) !== expected.latestMessageId)) throw new ProviderError("ULO_REPLY_TARGET_CHANGED", 409);
       await assertTenantAutomationAllowed(tenantId);
       if (hmacAuthorized !== true) await assertOwnerApproval(tenantId, ownerApproval);
       safeToReturnToPending = false;
@@ -498,6 +512,8 @@ export function createUloReplyAutomation({
     pollTenant,
     dispatchScheduledPoll,
     listPendingPublic,
+    listPendingForOwner,
+    queueState,
     resolveConversationPublic,
     composeManualPublic,
     decide,

@@ -100,6 +100,15 @@ export function setSessionReadScope(next: string | null) {
   if (first) serverReadsUsable = usable;
   if (next !== null) scoped = true;
   scope = next;
+  for (const listener of scopeListeners) listener(next);
+}
+
+const scopeListeners = new Set<(scope: string | null) => void>();
+/** Called now and on every sign-in, account switch and sign-out. `null` means nobody is signed in. */
+export function subscribeSessionScope(listener: (scope: string | null) => void) {
+  scopeListeners.add(listener);
+  listener(scope);
+  return () => { scopeListeners.delete(listener); };
 }
 
 export function sessionReadFetch(path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<Response> {

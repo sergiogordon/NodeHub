@@ -302,6 +302,25 @@ test("owner session is rechecked after preview and before the ULO provider confi
   assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
 });
 
+test("a send bound to one conversation refuses another lease, person or newer message, and stays pending", async () => {
+  for (const [preview, sends] of [[{ draftScope: "scope-b", latestMessageId: "m1" }, 0], [{ draftScope: "scope-a", latestMessageId: "m2" }, 0], [{ draftScope: "scope-a", latestMessageId: "m1" }, 1]]) {
+    let confirmed = 0;
+    const h = harness({ deps: { messagingForTenantSession: () => ({
+      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", ...preview }),
+      confirm: async () => { confirmed += 1; return { state: "verified", messageId: "sent-1" }; },
+    }) } });
+    await h.service.pollTenant(TENANT);
+    const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+    const decide = h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "edit", body: "Reviewed text.", expected: { draftScope: "scope-a", latestMessageId: "m1" } });
+    if (sends) assert.equal((await decide).state, "sent");
+    else {
+      await assert.rejects(decide, { code: "ULO_REPLY_TARGET_CHANGED", status: 409 });
+      assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
+    }
+    assert.equal(confirmed, sends);
+  }
+});
+
 test("approve returns queue to pending when messaging fence rejects authorization", async () => {
   const h = harness();
   await h.service.pollTenant(TENANT);

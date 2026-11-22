@@ -10,6 +10,7 @@
  * re-key target whose AAD did not match its store would either leave the row
  * unreadable (rewritten 0) or produce a v2 envelope the store cannot open.
  */
+import { createD1AgentStore } from "../agent/store.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -246,6 +247,15 @@ const WALLET = "0x" + "1".repeat(40);
 const sha = value => createHash("sha256").update(value).digest("hex");
 
 async function seedEveryStore(db, storageKey) {
+  // NodeHub agent: a sealed conversation title and a sealed action.
+  await db.prepare("INSERT OR IGNORE INTO accounts (id, unetwork_subject, wallet_address, plan_id, created_at, updated_at) VALUES (?, ?, ?, 'free', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')").bind(TENANT, SUBJECT, WALLET).run();
+  await db.prepare("INSERT OR IGNORE INTO organizations (id, account_id, name, created_at) VALUES (?, ?, 'Synthetic', '2026-11-01T00:00:00.000Z')").bind(`org_${"2".repeat(32)}`, TENANT).run();
+  await db.prepare("INSERT OR IGNORE INTO organization_members (organization_id, account_id, subject_id, wallet_address, role, created_at) VALUES (?, ?, ?, ?, 'owner', '2026-11-01T00:00:00.000Z')").bind(`org_${"2".repeat(32)}`, TENANT, SUBJECT, WALLET).run();
+  await db.prepare("INSERT OR IGNORE INTO subscriptions (account_id, plan_id, status, updated_at) VALUES (?, 'free', 'active', '2026-11-01T00:00:00.000Z')").bind(TENANT).run();
+  const agent = createD1AgentStore({ db, storageKey });
+  await agent.bindConversation({ sessionId: "wrun_rekey_one", accountId: TENANT, subjectId: SUBJECT, title: "agent title" });
+  await agent.insertAction({ id: "agent-action-one", accountId: TENANT, subjectId: SUBJECT, sessionId: "wrun_rekey_one", kind: "message_reply", digest: "a".repeat(64), payload: { body: "agent reply" }, expiresAt: 4_000_000_000_000, openLimit: 5, hourlyLimit: 5 });
+
   // Wallet sessions and SIWE challenges.
   const sessions = createD1WalletSessionStore({ db, storageKey });
   await sessions.hydrate();
@@ -335,7 +345,11 @@ async function readEveryStore(db, storageKey) {
   const guides = createD1GuideStore({ db, storageKey });
   const page = await guides.page(TENANT, "page-r1");
   const sections = await guides.sections(TENANT, [{ revision: "page-r1", sectionCount: 1 }]);
+  const agent = createD1AgentStore({ db, storageKey });
+  const [conversation] = await agent.listConversations({ accountId: TENANT, subjectId: SUBJECT });
+  const action = await agent.getAction({ id: "agent-action-one", accountId: TENANT, subjectId: SUBJECT });
   return {
+    agentTitle: conversation.title, agentReply: action.payload.body,
     readyCode: ready.map(entry => entry.leaseCode).join(","), job: job.value.draft, page: page.text, section: sections.map(section => section.text).join(","),
     challenge: challenge?.message, accessToken: session?.accessToken, refreshToken: session?.refreshToken,
     lease: lease.state, leaseSelection: lease.selection?.licenseId, apiKey: settings.apiKey, knowledge: knowledge.text.length, guide: guide.revision,
@@ -350,10 +364,10 @@ test("every encrypted store re-keys with its own AAD and is readable with the ne
   assert.deepEqual(targets.map(target => target.name), [
     "auth_challenges", "sessions", "license_pass_reservations", "license_pass_ready_leases", "lease_extension_actions", "support_ai_settings",
     "support_runs", "support_runs.community_budget", "messaging_outbox", "community_records", "community_jobs", "luna_knowledge",
-    "luna_guide_jobs", "luna_guide_files", "luna_guide_pages", "luna_guide_sections",
+    "luna_guide_jobs", "luna_guide_files", "luna_guide_pages", "luna_guide_sections", "agent_conversations", "agent_actions",
   ]);
   const before = await rekeyStatus(targets, { db });
-  assert.equal(before.remaining, 16);
+  assert.equal(before.remaining, 18);
 
   const totals = await rekeyAll(targets, db, { pageSize: 1, maxPages: 3 });
   for (const [name, counts] of Object.entries(totals)) assert.equal(counts.unreadable, 0, `${name} opened every v1 row with its own AAD`);
@@ -371,7 +385,7 @@ test("every encrypted store re-keys with its own AAD and is readable with the ne
   const again = await rekeyAll(targets, db);
   assert.ok(Object.values(again).every(counts => counts.rewritten === 0));
 
-  const expected = { readyCode: "READY-CODE-2", job: "community draft", page: "page text", section: "section text", challenge: "sign in please", accessToken: "access-secret", refreshToken: "refresh-secret", lease: "claimed", leaseSelection: "license-1",
+  const expected = { agentTitle: "agent title", agentReply: "agent reply", readyCode: "READY-CODE-2", job: "community draft", page: "page text", section: "section text", challenge: "sign in please", accessToken: "access-secret", refreshToken: "refresh-secret", lease: "claimed", leaseSelection: "license-1",
     apiKey: "sk-test-secret", knowledge: 30_000, guide: "guide-r1", outbox: "hello", record: true, run: "draft", leaseCode: "LEASE-CODE-1" };
   assert.deepEqual(await readEveryStore(db, NEXT_ONLY), expected);
 });
@@ -389,7 +403,7 @@ test("a rotating deployment keeps serving old rows and writes new ones as v2", a
   const db = database(t);
   await seedEveryStore(db, LEGACY);
   assert.deepEqual(await readEveryStore(db, ROTATING), {
-    readyCode: "READY-CODE-2", job: "community draft", page: "page text", section: "section text", challenge: "sign in please", accessToken: "access-secret", refreshToken: "refresh-secret", lease: "claimed", leaseSelection: "license-1",
+    agentTitle: "agent title", agentReply: "agent reply", readyCode: "READY-CODE-2", job: "community draft", page: "page text", section: "section text", challenge: "sign in please", accessToken: "access-secret", refreshToken: "refresh-secret", lease: "claimed", leaseSelection: "license-1",
     apiKey: "sk-test-secret", knowledge: 30_000, guide: "guide-r1", outbox: "hello", record: true, run: "draft", leaseCode: "LEASE-CODE-1" });
   const settings = createD1SupportAISettingsStore({ db, storageKey: ROTATING });
   await settings.save(TENANT, SUBJECT, "settings-r1", { revision: "settings-r2", enabled: false, apiKey: null, updatedAt: "2026-11-02T00:00:00.000Z" });
@@ -436,7 +450,7 @@ test("the operator route is bearer-only, refuses without a real rotation, and re
   const status = await call(operatorEnv(db), { method: "GET" });
   assert.equal(status.status, 200);
   assert.equal(status.body.mode, "rotating");
-  assert.equal(status.body.remaining, 16);
+  assert.equal(status.body.remaining, 18);
 
   let cursor = null;
   let steps = 0;
@@ -479,7 +493,7 @@ test("the BFF serves the route bearer-only through the request boundary", async 
   assert.equal((await request("GET", { origin: "https://elsewhere.example" })).status, 403, "a browser origin outside the allowlist never reaches it");
   const status = await request("GET");
   assert.equal(status.status, 200);
-  assert.equal((await status.json()).remaining, 16);
+  assert.equal((await status.json()).remaining, 18);
   const step = await request("POST", { body: { maxPages: 20, pageSize: 100 } });
   assert.equal(step.status, 200);
   const result = await step.json();

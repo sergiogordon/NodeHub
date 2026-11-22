@@ -256,7 +256,7 @@ export function createVercelRuntime({ env, requestHandler, upstreamFetch, log = 
     throw new AutomationQueueRetry(retryAfter);
   }
 
-  return Object.freeze({ config, host, fetch, cron, consume });
+  return Object.freeze({ config, host, fetch, cron, consume, agentGateway: api.agentGateway ?? null });
 }
 
 /**
