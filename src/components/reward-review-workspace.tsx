@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Clipboard, Download, RefreshCw, Save, X } from "lucide-react";
 import {
   getRewardReviewCase,
@@ -78,21 +78,21 @@ function TableEvidence({ evidence, masked, identity, onSelect }: { evidence: Rew
     <div className="reward-review-mobile-fact" role="cell" data-label="First occurrence">{`${evidence.firstOccurrence} UTC`}</div>
     <div className="reward-review-mobile-fact" role="cell" data-label="Latest occurrence">{`${evidence.latestOccurrence} UTC`}</div>
     <div className="reward-review-freshness reward-review-mobile-fact" role="cell" data-label="Reporting freshness">{latest ? <><span>{formatRelativeTime(latest.observedAt)}</span><small>{formatTimestampUtc(latest.observedAt)} UTC</small></> : "No complete record"}</div>
-    <div className="reward-review-row-action" role="cell"><Button size="sm" variant="ghost" onClick={() => onSelect(evidence.caseId)}>Review case <ArrowRight size={14} aria-hidden="true" /></Button></div>
+    <div className="reward-review-row-action" role="cell"><Button size="sm" variant="ghost" data-case-trigger={evidence.caseId} aria-label={`Review case for ${evidence.alias || "unnamed license"}`} onClick={() => onSelect(evidence.caseId)}>Review case <ArrowRight size={14} aria-hidden="true" /></Button></div>
   </div>;
 }
 
 function EvidenceHistory({ rows }: { rows: RewardReviewEvidence[] }) {
   if (!rows.length) return <p className="reward-review-empty">No daily evidence has been retained for this case.</p>;
   return <div className="reward-case-history" role="table" aria-label="Evidence history for this case">
-    <div className="reward-case-history-header" role="row"><span role="columnheader">UTC date</span><span role="columnheader">Uptime</span><span role="columnheader">Owner earnings</span><span role="columnheader">Observed at (UTC)</span><span role="columnheader">Evidence</span></div>
-    {rows.map(row => <div className="reward-case-history-row" role="row" key={`${row.runId ?? row.evidenceId}:${row.reportingDate}`}>
+    <div role="rowgroup"><div className="reward-case-history-header" role="row"><span role="columnheader">UTC date</span><span role="columnheader">Uptime</span><span role="columnheader">Owner earnings</span><span role="columnheader">Observed at (UTC)</span><span role="columnheader">Evidence</span></div></div>
+    <div role="rowgroup">{rows.map(row => <div className="reward-case-history-row" role="row" key={`${row.runId ?? row.evidenceId}:${row.reportingDate}`}>
       <span data-label="UTC date" role="cell">{row.reportingDate} UTC</span>
       <span data-label="Uptime" role="cell">{row.uptime === null ? "Not evaluated" : formatUptime(row.uptime)}</span>
       <span data-label="Owner earnings" role="cell">{row.ownerRewardMicros === null ? "Not evaluated" : <><strong>{exactUsd(row.ownerRewardMicros)}</strong><small>{row.ownerRewardMicros} micro-units</small></>}</span>
       <span data-label="Observed at (UTC)" role="cell">{formatTimestampUtc(row.observedAt)} UTC</span>
       <span data-label="Evidence" role="cell"><span>{row.state === "not_evaluated" ? row.failureCode === "RECONNECT_TO_CONTINUE" ? "Reconnect to continue" : "Not evaluated" : row.state === "recovered" ? "Measured recovery" : row.state === "qualifies" ? "Meets review criteria" : "Observed; recovery not established"}</span><small>{rewardBasisLabel(row.uptimeThresholdBasisPoints, row.rewardThresholdMicros)}</small></span>
-    </div>)}
+    </div>)}</div>
   </div>;
 }
 
@@ -102,6 +102,10 @@ function CaseDetail({ item, identity, onBack, onChanged, onPrepareFollowUp }: { 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const masked = useLicenseIdsMasked(identity);
+  const { context } = useOperatorContext();
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Opening a case replaces the list, so focus moves to the case heading.
+  useEffect(() => { heading.current?.focus(); }, []);
   const saveResponse = async () => {
     setBusy(true); setError(null); setNotice(null);
     try { await updateRewardReviewCase(item.caseId, { supportResponse: response }); await onChanged(); setNotice("Support response recorded."); }
@@ -116,9 +120,10 @@ function CaseDetail({ item, identity, onBack, onChanged, onPrepareFollowUp }: { 
   };
   const licenseRef = operatorContextHref("#/licenses", { licenseId: createLicenseRouteRef(identity, item.licenseId) });
   return <div className="reward-review-workspace">
-    <button className="reward-review-back" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" />Reward review</button>
+    <InsightsViewNav active="reward-review" context={context} />
+    <button type="button" className="reward-review-back" aria-label="Back to Reward review queue" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" />Reward review</button>
     <div className="reward-case-title-row">
-      <div><h2>{item.alias || "Unnamed license"} · {maskIdentifier(item.licenseId, masked.masked)}</h2><p className="panel-note">First occurrence {item.firstOccurrence} UTC · latest occurrence {item.latestOccurrence} UTC</p></div>
+      <div><h2 ref={heading} tabIndex={-1}>{item.alias || "Unnamed license"} · {maskIdentifier(item.licenseId, masked.masked)}</h2><p className="panel-note">First occurrence {item.firstOccurrence} UTC · latest occurrence {item.latestOccurrence} UTC</p></div>
       <div className="reward-case-markers"><span className="reward-status-marker">Open case</span>{item.firstMarkedSentAt && <span className="reward-sent-marker"><Check size={13} aria-hidden="true" />Marked sent by you</span>}</div>
     </div>
     <p className="reward-case-sent-detail">{item.firstMarkedSentAt ? `Marked sent by you on ${formatTimestampUtc(item.firstMarkedSentAt)} UTC.` : "This case has not been reported to support."}</p>
@@ -151,6 +156,17 @@ export function RewardReviewWorkspace({ identity = "anonymous", demo = false }: 
   const [notice, setNotice] = useState<string | null>(null);
   const [copyState, setCopyState] = useState<string | null>(null);
   const ids = useLicenseIdsMasked(identity);
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  const returnFocusTo = useRef<string | null>(null);
+  // Closing a case returns focus to the row that opened it; if that row is gone
+  // (resolved or dismissed), to the page heading.
+  useEffect(() => {
+    if (selectedCase || returnFocusTo.current === null) return;
+    const caseId = returnFocusTo.current;
+    returnFocusTo.current = null;
+    const trigger = Array.from(document.querySelectorAll<HTMLElement>("[data-case-trigger]")).find(element => element.dataset.caseTrigger === caseId);
+    (trigger ?? listHeading.current)?.focus();
+  }, [selectedCase]);
 
   const refresh = useCallback(async () => {
     const result = await getRewardReviewDashboard();
@@ -245,7 +261,7 @@ export function RewardReviewWorkspace({ identity = "anonymous", demo = false }: 
   };
   const selectCase = async (caseId: string) => {
     setBusy(true); setError(null);
-    try { setSelectedCase(await getRewardReviewCase(caseId)); }
+    try { const next = await getRewardReviewCase(caseId); returnFocusTo.current = caseId; setSelectedCase(next); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "The case could not be loaded."); }
     finally { setBusy(false); }
   };
@@ -270,7 +286,7 @@ export function RewardReviewWorkspace({ identity = "anonymous", demo = false }: 
   return <div className="reward-review-workspace">
     <InsightsViewNav active="reward-review" context={context} />
     <div className="reward-review-heading-row">
-      <div><h2>Reward review</h2><p className="panel-note">{reportDate ? `Review findings for ${reportDate} UTC` : "Run a review to see findings."}</p>{run?.startedAt && <p className="reward-review-observed">Checked at {observedTime(run.startedAt)}</p>}{run && <p className="reward-review-observed">{rewardBasisLabel(run.uptimeThresholdBasisPoints, run.rewardThresholdMicros)}</p>}</div>
+      <div><h2 ref={listHeading} tabIndex={-1}>Reward review</h2><p className="panel-note">{reportDate ? `Review findings for ${reportDate} UTC` : "Run a review to see findings."}</p>{run?.startedAt && <p className="reward-review-observed">Checked at {observedTime(run.startedAt)}</p>}{run && <p className="reward-review-observed">{rewardBasisLabel(run.uptimeThresholdBasisPoints, run.rewardThresholdMicros)}</p>}</div>
       <Button variant="outline" size="sm" onClick={() => void refresh().catch(cause => setError(cause instanceof Error ? cause.message : "Refresh failed."))} disabled={loading || busy}><RefreshCw size={14} aria-hidden="true" />Refresh</Button>
     </div>
     <div className="reward-review-warning" role="note"><strong>Rewards may still change after a day ends.</strong></div>
@@ -282,8 +298,8 @@ export function RewardReviewWorkspace({ identity = "anonymous", demo = false }: 
     <section className="reward-review-section" aria-labelledby="reward-review-findings-title">
       <div className="reward-review-section-heading"><div><h3 id="reward-review-findings-title">Licenses meeting review criteria</h3><p className="panel-note">Uptime above the threshold and owner rewards below the minimum.</p></div><Button variant="outline" size="sm" onClick={() => void runNow()} disabled={busy || !dashboard?.status.providerSemanticsVerified}><RefreshCw size={14} aria-hidden="true" />Run review</Button></div>
       {loading ? <p className="reward-review-empty" role="status">Loading reward-review findings…</p> : cases.length ? <div className="reward-review-table" role="table" aria-label="Open reward-review cases">
-        <div className="reward-review-table-header" role="row"><span role="columnheader">License</span><span role="columnheader">UTC date</span><span role="columnheader">Uptime</span><span role="columnheader">Owner earnings</span><span role="columnheader">First occurrence</span><span role="columnheader">Latest occurrence</span><span role="columnheader">Reporting freshness</span><span role="columnheader">Case</span></div>
-        {cases.map(item => <TableEvidence key={item.caseId} evidence={item} identity={identity} masked={ids.masked} onSelect={selectCase} />)}
+        <div role="rowgroup"><div className="reward-review-table-header" role="row"><span role="columnheader">License</span><span role="columnheader">UTC date</span><span role="columnheader">Uptime</span><span role="columnheader">Owner earnings</span><span role="columnheader">First occurrence</span><span role="columnheader">Latest occurrence</span><span role="columnheader">Reporting freshness</span><span role="columnheader">Case</span></div></div>
+        <div role="rowgroup">{cases.map(item => <TableEvidence key={item.caseId} evidence={item} identity={identity} masked={ids.masked} onSelect={selectCase} />)}</div>
       </div> : <p className="reward-review-empty">No evaluated findings are available. Coverage and provider verification status are shown above.</p>}
     </section>
     <section className="reward-review-draft-layout">

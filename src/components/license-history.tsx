@@ -56,9 +56,9 @@ export function TrendsBlock({ title, note, aside, label, children }: { title: st
 }
 
 /** A collapsed section: the summary carries the title, the note and content open in place. */
-export function FoldedBlock({ title, note, label, children }: { title: string; note?: string; aside?: ReactNode; label?: string; children: ReactNode }) {
+export function FoldedBlock({ title, note, label, hint, children }: { title: string; note?: string; aside?: ReactNode; label?: string; /** One-line result shown beside the title while the section is closed. */ hint?: string; children: ReactNode }) {
   return <details className="trends-disclosure trends-fold" aria-label={label}>
-    <summary>{title}</summary>
+    <summary>{title}{hint && <span className="trends-fold-note">{hint}</span>}</summary>
     <div className="trends-block">{note && <p className="panel-note">{note}</p>}{children}</div>
   </details>;
 }
@@ -92,17 +92,19 @@ export function LicenseHistoryContent({ data, distribution, pending, share = "un
   // The two averages only get a second line when they actually differ.
   const earningDayAverage = analytics.averageRewardsPerEarningDayMicros !== null && analytics.averageRewardsPerEarningDayMicros !== analytics.averageRewardsMicros ? `${formatRewards(analytics.averageRewardsPerEarningDayMicros)} on earning days` : null;
   const Block = foldDetails ? FoldedBlock : TrendsBlock;
+  const SummaryBlock = Block;
+  const summaryHint = foldDetails && analytics.totalRewardsMicros !== null ? `${formatRewards(analytics.totalRewardsMicros)} · ${formatUptime(analytics.averageUptime)} uptime` : undefined;
   return <div className="trends-blocks">
-    <TrendsBlock title="Summary" note={estimated ? `From a complete owner-allocation read for the last ${data.days} days. Days with no owner allocation have no recorded reward; uptime stays blank where it was not reported.` : `Records for ${data.daily.length.toLocaleString()} of the last ${data.days} ${data.days === 1 ? "day" : "days"}. Days with no record are unavailable, not zero.`}>
+    <SummaryBlock title="Summary" hint={summaryHint} note={estimated ? `From a complete owner-allocation read for the last ${data.days} days. Days with no owner allocation have no recorded reward; uptime stays blank where it was not reported.` : `Records for ${data.daily.length.toLocaleString()} of the last ${data.days} ${data.days === 1 ? "day" : "days"}. Days with no record are unavailable, not zero.`}>
       <TrendsStats label="License summary">
         <TrendsStat label={estimated ? "Estimated ULO rewards" : "Rewards"} value={analytics.totalRewardsMicros === null ? "-" : formatRewards(analytics.totalRewardsMicros)} />
         <TrendsStat label="Average / day" value={analytics.averageRewardsMicros === null ? "—" : formatRewards(analytics.averageRewardsMicros)} note={earningDayAverage} />
         <TrendsStat label="Days with earnings" value={analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "-"} note={analytics.returnedDays ? `of ${analytics.returnedDays.toLocaleString()} with records` : undefined} />
         <TrendsStat label="Average uptime" value={formatUptime(analytics.averageUptime)} note={analytics.returnedDays ? `${analytics.uptimeDays.toLocaleString()} of ${analytics.returnedDays.toLocaleString()} days reported` : undefined} />
       </TrendsStats>
-    </TrendsBlock>
+    </SummaryBlock>
     {!data.daily.length ? <Card className="history-empty-state" role="status"><CardContent className="p-5"><p className="metric-label">History unavailable</p><h3 className="mt-2 text-base font-semibold text-[var(--text-strong)]">No reward or uptime records returned for this period.</h3><p className="panel-note mt-2">No daily records returned for this license in this period.</p></CardContent></Card> : <>
-      <LicensePerformanceChart data={data} rewardLabel={estimated ? "Estimated ULO rewards" : undefined} />
+      <LicensePerformanceChart data={data} rewardLabel={estimated ? "Estimated ULO rewards" : undefined} fold={foldDetails} />
       <Block title={estimated ? "Estimated ULO window comparison" : "Window comparison"} label="License window comparison" note={estimated ? "Current-split ULO estimates and uptime for each loaded window." : "Rewards and uptime for each loaded window. Longer windows appear once that history is loaded."}>
         <TrendsStats>{windows.map(window => <TrendsStat key={window.label} label={window.label} value={window.analytics?.totalRewardsMicros === null || !window.analytics ? "-" : formatRewards(window.analytics.totalRewardsMicros)} note={!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning ${window.analytics.rewardDays === 1 ? "day" : "days"} · ${formatUptime(window.analytics.averageUptime)} uptime`} />)}</TrendsStats>
       </Block>

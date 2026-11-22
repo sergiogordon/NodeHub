@@ -22,7 +22,9 @@
 .reward-review-warning, .reward-review-gate { display: flex; align-items: flex-start; gap: var(--rr-gap-2); border-left: 2px solid var(--warning); padding: var(--rr-gap-1) 0 var(--rr-gap-1) var(--rr-gap-3); color: var(--text); font-size: var(--rr-body-size); line-height: 1.5; }
 .reward-review-warning { flex-wrap: wrap; }
 .reward-review-warning strong, .reward-review-gate strong { color: var(--text-strong); }
-.reward-review-gate { flex-direction: column; gap: var(--rr-gap-1); }
+.reward-review-gate { flex-direction: column; gap: var(--rr-gap-1); padding: var(--rr-gap-3); }
+.reward-review-workspace h2:focus { outline: none; }
+.reward-review-workspace h2:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 .reward-review-coverage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(170px, .38fr); gap: var(--rr-gap-4); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border-soft); padding: var(--rr-gap-4) 0; }
 .reward-review-coverage > div { display: grid; align-content: start; gap: var(--rr-gap-1); }
 .reward-review-coverage > div + div { border-left: 1px solid var(--border-soft); padding-left: var(--rr-gap-4); }

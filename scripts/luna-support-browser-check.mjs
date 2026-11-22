@@ -7,6 +7,13 @@ import { createServer as createViteServer } from "vite";
 import { createBffServer } from "../server/bff.mjs";
 import { demoAuthenticatedReadsFixture as fixture } from "../server/demo-fixture.mjs";
 
+// Luna diagnostics now sits inside the "Draft details" disclosure.
+async function openDiagnostics(page) {
+  const closed = page.locator("details.message-draft-details:not([open]) > summary");
+  if (await closed.count()) await closed.click();
+  await page.getByText("Luna diagnostics", { exact: true }).click();
+}
+
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const out = "artifacts/luna-support";
 await mkdir(out, { recursive: true });
@@ -217,7 +224,7 @@ try {
         await page.getByText(next === "interrupted" ? "Reply preparation was interrupted." : "Luna could not verify the sources", { exact: false }).waitFor();
         assert.equal(await composer.inputValue(), originalText); assert.equal(confirmRequests, 0);
         if (next === "ungrounded") {
-          await page.getByText("Luna diagnostics", { exact: true }).click();
+          await openDiagnostics(page);
           await page.getByText("Phase: tone_review · Validation: CLAIM_GROUNDING_FAILED", { exact: false }).waitFor();
           assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE RAW OUTPUT/);
         }
@@ -238,14 +245,14 @@ try {
         body.data.provenance = { usage: { calls: [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null, output: "PRIVATE RAW OUTPUT MUST NOT APPEAR" }] } };
         await route.fulfill({ response, json: body });
       });
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await openDiagnostics(page);
       await page.getByLabel("Existing run ID", { exact: true }).fill(runId);
       await page.getByRole("button", { name: "Read diagnostics", exact: true }).click();
       await page.getByText("Phase: draft · Validation: SOURCE_IDS_INVALID", { exact: false }).waitFor();
       assert.equal(calls, before); assert.equal(await composer.inputValue(), text);
       assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE RAW OUTPUT/);
       await page.screenshot({ path: `${out}/diagnostics-${width}.png`, fullPage: true });
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await openDiagnostics(page);
     });
     await check(`${width}: approved review permits only actual clipboard-failure manual fallback`, async () => {
       const reviews = feedbackRequests, receipts = copyRequests; await page.evaluate(() => { globalThis.__clipboardFailure = true; });
@@ -377,11 +384,11 @@ try {
         body.data.provenance = { usage: { calls: [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null }] } };
         await route.fulfill({ response, json: body });
       });
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await openDiagnostics(page);
       await page.getByLabel("Existing run ID", { exact: true }).fill(runId);
       await page.getByRole("button", { name: "Read diagnostics", exact: true }).click(); await started;
       await back(); await open("Other operator"); releaseRead();
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await openDiagnostics(page);
       assert.equal(await page.getByText("Phase: draft · Validation: SOURCE_IDS_INVALID", { exact: false }).count(), 0);
       assert.equal(await page.getByLabel("Existing run ID", { exact: true }).inputValue(), "");
       assert.equal(calls, before);

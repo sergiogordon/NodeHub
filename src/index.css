@@ -445,6 +445,7 @@ body:has(.app-shell) {
   background: color-mix(in srgb, var(--app-bg) 82%, transparent);
   backdrop-filter: blur(16px);
 }
+.topbar-signout-label { display: inline; }
 .topbar-wallet { color: var(--text-subtle); font-size: var(--type-caption); font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
 .topbar .status-badge { flex-shrink: 0; white-space: nowrap; }
 .main-content { width: 100%; max-width: var(--shell-content-max); }
@@ -989,14 +990,15 @@ path.chart-bar[data-partial="true"],
 .trends-disclosure[open] > summary { margin-bottom: 8px; }
 /* Folded sections sit as one ruled list; the summary carries the section name. */
 .trends-blocks > .trends-disclosure + .trends-disclosure { margin-top: 0; }
-.trends-fold > summary { justify-content: flex-start; gap: 4px 12px; }
+.trends-fold > summary { justify-content: flex-start; flex-wrap: wrap; gap: 0 12px; }
 .trends-fold-note { color: var(--text-subtle); font-size: var(--type-caption); font-weight: 400; }
 .trends-fold > .trends-block, .trends-fold > .reward-analytics { padding-bottom: 16px; }
 .trends-page > .trends-fold { border-bottom: 1px solid var(--border-soft); }
 .activity-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 8px; color: var(--text-muted); font-size: var(--type-caption); }
 .trends-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--text-muted); font-size: var(--type-caption); }
 .trends-pager > div { display: flex; gap: 8px; }
-.trends-selected { display: grid; gap: 2px; }
+.trends-selected { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.trends-selected > .panel-note { flex-basis: 100%; }
 .trends-selected-label { color: var(--text-muted); font-size: var(--type-caption); font-weight: 500; }
 .trends-selected-name { color: var(--text-strong); font-size: var(--type-title); font-weight: 600; overflow-wrap: anywhere; }
 .trends-selected-id { color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--type-caption); overflow-wrap: anywhere; }
@@ -1194,7 +1196,17 @@ path.chart-bar[data-partial="true"],
   overscroll-behavior: contain;
   box-shadow: 16px 0 48px rgb(0 0 0 / 28%);
 }
-.mobile-navigation .nav-link { min-height: 44px; }
+.mobile-navigation .nav-link { min-height: 40px; }
+/* Scroll cue: a shadow at each edge that still has content, hidden by the local covers at the ends. */
+.mobile-navigation {
+  --nav-scroll-cue: color-mix(in srgb, var(--text-strong) 22%, transparent);
+  background:
+    linear-gradient(var(--surface) 30%, transparent) 0 0 / 100% 32px local no-repeat,
+    linear-gradient(transparent, var(--surface) 70%) 0 100% / 100% 32px local no-repeat,
+    linear-gradient(var(--nav-scroll-cue), transparent) 0 0 / 100% 10px scroll no-repeat,
+    linear-gradient(to top, var(--nav-scroll-cue), transparent) 0 100% / 100% 10px scroll no-repeat,
+    var(--surface);
+}
 .mobile-navigation::backdrop { background: rgb(0 0 0 / 55%); }
 body:has(.mobile-navigation[open]) { overflow: hidden; }
 
