@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { readOriginEnvelope } from "./origin-read";
 
 /**
@@ -10,6 +11,10 @@ import { readOriginEnvelope } from "./origin-read";
  * fails streams an empty marker, and the browser reads that route itself.
  */
 async function StreamedReads({ paths }: { paths: readonly string[] }) {
+  // Cookies resolve in a runtime prefetch too, where the in-process BFF's first
+  // Date.now() would abort the render. Wait for an actual request instead, so a
+  // prefetch also never runs these reads.
+  await connection();
   const bodies = await Promise.all(paths.map(path => readOriginEnvelope(path)));
   // The body rides in an attribute, not as the template's text: the HTML parser
   // files a template's text under `content`, so React hydrating this boundary
