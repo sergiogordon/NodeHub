@@ -13,7 +13,7 @@ import { FleetScanControl } from "./fleet-performance-scan";
 import { DataTable } from "./data-table";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
-import { formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
+import { formatRewardsUsd } from "../lib/reward-format";
 import { buildNodesHash, normalizeNodesQuery, parseNodesViewState } from "../lib/nodes-view-state";
 
 const EMPTY_SCAN: FleetScanResource = {
@@ -83,12 +83,12 @@ function NodeRewardsDetail({ node, identity, masked, onClose, opener }: {
     <p className="nodes-detail-relationship">7D rewards below are summed from earning licenses assigned to this node.</p>
     <dl className="nodes-detail-facts">
       <div><dt>Licenses on node</dt><dd>{node.licenseCount.toLocaleString()}</dd></div>
-      <div><dt>Earning licenses</dt><dd>{node.earningLicenseCount == null ? "Not returned" : node.earningLicenseCount.toLocaleString()}</dd></div>
+      <div><dt>Earning licenses</dt><dd>{node.earningLicenseCount == null ? "Not reported" : node.earningLicenseCount.toLocaleString()}</dd></div>
       <div><dt>Total 7D rewards</dt><dd>{formatRewardsUsd(node.rewards7dMicros)}</dd></div>
     </dl>
     <section className="nodes-earning-list" aria-labelledby="nodes-earning-title">
       <div className="nodes-earning-heading"><h3 id="nodes-earning-title">Earning licenses</h3><span>{earningLicenses.length.toLocaleString()}</span></div>
-      {node.unreportedRewardCount > 0 && <p className="nodes-unassigned-note">Rewards were not returned for {node.unreportedRewardCount.toLocaleString()} license{node.unreportedRewardCount === 1 ? "" : "s"}; node totals are withheld.</p>}
+      {node.unreportedRewardCount > 0 && <p className="nodes-unassigned-note">No rewards reported for {node.unreportedRewardCount.toLocaleString()} license{node.unreportedRewardCount === 1 ? "" : "s"}, so this node’s total is not shown.</p>}
       {earningLicenses.length > 0 ? <ul className="nodes-earning-list-items">
         {earningLicenses.map(license => <li key={license.licenseId}>
           <a href={operatorContextHref("#/licenses", { licenseId: createLicenseRouteRef(identity, license.licenseId) })}>
@@ -182,17 +182,14 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
         onClick={event => { openerRef.current = event.currentTarget; setOpenedNodeId(node.nodeId); }}
       >
         <span className="nodes-node-name">Node {maskIdentifier(node.nodeId, masked, 9, 6)}</span>
-        <span className="nodes-node-secondary">View earning license rewards <ArrowUpRight size={13} aria-hidden="true" /></span>
+        <span className="nodes-node-secondary">View licenses <ArrowUpRight size={13} aria-hidden="true" /></span>
       </button>
     </div>,
     <span>{node.licenseCount.toLocaleString()}</span>,
-    <span className={node.earningLicenseCount == null ? "nodes-unavailable" : undefined}>{node.earningLicenseCount == null ? "Not returned" : node.earningLicenseCount.toLocaleString()}</span>,
+    <span className={node.earningLicenseCount == null ? "nodes-unavailable" : undefined}>{node.earningLicenseCount == null ? "Not reported" : node.earningLicenseCount.toLocaleString()}</span>,
     <span className={node.rewards7dMicros == null ? "nodes-unavailable" : undefined}>{formatRewardsUsd(node.rewards7dMicros)}</span>,
   ]);
 
-  const scopeLabel = completeScan
-    ? `Complete scan · received ${formatTimestampUtc(completeScan.fetchedAt)} UTC`
-    : "Complete scan required for node totals";
   const searchLabel = `Search node, license alias, or license ID`;
   const totalPages = pageCount.toLocaleString();
 
@@ -203,7 +200,6 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
         <p className="panel-note mt-1">Each 7D total sums rewards from the earning licenses assigned to that node.</p>
       </div>
       <div className="nodes-coverage-actions">
-        <span className="nodes-coverage-pill" title={completeScan ? `Received ${formatTimestampUtc(completeScan.fetchedAt)} UTC` : undefined}>{scopeLabel}</span>
         <FleetScanControl analysis={scan} compact purpose="node-rewards" />
       </div>
     </section>
@@ -216,7 +212,7 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
           <div className="nodes-table-heading">
             <div>
               <CardTitle>Node reward totals</CardTitle>
-              <p className="panel-note mt-1">Totals appear only after a complete scan. Select a node to see its earning licenses.</p>
+              <p className="panel-note mt-1">Select a node to see its earning licenses.</p>
             </div>
             <Button variant="outline" size="sm" disabled={!completeScan || !sortedNodes.length} onClick={exportNodes}>
               <Download size={14} aria-hidden="true" />Export nodes
@@ -224,7 +220,7 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
           </div>
           <div className="nodes-controls">
             <label className="nodes-search-field">
-              <span>{searchLabel}</span>
+              <span>Search</span>
               <div><Search size={16} aria-hidden="true" /><input name="nodes-search" aria-label={searchLabel} type="search" maxLength={120} autoComplete="off" placeholder="Node, license alias, or license ID" value={query} onChange={event => updateQuery(event.target.value)} /></div>
             </label>
             {query && <Button variant="ghost" size="icon" aria-label="Clear node search" onClick={() => updateQuery("")}><X size={15} aria-hidden="true" /></Button>}
@@ -238,7 +234,7 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
         </CardHeader>
         <CardContent>
           <p className="nodes-table-meta" role="status" aria-live="polite">
-            {completeScan ? `${pageNodes.length.toLocaleString()} nodes shown · ${sortedNodes.length.toLocaleString()} ${query ? "matches" : "nodes"} · ${scopeLabel}` : "A complete scan is needed before node totals can be calculated."}
+            {completeScan ? `Showing ${pageNodes.length.toLocaleString()} of ${sortedNodes.length.toLocaleString()} ${query ? "matches" : "nodes"}` : "A complete scan is needed before node totals can be calculated."}
           </p>
           <DataTable
             label="Rewards by node"
@@ -247,7 +243,7 @@ export function NodesWorkspace({ scan = EMPTY_SCAN, historyContext }: NodesWorks
             empty={!completeScan
               ? "Run a complete fleet scan to group licenses and calculate rewards for each node."
               : summary?.nodes.length === 0
-                ? "No node IDs were returned in the complete scan."
+                ? "The scan found no node IDs."
                 : "No nodes match this search."}
           />
           {completeScan && sortedNodes.length > NODE_PAGE_SIZE && <nav aria-label="Node reward pagination" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-subtle)]">

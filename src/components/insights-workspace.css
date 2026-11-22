@@ -13,6 +13,26 @@
   outline: var(--insights-focus-width, 2px) solid var(--accent);
   outline-offset: var(--insights-focus-width, 2px);
 }
+.insights-workspace .insight-entry-row { padding-block: 6px; }
+.insights-workspace .insight-finding-link { font-size: var(--type-caption); font-weight: 550; }
+.reward-analytics { display: grid; gap: var(--dashboard-space-4, 16px); }
+.reward-analytics-title { color: var(--text-strong); font-size: var(--type-title); font-weight: 650; letter-spacing: -.01em; }
+.reward-analytics-empty { color: var(--text-muted); font-size: var(--type-caption); }
+.reward-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); border-top: 1px solid var(--border); }
+.reward-stat { padding: 14px 16px 14px 0; border-bottom: 1px solid var(--border-soft); }
+.reward-stat-label, .reward-facts dt { color: var(--text-subtle); font-size: var(--type-caption); }
+.reward-stat-value { margin-top: 4px; color: var(--text-strong); font-size: var(--type-heading); font-weight: 650; font-variant-numeric: tabular-nums; }
+.reward-stat-detail { margin-top: 2px; color: var(--text-subtle); font-size: var(--type-caption); }
+.reward-facts { display: flex; flex-wrap: wrap; gap: 8px 40px; }
+.reward-facts dd { margin-top: 2px; color: var(--text-strong); font-size: var(--type-caption); font-weight: 550; }
+.reward-more { border-top: 1px solid var(--border-soft); }
+.reward-more > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--text-strong); font-size: var(--type-caption); font-weight: 550; }
+.reward-subsection { padding-block: 12px; border-top: 1px solid var(--border-soft); }
+.reward-subsection-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.reward-subsection-head h3 { color: var(--text-strong); font-size: var(--type-label); font-weight: 650; }
+.reward-activity-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.reward-activity-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; color: var(--text-muted); font-size: var(--type-caption); }
+.reward-activity-legend > span { display: inline-flex; align-items: center; gap: 6px; }
 @media (prefers-reduced-motion: no-preference) {
   .insights-workspace .insights-summary {
     animation: insights-enter var(--insights-enter-duration) ease-out both;

@@ -3,7 +3,7 @@ import { Search } from "lucide-react";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Trend } from "./earnings-trend";
-import { LicenseHistory, type HistoryContext } from "./license-history";
+import { LicenseHistory, TrendsStat, TrendsStats, type HistoryContext } from "./license-history";
 import { RewardAnalytics } from "./reward-analytics";
 import { DataTable } from "./data-table";
 import type { DashboardSummary, EarningLicenseCounts, StatisticsOverview } from "../lib/bff-client";
@@ -95,15 +95,15 @@ function LicenseSelector({ choices, selectedId, onSelect }: { choices: LicenseCh
   };
 
   return <div className="license-selector">
-    <label className="chart-control-label block max-w-xl" htmlFor={`${baseId}-input`}>
-      <span>Search licenses</span>
+    <label className="license-selector-label" htmlFor={`${baseId}-input`}>
+      <span className="sr-only">Search licenses</span>
       <div className="license-selector-control">
         <Search className="license-selector-icon" size={15} aria-hidden="true" />
         <input
           id={`${baseId}-input`}
           type="text"
           role="combobox"
-          className="ui-field license-selector-input min-h-11 w-full px-3"
+          className="ui-field license-selector-input"
           aria-label="Search licenses by alias or license ID"
           aria-autocomplete="list"
           aria-expanded={open}
@@ -132,28 +132,24 @@ function LicenseSelector({ choices, selectedId, onSelect }: { choices: LicenseCh
         onMouseDown={event => { event.preventDefault(); choose(choice); }}
       >
         <span className="license-selector-option-title">{licenseLabel(choice)}</span>
-        {choice.origin === "focused" && <span className="panel-note">Focused from another view · not in the current returned list</span>}
+        {choice.origin === "focused" && <span className="panel-note">Opened from another page · not in the loaded list</span>}
       </li>) : <li role="presentation" className="license-selector-empty">No license matches this search.</li>}
     </ul>}
-    <p className="panel-note mt-2">
+    <p className="panel-note">
       {normalized
         ? `${visible.length.toLocaleString()}${matches.length > visible.length ? ` of ${matches.length.toLocaleString()}` : ""} matching ${matches.length === 1 ? "license" : "licenses"} shown.`
-        : `${choices.length.toLocaleString()} ${choices.length === 1 ? "license is" : "licenses are"} selectable from the data already loaded on this page.`}
+        : `${choices.length.toLocaleString()} ${choices.length === 1 ? "license" : "licenses"} available.`}
     </p>
   </div>;
 }
 
-/**
- * Earning-license numbers are NodeHub complete-scan observations, not provider
- * daily history: one discreet read per scan, never interpolated between reads.
- */
+/** Earning-license counts are NodeHub scan observations, not a provider daily series. */
 function EarningLicenseObservationHistory({ history }: { history: NonNullable<EarningLicenseCounts["history"]> }) {
   const rows = history.slice().sort((left, right) => left.date.localeCompare(right.date));
   if (!rows.length) return null;
-  return <details className="mt-5 border-t border-[var(--border-soft)] pt-3">
-    <summary className="min-h-11 cursor-pointer py-2 text-sm font-medium text-[var(--text-strong)]">View {rows.length.toLocaleString()} scan observation{rows.length === 1 ? "" : "s"}</summary>
-    <div className="mt-3"><DataTable label="Earning-license scan observations" headers={["Scan date (UTC)", "Observed (UTC)", "24H", "7D", "30D"]} rows={rows.map(row => [formatDate(row.date), formatTimestampUtc(row.observedAt), row.last24h.toLocaleString(), row.last7Days.toLocaleString(), row.last30Days.toLocaleString()])} /></div>
-    <p className="panel-note mt-3">Only returned scan dates are shown. A gap means no NodeHub observation was recorded; it is never backfilled.</p>
+  return <details className="trends-disclosure">
+    <summary>View {rows.length.toLocaleString()} scan observation{rows.length === 1 ? "" : "s"}</summary>
+    <DataTable label="Earning-license scan observations" headers={["Scan date (UTC)", "Observed (UTC)", "24H", "7D", "30D"]} rows={rows.map(row => [formatDate(row.date), formatTimestampUtc(row.observedAt), row.last24h.toLocaleString(), row.last7Days.toLocaleString(), row.last30Days.toLocaleString()])} />
   </details>;
 }
 
@@ -161,19 +157,19 @@ function EarningLicenseObservations({ scan, counts }: { scan?: FleetScanResource
   const data = scan?.data ?? counts ?? null;
   const history = counts?.history ?? [];
   return <Card className="table-panel" role="region" aria-label="Earning-license observations">
-    <CardHeader><CardTitle>Earning-license observations</CardTitle><p className="panel-note">Earning-license counts are NodeHub complete-scan observations: one discrete read per scan. Missing scan dates are never backfilled, and no provider-native daily license series is implied.</p></CardHeader>
-    <CardContent>
+    <CardHeader><CardTitle>Earning-license observations</CardTitle><p className="panel-note">Counts come from NodeHub's complete scans of your account, one reading per scan. Missing scan dates are never backfilled.</p></CardHeader>
+    <CardContent className="trends-body">
       {data ? <>
-        <dl className="grid gap-3 sm:grid-cols-2">
-          <div className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">Licenses covered</dt><dd className="metric-value mt-2 text-xl tabular-nums">{data.totalLicenses.toLocaleString()}</dd><dd className="panel-note mt-1">Every owned page checked</dd></div>
-          <div className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">Received</dt><dd className="metric-value mt-2 text-lg tabular-nums">{formatTimestampUtc(data.fetchedAt)}</dd><dd className="panel-note mt-1">UTC · latest complete scan</dd></div>
-        </dl>
-        <p className="panel-note mt-4 border-t border-[var(--border-soft)] pt-4">The full scan stays on fleet-analysis surfaces, so opening Trends never starts or restarts a two-minute fleet read. One observation is one read of the account at that instant.</p>
+        <TrendsStats>
+          <TrendsStat label="Licenses covered" value={data.totalLicenses.toLocaleString()} note="Every owned page checked" />
+          <TrendsStat label="Received" value={formatTimestampUtc(data.fetchedAt)} note="UTC, latest complete scan" />
+        </TrendsStats>
+        <p className="panel-note">Trends never starts a scan.</p>
         <EarningLicenseObservationHistory history={history} />
-      </> : scan?.resource?.loading ? <p role="status" className="py-6 text-sm text-[var(--text-muted)]">Loading the last complete-scan observation…</p> : scan?.resource?.error ? <p role="alert" className="state-callout p-4 text-sm">{scan.resource.error} No observation is shown until a complete scan succeeds.</p> : <div className="empty-state rounded-lg border border-dashed border-[var(--border-strong)] p-5">
-        <p className="text-sm font-medium text-[var(--text-strong)]">No complete-scan observation is recorded for this account here yet.</p>
-        <p className="panel-note mt-2">Earning-license counts appear only after a complete ownership-checked scan. Trends never starts that scan and never fills a missing observation date.</p>
-        <a className="section-link mt-3" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis</a>
+      </> : scan?.resource?.loading ? <p role="status" className="trends-empty">Loading the latest scan…</p> : scan?.resource?.error ? <p role="alert" className="state-callout p-4 text-sm">{scan.resource.error} No observation is shown until a complete scan succeeds.</p> : <div className="trends-empty-block">
+        <p className="trends-empty-title">No complete-scan observation is recorded for this account here yet.</p>
+        <p className="panel-note">Counts appear after a complete ownership-checked scan. Trends never starts one.</p>
+        <a className="section-link" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis</a>
       </div>}
     </CardContent>
   </Card>;
@@ -182,17 +178,17 @@ function EarningLicenseObservations({ scan, counts }: { scan?: FleetScanResource
 function LicenseDrilldown({ choices, selectedId, onSelect, historyContext }: { choices: LicenseChoice[]; selectedId: string | null; onSelect: (choice: LicenseChoice) => void; historyContext: HistoryContext }) {
   const selected = choices.find(choice => choice.licenseId === selectedId) ?? null;
   return <Card className="table-panel">
-    <CardHeader><CardTitle>License history</CardTitle><p className="panel-note">Pick one license to see its recorded rewards, uptime, and observed task categories. Days without a returned record stay visibly unavailable.</p></CardHeader>
-    <CardContent>
-      {!choices.length ? <p className="py-8 text-sm text-[var(--text-muted)]">No license is named by the data loaded on this page yet, so per-license history cannot be selected. Open Licenses or run a complete scan in Insights to name one.</p> : <>
+    <CardHeader><CardTitle>License history</CardTitle><p className="panel-note">Pick a license to see its daily rewards, uptime and task categories.</p></CardHeader>
+    <CardContent className="trends-body">
+      {!choices.length ? <p className="trends-empty">No licenses are loaded yet. Open Licenses, or run a complete scan in Insights, then come back.</p> : <>
         <LicenseSelector choices={choices} selectedId={selectedId} onSelect={onSelect} />
-        {selected && <div className="mt-4 border-t border-[var(--border-soft)] pt-4">
-          <p className="metric-label">Selected license</p>
-          <p className="mt-1 break-all text-sm font-semibold text-[var(--text-strong)]">{selected.alias || shortId(selected.licenseId)}</p>
-          <p className="mt-1 break-all text-xs text-[var(--text-subtle)]">{selected.licenseId}</p>
-          {selected.origin === "focused" && <p className="panel-note mt-2">Focused from another view. This license is not named by the current returned list, so its history is requested directly from the account endpoint.</p>}
+        {selected && <div className="trends-selected">
+          <p className="trends-selected-label">Selected license</p>
+          <p className="trends-selected-name">{selected.alias || shortId(selected.licenseId)}</p>
+          <p className="trends-selected-id">{selected.licenseId}</p>
+          {selected.origin === "focused" && <p className="panel-note">Opened from another page. It is not in the loaded list, so its history is read directly.</p>}
         </div>}
-        {selected && <div className="mt-4"><LicenseHistory key={selected.licenseId} licenseId={selected.licenseId} initiallyOpened compact {...historyContext} /></div>}
+        {selected && <LicenseHistory key={selected.licenseId} licenseId={selected.licenseId} initiallyOpened compact {...historyContext} />}
       </>}
     </CardContent>
   </Card>;
@@ -230,9 +226,9 @@ export function Trends({ summary, summaryMissing, statistics, historyContext, sc
   };
   const effectiveSelectedId = selectedId ?? choices[0]?.licenseId ?? null;
 
-  return <div className="space-y-5">
+  return <div className="trends-page">
     <section className="trends-history chart-toolbar" aria-labelledby="trends-history-title">
-      <div><h2 id="trends-history-title">Rewards history</h2><p className="panel-note mt-1">One chart across the selected period. The range also sets the shared window used by the other workspaces.</p></div>
+      <div><h2 id="trends-history-title">Rewards history</h2><p className="panel-note">The range you pick here also sets the window on other pages.</p></div>
       <div role="group" aria-label="Rewards range" className="chart-periods">
         {TREND_RANGES.map(value => <Button key={value} variant={range === value ? "outline" : "ghost"} size="sm" aria-pressed={range === value} onClick={() => selectRange(value)}>{value}</Button>)}
       </div>

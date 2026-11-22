@@ -59,7 +59,7 @@ function dailyRowsForWindow(start: string, end: string, daily: DailyReward[]) {
     const date = new Date(day).toISOString().slice(0, 10);
     const records = byDate.get(date) ?? [];
     let value: string;
-    if (!records.length) value = "No record returned";
+    if (!records.length) value = "No record";
     else if (records.length > 1) value = "Repeated date · comparison withheld";
     else {
       const micros = parseMicros(records[0].amountMicros);
@@ -90,7 +90,7 @@ function DailyEvidenceWindow({ label, start, end, total, daily }: { label: strin
 }
 
 function RewardPeriodEvidence({ finding, comparison, daily, endsAt }: { finding: InsightFinding; comparison: RewardPeriodComparison | null; daily: DailyReward[]; endsAt: string }) {
-  if (!comparison) return <p className="insight-support-empty">The comparison details are no longer available in this view. Refresh Insights to load the current returned reward records.</p>;
+  if (!comparison) return <p className="insight-support-empty">The comparison details are no longer available in this view. Refresh Insights to load current reward records.</p>;
   const bounds = periodBounds(comparison, endsAt);
   if (!bounds) return <p className="insight-support-empty">A valid UTC day is not available to lay out the reward windows.</p>;
   const currentTotal = comparison.currentMicros === null ? "Unavailable" : formatRewards(comparison.currentMicros);
@@ -100,7 +100,7 @@ function RewardPeriodEvidence({ finding, comparison, daily, endsAt }: { finding:
     ? comparison.availability === "prior-empty" ? "Undefined · prior total is $0.00" : "Unavailable"
     : `${comparison.deltaPercent >= 0 ? "Up" : "Down"} ${Math.abs(comparison.deltaPercent * 100).toFixed(1)}%`;
   const availability = comparison.availability === "available"
-    ? "Both windows have one valid returned UTC-day reward record for every day."
+    ? "Both windows have a valid reward record for every day."
     : comparison.availability === "current-incomplete"
       ? "The current window is incomplete: one or more days are missing, repeated, or have an unavailable amount."
       : comparison.availability === "prior-incomplete"
@@ -114,7 +114,7 @@ function RewardPeriodEvidence({ finding, comparison, daily, endsAt }: { finding:
       <div><span>Prior window</span><strong>{priorTotal}</strong><small>{bounds.prior.start} – {bounds.prior.end} UTC</small></div>
       <div><span>Difference · {change}</span><strong>{delta}</strong><small>{availability}</small></div>
     </div>
-    <p className="insight-support-note">{finding.evidence}. Each row below is the returned daily record used to build the window total. Missing or repeated dates remain visible and are not treated as zero.</p>
+    <p className="insight-support-note">{finding.evidence}. Each row is a daily record behind the window total. Missing or repeated dates stay visible and are not counted as zero.</p>
     <div className="insight-support-periods">
       <DailyEvidenceWindow label="Current window" start={bounds.current.start} end={bounds.current.end} total={currentTotal} daily={daily} />
       <DailyEvidenceWindow label="Prior window" start={bounds.prior.start} end={bounds.prior.end} total={priorTotal} daily={daily} />
@@ -156,7 +156,7 @@ function LicenseFindingEvidence({ finding, performanceRows, thresholds, identity
     ? (a.uptime ?? 0) - (b.uptime ?? 0) || a.label.localeCompare(b.label)
     : a.label.localeCompare(b.label)), [performanceRows, thresholds.lowUptime, uptimeFinding]);
   return <>
-    <div className="insight-support-filter"><span>Filter applied</span><strong>{uptimeFinding ? "Reported 7D uptime < " + (thresholds.lowUptime * 100).toFixed(0) + "%" : "Reported 7D rewards = $0.00"}</strong><small>Only complete-scan rows with a returned, valid value are included.</small></div>
+    <div className="insight-support-filter"><span>Filter applied</span><strong>{uptimeFinding ? "7D uptime below " + (thresholds.lowUptime * 100).toFixed(0) + "%" : "7D rewards of $0.00"}</strong><small>Licenses with a missing value are left out.</small></div>
     {performanceRows === null
       ? <p className="insight-support-empty">The matching scan rows are not available in this session. Refresh the complete fleet scan to inspect individual licenses.</p>
       : <LicenseEvidenceList rows={rows} identity={identity} uptimeFinding={uptimeFinding} />}
@@ -167,7 +167,7 @@ function ConcentrationEvidence({ scan, identity }: { scan: ScanInsights | null; 
   const concentration = scan?.concentration;
   const top = scan?.rankings?.topRewards ?? [];
   if (!concentration || concentration.totalRewardsMicros === null || concentration.topRewardsMicros === null) {
-    return <p className="insight-support-empty">The complete scan no longer has enough returned reward values to calculate the top-license share. Refresh the scan before relying on this conclusion.</p>;
+    return <p className="insight-support-empty">Too many 7D rewards are missing to calculate the top-license share. Refresh the scan before relying on this.</p>;
   }
   return <>
     <div className="insight-support-metrics" aria-label="Reward concentration summary">
@@ -176,7 +176,7 @@ function ConcentrationEvidence({ scan, identity }: { scan: ScanInsights | null; 
       <div><span>Share held by top group</span><strong>{concentration.topShareRatio === null ? "—" : (concentration.topShareRatio * 100).toFixed(1) + "%"}</strong><small>Top group divided by complete-scan total</small></div>
     </div>
     <section className="insight-support-license-section" aria-labelledby="insight-support-top-title">
-      <div className="insight-support-list-heading"><h4 id="insight-support-top-title">Top contributors</h4><span>Sorted by returned 7D rewards</span></div>
+      <div className="insight-support-list-heading"><h4 id="insight-support-top-title">Top contributors</h4><span>Sorted by 7D rewards</span></div>
       <div className="insight-support-license-list">{top.map(row => <a key={row.licenseId} className="insight-support-license" href={operatorContextHref("#/nodes", { licenseId: createLicenseRouteRef(identity, row.licenseId) })}>
         <span className="insight-support-license-name"><strong>{row.label}</strong><small>{row.licenseId}{row.uptime === null ? "" : " · " + formatUptime(row.uptime) + " 7D uptime"}</small></span>
         <span className="insight-support-license-value"><strong>{formatRewards(row.rewardsMicros)}</strong><small>7D rewards</small></span><ArrowUpRight size={14} aria-hidden="true" />
@@ -191,10 +191,10 @@ function CoverageEvidence({ finding, scan, performanceRows }: { finding: Insight
   return <>
     <div className="insight-support-filter"><span>Why the fleet conclusion is withheld</span><strong>A complete ownership-checked scan is required</strong><small>{finding.detail}</small></div>
     <dl className="insight-support-source-details">
-      <div><dt>Current performance rows</dt><dd>{performanceRows === null ? "Unavailable" : observed.toLocaleString() + " returned rows"}</dd></div>
-      <div><dt>Reported fleet size</dt><dd>{total === null || total === undefined ? "Not returned" : total.toLocaleString() + " licenses"}</dd></div>
+      <div><dt>Licenses loaded</dt><dd>{performanceRows === null ? "Unavailable" : observed.toLocaleString() + " licenses"}</dd></div>
+      <div><dt>Fleet size</dt><dd>{total === null || total === undefined ? "Unavailable" : total.toLocaleString() + " licenses"}</dd></div>
       <div><dt>Source field</dt><dd>{finding.evidence}</dd></div>
-      <div><dt>Observed at</dt><dd>{scan?.observedAt ? formatTimestampUtc(scan.observedAt) + " UTC" : "Unavailable"}</dd></div>
+      <div><dt>Scanned</dt><dd>{scan?.observedAt ? formatTimestampUtc(scan.observedAt) + " UTC" : "Unavailable"}</dd></div>
     </dl>
     <a className="section-link insight-support-action" href={operatorContextHref("#/nodes")}>Open Nodes to run a complete scan <ArrowUpRight size={14} aria-hidden="true" /></a>
   </>;
@@ -217,13 +217,12 @@ export function InsightSupportDialog({ finding, comparisons, daily, endsAt, scan
   return <DashboardDialog title="Supporting evidence" onClose={onClose} wide>
     <div className="insight-support-content">
       <section aria-labelledby="insight-support-conclusion-title">
-        <p className="insight-support-kicker">{finding.scope === "scan" ? "Complete scan evidence" : "Returned reward evidence"}</p>
         <h3 id="insight-support-conclusion-title" className="insight-support-conclusion">{finding.title}</h3>
         <p className="insight-support-detail">{finding.detail}</p>
       </section>
       <dl className="insight-support-source-details">
         <div><dt>Source</dt><dd>{finding.evidence}</dd></div>
-        <div><dt>Observed at</dt><dd>{finding.observedAt ? formatTimestampUtc(finding.observedAt) + " UTC" : "Unavailable"}</dd></div>
+        <div><dt>Scanned</dt><dd>{finding.observedAt ? formatTimestampUtc(finding.observedAt) + " UTC" : "Unavailable"}</dd></div>
       </dl>
       {finding.kind === "account-period-change" || finding.kind === "account-period-unavailable"
         ? <RewardPeriodEvidence finding={finding} comparison={comparison} daily={daily} endsAt={endsAt} />

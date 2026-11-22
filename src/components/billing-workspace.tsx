@@ -79,7 +79,7 @@ function InvoiceRow({ invoice }: { invoice: BillingInvoice }) {
       <p className="mt-1 text-xs text-[var(--text-muted)]">{formatDate(invoice.createdAt)} · {invoice.status.replaceAll("_", " ")}</p>
     </div>
     <div className="flex min-w-0 flex-wrap items-center gap-3 sm:justify-end">
-      <span className="font-mono text-sm tabular-nums">{formatAmount(amount, invoice.currency)}</span>
+      <span className="text-sm font-medium tabular-nums text-[var(--text-strong)]">{formatAmount(amount, invoice.currency)}</span>
       {invoice.hostedInvoiceUrl && <a className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-[var(--accent-strong)] underline-offset-4 hover:underline" href={invoice.hostedInvoiceUrl} target="_blank" rel="noopener noreferrer">View invoice <ExternalLink size={14} aria-hidden="true" /></a>}
       {invoice.invoicePdfUrl && <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--accent-strong)] underline-offset-4 hover:underline" href={invoice.invoicePdfUrl} target="_blank" rel="noopener noreferrer">PDF</a>}
     </div>
@@ -191,7 +191,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
     } finally { pending.current = false; }
   };
 
-  if (session.demo) return <div role="status" className="state-callout p-4 text-sm">Billing is unavailable in demo mode. Sign in with your wallet to view this account’s billing.</div>;
+  if (session.demo) return <p role="status" className="panel-note">Billing is unavailable in demo mode. Sign in with your wallet to view this account’s billing.</p>;
   if (loading && !status) return <p role="status" className="loading-line flex items-center gap-3 text-sm"><LoaderCircle className="animate-spin" size={16} aria-hidden="true" />Loading billing status…</p>;
   if (error && !status) return <div role="alert" className="state-callout p-4 text-sm"><p>{error}</p><Button className="mt-3" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}><RefreshCw size={14} aria-hidden="true" />Retry billing</Button></div>;
   if (!status) return null;
@@ -212,11 +212,11 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
     {error && <div role="alert" className="state-callout state-callout-refresh p-4 text-sm"><span>{error}</span><Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}><RefreshCw size={14} aria-hidden="true" />Retry</Button></div>}
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div><CardTitle>Subscription</CardTitle><p className="panel-note mt-1">View the plan and renewal state recorded for this NodeHub account.</p></div>
+        <div><CardTitle>Subscription</CardTitle><p className="panel-note mt-1">Plan and renewal for this account.</p></div>
         <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)} disabled={loading || busy !== null}><RefreshCw size={14} aria-hidden="true" />Refresh</Button>
       </CardHeader>
       <CardContent>
-        <dl className="settings-facts">
+        <dl className="account-facts">
           <div><dt>Plan</dt><dd>{status.currentPlan.label}</dd></div>
           {status.currentPlan.recommendedFor && <div><dt>Recommended for</dt><dd>{status.currentPlan.recommendedFor}</dd></div>}
           <div><dt>Subscription status</dt><dd>{currentStatus}</dd></div>
@@ -228,7 +228,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
         {status.portalAvailable && <div className="mt-5"><Button onClick={() => void openPortal()} disabled={busy !== null} aria-busy={busy === "portal"}>
           {busy === "portal" ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : <CreditCard size={16} aria-hidden="true" />}
           Manage billing in Stripe
-        </Button><p className="panel-note mt-2">Open Stripe to update payment methods, change plans, review invoices, or cancel at the end of the billing period.</p></div>}
+        </Button><p className="panel-note mt-2">Opens Stripe, where you can update payment methods, change plans, review invoices, or cancel at the end of the billing period.</p></div>}
         {!status.portalAvailable && status.portalUnavailableReason && <p className="state-callout mt-4 p-4 text-sm" role="status">{status.portalUnavailableReason}</p>}
       </CardContent>
     </Card>
@@ -237,7 +237,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
       <CardHeader><CardTitle>Available plans</CardTitle><p className="panel-note mt-1">Confirm the amount and recurring interval on Stripe Checkout before purchasing.</p></CardHeader>
       <CardContent><ul className="divide-y divide-[var(--border-soft)]">
         {status.availablePlans.map(plan => <li key={plan.planId} className="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0"><h3 className="font-semibold text-[var(--text-strong)]">{plan.label}</h3><p className="panel-note mt-1">{plan.monthlyAiRuns.toLocaleString()} AI runs per UTC month · Recommended for {plan.recommendedFor}</p><p className="mt-2 font-mono text-sm tabular-nums">{formatAmount(plan.amount, plan.currency)} / {plan.interval}</p></div>
+          <div className="min-w-0"><h3 className="font-semibold text-[var(--text-strong)]">{plan.label}</h3><p className="panel-note mt-1">{plan.monthlyAiRuns.toLocaleString()} AI runs per UTC month · Recommended for {plan.recommendedFor}</p><p className="mt-2 text-sm font-medium tabular-nums text-[var(--text-strong)]">{formatAmount(plan.amount, plan.currency)} / {plan.interval}</p></div>
           <Button className="w-full sm:w-auto" onClick={() => void startCheckout(plan)} disabled={busy !== null} aria-busy={busy === `checkout:${plan.planId}`}>
             {busy === `checkout:${plan.planId}` ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : null}Continue to secure checkout
           </Button>
@@ -247,7 +247,7 @@ export function BillingWorkspace({ session, onUnauthorized }: { session: Account
     <CheckoutUnavailableNotice checkoutAvailable={status.checkoutAvailable} reason={status.checkoutUnavailableReason} />
 
     <Card>
-      <CardHeader><CardTitle>Invoices</CardTitle><p className="panel-note mt-1">Invoices are loaded from the Stripe customer linked to this account.</p></CardHeader>
+      <CardHeader><CardTitle>Invoices</CardTitle><p className="panel-note mt-1">Invoices for the Stripe customer linked to this account.</p></CardHeader>
       <CardContent>
         {!status.invoiceHistoryAvailable ? <p className="panel-note">Invoices are unavailable until billing is configured and a Stripe customer is linked to this account.</p>
           : loading ? <p role="status" className="text-sm text-[var(--text-muted)]">Loading invoices…</p>

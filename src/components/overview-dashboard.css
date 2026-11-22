@@ -7,10 +7,12 @@
   --dashboard-space-6: 24px;
   --dashboard-space-8: 32px;
   --dashboard-control: 44px;
-  --dashboard-type-small: 12px;
-  --dashboard-type-body: 13px;
+  --dashboard-type-small: var(--type-caption);
+  --dashboard-type-body: var(--type-label);
   --dashboard-type-title: 24px;
-  --dashboard-metric-height: 148px;
+  --dashboard-metric-height: 116px;
+  --dashboard-control-compact: 32px;
+  --dashboard-metric-max-height: 176px;
   --dashboard-dialog-width: 1080px;
   --dashboard-menu-width: 224px;
   --dashboard-list-height: 420px;
@@ -21,6 +23,47 @@
 .dashboard-toolbar { justify-content: space-between; }
 .dashboard-toolbar-selection { min-width: 0; }
 .dashboard-toolbar-selection > label { min-width: 0; }
+.dashboard-toolbar-selection select { max-width: 100%; }
+.dashboard-save-status { color: var(--text-muted); font-size: var(--dashboard-type-small); }
+.dashboard-save-error { padding: var(--dashboard-space-4); }
+.dashboard-save-error > div { margin-top: var(--dashboard-space-3); }
+.dashboard-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: stretch; gap: var(--dashboard-space-4); }
+.dashboard-widget { position: relative; min-width: 0; grid-column: span var(--widget-columns); }
+.dashboard-widget > .ui-panel, .dashboard-widget > .stat-rail { height: 100%; }
+.dashboard-widget-target { outline: 2px solid var(--accent); outline-offset: var(--dashboard-space-1); border-radius: var(--radius); }
+.dashboard-widget-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dashboard-space-1); padding: var(--dashboard-space-2); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--surface-inset); }
+.dashboard-widget-tools [data-slot="button"] { min-width: var(--dashboard-control); min-height: var(--dashboard-control); }
+.dashboard-widget-tools select { min-height: var(--dashboard-control); background: var(--surface); color: var(--text-strong); border: 1px solid var(--border); padding: var(--dashboard-space-1); border-radius: var(--radius); font-size: var(--dashboard-type-small); }
+.dashboard-drag-handle, .dashboard-resize-handle { display: grid; place-items: center; min-width: var(--dashboard-control); min-height: var(--dashboard-control); color: var(--text-muted); background: var(--surface-inset); border: 0; touch-action: none; }
+.dashboard-drag-handle { cursor: grab; }
+.dashboard-resize-handle { margin-left: auto; cursor: ew-resize; border-radius: var(--radius); }
+.dashboard-grid-editing { align-items: start; }
+.dashboard-grid-editing .dashboard-widget > .ui-panel { border-top-left-radius: 0; border-top-right-radius: 0; }
+/* A metric fills its row beside other metrics, but stops growing beside a
+   chart so it does not become a tall empty box. */
+.dashboard-metric { min-height: var(--dashboard-metric-height); }
+.dashboard-widget > .dashboard-metric { max-height: var(--dashboard-metric-max-height); }
+/* Metric cards and the fleet strip share one inner rhythm so a row of mixed
+   widgets keeps its labels, figures and notes on the same lines. */
+.dashboard-metric-body, .dashboard-widget > .stat-rail > .stat-rail-item { display: flex; flex-direction: column; gap: var(--dashboard-space-2); height: 100%; padding: var(--dashboard-space-4) var(--dashboard-space-5); }
+.dashboard-metric-head { display: flex; min-width: 0; min-height: var(--dashboard-space-6); align-items: center; justify-content: space-between; gap: var(--dashboard-space-2); }
+.dashboard-metric-head > .stat-rail-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashboard-widget > .stat-rail .stat-rail-label { display: flex; min-height: var(--dashboard-space-6); align-items: center; }
+.dashboard-metric .stat-rail-value, .dashboard-widget > .stat-rail .stat-rail-value { margin: 0; overflow-wrap: anywhere; }
+.dashboard-metric .panel-note, .dashboard-widget > .stat-rail .stat-rail-details { margin: 0; font-size: var(--dashboard-type-small); line-height: 1.5; }
+.dashboard-widget > .stat-rail { box-shadow: none; animation: none; }
+.dashboard-widget > .stat-rail .stat-rail-item::after { content: none; }
+.dashboard-metric-window { color: var(--text-subtle); font-size: var(--dashboard-type-small); white-space: nowrap; }
+.dashboard-average-periods { flex: 0 0 auto; padding: 2px; }
+.dashboard-average-periods button { min-width: var(--dashboard-control-compact); min-height: var(--dashboard-space-6); padding-inline: var(--dashboard-space-2); }
+.dashboard-provenance { margin-top: var(--dashboard-space-3); }
+.dashboard-metric-link { display: grid; flex: 0 0 auto; place-items: center; width: var(--dashboard-space-6); height: var(--dashboard-space-6); margin-right: calc(var(--dashboard-space-1) * -1); border-radius: var(--radius-sm); color: var(--text-subtle); }
+.dashboard-metric-link:hover { background: var(--surface-hover); color: var(--text-strong); }
+.dashboard-data-toolbar { gap: var(--dashboard-space-2); min-height: var(--dashboard-control-compact); margin-block: calc(var(--dashboard-space-2) * -1); }
+.dashboard-overview-footer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dashboard-space-3); }
+.dashboard-toolbar { justify-content: space-between; }
+.dashboard-toolbar-selection { min-width: 0; }
+.dashboard-toolbar-selection > label { min-width: 0; }
 .dashboard-toolbar-selection select { max-width: 100%; min-height: var(--dashboard-control); }
 .dashboard-save-status { color: var(--text-muted); font-size: var(--dashboard-type-small); }
 .dashboard-save-error { padding: var(--dashboard-space-4); }
@@ -28,7 +71,6 @@
 .dashboard-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: stretch; gap: var(--dashboard-space-4); }
 .dashboard-widget { position: relative; min-width: 0; grid-column: span var(--widget-columns); }
 .dashboard-widget > .ui-panel, .dashboard-widget > .stat-rail { height: 100%; }
-.dashboard-widget > .dashboard-metric { height: auto; }
 .dashboard-widget-target { outline: 2px solid var(--accent); outline-offset: var(--dashboard-space-1); border-radius: var(--radius); }
 .dashboard-widget-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dashboard-space-1); padding: var(--dashboard-space-2); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--surface-inset); }
 .dashboard-widget-tools [data-slot="button"] { min-width: var(--dashboard-control); min-height: var(--dashboard-control); }
@@ -59,7 +101,7 @@
    grid explicitly or a menu opened from it renders underneath the cards. */
 .dashboard-toolbar { position: relative; z-index: 2; }
 .dashboard-manage { position: relative; }
-.dashboard-manage > summary { display: grid; place-items: center; min-width: var(--dashboard-control); min-height: var(--dashboard-control); cursor: pointer; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); }
+.dashboard-manage > summary { display: grid; place-items: center; min-width: var(--dashboard-control); min-height: var(--dashboard-control); color: var(--text-muted); cursor: pointer; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); }
 .dashboard-manage > summary::-webkit-details-marker { display: none; }
 .dashboard-manage > div { position: absolute; top: 100%; left: 0; display: flex; flex-direction: column; align-items: stretch; min-width: var(--dashboard-menu-width); padding: var(--dashboard-space-2); background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--dashboard-shadow); z-index: 30; }
 .dashboard-manage > div button { justify-content: flex-start; }
@@ -71,11 +113,11 @@
 .dashboard-dialog-wide { width: min(var(--dashboard-dialog-width), calc(100vw - var(--dashboard-space-8))); }
 .dashboard-dialog::backdrop { background: var(--dashboard-overlay); }
 .dashboard-dialog-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--dashboard-space-4); }
-.dashboard-dialog-header h2 { color: var(--text-strong); font-size: var(--dashboard-type-title); font-family: var(--font-mono); font-weight: 600; }
+.dashboard-dialog-header h2 { color: var(--text-strong); font-size: var(--dashboard-type-title); font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-weight: 600; }
 .dashboard-dialog-intro { flex: none; color: var(--text-muted); margin-block: var(--dashboard-space-2) var(--dashboard-space-6); font-size: var(--dashboard-type-body); }
 /* Header, preview actions and footer stay visible while the options scroll. */
 .dashboard-editor-columns { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: var(--dashboard-space-6); flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.dashboard-editor-columns h3 { margin-bottom: var(--dashboard-space-4); color: var(--text-strong); text-transform: uppercase; font-family: var(--font-mono); font-size: var(--dashboard-type-body); font-weight: 600; }
+.dashboard-editor-columns h3 { margin-bottom: var(--dashboard-space-4); color: var(--text-strong); font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-size: var(--dashboard-type-body); font-weight: 600; }
 .dashboard-library { padding-right: var(--dashboard-space-6); border-right: 1px solid var(--border); min-width: 0; }
 .dashboard-library-list { display: grid; align-content: start; gap: var(--dashboard-space-2); max-height: var(--dashboard-list-height); overflow: auto; padding: var(--dashboard-space-1); }
 .dashboard-library-option { display: flex; align-items: center; gap: var(--dashboard-space-4); width: 100%; text-align: left; padding: var(--dashboard-space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
@@ -116,6 +158,10 @@
   .dashboard-widget:has(> [data-metric="earning-per-license"]) {
     grid-column: 1 / -1;
   }
+  /* A lone metric between a chart and a full-width panel takes the row. */
+  .dashboard-widget[data-size="wide"] + .dashboard-widget:has(> .dashboard-metric):has(+ .dashboard-widget[data-size="full"]) {
+    grid-column: 1 / -1;
+  }
   .dashboard-grid:has(> .dashboard-widget:nth-child(4) > .stat-rail) > .dashboard-widget:nth-child(3) {
     grid-column: 1 / -1;
     justify-self: center;
@@ -124,6 +170,9 @@
 }
 /* Desktop keeps the row compact enough for every control to stay on one line
    inside the narrowest preset; touch widths keep the 44px target. */
+@media (min-width: 640px) {
+  .dashboard-manage > summary { min-width: 36px; min-height: 36px; }
+}
 @media (min-width: 1024px) {
   .dashboard-widget-tools { gap: 2px; padding: 2px; }
   .dashboard-widget-tools [data-slot="button"], .dashboard-widget-tools .dashboard-drag-handle { width: 32px; min-width: 32px; height: 32px; min-height: 32px; }

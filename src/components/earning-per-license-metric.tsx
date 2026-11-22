@@ -54,7 +54,7 @@ export function EarningPerLicenseMetric({ daily, window = "1D" }: { daily?: read
   const note = windowNote(selected, pending, failed);
   return <Card className="dashboard-metric" data-metric="earning-per-license" data-window={selectedWindow(window)}>
     <div className="dashboard-metric-body">
-      <div className="dashboard-average-header"><h2 className="stat-rail-label">Average per earning license</h2><span className="dashboard-provenance">{windowLabel(selected)}</span></div>
+      <div className="dashboard-metric-head"><h2 className="stat-rail-label">Average per earning license</h2><span className="dashboard-metric-window">{windowLabel(selected)}</span></div>
       <p className="stat-rail-value">{windowValue(selected, pending, failed)}</p>
       <p className="panel-note">{EARNING_PER_LICENSE_CAPTION}{note ? ` · ${note}` : ""}</p>
     </div>

@@ -24,7 +24,6 @@ export function WorkspaceFrame() {
       </aside>
       <div className="min-w-0 flex-1">
         <header className="topbar flex min-h-16 items-center justify-between gap-3 border-b px-5 md:px-8">
-          <p className="topbar-context hidden md:flex">Node operator console</p>
         </header>
         <main id="main-content" className="main-content mx-auto p-5 md:p-8" aria-busy="true">
           <div className="page-intro mb-6">

@@ -24,10 +24,10 @@ export function AccountPlanSummary({ session }: { session: AccountSession }) {
   const aiReset = hasAiUsage ? new Date(aiUsage.resetsAt).toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" }) : null;
   const blocked = requiresActiveSubscription && !["active", "trialing"].includes(session.subscriptionStatus ?? "");
   return <Card>
-    <CardHeader><CardTitle>Account & plan</CardTitle><p className="panel-note mt-1">Your NodeHub membership, AI run allowance, and message-assist usage. Refresh account to update these values.</p></CardHeader>
+    <CardHeader><CardTitle>Account & plan</CardTitle><p className="panel-note mt-1">Membership, AI run allowance, and message-assist usage.</p></CardHeader>
     <CardContent>
-      {session.demo ? <p className="state-callout p-4 text-sm">Demo mode has no paid subscription or metered account. Sign in with your wallet in live mode to view your membership.</p> : <>
-        <dl className="settings-facts">
+      {session.demo ? <p className="panel-note pt-4">Demo mode has no paid subscription or metered account. Sign in with your wallet in live mode to view your membership.</p> : <>
+        <dl className="account-facts">
           <div><dt>Plan</dt><dd>{entitlements?.planLabel ?? "Plan unavailable"}</dd></div>
           <div><dt>Recommended for</dt><dd>{entitlements?.recommendedFor ?? "Not specified"}</dd></div>
           <div><dt>Subscription</dt><dd>{statusLabels[session.subscriptionStatus ?? ""] ?? "Status unavailable"}</dd></div>
@@ -37,12 +37,12 @@ export function AccountPlanSummary({ session }: { session: AccountSession }) {
           <div><dt>Message-assist checks</dt><dd>{hasUsage ? used.toLocaleString() : "Unavailable"}{hasUsage && (limit === null ? " · no monthly cap" : hasLimit ? ` of ${limit.toLocaleString()}` : " · limit unavailable")}</dd></div>
           <div><dt>Usage period · UTC</dt><dd>{entitlements?.usage.period ?? "Unavailable"}</dd></div>
         </dl>
-        {hasAiUsage && <p className="panel-note mt-3">AI usage counts a provider attempt when its reservation is recorded, including failed or uncertain dispatched attempts. It resets at the start of the UTC month shown above.</p>}
-        <p className="panel-note mt-3">Each processed license context counts once for message-assist, including checks where no reply is needed. Its usage period is shown separately above.</p>
+        {hasAiUsage && <p className="panel-note mt-3">AI usage counts every dispatched attempt, including failed ones. It resets at the start of the UTC month.</p>}
+        <p className="panel-note mt-3">Each processed license counts once toward message-assist, including checks that need no reply.</p>
         {hasAiUsage && aiUsage.remaining === 0 && <p className="panel-note mt-3" role="status">Monthly AI run allowance reached. Existing drafts remain available to review; new provider runs wait until the UTC reset.</p>}
         {remaining !== null && <p className="panel-note mt-3" role="status">{remaining === 0 ? "Monthly draft allowance reached. Existing drafts remain available to review; new drafts wait until your allowance resets." : `${remaining.toLocaleString()} ${remaining === 1 ? "check" : "checks"} remaining this calendar month.`}</p>}
         {blocked && <p className="state-callout mt-3 p-4 text-sm" role="status">Subscription access is unavailable. Repeated sign-ins will not resolve a billing issue. Contact the NodeHub administrator to review this account.</p>}
-        <details className="mt-4"><summary className="cursor-pointer text-sm">Account identifiers</summary><dl className="settings-facts mt-3">
+        <details className="mt-4"><summary className="cursor-pointer text-sm">Account identifiers</summary><dl className="account-facts mt-3">
           <div><dt>Owner wallet</dt><dd className="break-all font-mono">{session.walletAddress ?? "Unavailable"}</dd></div>
           <div><dt>Account</dt><dd className="break-all font-mono">{session.accountId ?? "Unavailable"}</dd></div>
           <div><dt>Organization</dt><dd className="break-all font-mono">{session.organizationId ?? "Unavailable"}</dd></div>

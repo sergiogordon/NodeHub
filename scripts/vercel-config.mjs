@@ -43,7 +43,7 @@ export const ENTRY_PATHS = Object.freeze(["/", "/privacy", "/terms"]);
 export function nextHeaders() {
   return [
     { source: "/((?!api/|widget\\.js).*)", headers: SECURITY_HEADERS.map((x) => ({ ...x })) },
-    // public/assets holds versioned file names (e.g. overview-light-v4.webp).
+    // public/assets holds versioned file names (e.g. overview-light-v5.webp).
     { source: "/assets/:path*", headers: [h("cache-control", "public, max-age=31536000, immutable")] },
     ...Object.entries(ROOT_ASSETS).map(([source, { type, cache }]) => ({
       source,

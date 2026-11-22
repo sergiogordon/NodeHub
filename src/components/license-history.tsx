@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { getLicenseHistory, getLicenseOwnerHistory, type LicenseHistoryData } from "../lib/bff-client";
 import { startResourceRead, type Resource } from "../lib/resource-state";
@@ -7,7 +7,6 @@ import { maskIdentifier } from "../lib/license-display";
 import { formatRatioPercent, formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
 import { Button } from "./ui/button";
-import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
@@ -47,6 +46,23 @@ export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
   </CardContent></Card>;
 }
 
+/** One flat section: heading, one-line note, then content. Sections are separated by a rule, never boxed. */
+export function TrendsBlock({ title, note, aside, label, children }: { title: string; note?: string; aside?: ReactNode; label?: string; children: ReactNode }) {
+  return <section className="trends-block" aria-label={label}>
+    <header className="trends-block-head"><div><h3>{title}</h3>{note && <p className="panel-note">{note}</p>}</div>{aside}</header>
+    {children}
+  </section>;
+}
+
+/** A ruled grid of figures: dividers only, one label / value / detail rhythm. */
+export function TrendsStats({ children, label }: { children: ReactNode; label?: string }) {
+  return <dl className="trends-stats" aria-label={label}>{children}</dl>;
+}
+
+export function TrendsStat({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
+  return <div className="trends-stat"><dt>{label}</dt><dd className="trends-stat-value">{value}</dd>{note != null && note !== false && <dd className="trends-stat-note">{note}</dd>}</div>;
+}
+
 export function LicenseHistoryContent({ data, distribution, pending, share = "uno" }: { data: LicenseHistoryData; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null; share?: ActivityShare }) {
   const [page, setPage] = useState(1);
   const estimated = share === "ulo";
@@ -64,17 +80,34 @@ export function LicenseHistoryContent({ data, distribution, pending, share = "un
   });
   const analytics = buildLicenseAnalytics(data.daily);
   const windows = buildLicenseWindowAnalytics(data.daily, data.endDate, data.days);
-  return <div className="space-y-4">
-    <div className="grid gap-3 sm:grid-cols-3">{[[estimated ? "Estimated ULO rewards" : "Recorded rewards", analytics.totalRewardsMicros === null ? "-" : formatRewards(analytics.totalRewardsMicros)], ["Days with earnings", analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "-"], ["Average reported uptime", formatUptime(analytics.averageUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
-    <p className="panel-note">{estimated ? `Based on a complete owner-allocation read for the selected ${data.days}-day window. Dates without returned owner allocations have no recorded owner reward; uptime remains unknown where unreported.` : `Based on ${data.daily.length} returned daily records in the selected ${data.days}-day window. Missing days and null uptime remain unknown, not zero.`}</p>
-    {!data.daily.length ? <Card className="history-empty-state" role="status"><CardContent className="p-5"><p className="metric-label">History unavailable</p><h3 className="mt-2 text-base font-semibold text-[var(--text-strong)]">No reward or uptime records returned for this period.</h3><p className="panel-note mt-2">No daily records returned for this license in this period. NodeHub keeps the empty state compact and will show the full drilldown when Unetwork returns daily history.</p></CardContent></Card> : <>
-      <Card className="table-panel"><CardHeader><CardTitle>Activity</CardTitle><p className="panel-note">Most recent UTC days first. Days without earnings stay visible as gaps in the record.</p></CardHeader><CardContent><ActivityList days={recentFirst} empty="No daily records returned for this license in this period." alreadyEstimated={estimated} distribution={distribution} pending={pending} /></CardContent></Card>
-      <Card className="table-panel" aria-label="License window comparison"><CardHeader><CardTitle>{estimated ? "Estimated ULO window comparison" : "Window comparison"}</CardTitle><p className="panel-note">{estimated ? "Current-split ULO estimates and reported uptime for each loaded window." : "Exact reward and uptime summaries from returned daily records."} A longer comparison stays unavailable until that period is loaded.</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-3">{windows.map(window => <div key={window.label} className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">{window.label}</dt><dd className="metric-value mt-2 text-xl">{window.analytics?.totalRewardsMicros === null || !window.analytics ? "-" : formatRewards(window.analytics.totalRewardsMicros)}</dd><dd className="panel-note mt-2">{!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning days · ${formatUptime(window.analytics.averageUptime)} avg uptime`}</dd></div>)}</dl></CardContent></Card>
-      <PerformanceAnalytics analytics={analytics} estimated={estimated} />
+  // The two averages only get a second line when they actually differ.
+  const earningDayAverage = analytics.averageRewardsPerEarningDayMicros !== null && analytics.averageRewardsPerEarningDayMicros !== analytics.averageRewardsMicros ? `${formatRewards(analytics.averageRewardsPerEarningDayMicros)} on earning days` : null;
+  return <div className="trends-blocks">
+    <TrendsBlock title="Summary" note={estimated ? `From a complete owner-allocation read for the last ${data.days} days. Days with no owner allocation have no recorded reward; uptime stays blank where it was not reported.` : `Records for ${data.daily.length.toLocaleString()} of the last ${data.days} ${data.days === 1 ? "day" : "days"}. Days with no record are unavailable, not zero.`}>
+      <TrendsStats label="License summary">
+        <TrendsStat label={estimated ? "Estimated ULO rewards" : "Rewards"} value={analytics.totalRewardsMicros === null ? "-" : formatRewards(analytics.totalRewardsMicros)} />
+        <TrendsStat label="Average / day" value={analytics.averageRewardsMicros === null ? "—" : formatRewards(analytics.averageRewardsMicros)} note={earningDayAverage} />
+        <TrendsStat label="Days with earnings" value={analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "-"} note={analytics.returnedDays ? `of ${analytics.returnedDays.toLocaleString()} with records` : undefined} />
+        <TrendsStat label="Average uptime" value={formatUptime(analytics.averageUptime)} note={analytics.returnedDays ? `${analytics.uptimeDays.toLocaleString()} of ${analytics.returnedDays.toLocaleString()} days reported` : undefined} />
+      </TrendsStats>
+    </TrendsBlock>
+    {!data.daily.length ? <Card className="history-empty-state" role="status"><CardContent className="p-5"><p className="metric-label">History unavailable</p><h3 className="mt-2 text-base font-semibold text-[var(--text-strong)]">No reward or uptime records returned for this period.</h3><p className="panel-note mt-2">No daily records returned for this license in this period.</p></CardContent></Card> : <>
       <LicensePerformanceChart data={data} rewardLabel={estimated ? "Estimated ULO rewards" : undefined} />
-      <Card className="table-panel"><CardHeader><CardTitle>Task mix</CardTitle><p className="panel-note">Provider activity categories observed on returned days. A category is counted once per day; this is not a task-volume estimate.</p></CardHeader><CardContent>{taskMix.length ? <div className="flex flex-wrap gap-2">{taskMix.map(([bucket, days]) => <Badge key={bucket} variant="muted">{bucket} · {days.toLocaleString()} {days === 1 ? "day" : "days"}</Badge>)}</div> : <p className="text-sm text-[var(--text-muted)]">No task categories were returned for this period.</p>}</CardContent></Card>
-      <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", estimated ? "ULO estimate (USD)" : "Rewards", "Allocations", "Task buckets"]} rows={recentFirst.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString(), row.buckets?.join(", ") || "-"])} empty="No daily records returned for this license in this period." />
-      {maxPage > 1 && <nav aria-label="License history pagination" className="flex flex-wrap items-center justify-between gap-3 text-xs"><span>Page {selectedPage} of {maxPage}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={selectedPage <= 1} onClick={() => setPage(selectedPage - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={selectedPage >= maxPage} onClick={() => setPage(selectedPage + 1)}>Next</Button></div></nav>}
+      <TrendsBlock title={estimated ? "Estimated ULO window comparison" : "Window comparison"} label="License window comparison" note={estimated ? "Current-split ULO estimates and uptime for each loaded window." : "Rewards and uptime for each loaded window. Longer windows appear once that history is loaded."}>
+        <TrendsStats>{windows.map(window => <TrendsStat key={window.label} label={window.label} value={window.analytics?.totalRewardsMicros === null || !window.analytics ? "-" : formatRewards(window.analytics.totalRewardsMicros)} note={!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning ${window.analytics.rewardDays === 1 ? "day" : "days"} · ${formatUptime(window.analytics.averageUptime)} uptime`} />)}</TrendsStats>
+      </TrendsBlock>
+      <TrendsBlock title="Activity" note="Most recent days first.">
+        <ActivityList days={recentFirst} empty="No daily records returned for this license in this period." alreadyEstimated={estimated} distribution={distribution} pending={pending} />
+      </TrendsBlock>
+      <PerformanceAnalytics analytics={analytics} estimated={estimated} />
+      <TrendsBlock title="Task mix" note="Task categories seen on days with a record. Each counts once per day, so this is not task volume.">
+        {taskMix.length ? <ul className="trends-inline-list" aria-label="Task categories">{taskMix.map(([bucket, days]) => <li key={bucket}>{bucket} · {days.toLocaleString()} {days === 1 ? "day" : "days"}</li>)}</ul> : <p className="trends-empty">No task categories were returned for this period.</p>}
+      </TrendsBlock>
+      <details className="trends-disclosure">
+        <summary>View daily table</summary>
+        <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", estimated ? "ULO estimate (USD)" : "Rewards", "Allocations", "Task buckets"]} rows={recentFirst.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString(), row.buckets?.join(", ") || "-"])} empty="No daily records returned for this license in this period." />
+        {maxPage > 1 && <nav aria-label="License history pagination" className="trends-pager"><span>Page {selectedPage} of {maxPage}</span><div><Button variant="outline" size="sm" disabled={selectedPage <= 1} onClick={() => setPage(selectedPage - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={selectedPage >= maxPage} onClick={() => setPage(selectedPage + 1)}>Next</Button></div></nav>}
+      </details>
     </>}
   </div>;
 }
@@ -83,27 +116,19 @@ function PerformanceAnalytics({ analytics, estimated = false }: { analytics: Lic
   const dayLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatDate(row.date) : "—";
   const rewardLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatRewards(row.rewardsMicros) : "—";
   const streakLabel = (value: number) => value.toLocaleString() + (value === 1 ? " day" : " days");
-  return <Card className="table-panel" aria-label="License performance analytics">
-    <CardHeader><CardTitle>{estimated ? "Estimated ULO performance analytics" : "Performance analytics"}</CardTitle><p className="panel-note">{estimated ? "Reward amounts use the current split applied to owner allocations; historical splits may differ." : "Derived from the returned daily records for this license. These summaries do not fill gaps or estimate unreturned days."}</p></CardHeader>
-    <CardContent>
-      <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
-        <div><dt className="metric-label">{estimated ? "Estimated ULO rewards" : "Recorded rewards"}</dt><dd className="metric-value mt-2 text-xl">{analytics.totalRewardsMicros === null ? "-" : formatRewards(analytics.totalRewardsMicros)}</dd></div>
-        <div><dt className="metric-label">Average / returned day</dt><dd className="metric-value mt-2 text-xl">{analytics.averageRewardsMicros === null ? "—" : formatRewards(analytics.averageRewardsMicros)}</dd></div>
-        <div><dt className="metric-label">Average / earning day</dt><dd className="metric-value mt-2 text-xl">{analytics.averageRewardsPerEarningDayMicros === null ? "—" : formatRewards(analytics.averageRewardsPerEarningDayMicros)}</dd></div>
-        <div><dt className="metric-label">Best earning day</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{dayLabel(analytics.bestDay)}<span className="mt-1 block font-normal text-[var(--text-muted)]">{rewardLabel(analytics.bestDay)}</span></dd></div>
-        <div><dt className="metric-label">Lowest earning day</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{dayLabel(analytics.worstDay)}<span className="mt-1 block font-normal text-[var(--text-muted)]">{rewardLabel(analytics.worstDay)}</span></dd></div>
-        <div><dt className="metric-label">Earning days</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"}<span className="ml-1 text-xs font-normal text-[var(--text-muted)]">of {analytics.returnedDays.toLocaleString()} returned</span></dd></div>
-        <div><dt className="metric-label">Earning-day rate</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{formatRatioPercent(analytics.returnedDays ? analytics.rewardDays / analytics.returnedDays : null)}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">Positive reward / returned day</span></dd></div>
-        <div><dt className="metric-label">Current earning streak</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? streakLabel(analytics.currentEarningStreak) : "—"}</dd></div>
-        <div><dt className="metric-label">Longest earning streak</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? streakLabel(analytics.longestEarningStreak) : "—"}</dd></div>
-        <div><dt className="metric-label">Average reported uptime</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{formatUptime(analytics.averageUptime)}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">{analytics.uptimeDays.toLocaleString()} of {analytics.returnedDays.toLocaleString()} days reported</span></dd></div>
-        <div><dt className="metric-label">Best / lowest uptime</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{formatUptime(analytics.bestUptime)}<span className="mx-1 font-normal text-[var(--text-muted)]">/</span>{formatUptime(analytics.worstUptime)}</dd></div>
-        <div><dt className="metric-label">Total allocations</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? analytics.totalAllocations.toLocaleString() : "—"}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">{analytics.averageAllocations === null ? "—" : analytics.averageAllocations.toFixed(2)} average / returned day</span></dd></div>
-        <div><dt className="metric-label">Uptime coverage</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.uptimeCoverage === null ? "—" : (analytics.uptimeCoverage * 100).toFixed(2) + "%"}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">Missing days remain unreported</span></dd></div>
-      </dl>
-      {analytics.topDays.length > 0 && <details className="mt-6 border-t border-[var(--border-soft)] pt-4 text-sm"><summary className="min-h-11 cursor-pointer py-3 font-medium text-[var(--text-strong)]">View top earning days</summary><DataTable label="Top earning days" headers={["Date (UTC)", "Rewards (USD)", "Uptime", "Allocations"]} rows={analytics.topDays.map(row => [formatDate(row.date), formatRewards(row.rewardsMicros), formatUptime(row.uptime), row.allocationCount.toLocaleString()])} /></details>}
-    </CardContent>
-  </Card>;
+  return <TrendsBlock title={estimated ? "Estimated ULO performance analytics" : "Performance analytics"} label="License performance analytics" note={estimated ? "Uses the current split applied to owner allocations; past splits may differ." : "Calculated from the days with records. Gaps are not filled in."}>
+    <TrendsStats>
+      <TrendsStat label="Best earning day" value={rewardLabel(analytics.bestDay)} note={dayLabel(analytics.bestDay)} />
+      <TrendsStat label="Lowest earning day" value={rewardLabel(analytics.worstDay)} note={dayLabel(analytics.worstDay)} />
+      <TrendsStat label="Earning-day rate" value={formatRatioPercent(analytics.returnedDays ? analytics.rewardDays / analytics.returnedDays : null)} note={`${analytics.rewardDays.toLocaleString()} of ${analytics.returnedDays.toLocaleString()} days with a positive reward`} />
+      <TrendsStat label="Total allocations" value={analytics.returnedDays ? analytics.totalAllocations.toLocaleString() : "—"} note={`${analytics.averageAllocations === null ? "—" : analytics.averageAllocations.toFixed(2)} per day`} />
+      <TrendsStat label="Current earning streak" value={analytics.returnedDays ? streakLabel(analytics.currentEarningStreak) : "—"} />
+      <TrendsStat label="Longest earning streak" value={analytics.returnedDays ? streakLabel(analytics.longestEarningStreak) : "—"} />
+      <TrendsStat label="Best / lowest uptime" value={<>{formatUptime(analytics.bestUptime)}<span className="trends-stat-sep"> / </span>{formatUptime(analytics.worstUptime)}</>} />
+      <TrendsStat label="Uptime coverage" value={analytics.uptimeCoverage === null ? "—" : (analytics.uptimeCoverage * 100).toFixed(2) + "%"} note="Days with an uptime report" />
+    </TrendsStats>
+    {analytics.topDays.length > 0 && <details className="trends-disclosure"><summary>View top earning days</summary><DataTable label="Top earning days" headers={["Date (UTC)", "Rewards (USD)", "Uptime", "Allocations"]} rows={analytics.topDays.map(row => [formatDate(row.date), formatRewards(row.rewardsMicros), formatUptime(row.uptime), row.allocationCount.toLocaleString()])} /></details>}
+  </TrendsBlock>;
 }
 
 export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, initiallyOpened = false, compact = false, distribution, pending }: HistoryContext & { licenseId: string; initiallyOpened?: boolean; compact?: boolean; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
@@ -141,12 +166,12 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
   const refreshing = selectedResource?.refreshing === true;
   const retryHistory = () => setRetry(value => value + 1);
   const chooseShare = (view: ActivityShare) => setShareSelection({ identity, licenseId, view });
-  return <section ref={panel} tabIndex={-1} className="history-panel whitespace-normal rounded-xl border border-[var(--border)] p-4 sm:p-6" aria-label="License reward and uptime history">
+  return <section ref={panel} tabIndex={-1} className={compact ? "trends-history-panel" : "history-panel whitespace-normal rounded-xl border border-[var(--border)] p-4 sm:p-6"} aria-label="License reward and uptime history">
     {!compact && <><p className="mb-3 break-all text-sm font-semibold">License {maskIdentifier(licenseId, true, 8, 6)}</p>
       <Button variant="outline" size="sm" onClick={() => setOpened(value => !value)} aria-expanded={opened}>{opened ? "Hide history" : "View reward & uptime history"}</Button></>}
-    {opened && <div className="mt-4 space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="chart-control-label"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90, 365].map(value => <option key={value} value={value}>{value === 1 ? "1 day (UTC)" : `Last ${value} days`}</option>)}</select></label>
+    {opened && <div className={compact ? "trends-history-stack" : "mt-4 space-y-4"}>
+      <div className="trends-history-controls">
+        <label className="trends-field"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90, 365].map(value => <option key={value} value={value}>{value === 1 ? "1 day (UTC)" : `Last ${value} days`}</option>)}</select></label>
         <div className="license-window-tabs" role="group" aria-label="Earnings perspective">
           <button type="button" aria-pressed={share === "uno"} onClick={() => chooseShare("uno")}>UNO</button>
           <button type="button" aria-pressed={share === "ulo"} disabled={!estimateAvailable} onClick={() => chooseShare("ulo")}>ULO estimate</button>
@@ -154,9 +179,9 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
         <Button variant="ghost" size="sm" disabled={selectedResource?.loading} onClick={retryHistory}>Refresh history</Button>
       </div>
       <p className="panel-note">{share === "ulo" && estimateAvailable
-        ? `ULO estimate = owner incentives × ${distribution.uloPercentage}/${distribution.unoPercentage}, grouped by completion date (UTC), using the current ${distribution.unoPercentage}% UNO / ${distribution.uloPercentage}% ULO ${distribution.source === "active-lease" ? "active lease" : "license default"} split for every selected date. Historical splits and actual operator credits may differ. Pending unlocks are reported UNO amounts.`
-        : "UNO shows the existing provider daily totals. ULO estimates use owner incentive allocations grouped by completion date (UTC), so their source may differ from the daily totals. Lifetime and rolling metrics above remain provider-reported."}</p>
-      {!estimateAvailable && <p className="panel-note" role="status">ULO estimate unavailable: a valid recorded split with a nonzero UNO share is required.</p>}
+        ? `ULO estimate = owner incentives × ${distribution.uloPercentage}/${distribution.unoPercentage} by completion date (UTC), at the current ${distribution.unoPercentage}% UNO / ${distribution.uloPercentage}% ULO ${distribution.source === "active-lease" ? "active lease" : "license default"} split for every date. Past splits and actual operator credits may differ. Pending unlocks are UNO amounts.`
+        : "UNO uses the provider's daily totals. The ULO estimate is built from owner incentives by completion date (UTC), so it can differ from those totals."}</p>
+      {!estimateAvailable && <p className="panel-note" role="status">ULO estimate unavailable: it needs a recorded split with a nonzero UNO share.</p>}
       {share === "ulo" && ownerCurrent?.data?.daily.length === 0 && <p className="panel-note" role="status">No license-owner incentives returned for this period.</p>}
       {share === "ulo" && !estimateAvailable ? null
         : !selectedResource || (!selectedData && selectedResource.loading) ? <div><p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />{share === "ulo" ? "Loading owner incentives for the ULO estimate…" : "Loading license history…"}</p><ChartSkeleton height={220} /></div>
