@@ -73,7 +73,7 @@ async function harness(t, { env: extra = {} } = {}) {
     }
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
   };
-  const env = { NODE_ENV: "development", BFF_MODE: "live", NODEHUB_DEPLOYMENT: "vercel-functions", NODEHUB_REVIEWED_MESSAGING: "1", UNETWORK_ALLOWED_ORIGINS: ORIGIN, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db, AUTOMATION_QUEUE: { send: async () => {} },
+  const env = { NODE_ENV: "development", BFF_MODE: "live", NODEHUB_DEPLOYMENT: "vercel-functions", NODEHUB_REVIEWED_MESSAGING: "1", UNETWORK_ALLOWED_ORIGINS: ORIGIN, NODEHUB_STORAGE_KEY_NEXT: "ab".repeat(32), DB: db, AUTOMATION_QUEUE: { send: async () => {} },
     NODEHUB_AGENT_ENABLED: "1", NODEHUB_AGENT_WRITES: "1", NODEHUB_AGENT_URL: "https://agent.example.test", ...OIDC };
   let handler = createBffRequestHandler({ env, upstreamFetch, bufferedResponse: true });
   const request = async (path, { method = "GET", body, headers = {} } = {}) => {

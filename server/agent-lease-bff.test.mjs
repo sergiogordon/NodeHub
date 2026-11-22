@@ -123,7 +123,7 @@ async function harness(t, { env: extra = {}, claims = {} } = {}) {
     if (rpc === "licenses_get_activation_credits_balance") return Response.json(0);
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
   };
-  const baseEnv = { NODE_ENV: "development", BFF_MODE: "live", NODEHUB_REVIEWED_MESSAGING: "1", NODEHUB_DEPLOYMENT: "vercel-functions", UNETWORK_ALLOWED_ORIGINS: ORIGIN, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db, AUTOMATION_QUEUE: { send: async () => {} },
+  const baseEnv = { NODE_ENV: "development", BFF_MODE: "live", NODEHUB_REVIEWED_MESSAGING: "1", NODEHUB_DEPLOYMENT: "vercel-functions", UNETWORK_ALLOWED_ORIGINS: ORIGIN, NODEHUB_STORAGE_KEY_NEXT: "ab".repeat(32), DB: db, AUTOMATION_QUEUE: { send: async () => {} },
     NODEHUB_AGENT_ENABLED: "1", NODEHUB_AGENT_WRITES: "1", NODEHUB_AGENT_LEASE_REVIEW: "1", NODEHUB_AGENT_LEASE_REVOKE: "1", UNETWORK_LIVE_MUTATIONS: "1", CCV_NODEHUB_CLAIM_STATUS_SECRET: CLAIM_SECRET,
     NODEHUB_AGENT_URL: "https://agent.example.test", ...OIDC };
   let handler = createBffRequestHandler({ env: { ...baseEnv, ...extra }, upstreamFetch, bufferedResponse: true });
