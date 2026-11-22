@@ -157,18 +157,17 @@ function EarningLicenseObservations({ scan, counts }: { scan?: FleetScanResource
   const data = scan?.data ?? counts ?? null;
   const history = counts?.history ?? [];
   return <Card className="table-panel" role="region" aria-label="Earning-license observations">
-    <CardHeader><CardTitle>Earning-license observations</CardTitle><p className="panel-note">Counts come from NodeHub's complete scans of your account, one reading per scan. Missing scan dates are never backfilled.</p></CardHeader>
+    <CardHeader><CardTitle>Earning-license observations</CardTitle><p className="panel-note">Counts come from NodeHub's complete scans of your account, one reading per scan. Missing scan dates are never backfilled. Trends never starts a scan.</p></CardHeader>
     <CardContent className="trends-body">
       {data ? <>
         <TrendsStats>
           <TrendsStat label="Licenses covered" value={data.totalLicenses.toLocaleString()} note="Every owned page checked" />
           <TrendsStat label="Received" value={formatTimestampUtc(data.fetchedAt)} note="UTC, latest complete scan" />
         </TrendsStats>
-        <p className="panel-note">Trends never starts a scan.</p>
         <EarningLicenseObservationHistory history={history} />
       </> : scan?.resource?.loading ? <p role="status" className="trends-empty">Loading the latest scan…</p> : scan?.resource?.error ? <p role="alert" className="state-callout p-4 text-sm">{scan.resource.error} No observation is shown until a complete scan succeeds.</p> : <div className="trends-empty-block">
         <p className="trends-empty-title">No complete-scan observation is recorded for this account here yet.</p>
-        <p className="panel-note">Counts appear after a complete ownership-checked scan. Trends never starts one.</p>
+        <p className="panel-note">Counts appear after a complete ownership-checked scan.</p>
         <a className="section-link" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis</a>
       </div>}
     </CardContent>
@@ -188,7 +187,7 @@ function LicenseDrilldown({ choices, selectedId, onSelect, historyContext }: { c
           <p className="trends-selected-id">{selected.licenseId}</p>
           {selected.origin === "focused" && <p className="panel-note">Opened from another page. It is not in the loaded list, so its history is read directly.</p>}
         </div>}
-        {selected && <LicenseHistory key={selected.licenseId} licenseId={selected.licenseId} initiallyOpened compact {...historyContext} />}
+        {selected && <LicenseHistory key={selected.licenseId} licenseId={selected.licenseId} initiallyOpened compact foldDetails {...historyContext} />}
       </>}
     </CardContent>
   </Card>;
@@ -239,6 +238,6 @@ export function Trends({ summary, summaryMissing, statistics, historyContext, sc
     <Trend daily={summary.daily} unavailable={unavailable} range={range} analysisMode />
     <EarningLicenseObservations scan={scan} counts={earningCounts} />
     <LicenseDrilldown choices={choices} selectedId={effectiveSelectedId} onSelect={selectLicense} historyContext={historyContext} />
-    <RewardAnalytics daily={summary.daily} compact />
+    <details className="trends-disclosure trends-fold"><summary>Reward patterns<span className="trends-fold-note">Whole account</span></summary><RewardAnalytics daily={summary.daily} compact titleHidden /></details>
   </div>;
 }

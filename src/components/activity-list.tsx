@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { ChevronRight } from "lucide-react";
+import { Button } from "./ui/button";
 import { formatDate, formatRewardsUsd, parseMicros, utcDay } from "../lib/reward-format";
 import { deriveUloMicros, shareLabel, type LicenseDistribution } from "../lib/license-share";
 import { formatUptime } from "../lib/uptime-format";
@@ -93,12 +94,16 @@ function ActivityRow({ day, share, distribution, alreadyEstimated = false, usual
   </li>;
 }
 
-export function ActivityList({ days, empty, share = "uno", distribution, pending, alreadyEstimated = false }: { days: ActivityDay[]; empty: string; share?: ActivityShare; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null; alreadyEstimated?: boolean }) {
+export function ActivityList({ days, empty, share = "uno", distribution, pending, alreadyEstimated = false, initialLimit }: { days: ActivityDay[]; empty: string; share?: ActivityShare; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null; alreadyEstimated?: boolean; /** Rows shown before "Show all"; omitted shows every day. */ initialLimit?: number }) {
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
   if (!days.length) return <p className="trends-empty">{empty}</p>;
   const uloView = share === "ulo" || alreadyEstimated;
   const hasPending = Boolean(pending && hasPendingAmount(pending.amountMicros));
   const taskCounts = new Map<string, number>();
   for (const day of days) { const first = [...new Set(day.buckets ?? [])].filter(Boolean)[0]; if (first) taskCounts.set(first, (taskCounts.get(first) ?? 0) + 1); }
+  const limited = initialLimit !== undefined && days.length > initialLimit;
+  const shown = limited && !expanded ? days.slice(0, initialLimit) : days;
   const usualTask = [...taskCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   return <>
     {(hasPending || uloView) && <div className="activity-summary">
@@ -114,9 +119,10 @@ export function ActivityList({ days, empty, share = "uno", distribution, pending
     </div>}
     <div className="activity-list-table">
       <div className="activity-list-header" aria-hidden="true"><span>Date (UTC)</span><span>Uptime</span><span>{uloView ? "ULO estimate" : "Rewards"}</span><span /><span /></div>
-      <ol className="activity-list" aria-label="License daily activity">
-        {days.map(day => <ActivityRow key={day.date} day={day} share={share} distribution={distribution} alreadyEstimated={alreadyEstimated} usualTask={usualTask} />)}
+      <ol id={listId} className="activity-list" aria-label="License daily activity">
+        {shown.map(day => <ActivityRow key={day.date} day={day} share={share} distribution={distribution} alreadyEstimated={alreadyEstimated} usualTask={usualTask} />)}
       </ol>
+      {limited && <div className="activity-more"><span>Showing {shown.length.toLocaleString()} of {days.length.toLocaleString()} days</span><Button variant="outline" size="sm" aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(value => !value)}>{expanded ? "Show fewer days" : `Show all ${days.length.toLocaleString()} days`}</Button></div>}
     </div>
   </>;
 }

@@ -262,7 +262,11 @@ export function Trend({
   const previousDay = pinnedIndex > 0 ? series.points[pinnedIndex - 1] : null;
   const nextDay = pinnedIndex >= 0 && pinnedIndex < series.points.length - 1 ? series.points[pinnedIndex + 1] : null;
   const hasPlottablePoint = series.points.some(point => point.amountMicros !== null) || licenseCounts.size > 0;
-  const title = widget?.title ?? (overview ? "Earnings trend" : allocationAvailable && !cumulative ? "Earnings & earning licenses" : "Earnings trend");
+  const licenseCountsLoading = Boolean(!allocationAvailable && allocationResource && allocationResource.loading);
+  // On the analysis pages the chart is already drawn from rewards, so the wait
+  // for license counts is a small status beside the legend, not a card-wide line.
+  const licenseStatusInline = analysisMode && !overview && hasPlottablePoint && !(unavailable && !allocationAvailable);
+  const title = widget?.title ?? "Earnings trend";
   const rangeLabel = range === "All" && overview ? "All returned history" : range;
   const description = overview ? `${licensesPrimary ? aggregated ? "Peak daily earning licenses" : "Unique licenses earning" : aggregated ? `${buckets.granularity === "monthly" ? "Monthly" : "Weekly"} rewards` : "Daily rewards"} · ${rangeLabel} · UTC` : allocationAvailable
     ? cumulative
@@ -443,7 +447,7 @@ export function Trend({
         <ChartXAxis frame={frame} ticks={xTicks} />
         {interactivePoints.map(point => {
           const area = hitAreas[series.points.findIndex(item => item.date === point.key)];
-          return <rect key={`hit-${point.key}`} className="chart-hit-area" data-chart-day={point.key} x={area.x} y={frame.top} width={area.width} height={Math.max(0, frame.bottom - frame.top)} fill="transparent" pointerEvents="all" tabIndex={0} role="button" aria-pressed={pinnedKey === point.key} aria-label={tooltipAriaLabel(point)} onMouseEnter={() => setHoveredKey(point.key)} onMouseLeave={() => setHoveredKey(null)} onFocus={() => setHoveredKey(point.key)} onBlur={() => setHoveredKey(null)} onClick={() => setPinnedKey(current => current === point.key ? null : point.key)} onKeyDown={event => { if (event.key !== "Enter" && event.key !== " ") return; event.preventDefault(); setPinnedKey(current => current === point.key ? null : point.key); }}><title>{(aggregated ? point.label : point.key) + ": " + (point.amountMicros === null ? "Rewards unavailable" : formatRewards(point.amountMicros)) + " rewards"}</title><desc>{point.licenseCount === null ? `Earning license count unavailable for this UTC ${aggregated ? "period" : "day"}` : (aggregated ? "Peak recorded daily earning licenses in this UTC period: " : "Earning licenses on this UTC day: ") + point.licenseCount.toLocaleString()}</desc></rect>;
+          return <rect key={`hit-${point.key}`} className="chart-hit-area" data-chart-day={point.key} x={area.x} y={frame.top} width={area.width} height={Math.max(0, frame.bottom - frame.top)} fill="transparent" pointerEvents="all" tabIndex={0} role="button" aria-pressed={pinnedKey === point.key} aria-label={tooltipAriaLabel(point)} onMouseEnter={() => setHoveredKey(point.key)} onMouseLeave={() => setHoveredKey(null)} onFocus={() => setHoveredKey(point.key)} onBlur={() => setHoveredKey(null)} onClick={() => setPinnedKey(current => current === point.key ? null : point.key)} onKeyDown={event => { if (event.key !== "Enter" && event.key !== " ") return; event.preventDefault(); setPinnedKey(current => current === point.key ? null : point.key); }}><title>{(overview && !aggregated ? point.key : point.label) + ": " + (point.amountMicros === null ? "Rewards unavailable" : formatRewards(point.amountMicros)) + " rewards"}</title><desc>{point.licenseCount === null ? `Earning license count unavailable for this UTC ${aggregated ? "period" : "day"}` : (aggregated ? "Peak recorded daily earning licenses in this UTC period: " : "Earning licenses on this UTC day: ") + point.licenseCount.toLocaleString()}</desc></rect>;
         })}
       </ChartSurface>
       {activePoint && activeX !== null && <ChartTooltip frame={frame} x={activeX} title={activePoint.label} items={tooltipItems} footer={footer} />}
@@ -472,7 +476,7 @@ export function Trend({
     <CardContent>
       {overview && range === "All" && <p className="chart-overlay-status">All returned history{dailySeries.points.length ? `: ${formatDate(dailySeries.points[0].date)} – ${formatDate(dailySeries.points.at(-1)!.date)} UTC` : ""}. Provider retention is not verified as lifetime coverage.{aggregated ? ` ${buckets.granularity === "monthly" ? "Monthly" : "Weekly"} bars sum every returned day; license counts show the peak recorded daily count.` : ""}</p>}
       {overview && (range === "90D" || range === "All") && licenseEnabled && <p className="chart-overlay-status">License counts cover returned or cached UTC days only. Older unreported counts remain unavailable.</p>}
-      {!allocationAvailable && allocationResource && allocationResource.loading && <p role="status" className="chart-overlay-status">Loading license counts…</p>}
+      {!licenseStatusInline && licenseCountsLoading && <p role="status" className="chart-overlay-status">Loading license counts…</p>}
       {!allocationAvailable && !licensesOnly && allocationFailed && <p role="alert" className="chart-overlay-status">Unique licenses per day could not be read. Rewards stay on daily statistics. A license is counted once per day, so allocation totals are not shown in its place. <Button variant="outline" size="sm" onClick={dailyAllocations.refresh}><RefreshCw size={13} aria-hidden="true" />Retry license read</Button></p>}
       {(dailySeries.invalidRecords > 0 || dailySeries.missingAmounts > 0) && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Some earnings records are incomplete. Missing values are not counted as zero{cumulative ? "; totals after a missing value are unavailable" : ""}.</p>}
       {unavailable && !allocationAvailable ? <ChartEmpty tone="alert">Earnings history is temporarily unavailable.</ChartEmpty> : hasPlottablePoint ? <>
@@ -486,7 +490,7 @@ export function Trend({
         </div>}
         {(!overview || analysisMode) && <div className="chart-legend-row">
           <p className="text-xs text-[var(--text-subtle)]">USD · UTC dates · {windowNote}{statusText}</p>
-          {analysisMode && <ChartLegend items={legendItems} config={config} />}
+          {analysisMode && <div className="chart-legend-group"><ChartLegend items={legendItems} config={config} />{licenseStatusInline && <span role="status" className="chart-inline-status">{licenseCountsLoading ? "Licenses per day loading…" : ""}</span>}</div>}
         </div>}
         {allocationAvailable && !overview && <p className="chart-overlay-status">{allocationNote}</p>}
         <ChartContainer config={config} height={responsiveChartHeight(overview ? 236 : 264)} margin={margin}>{renderPlot}</ChartContainer>

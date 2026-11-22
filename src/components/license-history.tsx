@@ -19,6 +19,7 @@ import { buildLicenseAnalytics, buildLicenseWindowAnalytics, type LicenseAnalyti
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
 
+const ACTIVITY_PREVIEW_DAYS = 8;
 const UPTIME_CONFIG: ChartConfig = { primary: { label: "Uptime", color: "var(--chart-1)" } };
 
 export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
@@ -54,6 +55,14 @@ export function TrendsBlock({ title, note, aside, label, children }: { title: st
   </section>;
 }
 
+/** A collapsed section: the summary carries the title, the note and content open in place. */
+export function FoldedBlock({ title, note, label, children }: { title: string; note?: string; aside?: ReactNode; label?: string; children: ReactNode }) {
+  return <details className="trends-disclosure trends-fold" aria-label={label}>
+    <summary>{title}</summary>
+    <div className="trends-block">{note && <p className="panel-note">{note}</p>}{children}</div>
+  </details>;
+}
+
 /** A ruled grid of figures: dividers only, one label / value / detail rhythm. */
 export function TrendsStats({ children, label }: { children: ReactNode; label?: string }) {
   return <dl className="trends-stats" aria-label={label}>{children}</dl>;
@@ -63,7 +72,7 @@ export function TrendsStat({ label, value, note }: { label: string; value: React
   return <div className="trends-stat"><dt>{label}</dt><dd className="trends-stat-value">{value}</dd>{note != null && note !== false && <dd className="trends-stat-note">{note}</dd>}</div>;
 }
 
-export function LicenseHistoryContent({ data, distribution, pending, share = "uno" }: { data: LicenseHistoryData; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null; share?: ActivityShare }) {
+export function LicenseHistoryContent({ data, distribution, pending, share = "uno", foldDetails = false }: { data: LicenseHistoryData; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null; share?: ActivityShare; /** Trends: cap Activity at a few days and fold the secondary sections. */ foldDetails?: boolean }) {
   const [page, setPage] = useState(1);
   const estimated = share === "ulo";
   const maxPage = Math.max(1, Math.ceil(data.daily.length / 25));
@@ -82,6 +91,7 @@ export function LicenseHistoryContent({ data, distribution, pending, share = "un
   const windows = buildLicenseWindowAnalytics(data.daily, data.endDate, data.days);
   // The two averages only get a second line when they actually differ.
   const earningDayAverage = analytics.averageRewardsPerEarningDayMicros !== null && analytics.averageRewardsPerEarningDayMicros !== analytics.averageRewardsMicros ? `${formatRewards(analytics.averageRewardsPerEarningDayMicros)} on earning days` : null;
+  const Block = foldDetails ? FoldedBlock : TrendsBlock;
   return <div className="trends-blocks">
     <TrendsBlock title="Summary" note={estimated ? `From a complete owner-allocation read for the last ${data.days} days. Days with no owner allocation have no recorded reward; uptime stays blank where it was not reported.` : `Records for ${data.daily.length.toLocaleString()} of the last ${data.days} ${data.days === 1 ? "day" : "days"}. Days with no record are unavailable, not zero.`}>
       <TrendsStats label="License summary">
@@ -93,16 +103,16 @@ export function LicenseHistoryContent({ data, distribution, pending, share = "un
     </TrendsBlock>
     {!data.daily.length ? <Card className="history-empty-state" role="status"><CardContent className="p-5"><p className="metric-label">History unavailable</p><h3 className="mt-2 text-base font-semibold text-[var(--text-strong)]">No reward or uptime records returned for this period.</h3><p className="panel-note mt-2">No daily records returned for this license in this period.</p></CardContent></Card> : <>
       <LicensePerformanceChart data={data} rewardLabel={estimated ? "Estimated ULO rewards" : undefined} />
-      <TrendsBlock title={estimated ? "Estimated ULO window comparison" : "Window comparison"} label="License window comparison" note={estimated ? "Current-split ULO estimates and uptime for each loaded window." : "Rewards and uptime for each loaded window. Longer windows appear once that history is loaded."}>
+      <Block title={estimated ? "Estimated ULO window comparison" : "Window comparison"} label="License window comparison" note={estimated ? "Current-split ULO estimates and uptime for each loaded window." : "Rewards and uptime for each loaded window. Longer windows appear once that history is loaded."}>
         <TrendsStats>{windows.map(window => <TrendsStat key={window.label} label={window.label} value={window.analytics?.totalRewardsMicros === null || !window.analytics ? "-" : formatRewards(window.analytics.totalRewardsMicros)} note={!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning ${window.analytics.rewardDays === 1 ? "day" : "days"} · ${formatUptime(window.analytics.averageUptime)} uptime`} />)}</TrendsStats>
-      </TrendsBlock>
+      </Block>
       <TrendsBlock title="Activity" note="Most recent days first.">
-        <ActivityList days={recentFirst} empty="No daily records returned for this license in this period." alreadyEstimated={estimated} distribution={distribution} pending={pending} />
+        <ActivityList days={recentFirst} empty="No daily records returned for this license in this period." alreadyEstimated={estimated} distribution={distribution} pending={pending} initialLimit={foldDetails ? ACTIVITY_PREVIEW_DAYS : undefined} />
       </TrendsBlock>
-      <PerformanceAnalytics analytics={analytics} estimated={estimated} />
-      <TrendsBlock title="Task mix" note="Task categories seen on days with a record. Each counts once per day, so this is not task volume.">
+      <PerformanceAnalytics analytics={analytics} estimated={estimated} fold={foldDetails} />
+      <Block title="Task mix" note="Task categories seen on days with a record. Each counts once per day, so this is not task volume.">
         {taskMix.length ? <ul className="trends-inline-list" aria-label="Task categories">{taskMix.map(([bucket, days]) => <li key={bucket}>{bucket} · {days.toLocaleString()} {days === 1 ? "day" : "days"}</li>)}</ul> : <p className="trends-empty">No task categories were returned for this period.</p>}
-      </TrendsBlock>
+      </Block>
       <details className="trends-disclosure">
         <summary>View daily table</summary>
         <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", estimated ? "ULO estimate (USD)" : "Rewards", "Allocations", "Task buckets"]} rows={recentFirst.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString(), row.buckets?.join(", ") || "-"])} empty="No daily records returned for this license in this period." />
@@ -112,11 +122,12 @@ export function LicenseHistoryContent({ data, distribution, pending, share = "un
   </div>;
 }
 
-function PerformanceAnalytics({ analytics, estimated = false }: { analytics: LicenseAnalytics; estimated?: boolean }) {
+function PerformanceAnalytics({ analytics, estimated = false, fold = false }: { analytics: LicenseAnalytics; estimated?: boolean; fold?: boolean }) {
+  const Block = fold ? FoldedBlock : TrendsBlock;
   const dayLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatDate(row.date) : "—";
   const rewardLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatRewards(row.rewardsMicros) : "—";
   const streakLabel = (value: number) => value.toLocaleString() + (value === 1 ? " day" : " days");
-  return <TrendsBlock title={estimated ? "Estimated ULO performance analytics" : "Performance analytics"} label="License performance analytics" note={estimated ? "Uses the current split applied to owner allocations; past splits may differ." : "Calculated from the days with records. Gaps are not filled in."}>
+  return <Block title={estimated ? "Estimated ULO performance analytics" : "Performance analytics"} label="License performance analytics" note={estimated ? "Uses the current split applied to owner allocations; past splits may differ." : "Calculated from the days with records. Gaps are not filled in."}>
     <TrendsStats>
       <TrendsStat label="Best earning day" value={rewardLabel(analytics.bestDay)} note={dayLabel(analytics.bestDay)} />
       <TrendsStat label="Lowest earning day" value={rewardLabel(analytics.worstDay)} note={dayLabel(analytics.worstDay)} />
@@ -128,10 +139,10 @@ function PerformanceAnalytics({ analytics, estimated = false }: { analytics: Lic
       <TrendsStat label="Uptime coverage" value={analytics.uptimeCoverage === null ? "—" : (analytics.uptimeCoverage * 100).toFixed(2) + "%"} note="Days with an uptime report" />
     </TrendsStats>
     {analytics.topDays.length > 0 && <details className="trends-disclosure"><summary>View top earning days</summary><DataTable label="Top earning days" headers={["Date (UTC)", "Rewards (USD)", "Uptime", "Allocations"]} rows={analytics.topDays.map(row => [formatDate(row.date), formatRewards(row.rewardsMicros), formatUptime(row.uptime), row.allocationCount.toLocaleString()])} /></details>}
-  </TrendsBlock>;
+  </Block>;
 }
 
-export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, initiallyOpened = false, compact = false, distribution, pending }: HistoryContext & { licenseId: string; initiallyOpened?: boolean; compact?: boolean; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
+export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, initiallyOpened = false, compact = false, foldDetails = false, distribution, pending }: HistoryContext & { licenseId: string; initiallyOpened?: boolean; compact?: boolean; foldDetails?: boolean; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
   const [opened, setOpened] = useState(initiallyOpened);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -189,7 +200,7 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
             : selectedData ? <div>
               {refreshing && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p>}
               {selectedResource.refreshError && <div role="alert" className="state-callout mb-3 p-3 text-sm"><span>{selectedResource.refreshError}</span><Button className="ml-3" variant="outline" size="sm" disabled={selectedResource.loading} onClick={retryHistory}>Retry history</Button></div>}
-              <LicenseHistoryContent key={readIdentity} data={selectedData} share={share} distribution={distribution} pending={pending} />
+              <LicenseHistoryContent key={readIdentity} data={selectedData} share={share} distribution={distribution} pending={pending} foldDetails={foldDetails} />
             </div> : null}
     </div>}
   </section>;

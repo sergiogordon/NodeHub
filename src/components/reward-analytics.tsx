@@ -42,9 +42,9 @@ function WeekdayProfile({ weekdays }: { weekdays: ReturnType<typeof buildRewardA
   </div>;
 }
 
-export function RewardAnalytics({ daily, compact = false }: { daily: RewardAnalyticsInput[]; compact?: boolean }) {
+export function RewardAnalytics({ daily, compact = false, titleHidden = false }: { daily: RewardAnalyticsInput[]; compact?: boolean; /** The caller already shows the title (for example as a disclosure summary). */ titleHidden?: boolean }) {
   const analytics = buildRewardAnalytics(daily);
-  if (compact) return <section className="reward-analytics reward-patterns-panel" aria-labelledby="reward-patterns-title"><h2 id="reward-patterns-title" className="reward-analytics-title">Reward patterns</h2>
+  if (compact) return <section className="reward-analytics reward-patterns-panel" aria-labelledby="reward-patterns-title"><h2 id="reward-patterns-title" className={titleHidden ? "sr-only" : "reward-analytics-title"}>Reward patterns</h2>
     {!analytics.observedDays ? <p role="status" className="reward-analytics-empty">No daily reward records for this account.</p> : <>
       <div className="reward-stats">
         <Metric label="Average / observed day" value={formatRewards(analytics.averagePerObservedDayMicros)} detail={`${analytics.knownRewardDays.toLocaleString()} known days`} />

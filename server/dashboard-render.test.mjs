@@ -287,7 +287,8 @@ test("account allocation days stack pending on the unlocked bar and line the tru
   const html = renderToStaticMarkup(createElement(views.DailyAllocationsContext.Provider, {
     value: { resource: { identity: "test-account", data: allocations, loading: false, error: null, partial: false, missing: [] }, refresh() {} },
   }, createElement(views.Trend, { daily: [] })));
-  assert.match(html, /Earnings &amp; earning licenses/);
+  assert.match(html, /Earnings trend/);
+  assert.doesNotMatch(html, /Earnings &amp; earning licenses/);
   assert.match(html, /chart-legend-swatch-pending/);
   assert.match(html, /Pending \$3\.00/);
   assert.match(html, new RegExp('data-chart-pending="' + today + '"'));
@@ -1097,10 +1098,20 @@ test("every account page renders its populated read projection", () => {
   assert.match(licenses, /Test inventory/); assert.doesNotMatch(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
   assert.match(licenses, /Export/); assert.match(licenses, /Inventory data freshness/); assert.match(licenses, /Snapshot captured/); assert.doesNotMatch(licenses, /Prepare distribution/); assert.doesNotMatch(licenses, /Refresh full fleet/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
-  assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
+  assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/); assert.match(bridge, /Read-only\. NodeHub shows bridge requests and networks/);
+  assert.doesNotMatch(bridge, /not supported in NodeHub yet/);
+  const bridgeRaw = render("Bridge", { data: { configuredChainCount: 1, transitAssetCount: 0, requestCount: 1, chains: [{ chainId: 0, name: "", bridgeAddress: "0xabc", claimRequired: false }], requests: [{ requestId: "r1", createdAt: "2026-09-13T12:00:00Z", srcChainId: 0, dstChainId: 2, licenseCount: 1, status: "requested", assetKind: "license", amountOwedWei: "1234567890123456789" }] } });
+  assert.match(bridgeRaw, />Requested</); assert.match(bridgeRaw, /1,234,567,890,123,456,789 wei/); assert.match(bridgeRaw, /Sep 13, 2026, 12:00 PM/); assert.match(bridgeRaw, /Chain ID unavailable/); assert.doesNotMatch(bridgeRaw, /Chain 0/);
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };
   const security = render("Account", { data, settings: false });
-  assert.match(security, /verified/); assert.match(security, /4 conversations/);
+  assert.match(security, /Verified/); assert.match(security, /2 unread messages/); assert.match(security, /href="#\/messages"/);
+  assert.doesNotMatch(security, /To read a conversation|conversations<\//);
+  const wallet = "0x1234567890abcdef1234567890abcdef12345678";
+  const live = render("Account", { data, settings: false, session: { authenticated: true, walletAddress: wallet, expiresAt: "2026-12-01T10:30:00Z", providerSession: { status: "reconnect_required" } }, onSignOut: () => {} });
+  assert.match(live, /0x1234…5678/); assert.match(live, /aria-label="Copy full wallet address"/); assert.match(live, /Dec 1, 2026/); assert.match(live, /Reconnect required/); assert.match(live, />Sign out</);
+  assert.doesNotMatch(live, /Remember|Demo wallet/);
+  const demoSecurity = render("Account", { data, settings: false, session: { authenticated: true, demo: true, walletAddress: null, expiresAt: null }, onSignOut: () => {} });
+  assert.match(demoSecurity, /Demo wallet/); assert.match(demoSecurity, />Exit demo</); assert.doesNotMatch(demoSecurity, /Copy full wallet address|Session expires/);
   const settings = render("Account", { data, settings: true });
   assert.match(settings, /45%/); assert.match(settings, /12 months/); assert.match(settings, /60%/); assert.match(settings, /Disabled/);
   assert.match(settings, /Owner share \(UNO\)|Operator \(ULO\) receives 55%/);
@@ -1258,7 +1269,6 @@ test("Security and Settings distinguish failed sources from missing account data
   const data = { kyc: null, wallet: null, messaging: null };
   const security = render("Account", { data, settings: false, missing: ["kyc.status", "messaging.conversations"] });
   assert.match(security, /Verification status is temporarily unavailable/);
-  assert.match(security, /Message counts are temporarily unavailable/);
   assert.doesNotMatch(security, /No verification status returned|Last verified|unread|conversations<\//);
   const passedWithoutDate = render("Account", { data: { kyc: { status: "passed", verifiedAt: null }, wallet: null, messaging: null }, settings: false, missing: ["messaging.conversations"] });
   assert.match(passedWithoutDate, /Verification date was not returned/);
@@ -1377,7 +1387,7 @@ test("Community Manager is a separate owner workspace with private navigation", 
   assert.match(owner, /<h1[^>]*>Community Manager<\/h1>/);
   assert.match(owner, /NodeHub community care/);
   assert.match(owner, /href="#\/community-manager"[^>]*aria-label="Community Manager"/);
-  assert.match(owner, /Community Manager views/);
+  assert.match(owner, /Community Manager sections/);
   assert.match(owner, /How Community Manager works/);
   assert.doesNotMatch(owner, /Filter nodes|Broadcast message/);
   assert.match(nonOwner, /Owner access required/);
