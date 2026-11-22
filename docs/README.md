@@ -16,6 +16,7 @@ Start with the root [README](../README.md) for what NodeHub is and how to run it
 
 - [Production release](production-release.md)
 - [Nightly auto-fix lane](nightly-autofix.md)
+- [Code review automation](code-review.md)
 - [Operations runbooks](operations/)
 - [Release migrations](release-migrations/)
 
@@ -45,4 +46,4 @@ Start with the root [README](../README.md) for what NodeHub is and how to run it
 
 ## Archive
 
-[archive](archive/) holds per-PR review notes, screenshot evidence and early design concepts. They are kept for history and are not maintained.
+[archive](archive/) holds the pre-cutover [runtime profiles](archive/legacy-runtime-profiles.md), per-PR review notes, screenshot evidence and early design concepts. They are kept for history and are not maintained.
