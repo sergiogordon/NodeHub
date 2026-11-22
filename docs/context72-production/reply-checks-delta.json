@@ -1,5 +1,5 @@
 {
-  "baselineSource": "53f2f0d8da4e3b269092852b92236003e7096659",
+  "baselineSource": "f69fa53bac6b7bf3602c32278e2253c1c4d19392",
   "purpose": "Reply source checks compare clause by clause, declined guarantees are recognized, and the gateway draft default and reasoning follow the live test (docs/drafts-on-gateway.md).",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
@@ -43,7 +43,7 @@
       },
       "server/typesafe-jev.mjs": {
         "before": "d34b15714862c40496e322252347dee2909c80b48d0e4f8b6cdd32fd8613b10b",
-        "after": "aa004a2e0834b51decf215504fb78fa019c63fb6b7cff37d9ef839c8205459e4"
+        "after": "11c0da0ec9ff5da711d4a1100c155c8f5cf64046ff6605bb4c65482dabf14d2f"
       }
     },
     "server/owner-context72-community-worker.mjs": {
@@ -57,7 +57,7 @@
       },
       "server/typesafe-jev.mjs": {
         "before": "d34b15714862c40496e322252347dee2909c80b48d0e4f8b6cdd32fd8613b10b",
-        "after": "aa004a2e0834b51decf215504fb78fa019c63fb6b7cff37d9ef839c8205459e4"
+        "after": "11c0da0ec9ff5da711d4a1100c155c8f5cf64046ff6605bb4c65482dabf14d2f"
       }
     },
     "server/owner-manual-api.mjs": {
@@ -89,7 +89,7 @@
       },
       "server/typesafe-jev.mjs": {
         "before": "d34b15714862c40496e322252347dee2909c80b48d0e4f8b6cdd32fd8613b10b",
-        "after": "aa004a2e0834b51decf215504fb78fa019c63fb6b7cff37d9ef839c8205459e4"
+        "after": "11c0da0ec9ff5da711d4a1100c155c8f5cf64046ff6605bb4c65482dabf14d2f"
       }
     }
   }

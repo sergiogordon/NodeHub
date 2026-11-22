@@ -28,7 +28,7 @@ import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from 
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
 import { storageKeyFromEnv } from "./storage/cloudflare-crypto.mjs";
 import { STORAGE_REKEY_ROUTE, handleStorageRekeyRequest } from "./storage-rekey.mjs";
-import { agentConfigFromEnv } from "./agent/config.mjs";
+import { agentConfigFromEnv, startOptional } from "./agent/config.mjs";
 import { createAgentContexts, withAgentContexts } from "./agent/contexts.mjs";
 import { createAgentServiceVerifier } from "./agent/oidc.mjs";
 import { createAgentService } from "./agent/service.mjs";
@@ -4861,7 +4861,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const agentDemoEnabled = runtimeConfig.mode === "fixture" && runtimeConfig.demoSessionEnabled === true;
   const agentDatabase = d1DatabaseFromEnv(env);
   const readAgentRoute = createInternalReader({ handle: handleRequest, requests: agentRequests, origin: runtimeConfig.allowedOrigins[0], demo: agentDemoEnabled, extraPaths: LEASE_SURVEY_PATHS });
-  const agentLeases = agentDatabase && agentConfig.enabled ? createLeaseReview({
+  const agentLeases = agentDatabase && agentConfig.enabled ? startOptional("agent_lease_review_unavailable", () => createLeaseReview({
     config: agentConfig,
     store: createAgentLeaseStore({ db: agentDatabase }),
     refKey: leaseRefKey(requireStorageKey(env)),
@@ -4876,7 +4876,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       sessionProof: (accountId, session) => walletSessions.tenantSessionProof(accountId, session),
       writable: env.UNETWORK_LIVE_MUTATIONS === "1",
     }),
-  }) : null;
+  })) : null;
   const agentService = createAgentService({
     config: agentConfig,
     store: agentDatabase ? createD1AgentStore({ db: agentDatabase, storageKey: requireStorageKey(env) }) : agentDemoEnabled ? createMemoryAgentStore() : null,

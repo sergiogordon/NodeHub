@@ -49,13 +49,15 @@ const PROVIDER_WAIT = /\b(?:before|after|until)\b[^.!?\n]*\b(?:payment|payout|re
 const DECLINE_START = /^(?:(?:i|we)\s+)?(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\s+(?:guarantee|promise)\s+(?:that\s+)?/i;
 // The approved reward wording, as a whole clause with nothing after it.
 const NO_GUARANTEE = /^there (?:are|is) no guaranteed (?:rewards?|earnings|income|reward amounts?|amounts?)[.,!]?$/i;
+const DECLINED_DOLLARS = /^(?:you(?:['\u2019]ll| will) (?:earn|receive|get|make) )?(?:(?:a|any|at least|exactly|up to) )?\$\d+(?:,\d{3})*(?:\.\d{2})?(?: (?:(?:a|per|each|every|this|next) (?:day|week|month|year)|in (?:rewards|earnings)))?$/i;
 function declinedAssertion(clause) {
   if (NO_GUARANTEE.test(clause)) return true;
   const start = clause.match(DECLINE_START);
   if (!start || !NEGATED_GUARD.test(clause)) return false;
   const complement = clause.slice(start[0].length).replace(/[.!]$/, "").trim();
-  // A declined amount may be a dollar figure; a second "you will" is a promise.
-  return Boolean(complement) && /^(?:[\p{L}\p{N}\s'\u2019-]|\$(?=\d))+$/u.test(complement)
+  // A dollar figure is declined only as the whole complement, so no promise can follow it.
+  if (complement.includes("$")) return DECLINED_DOLLARS.test(complement);
+  return Boolean(complement) && /^[\p{L}\p{N}\s'\u2019-]+$/u.test(complement)
     && (complement.match(/\byou(?:['\u2019]ll| will)\b/giu)?.length ?? 0) <= 1
     && !/--|\s-\s|\b(?:and|but|because|although|though|since|once|after|before|until|while|when|where|which|who|whose|that|unless|except|whereas|yet|so|however|therefore|thus|nevertheless|despite|without)\b/i.test(complement);
 }

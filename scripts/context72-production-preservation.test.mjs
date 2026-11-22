@@ -109,7 +109,7 @@ assert.equal(leaseRefKeyring.productionPackageSeal,false);
 assert.equal(leaseRefKeyring.productionDeploymentVerified,false);
 assert.equal(leaseRefKeyring.productionMigrationApplied,false);
 const replyChecks=JSON.parse(readFileSync(new URL('../docs/context72-production/reply-checks-delta.json',import.meta.url)));
-assert.equal(replyChecks.baselineSource,'53f2f0d8da4e3b269092852b92236003e7096659');
+assert.equal(replyChecks.baselineSource,'f69fa53bac6b7bf3602c32278e2253c1c4d19392');
 assert.deepEqual(replyChecks.allowedPaths,['server/support-claim-grounding.mjs','server/support-gateway.mjs','server/support-providers/openai-responses.mjs','server/support-reply-courtesy.mjs','server/typesafe-jev.mjs']);
 assert.deepEqual(replyChecks.addedRuntimeFiles,[]);
 assert.deepEqual(replyChecks.addedMigrations,[]);
@@ -125,6 +125,14 @@ for(const migration of agentLeaseReview.addedMigrations) assert.equal(createHash
 assert.equal(agentLeaseReview.productionPackageSeal,false);
 assert.equal(agentLeaseReview.productionDeploymentVerified,false);
 assert.equal(agentLeaseReview.productionMigrationApplied,false);
+const leaseReviewStepLimit=JSON.parse(readFileSync(new URL('../docs/context72-production/lease-review-step-limit-delta.json',import.meta.url)));
+assert.equal(leaseReviewStepLimit.baselineSource,'53f2f0d8da4e3b269092852b92236003e7096659');
+assert.deepEqual(leaseReviewStepLimit.allowedPaths,['server/agent/config.mjs','server/agent/lease-review.mjs','server/bff.mjs']);
+assert.deepEqual(leaseReviewStepLimit.addedRuntimeFiles,[]);
+assert.deepEqual(leaseReviewStepLimit.addedMigrations,[]);
+assert.equal(leaseReviewStepLimit.productionPackageSeal,false);
+assert.equal(leaseReviewStepLimit.productionDeploymentVerified,false);
+assert.equal(leaseReviewStepLimit.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -174,7 +182,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),replyChecks.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1006,7 +1014,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   }
   const candidate=localGraph(root,entry);
   const beforeReplyChecks=revertGraph({...candidate},replyChecks.graphs[entry]);
-  const beforeLeaseRefKeyring=revertGraph({...beforeReplyChecks},leaseRefKeyring.graphs[entry]);
+  const beforeLeaseReviewStepLimit=revertGraph({...beforeReplyChecks},leaseReviewStepLimit.graphs[entry]);
+  const beforeLeaseRefKeyring=revertGraph({...beforeLeaseReviewStepLimit},leaseRefKeyring.graphs[entry]);
   const beforeAgentLeaseReview=revertGraph({...beforeLeaseRefKeyring},agentLeaseReview.graphs[entry]);
   const beforeQueuedReplyTarget=revertGraph({...beforeAgentLeaseReview},queuedReplyTarget.graphs[entry]);
   const beforeDraftsGateway=revertGraph({...beforeQueuedReplyTarget},draftsGateway.graphs[entry]);
@@ -1088,7 +1097,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(leaseRefKeyring.graphs[entry]??{})) {
    assert.ok(leaseRefKeyring.allowedPaths.includes(path),'the lease reference key stays within the lease store and its wiring');
    assert.equal(expected[path]??null,change.before,'the lease reference key starts from the pinned source graph');
-   assert.equal(beforeReplyChecks[path]??null,change.after,'the lease reference key binds exact candidate bytes');
+   assert.equal(beforeLeaseReviewStepLimit[path]??null,change.after,'the lease reference key binds exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(leaseReviewStepLimit.graphs[entry]??{})) {
+   assert.ok(leaseReviewStepLimit.allowedPaths.includes(path),'the step limit stays within the lease review and its startup');
+   assert.equal(expected[path]??null,change.before,'the step limit starts from the pinned source graph');
+   assert.equal(beforeReplyChecks[path]??null,change.after,'the step limit binds exact candidate bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(replyChecks.graphs[entry]??{})) {
