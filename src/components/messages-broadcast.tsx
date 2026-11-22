@@ -14,6 +14,7 @@ import {
 } from "../lib/bff-client";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatTimestampUtc } from "../lib/reward-format";
+import { ModalWindow } from "./modal-window";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -99,7 +100,6 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
   // The exact text the server bound to the review, held apart from live state so
   // the confirmation dialog can never show or submit a different message.
   const reviewedText = useRef("");
-  const confirmDialog = useRef<HTMLDialogElement>(null);
   const confirmCheckbox = useRef<HTMLInputElement>(null);
   const confirmTrigger = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -127,12 +127,9 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
   useEffect(() => startResourceRead(audienceKey, signal => getLicenseBroadcastAudience(audience, undefined, signal), setResource, onUnauthorized), [audienceKey, audience, onUnauthorized]);
   useEffect(() => () => request.current?.abort(), []);
   // The native dialog owns the focus trap, the backdrop, and Escape; this only
-  // opens it and moves focus onto the confirm control inside.
+  // moves focus onto the confirm control inside once it is open.
   useEffect(() => {
     if (!confirmationOpen) return;
-    const dialog = confirmDialog.current;
-    if (!dialog || dialog.open || typeof dialog.showModal !== "function") return;
-    dialog.showModal();
     confirmCheckbox.current?.focus();
   }, [confirmationOpen]);
   useEffect(() => {
@@ -171,8 +168,6 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
   // Escape (the dialog's own cancel event) and Cancel both leave the review and
   // return to the composer with the typed draft intact. Nothing is sent.
   const closeConfirmation = (returnToEditing: boolean) => {
-    const dialog = confirmDialog.current;
-    if (dialog?.open && typeof dialog.close === "function") dialog.close();
     setConfirmationOpen(false);
     setConfirmed(false);
     if (returnToEditing) { setPreview(null); setPendingFocus("composer"); }
@@ -259,7 +254,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
         <blockquote>{reviewedText.current}</blockquote>
         <p className="message-review-meta">{preview.messageLength.toLocaleString()} characters · {LICENSE_BROADCAST_AUDIENCES.find(option => option.id === preview.audience.id)?.label ?? "Selected audience"} · reviewed {preview.counts.excluded.toLocaleString()} excluded · review expires {formatTimestampUtc(preview.expiresAt)} UTC</p>
         <div className="message-review-actions"><Button disabled={sending} onClick={event => { confirmTrigger.current = event.currentTarget; setConfirmed(false); setConfirmationOpen(true); }}><ShieldCheck size={14} aria-hidden="true" />Continue to final confirmation</Button><Button variant="ghost" disabled={sending} onClick={() => { setPreview(null); setConfirmed(false); }}>Back to editing</Button></div>
-        {confirmationOpen && <dialog ref={confirmDialog} aria-label="Confirm broadcast" className="message-confirm-dialog w-[min(620px,92vw)] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-5 text-[var(--text-muted)] shadow-2xl backdrop:bg-black/60" onCancel={event => { event.preventDefault(); closeConfirmation(true); }} onClose={() => { setConfirmationOpen(false); setConfirmed(false); }}>
+        {confirmationOpen && <ModalWindow aria-label="Confirm broadcast" className="message-confirm-dialog w-[min(620px,92vw)] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-5 text-[var(--text-muted)] shadow-2xl backdrop:bg-black/60" onCancel={event => { event.preventDefault(); closeConfirmation(true); }} onClose={() => { setConfirmationOpen(false); setConfirmed(false); }}>
           <div className="grid gap-3">
             <div className="message-review-heading"><ShieldCheck size={18} aria-hidden="true" /><div><h3>Confirm broadcast</h3><p>{preview.recipientCount.toLocaleString()} selected {preview.recipientCount === 1 ? "recipient" : "recipients"} are bound to this exact text. The server re-derived the audience when it bound this review, so the list cannot change under you.</p></div></div>
             <blockquote>{reviewedText.current}</blockquote>
@@ -272,7 +267,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
               <div className="message-review-actions"><Button variant="outline" disabled><LockKeyhole size={14} aria-hidden="true" />Delivery unavailable</Button><Button variant="ghost" disabled={sending} onClick={() => closeConfirmation(true)}>Back to editing</Button></div>
             </>}
           </div>
-        </dialog>}
+        </ModalWindow>}
       </section> : <div className="message-composer message-broadcast-composer">
         <div className="message-composer-heading"><div><label className="block text-sm font-medium text-[var(--text-strong)]" htmlFor="broadcast-message">Broadcast message</label><p className="panel-note mt-1">One text for every selected recipient. Review it before anything is submitted.</p></div><div className="message-composer-heading-actions">{recipients > 0 && <span className="message-broadcast-draft-status"><Users size={13} aria-hidden="true" />{recipients.toLocaleString()} selected</span>}</div></div>
         <textarea ref={composer} id="broadcast-message" name="broadcast-message" autoComplete="off" aria-describedby="broadcast-message-help" className="ui-field message-composer-input" maxLength={MAX_BROADCAST_LENGTH} disabled={sending || !complete} placeholder={complete ? "Write the message every selected recipient will receive…" : "Resolve a complete audience before writing"} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void review(); } }} value={draft} onChange={event => { setDraft(event.target.value); setNotice(""); }} />

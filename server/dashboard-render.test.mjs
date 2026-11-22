@@ -924,7 +924,8 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   assert.match(broadcast, /Broadcast message/);
   assert.match(broadcast, /Review broadcast/);
   const broadcastSource = readFileSync(new URL("../src/components/messages-broadcast.tsx", import.meta.url), "utf8");
-  assert.match(broadcastSource, /<dialog/);
+  assert.match(broadcastSource, /<ModalWindow/);
+  assert.match(readFileSync(new URL("../src/components/modal-window.tsx", import.meta.url), "utf8"), /<dialog/);
   assert.match(broadcastSource, /aria-label="Confirm broadcast"/);
   assert.match(broadcastSource, /Confirm exact broadcast message/);
   assert.match(broadcastSource, /Inspect exclusions/);
