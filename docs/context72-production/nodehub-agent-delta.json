@@ -7,6 +7,7 @@
   "allowedPaths": [
     "server/audit-log.mjs",
     "server/bff.mjs",
+    "server/durable-license-messaging.mjs",
     "server/storage-rekey.mjs",
     "server/ulo-reply-automation.mjs"
   ],
@@ -41,19 +42,19 @@
       },
       "server/agent/reads.mjs": {
         "before": null,
-        "after": "fd57ecfade58765bc333047bcc1e10f7244d5f06c177a33308ef3ce6d1a2db15"
+        "after": "b9a20256e642b69bf85506bb487dad7d6040a489de13e24d855625825e089578"
       },
       "server/agent/routes.mjs": {
         "before": null,
-        "after": "b9f75ea8f65ad4cf12ad451c7b49600e5f99edc2d85624b19bcfc15871301fe1"
+        "after": "f720032cd7e1864763b4a1714c4819a73df0156b45424dc7dc33e94abdcf269c"
       },
       "server/agent/service.mjs": {
         "before": null,
-        "after": "a9a25dc08e56baeccd194af4de6e1c8cdaacac0ed57a734af382ace3a46f3f14"
+        "after": "d2b76d2581c754a145f5c51486084c958cfde25ed6c2966e6fccbb488580b150"
       },
       "server/agent/store.mjs": {
         "before": null,
-        "after": "daac20df6706c48c2853893070a8de14d07378ae9781c6a33568e69de4a5e30d"
+        "after": "ce45d8904577907c53de42367a4d2d5a1b34cdfb1deef266d648707c3bba2fa5"
       },
       "server/audit-log.mjs": {
         "before": "28366c6ab93fd2fc6bab38c9a34ca7803bc0c5c456dece4117d2e7f039dc6b28",
@@ -63,13 +64,17 @@
         "before": "7e6ad542ab3dd24d2da700aa8c624baac9d5a36fba18b2a2e3d5ae2b83964ac1",
         "after": "e2b23bf0e5ff85536efcfe01f34ff9313fbbd90f846e6b09dee2fb337612f787"
       },
+      "server/durable-license-messaging.mjs": {
+        "before": "8b19c89fe08aa9e35227998b6a644d647ef0dd959a5dda683b96d70c479eae85",
+        "after": "19aee88b867b7cf379829c3b0a7915c6029e649729c0f4e5b9710bfe1d4eb032"
+      },
       "server/storage-rekey.mjs": {
         "before": "bd512f8f1b78ee1aa7632528106a3bebda3a9d515d6af7b952fefb8742f63090",
         "after": "1006b8e9de9416d785f41ce29bbc29db18a010d6f20f3991de6a4128dceae52a"
       },
       "server/ulo-reply-automation.mjs": {
         "before": "f352f83b8f87dba7dd82bdd4a9f8bab0bafdb6864a2e46399a77178e9b2a8b0e",
-        "after": "8441ce0d68e96d0791c19deb45546b854e211bb0c9bb23b4db1451d1b666d4d4"
+        "after": "a7e1c6d9c63014a41e3a3f4948b485dd16bbf5dcf5754367309405063f0e67c4"
       }
     },
     "server/broadcast-community-production-api.mjs": {

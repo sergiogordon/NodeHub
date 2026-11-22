@@ -48,11 +48,20 @@ export function ApprovalCard({ actionId, callState, open, resuming, onAnswer }: 
     return () => clearTimeout(timer);
   }, [open, action]);
 
+  // Follow it to the end instead of leaving “Sending…” on screen.
+  const unsettled = action !== null && (action.state === "executing" || answered && action.state === "approved");
+  useEffect(() => {
+    if (!unsettled) return;
+    let tries = 0;
+    const timer = setInterval(() => { tries += 1; if (tries > 40) clearInterval(timer); else setReload(value => value + 1); }, 3000);
+    return () => clearInterval(timer);
+  }, [unsettled]);
+
   const expired = action !== null && ["prepared", "approved"].includes(action.state) && Date.parse(action.expiresAt) <= Date.now();
   const state: AgentAction["state"] | null = expired ? "expired" : action?.state ?? null;
   // The turn moved on without a decision (a new message, Stop): close the stored
   // action too, so it can no longer be approved and stops counting as waiting.
-  const abandoned = action !== null && state === "prepared" && !open && !resuming && !answered && busy === null && ["rejected", "cancelled", "failed"].includes(callState);
+  const abandoned = action !== null && state === "prepared" && !open && !resuming && !answered && busy === null && ["rejected", "cancelled", "failed", "completed"].includes(callState);
   useEffect(() => {
     if (!abandoned || !action) return;
     let live = true;

@@ -50,6 +50,7 @@ async function harness(t, { env: extra = {} } = {}) {
     const owner = Object.values(owners).find(item => options.headers?.authorization === `Bearer ${item.bearer}`);
     assert.ok(owner, "every provider call carries exactly one owner's bearer");
     state.bearers.push([owner.name, parsed.pathname.split("/").at(-1)]);
+    if (state.onRead) state.onRead(parsed.pathname.split("/").at(-1));
     const end = name => parsed.pathname.endsWith(name);
     if (end("licenses_get_all_ids")) return Response.json([{ id: owner.license, alias: `${owner.name} node`, isBound: true, isLeased: true, attested: null }]);
     if (end("licenses_get_licenses")) return Response.json([{ id: owner.license, alias: `${owner.name} node`, ownerWalletAddress: owner.account.address, isLeased: true, leaseUserId: `${owner.name}-ulo`, flagged: false, isOnline: true, uptime: 0.985, totalCount: 1 }]);
@@ -259,8 +260,8 @@ test("tools take only declared fields and reach only catalogue routes", async t 
 async function prepared(h, owner, session, body = "Please check that port 443 is open.") {
   const result = await h.tool(owner, session, "prepare_reply", { licenseId: owner.license, body });
   assert.equal(result.status, 200, JSON.stringify(result.body));
-  const { actionId, digest, summary } = result.body.data;
-  return { actionId, digest, summary };
+  const { actionId, digest } = result.body.data;
+  return { actionId, digest };
 }
 const approve = (h, owner, action, decision = "approve") => h.browser(owner, `/api/agent/actions/${action.actionId}/decision`, { decision, digest: action.digest });
 
@@ -272,14 +273,13 @@ test("a reply is sent once, only after the owner approves that exact text", asyn
   await h.bind(bruno, "wrun_bruno_one");
   const action = await prepared(h, alice, "wrun_alice_one");
   assert.equal(h.state.sends.length, 0, "preparing sends nothing");
-  assert.match(action.summary, /alice node/);
-  assert.deepEqual((await h.tool(alice, "wrun_alice_one", "check_action", action)).body.data, { ok: true, state: "prepared", reason: null });
+  assert.deepEqual((await h.tool(alice, "wrun_alice_one", "check_action", action)).body.data, { ok: true, state: "prepared", reason: null, meaning: null });
 
   // Not approved, wrong conversation, wrong owner, altered card.
   assert.equal(code(await h.tool(alice, "wrun_alice_one", "execute_action", action)), "AGENT_APPROVAL_REQUIRED");
   assert.equal(code(await h.tool(alice, "wrun_alice_two", "execute_action", action)), "AGENT_ACTION_NOT_FOUND");
   assert.equal(code(await h.tool(bruno, "wrun_bruno_one", "execute_action", action)), "AGENT_ACTION_NOT_FOUND");
-  for (const change of [{ summary: `${action.summary} Extra` }, { digest: "0".repeat(64) }]) {
+  for (const change of [{ digest: "0".repeat(64) }]) {
     assert.equal((await h.tool(alice, "wrun_alice_one", "check_action", { ...action, ...change })).body.data.ok, false);
     assert.equal(code(await h.tool(alice, "wrun_alice_one", "execute_action", { ...action, ...change })), "AGENT_ACTION_CHANGED");
   }
@@ -389,6 +389,72 @@ test("an interrupted execution is recovered without a second send", async t => {
   assert.equal(h.state.sends.length, 0);
 });
 
+test("a lost answer cannot become a second message", async t => {
+  const h = await harness(t);
+  const { alice } = h.owners;
+  await h.bind(alice, "wrun_alice_one");
+  const action = await prepared(h, alice, "wrun_alice_one", "Exactly this");
+  await approve(h, alice, action);
+  assert.equal((await h.tool(alice, "wrun_alice_one", "execute_action", action)).body.data.state, "verified");
+  // The agent never saw that answer. Asking again tells it what happened, and not to repeat it.
+  const check = (await h.tool(alice, "wrun_alice_one", "check_action", action)).body.data;
+  assert.deepEqual([check.ok, check.state, check.reason], [false, "verified", "AGENT_ACTION_DECIDED"]);
+  assert.match(check.meaning, /Do not prepare or send it again/);
+  assert.equal(code(await h.tool(alice, "wrun_alice_one", "prepare_reply", { licenseId: alice.license, body: "Exactly this" })), "AGENT_ACTION_REPEATED");
+  await prepared(h, alice, "wrun_alice_one", "Something new");
+  assert.equal(h.state.sends.length, 1);
+
+  // An uncertain one is read back by the check itself.
+  h.state.sendMode = "invisible";
+  const unsure = await prepared(h, alice, "wrun_alice_one", "Unsure reply");
+  await approve(h, alice, unsure);
+  assert.equal((await h.tool(alice, "wrun_alice_one", "execute_action", unsure)).body.data.state, "unconfirmed");
+  assert.match((await h.tool(alice, "wrun_alice_one", "check_action", unsure)).body.data.meaning, /may have been sent/);
+  alice.messages.push(h.state.pendingMessage.message);
+  assert.equal((await h.tool(alice, "wrun_alice_one", "check_action", unsure)).body.data.state, "verified");
+  assert.equal(h.state.sends.length, 2);
+});
+
+test("a failure before the send is reported as not sent, and no later call sends it", async t => {
+  const h = await harness(t);
+  const { alice } = h.owners;
+  await h.bind(alice, "wrun_alice_one");
+  const action = await prepared(h, alice, "wrun_alice_one", "Never left");
+  await approve(h, alice, action);
+  // The provider answers the preview, then stops answering before the send.
+  let reads = 0;
+  h.state.onRead = name => { if (name === "messaging_conversation_get" && (reads += 1) > 1) throw new TypeError("synthetic outage"); };
+  const result = await h.tool(alice, "wrun_alice_one", "execute_action", action);
+  h.state.onRead = null;
+  assert.equal(result.body.data.state, "failed", JSON.stringify(result.body));
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal((await h.tool(alice, "wrun_alice_one", "execute_action", action)).body.data.state, "failed");
+    await h.tool(alice, "wrun_alice_one", "check_action", action);
+  }
+  assert.equal(h.state.sends.length, 0);
+});
+
+test("a long conversation keeps its newest message, and broken characters never reach the model", async t => {
+  const h = await harness(t);
+  const { alice } = h.owners;
+  await h.bind(alice, "wrun_alice_one");
+  for (let index = 0; index < 40; index += 1) alice.messages.push({ id: `m${index}`, conversationId: "alice-conversation", senderUserId: "alice-ulo", body: `Message ${index} ${"x".repeat(1200)}`, sentAt: new Date(Date.now() - (40 - index) * 1000).toISOString(), readAt: null });
+  const emoji = `${"y".repeat(1498)}\u{1F680}${"z".repeat(50)}`;
+  alice.messages.push({ id: "last", conversationId: "alice-conversation", senderUserId: "alice-ulo", body: emoji, sentAt: new Date().toISOString(), readAt: null });
+  const read = await h.tool(alice, "wrun_alice_one", "read_conversation", { licenseId: alice.license });
+  assert.equal(read.status, 200, JSON.stringify(read.body).slice(0, 300));
+  const { messages, olderMessagesOmitted } = read.body.data.data;
+  assert.match(messages.at(-1).text.untrustedText, /^yyy/);
+  assert.match(messages.at(-2).text.untrustedText, /^Message 39/);
+  assert.equal(olderMessagesOmitted, true);
+  const text = JSON.stringify(read.body);
+  assert.ok(text.length < 16_000);
+  assert.ok(messages.every(message => message.text.untrustedText.isWellFormed()));
+  const action = await h.tool(alice, "wrun_alice_one", "prepare_reply", { licenseId: alice.license, body: `${"a".repeat(158)}\u{1F680} tail` });
+  assert.equal(action.status, 200);
+  assert.ok(action.body.data.shows.isWellFormed());
+});
+
 test("switching actions off stops preparing, approving and sending, and leaves reading on", async t => {
   const h = await harness(t);
   const { alice } = h.owners;
@@ -427,8 +493,13 @@ test("limits are counted per owner, and one owner cannot use up another's", asyn
   assert.equal((await h.browser(bruno, "/api/agent/status")).body.data.limits.monthUsd, 0.6, "a repeated report counts once");
   for (const bad of [-1, NaN, "1", 101, null]) assert.equal((await report(bruno, "wrun_bruno_one", "usage-1-2", bad)).status, 400);
   assert.equal((await report(alice, "wrun_bruno_one", "usage-9-9", 5)).status, 404, "an owner cannot be billed through another's conversation");
-  await report(bruno, "wrun_bruno_one", "usage-2-1", 0.5);
-  await assert.rejects(h.authorize(bruno, { operation: "send", sessionId: "wrun_bruno_one", countsTurn: true }), { code: "AGENT_MONTHLY_LIMIT" });
+  // Ending the conversation mid-answer does not hide what it cost.
+  await h.handler.agentGateway.archive({ accountId: bruno.accountId, subjectId: bruno.subject }, "wrun_bruno_one");
+  assert.equal((await report(bruno, "wrun_bruno_one", "usage-2-1", 0.5)).status, 200);
+  assert.equal(code(await h.tool(bruno, "wrun_bruno_one", "list_withdrawals")), "AGENT_SESSION_NOT_FOUND");
+  await h.bind(bruno, "wrun_bruno_two");
+  await assert.rejects(h.authorize(bruno, { operation: "send", sessionId: "wrun_bruno_two", spends: true }), { code: "AGENT_MONTHLY_LIMIT" });
+  await assert.rejects(h.authorize(bruno, { operation: "send", sessionId: "wrun_bruno_two", countsTurn: true }), { code: "AGENT_MONTHLY_LIMIT" });
 });
 
 test("the model choice is per owner and only from the list", async t => {
@@ -511,7 +582,8 @@ test("the gateway forwards a clean request and never the cookie", async t => {
   await refused("id already bound to another owner", call(bruno, "/eve/v1/session", { body: { message: "Hi" } }), 404);
   assert.match(forwarded.at(-1).url, /wrun_gateway_one\/end$/);
 
-  answer = () => Response.json({ ok: true }, { status: 202 });
-  assert.equal((await call(alice, "/eve/v1/session/wrun_gateway_one/end", { body: {} })).status, 202);
+  // One the agent already forgot can still be deleted.
+  answer = () => Response.json({ ok: false, code: "session_not_active" }, { status: 409 });
+  assert.equal((await call(alice, "/eve/v1/session/wrun_gateway_one/end", { body: {} })).status, 409);
   assert.deepEqual((await h.browser(alice, "/api/agent/conversations")).body.data.conversations, []);
 });

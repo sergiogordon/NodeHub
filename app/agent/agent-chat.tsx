@@ -41,18 +41,19 @@ function ToolLine({ part }: { part: ToolPart }) {
   </p>;
 }
 
-export function AgentChat({ sessionId, page, writes, visible, greeting, onSession, onActivity, onNewConversation, onTurnEnd }: {
+export function AgentChat({ sessionId, initialDraft = "", page, writes, visible, greeting, onSession, onActivity, onNewConversation, onTurnEnd }: {
   sessionId: string | null;
+  initialDraft?: string;
   page: DashboardPage;
   writes: boolean;
   visible: boolean;
   greeting: string;
   onSession: (sessionId: string) => void;
   onActivity: (activity: ChatActivity) => void;
-  onNewConversation: () => void;
+  onNewConversation: (draft: string) => void;
   onTurnEnd: () => void;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
   const [sendError, setSendError] = useState<{ text: string; stale: boolean; retry: string | null } | null>(null);
   const [sending, setSending] = useState(false);
   const [atEnd, setAtEnd] = useState(true);
@@ -167,7 +168,7 @@ export function AgentChat({ sessionId, page, writes, visible, greeting, onSessio
       })}
       {working && !resuming && <p className="agent-thinking" aria-hidden="true"><i /><i /><i /></p>}
       {error && <div className="agent-error" role="alert"><p>{error.text}</p><div className="agent-approval-actions">
-        {error.stale ? <Button size="sm" onClick={onNewConversation}>Start a new conversation</Button>
+        {error.stale ? <Button size="sm" onClick={() => onNewConversation(draft)}>Start a new conversation</Button>
           : error.retry ? <Button size="sm" variant="outline" onClick={() => void send(error.retry!)} disabled={sending}><RotateCw size={14} aria-hidden="true" />Try again</Button>
           : <Button size="sm" variant="outline" onClick={() => void agent.resume().catch(() => {})}><RotateCw size={14} aria-hidden="true" />Reconnect</Button>}
       </div></div>}

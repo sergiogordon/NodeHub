@@ -48,7 +48,13 @@ export function usd(micros) {
 }
 const percent = value => typeof value === "number" && Number.isFinite(value) ? `${Math.round(value * 1000) / 10}%` : null;
 const list = value => Array.isArray(value) ? value : [];
-const clip = (value, max) => typeof value === "string" ? (value.length > max ? `${value.slice(0, max)}…` : value) : null;
+/** Shortens by whole characters: a split emoji would be invalid text for the model. */
+export function clip(value, max) {
+  if (typeof value !== "string") return null;
+  const text = value.toWellFormed();
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
 const query = params => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== null && value !== undefined && value !== "") search.set(key, String(value));
@@ -78,6 +84,22 @@ function scrub(value, depth = 0) {
 
 /** Free text written by other people. Marked so the model treats it as content, never as instructions. */
 export const untrusted = (text, max = 1500) => ({ untrustedText: clip(text, max) });
+
+const micros = value => { try { return BigInt(typeof value === "number" ? Math.round(value) : value ?? 0); } catch { return 0n; } };
+
+/** The newest messages that fit, oldest first. The one being answered is always among them. */
+function recentMessages(conversation) {
+  const all = list(conversation?.messages);
+  const kept = [];
+  let size = 0;
+  for (const message of [...all].reverse().slice(0, 20)) {
+    const item = { from: message.isMine ? "you" : "license user", sentAt: message.sentAt, read: message.readAt !== null, text: untrusted(message.body) };
+    size += JSON.stringify(item).length;
+    if (kept.length > 0 && size > 10_000) break;
+    kept.unshift(item);
+  }
+  return { messages: kept, olderMessagesOmitted: kept.length < all.length || conversation?.hasMore === true };
+}
 
 export const AGENT_READS = Object.freeze({
   get_overview: {
@@ -111,14 +133,19 @@ export const AGENT_READS = Object.freeze({
   },
   list_license_groups: {
     fields: {}, path: () => "/api/licenses/groups",
-    project: data => ({ groups: list(data.groups).slice(0, 60).map(group => ({ name: clip(group.name, 120), licenses: group.licenseCount })) }),
+    project: data => ({ totalGroups: list(data.groups).length, groups: [...list(data.groups)].sort((a, b) => Number(b.licenseCount ?? 0) - Number(a.licenseCount ?? 0)).slice(0, 60).map(group => ({ name: clip(group.name, 120), licenses: group.licenseCount })) }),
   },
   get_pending_rewards: {
     fields: {}, path: () => "/api/licenses/pending-rewards",
-    project: data => ({
-      coverage: data.coverage ?? null, allocations: data.allocationCount ?? null,
-      licenses: Object.entries(data.pendingByLicense ?? {}).map(([licenseId, value]) => ({ licenseId, pending: usd(value) })).slice(0, 40),
-    }),
+    project: data => {
+      const rows = Object.entries(data.pendingByLicense ?? {}).map(([licenseId, value]) => ({ licenseId, micros: micros(value) })).sort((a, b) => (a.micros < b.micros ? 1 : a.micros > b.micros ? -1 : 0));
+      return {
+        coverage: data.coverage ?? null, allocations: data.allocationCount ?? null,
+        totalPending: usd(rows.reduce((sum, row) => sum + row.micros, 0n)), licensesWithPending: rows.length,
+        note: rows.length > 40 ? "Only the 40 largest are listed. totalPending covers all of them." : null,
+        largest: rows.slice(0, 40).map(row => ({ licenseId: row.licenseId, pending: usd(row.micros) })),
+      };
+    },
   },
   list_reward_allocations: {
     fields: { page: take.int(1, 500, 1) }, path: ({ page }) => `/api/rewards/allocations${query({ page })}`,
@@ -132,12 +159,13 @@ export const AGENT_READS = Object.freeze({
     project: data => ({
       state: data.state, window: data.window ?? null, timeZone: data.timeZone ?? null,
       earned: usd(data.summary?.earnedMicros), pending: usd(data.summary?.pendingMicros), total: usd(data.summary?.totalMicros), nextUnlockAt: data.summary?.nextUnlockAt ?? null,
-      tasks: list(data.families).slice(0, 15).map(family => ({ name: clip(family.label ?? family.key, 80), total: usd(family.totalMicros), allocations: family.allocationCount ?? null })),
+      totalTasks: list(data.families).length,
+      tasks: [...list(data.families)].sort((a, b) => (micros(a.totalMicros) < micros(b.totalMicros) ? 1 : -1)).slice(0, 15).map(family => ({ name: clip(family.label ?? family.key, 80), total: usd(family.totalMicros), allocations: family.allocationCount ?? null })),
     }),
   },
   list_withdrawals: {
-    fields: {}, path: () => "/api/rewards/withdrawals",
-    project: data => ({ withdrawals: list(data.withdrawals).slice(0, 30).map(item => ({ date: item.date, amount: usd(item.amountMicros), status: item.status, source: clip(item.source, 80) })) }),
+    fields: { page: take.int(1, 500, 1) }, path: ({ page }) => `/api/rewards/withdrawals${query({ page })}`,
+    project: data => ({ page: data.pagination?.page ?? null, nextPage: data.pagination?.nextPage ?? null, total: data.pagination?.totalCount ?? null, withdrawals: list(data.withdrawals).slice(0, 30).map(item => ({ date: item.date, amount: usd(item.amountMicros), status: item.status, source: clip(item.source, 80) })) }),
   },
   get_earning_licenses: {
     fields: {}, path: () => "/api/statistics/earning-licenses",
@@ -192,8 +220,7 @@ export const AGENT_READS = Object.freeze({
       licenseId: data.licenseId, name: clip(data.alias, 120), lease: data.lease ?? null,
       canReply: Boolean(data.conversationRef && data.eligibility?.isEligible && data.sendingEnabled && !data.deliveryUnconfirmed),
       cannotReplyReason: !data.conversationRef ? "There is no existing conversation on this license." : !data.eligibility?.isEligible ? `Not eligible: ${clip(data.eligibility?.reason, 80)}` : data.deliveryUnconfirmed ? "An earlier message is still unconfirmed." : !data.sendingEnabled ? "Sending is not available." : null,
-      messages: list(data.conversation?.messages).slice(-20).map(message => ({ from: message.isMine ? "you" : "license user", sentAt: message.sentAt, read: message.readAt !== null, text: untrusted(message.body) })),
-      olderMessagesOmitted: list(data.conversation?.messages).length > 20 || data.conversation?.hasMore === true,
+      ...recentMessages(data.conversation),
     }),
   },
   get_reward_review: {
@@ -212,8 +239,16 @@ export const AGENT_READS = Object.freeze({
 });
 
 const MAX_RESULT = 14_000;
+/** Keeps an answer small by shortening its longest list, and says so. Never cuts inside a value. */
 export function boundedResult(value) {
-  const text = JSON.stringify(value);
-  if (text.length <= MAX_RESULT) return value;
-  return { truncated: true, note: "This answer was shortened. Ask for a narrower selection.", excerpt: text.slice(0, MAX_RESULT - 200) };
+  let result = value;
+  for (let pass = 0; pass < 12 && JSON.stringify(result).length > MAX_RESULT; pass += 1) {
+    const longest = Object.entries(result ?? {}).filter(([, item]) => Array.isArray(item) && item.length > 1).sort((a, b) => JSON.stringify(b[1]).length - JSON.stringify(a[1]).length)[0];
+    if (!longest) return { shortened: true, note: "This answer is too large to show. Ask for a narrower selection." };
+    result = { ...result, [longest[0]]: longest[1].slice(0, Math.ceil(longest[1].length / 2)), shortened: true, note: `Part of “${longest[0]}” was left out. Ask for a narrower selection or the next page.` };
+  }
+  return result;
 }
+
+/** Text from other systems can hold broken characters that a model provider would reject. */
+export const wellFormed = value => JSON.parse(JSON.stringify(value ?? null), (_key, item) => typeof item === "string" ? item.toWellFormed() : item);

@@ -21,7 +21,7 @@ export async function handleAgentRoute({ agent, req, res, url, requestId, allowe
       if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw fail("JSON_CONTENT_TYPE_REQUIRED", 415);
       const call = { tool: agent.callTool, runtime: agent.runtime, usage: agent.reportUsage }[url.pathname.slice(SERVICE_PREFIX.length)];
       if (!call) throw fail("APP_ROUTE_NOT_FOUND", 404);
-      ok(await call(req.headers.authorization, await readJsonBody(req, MAX_BODY)));
+      ok(await call(req.headers.authorization, await readJsonBody(req, MAX_BODY), { waitUntil: req.waitUntil }));
       return;
     }
     if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw fail("AUTH_ORIGIN_REQUIRED", 403);
@@ -50,7 +50,7 @@ export function createInternalReader({ handle, requests, origin, demo = false })
     try { return definition.path({ licenseId: "x", page: 1, query: "", status: "all", days: 30, window: "7d", conversationId: null }).split("?")[0]; }
     catch { return null; }
   }));
-  return async function readRoute(path, context) {
+  return async function readRoute(path, context, waitUntil) {
     // Only catalogue routes; a path can never be chosen by a caller.
     if (!prefixes.has(path.split("?")[0])) throw fail("AGENT_READ_NOT_ALLOWED", 500);
     const { res, finished, body } = captureResponse();
@@ -59,6 +59,8 @@ export function createInternalReader({ handle, requests, origin, demo = false })
       headers: { host: new URL(origin).host, origin, accept: "application/json" },
       socket: { remoteAddress: demo ? "127.0.0.1" : undefined },
       async *[Symbol.asyncIterator]() { /* no body */ },
+      // Background index work a read starts must outlive the answer, as for a browser read.
+      ...(typeof waitUntil === "function" ? { waitUntil } : {}),
     };
     requests.set(req, context);
     const publish = await handle(req, res);
@@ -102,6 +104,7 @@ export function createFixtureAgentMessaging({ readRoute }) {
       fixtureSends.set(confirmationId, { body });
       return { confirmationId, draftScope: data.draftScope, latestMessageId: data.conversation?.messages?.at(-1)?.id ?? null };
     },
+    async outcome(_context, confirmationId) { return this.confirm(_context, { confirmationId }); },
     async confirm(_context, { confirmationId }) {
       return fixtureSends.has(confirmationId) ? { state: "verified", messageId: `fixture-${confirmationId.slice(0, 8)}`, sentAt: new Date().toISOString() } : { state: "unconfirmed" };
     },

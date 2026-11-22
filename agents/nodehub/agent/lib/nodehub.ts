@@ -13,6 +13,7 @@ const HELP: Record<string, string> = {
   AGENT_APPROVAL_REQUIRED: "The owner has not approved this action in NodeHub.",
   AGENT_ACTION_EXPIRED: "The approval window ended. Prepare the action again.",
   AGENT_ACTION_CHANGED: "The action no longer matches what was prepared. Prepare it again.",
+  AGENT_ACTION_REPEATED: "This exact message already went to this person, or may have, in the last few hours. Do not send it again. Tell the owner.",
   AGENT_ACTION_LIMIT: "Too many actions are open or were prepared this hour. Wait for the owner to decide on them.",
   MESSAGING_CONVERSATION_REQUIRED: "There is no existing conversation with this license's user. NodeHub can only reply inside an existing one.",
   MESSAGING_NOT_ELIGIBLE: "This license is not eligible for messaging right now.",

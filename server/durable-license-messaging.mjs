@@ -144,6 +144,16 @@ export function createDurableLicenseMessaging(dependencies) {
     }
     return readback(context, session, record, responseMessage);
   }
+  /** What became of a confirmation. Reads only: a preview that was never dispatched stays undispatched. */
+  async function outcome(context, confirmationId) {
+    const session = await sessions.requireSession(context);
+    const record = await outbox.load(confirmationId, session, sessionKey(context, session));
+    if (!record) return { state: "unknown" };
+    if (record.row.state === "verified") return record.value.result;
+    if (record.row.state === "preview" || record.row.state === "rejected") return { state: "not_dispatched" };
+    if (record.row.state === "dispatching" && record.row.updated_at > now() - 300000) return { state: "unconfirmed" };
+    return readback(context, session, record);
+  }
   async function read(context, params) {
     const result = await reader.read(context, params);
     try {
@@ -169,5 +179,5 @@ export function createDurableLicenseMessaging(dependencies) {
     }
     return result;
   }
-  return Object.freeze({ read, preview, confirm });
+  return Object.freeze({ read, preview, confirm, outcome });
 }

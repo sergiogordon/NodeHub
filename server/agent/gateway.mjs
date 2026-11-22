@@ -141,7 +141,7 @@ export function createAgentGateway({ gateway, serviceToken, agentUrl, origin, fe
       const access = await gateway();
       const principal = await access.authorize(
         { origin: host, cookieHeader: request.headers.get("cookie") ?? undefined, clientId: request.headers.get("x-real-ip") ?? undefined },
-        { operation: route.operation, sessionId: route.sessionId, countsTurn: body?.message !== undefined },
+        { operation: route.operation, sessionId: route.sessionId, countsTurn: body?.message !== undefined, spends: body?.answers !== undefined },
       );
       const upstreamPath = route.sessionId === null ? "/eve/v1/session" : `/eve/v1/session/${route.sessionId}${route.operation === "send" ? "" : `/${route.operation}`}`;
       const headers = {
@@ -153,7 +153,9 @@ export function createAgentGateway({ gateway, serviceToken, agentUrl, origin, fe
       };
       const send = (path, init) => fetchImpl(new URL(path, target), { redirect: "manual", cache: "no-store", ...init, headers });
       const upstream = await send(upstreamPath + (route.operation === "stream" ? streamSearch(url) : ""), {
-        method: request.method, signal: request.signal, ...(body ? { body: JSON.stringify(body) } : {}),
+        method: request.method,
+        // A create must run to the end: its conversation has to be recorded or ended.
+        ...(route.operation === "create" ? {} : { signal: request.signal }), ...(body ? { body: JSON.stringify(body) } : {}),
       });
       if (upstream.status >= 300 && upstream.status < 400 || [401, 403].includes(upstream.status)) {
         // The agent refused this deployment, or answered from a login wall. Never the owner's fault.
@@ -162,7 +164,7 @@ export function createAgentGateway({ gateway, serviceToken, agentUrl, origin, fe
         throw fail("AGENT_UPSTREAM_UNAVAILABLE", 502);
       }
       if (route.operation === "create") return await bindCreated({ upstream, access, principal, body, send });
-      if (route.operation === "end" && upstream.ok) await access.archive(principal, route.sessionId);
+      if (route.operation === "end" && (upstream.ok || [404, 409, 410].includes(upstream.status))) await access.archive(principal, route.sessionId);
       return passThrough(upstream);
     } catch (error) {
       const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : error?.name === "AbortError" ? "AGENT_REQUEST_ABORTED" : "AGENT_UPSTREAM_UNAVAILABLE";

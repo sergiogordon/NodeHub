@@ -37,12 +37,14 @@ fails if it gains an environment variable, a shell or web tool, or a tool withou
 ## Acting
 
 1. `prepare_reply` or `prepare_queue_reply` stores the exact text, recipient and conversation state.
-2. `send_prepared_action` asks. Its policy has NodeHub compare the call with the stored action and
-   denies any difference, before the card and again after approval.
+2. `send_prepared_action` asks. Its policy has NodeHub check that the stored action can still be approved,
+   before the card and again after approval. One already carried out is denied with what became of it,
+   read back first, so a lost answer cannot turn into a second message.
 3. The card is read from NodeHub by id. **Approve** records a decision with the owner's cookie and exact
    Origin. The agent's own credential cannot record one, and nothing runs without it.
 4. The action is claimed by compare-and-set and sent through the existing durable outbox, once. It fails if
-   the conversation changed since the owner read it. An uncertain send is only ever read back.
+   the conversation changed since the owner read it. An uncertain send is only ever read back. The same text to
+   the same license is refused for six hours after it was, or may have been, sent.
 
 Message text from license users is marked `untrustedText`. The panel renders no links, images or HTML.
 
@@ -62,7 +64,8 @@ NodeHub (`nodehub`, Production):
 Agent (`nodehub-agent`, Production): `NODEHUB_URL`, `NODEHUB_OIDC_TEAM`, `NODEHUB_PROJECT_ID`,
 `NODEHUB_PROJECT_NAME`. None is a secret.
 
-AI Gateway: a $50 monthly budget on `nodehub-agent`, and every request asks for zero data retention.
+AI Gateway: a $50 monthly budget on `nodehub-agent`, shared by every enrolled owner (raise it before adding
+a second or third owner at $25 each), and every request asks for zero data retention.
 **Both the models and zero data retention need purchased AI Gateway credits**; on the free tier the agent
 answers with a credits message. Switching model is a setting in the panel.
 

@@ -49,8 +49,8 @@ export function createD1AgentStore({ db, storageKey, now = () => Date.now() } = 
       if (!bound) throw new ProviderError("AGENT_SESSION_NOT_FOUND", 404);
       return bound;
     },
-    async getConversation({ sessionId, accountId, subjectId }) {
-      const row = await db.prepare("SELECT session_id, created_at, updated_at FROM agent_conversations WHERE session_id = ? AND account_id = ? AND subject_id = ? AND archived_at IS NULL").bind(sessionId, accountId, subjectId).first();
+    async getConversation({ sessionId, accountId, subjectId, includeEnded = false }) {
+      const row = await db.prepare(`SELECT session_id, created_at, updated_at FROM agent_conversations WHERE session_id = ? AND account_id = ? AND subject_id = ?${includeEnded ? "" : " AND archived_at IS NULL"}`).bind(sessionId, accountId, subjectId).first();
       return row ? Object.freeze({ sessionId: row.session_id, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at) }) : null;
     },
     async touchConversation({ sessionId, accountId, subjectId }) {
@@ -87,6 +87,11 @@ export function createD1AgentStore({ db, storageKey, now = () => Date.now() } = 
     async getAction({ id, accountId, subjectId }) {
       const row = await db.prepare("SELECT * FROM agent_actions WHERE id = ? AND account_id = ? AND subject_id = ?").bind(id, accountId, subjectId).first();
       return row ? actionView(row, JSON.parse(await openString(await key, row.payload, actionAad(row)))) : null;
+    },
+    /** Actions that did, or may have, sent something since `since`. */
+    async listSentActions({ accountId, subjectId, since }) {
+      const { results = [] } = await db.prepare("SELECT * FROM agent_actions WHERE account_id = ? AND subject_id = ? AND state IN ('executing', 'verified', 'unconfirmed') AND updated_at > ? ORDER BY updated_at DESC LIMIT 100").bind(accountId, subjectId, since).all();
+      return Promise.all(results.map(async row => actionView(row, JSON.parse(await openString(await key, row.payload, actionAad(row))))));
     },
     async countOpenActions({ accountId, subjectId }) {
       return Number((await db.prepare("SELECT COUNT(*) AS n FROM agent_actions WHERE account_id = ? AND subject_id = ? AND state = 'prepared' AND expires_at > ?").bind(accountId, subjectId, now()).first())?.n ?? 0);
@@ -143,7 +148,7 @@ export function createMemoryAgentStore({ now = () => Date.now() } = {}) {
     },
     async getConversation(scope) {
       const row = conversations.get(scope.sessionId);
-      return owns(row, scope) && !row.archived ? { sessionId: row.sessionId, createdAt: row.createdAt, updatedAt: row.updatedAt } : null;
+      return owns(row, scope) && (scope.includeEnded || !row.archived) ? { sessionId: row.sessionId, createdAt: row.createdAt, updatedAt: row.updatedAt } : null;
     },
     async touchConversation(scope) { const row = conversations.get(scope.sessionId); if (!owns(row, scope) || row.archived) return 0; row.updatedAt = now(); return 1; },
     async archiveConversation(scope) { const row = conversations.get(scope.sessionId); if (!owns(row, scope) || row.archived) return false; row.archived = true; for (const action of actions.values()) if (action.sessionId === scope.sessionId && ["prepared", "approved"].includes(action.state)) Object.assign(action, { state: "rejected", revision: action.revision + 1 }); return true; },
@@ -158,6 +163,7 @@ export function createMemoryAgentStore({ now = () => Date.now() } = {}) {
       return view(actions.get(id));
     },
     async getAction(scope) { const row = actions.get(scope.id); return owns(row, scope) ? view(row) : null; },
+    async listSentActions(scope) { return [...actions.values()].filter(row => owns(row, scope) && ["executing", "verified", "unconfirmed"].includes(row.state) && row.updatedAt > scope.since).map(view); },
     async countOpenActions(scope) { return [...actions.values()].filter(row => owns(row, scope) && row.state === "prepared" && row.expiresAt > now()).length; },
     async transitionAction(action, { accountId, subjectId, state, payload = action.payload }) {
       const row = actions.get(action.id);

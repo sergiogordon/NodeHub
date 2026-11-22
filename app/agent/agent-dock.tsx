@@ -59,7 +59,7 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
   const [everOpened, setEverOpened] = useState(false);
   const [view, setView] = useState<View>("chat");
   // A remembered conversation is only reopened once NodeHub confirms it is still this owner's.
-  const [chat, setChat] = useState<{ id: number; sessionId: string | null; ready: boolean }>({ id: 0, sessionId: saved.sessionId, ready: saved.sessionId === null });
+  const [chat, setChat] = useState<{ id: number; sessionId: string | null; ready: boolean; draft?: string }>({ id: 0, sessionId: saved.sessionId, ready: saved.sessionId === null });
   const [activity, setActivity] = useState<ChatActivity>("idle");
   const [unseen, setUnseen] = useState(false);
   const sessionId = useRef<string | null>(saved.sessionId);
@@ -85,7 +85,8 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
     const controller = new AbortController();
     getConversations(controller.signal)
       .then(list => list.some(item => item.sessionId === chat.sessionId))
-      .catch(() => false)
+      // A failed lookup is not a missing conversation; the stream itself says if it is gone.
+      .catch(() => true)
       .then(known => {
         if (controller.signal.aborted) return;
         if (!known) sessionId.current = null;
@@ -128,10 +129,10 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
     sessionId.current = id;
     writeSaved(status.ownerKey, { sessionId: id, mode: lastOpen.current });
   }, [status.ownerKey]);
-  const openConversation = useCallback((id: string | null) => {
+  const openConversation = useCallback((id: string | null, draft = "") => {
     sessionId.current = id;
     setActivity("idle");
-    setChat(current => ({ id: current.id + 1, sessionId: id, ready: true }));
+    setChat(current => ({ id: current.id + 1, sessionId: id, ready: true, draft }));
     setView("chat");
     writeSaved(status.ownerKey, { sessionId: id, mode: lastOpen.current });
   }, [status.ownerKey]);
@@ -171,7 +172,7 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
       </header>
       {/* Kept mounted while another view or the launcher is showing, so a reply keeps streaming. */}
       <div className="agent-view" hidden={view !== "chat"}>
-        {!chat.ready ? <p className="agent-muted agent-center" role="status">Loading the conversation…</p> : <AgentChat key={chat.id} sessionId={chat.sessionId} page={page} writes={status.writes} visible={isOpen && view === "chat"} greeting="What would you like to know?" onSession={onSession} onActivity={setActivity} onNewConversation={() => openConversation(null)} onTurnEnd={onTurnEnd} />}
+        {!chat.ready ? <p className="agent-muted agent-center" role="status">Loading the conversation…</p> : <AgentChat key={chat.id} sessionId={chat.sessionId} initialDraft={chat.draft} page={page} writes={status.writes} visible={isOpen && view === "chat"} greeting="What would you like to know?" onSession={onSession} onActivity={setActivity} onNewConversation={draft => openConversation(null, draft)} onTurnEnd={onTurnEnd} />}
       </div>
       {view === "history" && <HistoryView current={sessionId.current} onOpen={openConversation} onRemoved={id => { if (id === sessionId.current) openConversation(null); }} />}
       {view === "settings" && <SettingsView status={status} onStatus={onStatus} />}

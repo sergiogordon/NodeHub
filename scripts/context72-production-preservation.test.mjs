@@ -77,7 +77,7 @@ assert.equal(demoBilling.productionDeploymentVerified,false);
 assert.equal(demoBilling.productionMigrationApplied,false);
 const nodehubAgent=JSON.parse(readFileSync(new URL('../docs/context72-production/nodehub-agent-delta.json',import.meta.url)));
 assert.equal(nodehubAgent.baselineSource,'1bfdbef30843de3e9d9e189df3d76935370a30d3');
-assert.deepEqual(nodehubAgent.allowedPaths,['server/audit-log.mjs','server/bff.mjs','server/storage-rekey.mjs','server/ulo-reply-automation.mjs']);
+assert.deepEqual(nodehubAgent.allowedPaths,['server/audit-log.mjs','server/bff.mjs','server/durable-license-messaging.mjs','server/storage-rekey.mjs','server/ulo-reply-automation.mjs']);
 assert.deepEqual(nodehubAgent.addedRuntimeFiles,['server/agent/config.mjs','server/agent/contexts.mjs','server/agent/oidc.mjs','server/agent/reads.mjs','server/agent/routes.mjs','server/agent/service.mjs','server/agent/store.mjs']);
 assert.deepEqual(nodehubAgent.addedMigrations.map(migration=>migration.path),['migrations/0066_agent.sql']);
 for(const migration of nodehubAgent.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
