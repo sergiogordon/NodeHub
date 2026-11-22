@@ -1,0 +1,20 @@
+{
+  "baselineSource": "4d6b8fd01b93501a24aab85b58106432729538c4",
+  "purpose": "Queued replies are bound to their recipient: every approval path (signed Grok, dashboard, agent) refuses a send unless the license still resolves to the lease, conversation and person the draft was queued for, and retires a draft whose recipient has moved.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/ulo-reply-automation.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/ulo-reply-automation.mjs": {
+        "before": "a7e1c6d9c63014a41e3a3f4948b485dd16bbf5dcf5754367309405063f0e67c4",
+        "after": "5be2c36169f66b4e1ec8fcfbe6d758b677712bc557e3fcde5943451de2c63df9"
+      }
+    }
+  }
+}

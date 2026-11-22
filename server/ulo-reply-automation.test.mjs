@@ -14,9 +14,13 @@ import { dueCentralScheduleSlot } from "./reward-review.mjs";
 import { signGrokBotRequest, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { grokBroadcastGlobalConfig, createGrokBroadcastAutomation } from "./grok-broadcast-automation.mjs";
 import { ProviderError } from "./provider-http.mjs";
+import { messagingTargetScope } from "./license-messaging.mjs";
 
 const TENANT = "acct_" + "a".repeat(32);
 const NOW = Date.parse("2026-10-15T12:00:00.000Z");
+/** The scope a real preview reports for one lease, conversation and person. */
+const scopeFor = ({ leaseId = "lease-1", conversationId = "conv-1", uloUserId = "ulo-1" } = {}) => messagingTargetScope(
+  { tenantId: TENANT, subjectId: "subject-1" }, { licenseId: "lic-1", leaseId, conversationId }, { conversation: { uloUserId } });
 const ownerApprovalFor = tenantId => ({ tenantId, assertCurrent: async () => {} });
 
 function memoryStore() {
@@ -102,7 +106,7 @@ function harness(overrides = {}) {
     messagingForTenantSession: () => ({
       preview: async (_ctx, body) => {
         previewCalls.push(body);
-        return { confirmationId: "conf-1234567890123456789012345678901234567890123" };
+        return { confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor() };
       },
       confirm: async () => {
         sendCount += 1;
@@ -265,7 +269,7 @@ test("a pause set during preview is rechecked before confirm and leaves the draf
   h = harness({ deps: { messagingForTenantSession: () => ({
     preview: async () => {
       h.preferences.uloReplyPaused = true;
-      return { confirmationId: "conf-1234567890123456789012345678901234567890123" };
+      return { confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor() };
     },
     confirm: async () => { sends += 1; return { state: "verified", messageId: "sent-1" }; },
   }) } });
@@ -281,7 +285,7 @@ test("a pause set during preview is rechecked before confirm and leaves the draf
 
 test("owner session is rechecked after preview and before the ULO provider confirmation", async () => {
   const h = harness({ deps: { messagingForTenantSession: () => ({
-    preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123" }),
+    preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor() }),
     confirm: async () => { throw new Error("Owner approval failure must stop before provider confirm"); },
   }) } });
   await h.service.pollTenant(TENANT);
@@ -302,8 +306,8 @@ test("owner session is rechecked after preview and before the ULO provider confi
   assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
 });
 
-test("a send bound to one conversation refuses another lease, person or newer message, and stays pending", async () => {
-  for (const [preview, sends] of [[{ draftScope: "scope-b", latestMessageId: "m1" }, 0], [{ draftScope: "scope-a", latestMessageId: "m2" }, 0], [{ draftScope: "scope-a", latestMessageId: "m1" }, 1]]) {
+test("a send bound to what the owner saw refuses a newer message or another scope, and stays pending", async () => {
+  for (const [preview, sends] of [[{ draftScope: scopeFor(), latestMessageId: "m2" }, 0], [{ draftScope: scopeFor(), latestMessageId: "m1" }, 1]]) {
     let confirmed = 0;
     const h = harness({ deps: { messagingForTenantSession: () => ({
       preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", ...preview }),
@@ -311,14 +315,101 @@ test("a send bound to one conversation refuses another lease, person or newer me
     }) } });
     await h.service.pollTenant(TENANT);
     const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
-    const decide = h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "edit", body: "Reviewed text.", expected: { draftScope: "scope-a", latestMessageId: "m1" } });
-    if (sends) assert.equal((await decide).state, "sent");
+    const decide = expected => h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "edit", body: "Reviewed text.", expected });
+    await assert.rejects(decide({ draftScope: "another-scope", latestMessageId: "m1" }), { code: "ULO_REPLY_TARGET_CHANGED", status: 409 });
+    const bound = decide({ draftScope: scopeFor(), latestMessageId: "m1" });
+    if (sends) assert.equal((await bound).state, "sent");
     else {
-      await assert.rejects(decide, { code: "ULO_REPLY_TARGET_CHANGED", status: 409 });
+      await assert.rejects(bound, { code: "ULO_REPLY_TARGET_CHANGED", status: 409 });
       assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId: pending.queueId })).state, "pending");
     }
     assert.equal(confirmed, sends);
   }
+});
+
+const SEND_PATHS = [
+  ["signed Grok approve", { hmacAuthorized: true, decision: "approve" }],
+  ["signed Grok edit", { hmacAuthorized: true, decision: "edit", body: "Edited reply." }],
+  ["dashboard approve", { ownerApproval: ownerApprovalFor(TENANT), decision: "approve" }],
+  ["dashboard edit", { ownerApproval: ownerApprovalFor(TENANT), decision: "edit", body: "Edited reply." }],
+];
+
+/** Each way the license's current conversation can differ from the queued one. */
+const MOVED = [
+  ["another lease and conversation", { leaseId: "lease-2", conversationId: "conv-2", uloUserId: "ulo-2" }],
+  ["another conversation on the same lease", { conversationId: "conv-2" }],
+  ["another person in the same conversation", { uloUserId: "ulo-2" }],
+  ["a new lease in the same conversation", { leaseId: "lease-2" }],
+];
+
+test("no send path delivers a queued reply to a license that has moved, and the draft is retired", async () => {
+  for (const [path, input] of SEND_PATHS) for (const [change, moved] of MOVED) {
+    let confirmed = 0;
+    const h = harness({ deps: { messagingForTenantSession: () => ({
+      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor(moved) }),
+      confirm: async () => { confirmed += 1; return { state: "verified", messageId: "sent-1" }; },
+    }) } });
+    await h.service.pollTenant(TENANT);
+    const [{ queueId }] = await h.service.listPendingPublic({ tenantId: TENANT });
+    await assert.rejects(h.service.decide({ tenantId: TENANT, queueId, ...input }), { code: "ULO_REPLY_TARGET_CHANGED", status: 409 }, `${path}: ${change}`);
+    assert.equal(confirmed, 0, `${path}: ${change}`);
+    const row = await h.store.getQueue({ tenantId: TENANT, queueId });
+    assert.deepEqual([row.state, row.rejectReason], ["skipped", "target_changed"], `${path}: ${change}`);
+    assert.equal(h.audits.some(event => event.eventType === "ulo_reply_send_verified"), false);
+    await assert.rejects(h.service.decide({ tenantId: TENANT, queueId, ...input }), { code: "ULO_REPLY_QUEUE_NOT_FOUND" });
+  }
+});
+
+test("a manual Grok draft is bound to the person it was composed for", async () => {
+  let moved = {}, confirmed = 0;
+  const h = harness({ deps: { messagingForTenantSession: () => ({
+    preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor(moved) }),
+    confirm: async () => { confirmed += 1; return { state: "verified", messageId: "sent-1" }; },
+  }) } });
+  const compose = async () => (await h.service.composeManualPublic({ tenantId: TENANT, body: { licenseId: "lic-1", body: "Please update the app." } })).queueId;
+  const stale = await compose();
+  moved = { leaseId: "lease-2", conversationId: "conv-2", uloUserId: "ulo-2" };
+  await assert.rejects(h.service.decide({ tenantId: TENANT, queueId: stale, decision: "approve", hmacAuthorized: true }), { code: "ULO_REPLY_TARGET_CHANGED" });
+  assert.equal(confirmed, 0);
+  moved = {};
+  assert.equal((await h.service.decide({ tenantId: TENANT, queueId: await compose(), decision: "approve", hmacAuthorized: true })).state, "sent");
+  assert.equal(confirmed, 1);
+});
+
+test("a queued conversation that now belongs to another lease is refused before any preview", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  const [{ queueId }] = await h.service.listPendingPublic({ tenantId: TENANT });
+  h.store._queue.get(`${TENANT}:${queueId}`).leaseId = "lease-0";
+  await assert.rejects(h.service.decide({ tenantId: TENANT, queueId, decision: "approve", hmacAuthorized: true }), { code: "ULO_REPLY_TARGET_CHANGED", status: 409 });
+  assert.equal(h.previewCalls.length, 0);
+  assert.equal(h.sendCount(), 0);
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId })).state, "skipped");
+});
+
+test("an unproven recipient is refused, but does not discard the draft", async () => {
+  for (const draftScope of [null, undefined, ""]) {
+    const h = harness({ deps: { messagingForTenantSession: () => ({
+      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope }),
+      confirm: async () => { throw new Error("must not send without a proven recipient"); },
+    }) } });
+    await h.service.pollTenant(TENANT);
+    const [{ queueId }] = await h.service.listPendingPublic({ tenantId: TENANT });
+    await assert.rejects(h.service.decide({ tenantId: TENANT, queueId, decision: "approve", hmacAuthorized: true }), { code: "ULO_REPLY_TARGET_CHANGED" });
+    assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId })).state, "pending");
+  }
+});
+
+test("a license with no current lease is refused and keeps its draft; rejecting always works", async () => {
+  const h = harness({ deps: { messagingForTenantSession: () => ({
+    preview: async () => { throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409); },
+    confirm: async () => { throw new Error("must not send"); },
+  }) } });
+  await h.service.pollTenant(TENANT);
+  const [{ queueId }] = await h.service.listPendingPublic({ tenantId: TENANT });
+  await assert.rejects(h.service.decide({ tenantId: TENANT, queueId, decision: "approve", hmacAuthorized: true }), { code: "MESSAGING_NO_ACTIVE_LEASE" });
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId })).state, "pending");
+  assert.equal((await h.service.decide({ tenantId: TENANT, queueId, decision: "reject", hmacAuthorized: true })).state, "rejected");
 });
 
 test("approve returns queue to pending when messaging fence rejects authorization", async () => {
@@ -344,7 +435,7 @@ test("approve returns queue to pending when messaging fence rejects authorizatio
     requireTenantSession: async () => h.session,
     authorizeAccount: () => {},
     messagingForTenantSession: () => ({
-      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123" }),
+      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor() }),
       confirm: async () => { throw new ProviderError("MESSAGING_AUTHORIZATION_CHANGED", 409); },
     }),
     auditLog: { record: () => {} },
@@ -511,7 +602,7 @@ test("decide refuses approve when a newer outbound message superseded the inboun
     requireTenantSession: async () => h.session,
     authorizeAccount: () => {},
     messagingForTenantSession: () => ({
-      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123" }),
+      preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor() }),
       confirm: async () => ({ state: "verified", messageId: "sent-1" }),
     }),
     auditLog: { record: () => {} },
@@ -759,7 +850,7 @@ test("compose queues manual_grok pending without sending", async () => {
   const h = harness({
     deps: {
       messagingForTenantSession: () => ({
-        preview: async () => { previewCalls += 1; return { confirmationId: "conf-1234567890123456789012345678901234567890123" }; },
+        preview: async () => { previewCalls += 1; return { confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor() }; },
         confirm: async () => ({ state: "verified", messageId: "sent-1" }),
       }),
     },

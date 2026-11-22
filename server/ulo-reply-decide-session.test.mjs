@@ -226,3 +226,50 @@ test("decide approves after tenant refresh lands access expiry in D1 before fenc
   assert.equal((await uloStore.getQueue({ tenantId: tenant.accountId, queueId })).state, "sent");
   assert.equal((await db.prepare("SELECT state FROM messaging_outbox").first()).state, "verified");
 });
+
+test("a license re-leased after its reply was queued: the real messaging layer never reaches the new holder", { skip: sqliteUnavailable ? "node:sqlite unavailable" : false }, async t => {
+  for (const path of ["grok", "dashboard"]) {
+    const db = createSqliteD1();
+    db.exec(readMigrationSql());
+    t.after(() => db.close());
+    const now = () => Date.parse("2026-11-22T13:00:00.000Z");
+    const at = new Date(now()).toISOString();
+    const directory = createD1TenantDirectory({ db, storageKey: STORAGE_KEY, now });
+    await directory.hydrate();
+    const { accountId, organizationId } = directory.provisionForIdentity({ subjectId: "uno-ulo", walletAddress: `0x${"cd".repeat(20)}` });
+    await directory.flush();
+    const session = { tenantId: accountId, organizationId, subjectId: "uno-ulo", origin: ORIGIN, accessToken: "token" };
+    const eligibility = uloUserId => ({ isEligible: true, unoOptedIn: true, uloOptedIn: true, uloUserId });
+    const threads = { "conv-1": { leaseId: "lease-1", uloUserId: "ulo-old" }, "conv-2": { leaseId: "lease-2", uloUserId: "ulo-new" } };
+    const targetOf = conversationId => ({ licenseId: "lic-1", leaseId: threads[conversationId].leaseId, conversationId, eligibility: eligibility(threads[conversationId].uloUserId) });
+    let currentConversation = "conv-1";
+    // The license resolves to its current lease; a conversation ID still reads its own history.
+    const readOwnedMessagingTarget = async (_session, { conversationId } = {}) => targetOf(conversationId ?? currentConversation);
+    const readMessagingConversation = async (_session, target) => ({
+      conversation: { id: target.conversationId, licenseId: "lic-1", unoUserId: "uno-ulo", createdAt: at, updatedAt: at, ...threads[target.conversationId] },
+      messages: [{ id: `in-${target.conversationId}`, conversationId: target.conversationId, senderUserId: threads[target.conversationId].uloUserId, body: "Help?", sentAt: at }],
+      hasMore: false, isArchived: false, myOptIn: true, theirOptIn: true,
+    });
+    const sentTo = [];
+    const store = memoryUloStore(now());
+    const queueId = "r".repeat(43);
+    await store.insertQueue({ tenantId: accountId, queueId, conversationId: "conv-1", licenseId: "lic-1", leaseId: "lease-1", page: 1,
+      inboundMessageId: "in-conv-1", inboundPreview: "Help?", draftBody: "Your reward of $12 was paid.", draftSummary: "summary" });
+    const service = createUloReplyAutomation({
+      store, now, auditLog: null, getPreferences: async () => ({ uloReplyEnabled: true, uloReplyPaused: false }), listPollTenants: async () => [accountId],
+      liveData: { readUnreadMessagingConversationPage: async () => ({ candidates: [] }), readMessagingConversationDirectory: async () => [], readOwnedMessagingTarget, readMessagingConversation },
+      prepareDraft: async () => ({}), requireTenantSession: async () => session, authorizeAccount: () => {},
+      messagingForTenantSession: (_session, sessions) => createDurableLicenseMessaging({
+        now, sessions, readOwnedMessagingTarget, readMessagingConversation, outbox: createD1MessagingOutbox({ db, storageKey: STORAGE_KEY, now }),
+        request: async (_path, options) => { sentTo.push(options.body.leaseId); throw new Error("no provider in this test"); },
+      }),
+      config: uloReplyGlobalConfig({ NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_GROK_BOT_HMAC_SECRET: "secret-" + "x".repeat(40), NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: accountId }),
+    });
+    currentConversation = "conv-2";
+    const authority = path === "grok" ? { hmacAuthorized: true } : { ownerApproval: { tenantId: accountId, assertCurrent: async () => {} } };
+    await assert.rejects(service.decide({ tenantId: accountId, queueId, decision: "approve", ...authority }), { code: "ULO_REPLY_TARGET_CHANGED", status: 409 }, path);
+    assert.deepEqual(sentTo, [], path);
+    assert.equal((await store.getQueue({ tenantId: accountId, queueId })).state, "skipped", path);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM messaging_outbox WHERE state <> 'preview'").first()).n, 0, path);
+  }
+});

@@ -4,7 +4,7 @@ import { dueUloReplyPollSlot } from "./reward-review.mjs";
 import { polishUloReplyDraft } from "./ulo-reply-style.mjs";
 import { extractUloReplyDraftBody } from "./ulo-reply-brain.mjs";
 import { createGrokPreviewPacing, GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE } from "./grok-broadcast-automation.mjs";
-import { assertMessagingEligible, normalizeMessageBody } from "./license-messaging.mjs";
+import { assertMessagingEligible, messagingTargetScope, normalizeMessageBody } from "./license-messaging.mjs";
 import { matchMessagingConversationQuery, parseComposeTarget } from "./ulo-reply-resolve.mjs";
 import { compactUloReplyRecentMessages, outboundAfterInbound, uloReplyThreadState } from "./ulo-reply-thread.mjs";
 
@@ -197,13 +197,29 @@ export function createUloReplyAutomation({
     }
   }
 
+  // The queued lease ended or its conversation now belongs to someone else. The
+  // draft was written for that person, so it can never become sendable again.
+  async function retireChangedTarget(tenantId, queueId) {
+    await store.updateQueue({ tenantId, queueId, patch: { state: "skipped", rejectReason: "target_changed" } });
+  }
+
+  /** Refuses an answered or re-leased draft; returns the exact scope it may be sent to. */
   async function assertQueueStillAnswerable(tenantId, session, item) {
-    const { conversation } = await loadBoundConversation(session, {
+    const { target, conversation } = await loadBoundConversation(session, {
       licenseId: item.licenseId,
       conversationId: item.conversationId,
     });
     const outbound = outboundAfterInbound(conversation?.messages ?? [], session.subjectId, item.inboundMessageId);
-    if (!outbound) return;
+    if (!outbound) {
+      if (target.leaseId !== item.leaseId) {
+        await retireChangedTarget(tenantId, item.queueId);
+        audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: "ULO_REPLY_TARGET_CHANGED" });
+        throw new ProviderError("ULO_REPLY_TARGET_CHANGED", 409);
+      }
+      const scope = conversation ? messagingTargetScope(session, target, conversation) : null;
+      if (!scope) throw new ProviderError("ULO_REPLY_TARGET_INVALID", 409);
+      return scope;
+    }
     await store.updateQueue({
       tenantId,
       queueId: item.queueId,
@@ -457,7 +473,7 @@ export function createUloReplyAutomation({
       throw error;
     }
 
-    await assertQueueStillAnswerable(tenantId, session, item);
+    const queuedScope = await assertQueueStillAnswerable(tenantId, session, item);
 
     const ctx = tenantMessagingSessions(session);
     const messaging = messagingForTenantSession(session, ctx.sessions);
@@ -472,8 +488,15 @@ export function createUloReplyAutomation({
     let preview;
     let confirmed;
     let safeToReturnToPending = true;
+    let targetChanged = false;
     try {
       preview = await messaging.preview(ctx, { licenseId: item.licenseId, page: item.page, body: outbound.trim() });
+      // Preview resolves the license's current lease. It must still be the lease,
+      // conversation and person this draft was queued for, on every send path.
+      if (preview.draftScope !== queuedScope) {
+        targetChanged = typeof preview.draftScope === "string" && !!preview.draftScope;
+        throw new ProviderError("ULO_REPLY_TARGET_CHANGED", 409);
+      }
       // The caller showed the owner one conversation. A different lease, person
       // or latest message since then is not what they approved.
       if (expected && (preview.draftScope !== expected.draftScope || (preview.latestMessageId ?? null) !== expected.latestMessageId)) throw new ProviderError("ULO_REPLY_TARGET_CHANGED", 409);
@@ -485,7 +508,8 @@ export function createUloReplyAutomation({
       if (safeToReturnToPending || error?.code === "MESSAGING_AUTHORIZATION_CHANGED" && error?.status === 409) {
         const current = await store.getQueue({ tenantId, queueId });
         if (current?.state === "sending" && (current.sentMessageId == null || current.sentMessageId === "")) {
-          await store.updateQueue({ tenantId, queueId, patch: { state: "pending" } });
+          if (targetChanged) await retireChangedTarget(tenantId, queueId);
+          else await store.updateQueue({ tenantId, queueId, patch: { state: "pending" } });
         }
       }
       audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error?.code ?? "ULO_REPLY_SEND_FAILED" });
