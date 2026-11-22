@@ -715,7 +715,7 @@ test("abandoned encrypted D1 claims expire across restart without a second reser
   assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
 });
 
-const gatewayModel = "anthropic/claude-haiku-5.5";
+const gatewayModel = "openai/gpt-6-luna";
 async function gatewayHarness(t, { listed = true, gates = {} } = {}) {
   const h = await harness(t, { gatewayToken: async () => "synthetic-oidc", clock: new Date("2026-11-22T12:00:00Z"), messageTime: Date.parse("2026-11-22T10:00:00Z"), ...gates, env: { ...gates.env, SUPPORT_ASSIST_SELF_SERVICE: "1" } });
   h.on = (extra = {}) => h.restart({ NODEHUB_DRAFTS_GATEWAY_ENABLED: "1", NODEHUB_DRAFTS_GATEWAY_TENANT_IDS: listed ? h.tenantId : `acct_${"0".repeat(32)}`, ...extra });
@@ -763,7 +763,7 @@ test("turning the gateway off or changing its model retires a draft before it ca
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
   const preview = () => h.call("/api/licenses/messaging/send/preview", { licenseId: "license-one", page: 1, body: approved.body.data.finalReply, supportRunId: run.runId });
   assert.equal((await preview()).status, 200);
-  h.on({ NODEHUB_DRAFTS_GATEWAY_MODEL: "openai/gpt-6-luna" });
+  h.on({ NODEHUB_DRAFTS_GATEWAY_MODEL: "anthropic/claude-haiku-5.5" });
   const changed = await preview();
   assert.equal(changed.status, 409, JSON.stringify(changed.body)); assert.equal(changed.body.error.code, "LUNA_SETTINGS_CHANGED");
   h.on({ NODEHUB_DRAFTS_GATEWAY_ENABLED: "0" });

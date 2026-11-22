@@ -1,0 +1,96 @@
+{
+  "baselineSource": "f69fa53bac6b7bf3602c32278e2253c1c4d19392",
+  "purpose": "Reply source checks compare clause by clause, declined guarantees are recognized, and the gateway draft default and reasoning follow the live test (docs/drafts-on-gateway.md).",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/support-claim-grounding.mjs",
+    "server/support-gateway.mjs",
+    "server/support-providers/openai-responses.mjs",
+    "server/support-reply-courtesy.mjs",
+    "server/typesafe-jev.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/broadcast-community-production-api.mjs": {
+      "server/support-claim-grounding.mjs": {
+        "before": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1",
+        "after": "1985c6b4fe4d7a654acf4898b1a4edc3bdb3a5664cc519a6c0d6cfe249ae7bee"
+      },
+      "server/support-reply-courtesy.mjs": {
+        "before": "e0920a4f86855bc31532c28e8a72b326dd9b658a28cfad89c1b05682135378e4",
+        "after": "fab1a012cde38fc4d8bf0afb6543d75db3f263fafb66eb7038efb9cc82cebea7"
+      }
+    },
+    "server/cloudflare-worker.mjs": {
+      "server/support-claim-grounding.mjs": {
+        "before": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1",
+        "after": "1985c6b4fe4d7a654acf4898b1a4edc3bdb3a5664cc519a6c0d6cfe249ae7bee"
+      },
+      "server/support-gateway.mjs": {
+        "before": "7955af956e54be227223d93324a42b34c6b6ad153ee6824b143ba2bdbdadb9b3",
+        "after": "fb55a23c5b29b2242ea17d6748e7fc8323f33ed6814568af901ffba7cab19880"
+      },
+      "server/support-providers/openai-responses.mjs": {
+        "before": "bfddb60f2e2595ff932e6030d0e975cd778ec7ceca102c881caeadd0557b2a07",
+        "after": "a16a7532d4fd5c813b117dd3dfc1ec12431ee8e9593619cf2b6285e8002ab268"
+      },
+      "server/support-reply-courtesy.mjs": {
+        "before": "e0920a4f86855bc31532c28e8a72b326dd9b658a28cfad89c1b05682135378e4",
+        "after": "fab1a012cde38fc4d8bf0afb6543d75db3f263fafb66eb7038efb9cc82cebea7"
+      },
+      "server/typesafe-jev.mjs": {
+        "before": "d34b15714862c40496e322252347dee2909c80b48d0e4f8b6cdd32fd8613b10b",
+        "after": "11c0da0ec9ff5da711d4a1100c155c8f5cf64046ff6605bb4c65482dabf14d2f"
+      }
+    },
+    "server/owner-context72-community-worker.mjs": {
+      "server/support-claim-grounding.mjs": {
+        "before": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1",
+        "after": "1985c6b4fe4d7a654acf4898b1a4edc3bdb3a5664cc519a6c0d6cfe249ae7bee"
+      },
+      "server/support-reply-courtesy.mjs": {
+        "before": "e0920a4f86855bc31532c28e8a72b326dd9b658a28cfad89c1b05682135378e4",
+        "after": "fab1a012cde38fc4d8bf0afb6543d75db3f263fafb66eb7038efb9cc82cebea7"
+      },
+      "server/typesafe-jev.mjs": {
+        "before": "d34b15714862c40496e322252347dee2909c80b48d0e4f8b6cdd32fd8613b10b",
+        "after": "11c0da0ec9ff5da711d4a1100c155c8f5cf64046ff6605bb4c65482dabf14d2f"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/support-claim-grounding.mjs": {
+        "before": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1",
+        "after": "1985c6b4fe4d7a654acf4898b1a4edc3bdb3a5664cc519a6c0d6cfe249ae7bee"
+      },
+      "server/support-reply-courtesy.mjs": {
+        "before": "e0920a4f86855bc31532c28e8a72b326dd9b658a28cfad89c1b05682135378e4",
+        "after": "fab1a012cde38fc4d8bf0afb6543d75db3f263fafb66eb7038efb9cc82cebea7"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/support-claim-grounding.mjs": {
+        "before": "ea0cc199930458f99f2a72bbdf04355706ad3b69b0153aad0f9ae0df11e801c1",
+        "after": "1985c6b4fe4d7a654acf4898b1a4edc3bdb3a5664cc519a6c0d6cfe249ae7bee"
+      },
+      "server/support-gateway.mjs": {
+        "before": "7955af956e54be227223d93324a42b34c6b6ad153ee6824b143ba2bdbdadb9b3",
+        "after": "fb55a23c5b29b2242ea17d6748e7fc8323f33ed6814568af901ffba7cab19880"
+      },
+      "server/support-providers/openai-responses.mjs": {
+        "before": "bfddb60f2e2595ff932e6030d0e975cd778ec7ceca102c881caeadd0557b2a07",
+        "after": "a16a7532d4fd5c813b117dd3dfc1ec12431ee8e9593619cf2b6285e8002ab268"
+      },
+      "server/support-reply-courtesy.mjs": {
+        "before": "e0920a4f86855bc31532c28e8a72b326dd9b658a28cfad89c1b05682135378e4",
+        "after": "fab1a012cde38fc4d8bf0afb6543d75db3f263fafb66eb7038efb9cc82cebea7"
+      },
+      "server/typesafe-jev.mjs": {
+        "before": "d34b15714862c40496e322252347dee2909c80b48d0e4f8b6cdd32fd8613b10b",
+        "after": "11c0da0ec9ff5da711d4a1100c155c8f5cf64046ff6605bb4c65482dabf14d2f"
+      }
+    }
+  }
+}

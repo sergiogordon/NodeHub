@@ -17,12 +17,15 @@ export const GATEWAY_RESPONSES_URL = `${GATEWAY_ORIGIN}/v1/responses`;
  *
  * `strictSchema`: the provider's decoder accepts `pattern` and array bounds.
  * The server enforces the same limits on every answer either way.
+ * `reasoning`: at "low", Haiku spent nearly all 2,200 output tokens thinking and
+ * the reply was cut off (live test, 2026-11-22).
  */
 export const GATEWAY_DRAFT_MODELS = Object.freeze({
-  "anthropic/claude-haiku-5.5": Object.freeze({ strictSchema: false }),
-  "openai/gpt-6-luna": Object.freeze({ strictSchema: true }),
+  "anthropic/claude-haiku-5.5": Object.freeze({ strictSchema: false, reasoning: "none" }),
+  "openai/gpt-6-luna": Object.freeze({ strictSchema: true, reasoning: "low" }),
 });
-export const GATEWAY_DEFAULT_DRAFT_MODEL = "anthropic/claude-haiku-5.5";
+/** Luna followed the citation rules in live tests; Haiku did not (docs/drafts-on-gateway.md). */
+export const GATEWAY_DEFAULT_DRAFT_MODEL = "openai/gpt-6-luna";
 
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
 const failure = (code, status) => Object.assign(new Error(code), { code, status });
