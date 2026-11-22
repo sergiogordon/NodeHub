@@ -9,6 +9,8 @@
  * binding, or any D1 error throws, and the caller fails closed.
  */
 
+/** An end this recent by the agent may be newer than the lease read that led here. */
+const AGENT_FRESH_END_MS = 24 * 3600_000;
 const LIVE_DISPATCH = new Set(["dispatching", "revoked", "unconfirmed"]);
 
 function unavailable() {
@@ -48,10 +50,17 @@ export function createD1GrokStaleRevokeStore({ db }) {
      * dispatch for the same lease already exists and the caller must not send.
      */
     async recordAttempt({ attemptId, tokenDigest, tenantId, licenseId, leaseRef, state, reason, at }) {
+      // A dispatch also needs the NodeHub agent's ledger to be clear for this
+      // license (migration 0067). The same statement decides both, and the
+      // agent's own claim checks this table, so only one path can hold it.
+      const dispatch = state === "dispatching";
       const result = await db.prepare(
         `INSERT INTO grok_stale_revoke_attempts (attempt_id, token_digest, tenant_id, license_id, lease_ref, state, reason, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-      ).bind(attemptId, tokenDigest, tenantId, licenseId, leaseRef ?? null, state, reason ?? null, at, at).run();
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${dispatch
+    ? "NOT EXISTS (SELECT 1 FROM agent_lease_attempts a WHERE a.account_id = ? AND a.license_id = ? AND (a.state IN ('dispatching', 'unconfirmed') OR a.state = 'revoked' AND a.updated_at > ?))"
+    : "1 = 1"} ON CONFLICT DO NOTHING`,
+      ).bind(attemptId, tokenDigest, tenantId, licenseId, leaseRef ?? null, state, reason ?? null, at, at,
+        ...(dispatch ? [tenantId, licenseId, Date.parse(at) - AGENT_FRESH_END_MS] : [])).run();
       return Number(result?.meta?.changes) === 1;
     },
     async finishAttempt({ attemptId, state, reason, at }) {

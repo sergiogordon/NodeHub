@@ -8,10 +8,13 @@ import { Button } from "../../src/components/ui/button";
 import type { DashboardPage } from "../../src/lib/dashboard-pages";
 import { agentErrorText, isStaleConversation } from "./api";
 import { ApprovalCard } from "./approval-card";
+import { LeaseReportCard } from "./lease-report-card";
+import { LeaseRevokeCard } from "./lease-revoke-card";
+import { QuestionCard } from "./question-card";
 import { AgentMarkdown } from "./markdown";
-import { followUps, suggestionsFor, type Suggestion } from "./suggestions";
+import { followUps, suggestionsFor, type Capabilities, type Suggestion } from "./suggestions";
 
-export type ChatActivity = "idle" | "working" | "approval";
+export type ChatActivity = "idle" | "working" | "approval" | "question";
 const MAX = 4000;
 const LABELS: Record<string, [string, string]> = {
   get_overview: ["Reading your overview", "Read your overview"], search_licenses: ["Searching licenses", "Searched licenses"], get_license: ["Opening a license", "Opened a license"],
@@ -22,7 +25,10 @@ const LABELS: Record<string, [string, string]> = {
   read_conversation: ["Reading a conversation", "Read a conversation"], get_reward_review: ["Reading reward review", "Read reward review"], list_license_passes: ["Reading License Pass", "Read License Pass"],
   get_automation_status: ["Checking automations", "Checked automations"], list_reply_queue: ["Reading queued drafts", "Read queued drafts"], search_knowledge: ["Checking your policies", "Checked your policies"],
   prepare_reply: ["Preparing a reply", "Prepared a reply"], prepare_queue_reply: ["Preparing a decision", "Prepared a decision"], send_prepared_action: ["Waiting for you", "Asked for your approval"],
+  survey_inactive_licenses: ["Counting quiet licenses", "Counted quiet licenses"], check_inactive_licenses: ["Checking licenses for activity", "Checked licenses for activity"], get_inactive_report: ["Reading the inactive report", "Read the inactive report"],
+  prepare_lease_revoke: ["Preparing a list of leases", "Prepared a list of leases"], revoke_approved_leases: ["Waiting for you", "Asked for your approval"], ask_question: ["Asking you", "Asked you"],
 };
+const ACTIVE = ["streaming", "requested", "running", "blocked", "approval"];
 type Part = EveMessage["parts"][number];
 type ToolPart = Extract<Part, { type: "tool" }>;
 
@@ -32,7 +38,7 @@ function toolFailed(part: ToolPart) {
 
 function ToolLine({ part }: { part: ToolPart }) {
   const [doing, done] = LABELS[part.name] ?? ["Working", "Worked"];
-  const running = ["streaming", "requested", "running", "blocked", "approval"].includes(part.state);
+  const running = ACTIVE.includes(part.state);
   const failed = toolFailed(part);
   const ended = part.state === "cancelled" ? "Stopped" : part.state === "rejected" ? "Not done" : failed ? `${done} · couldn’t finish` : done;
   return <p className="agent-tool" data-failed={failed || undefined}>
@@ -41,11 +47,13 @@ function ToolLine({ part }: { part: ToolPart }) {
   </p>;
 }
 
-export function AgentChat({ sessionId, initialDraft = "", page, writes, visible, greeting, onSession, onActivity, onNewConversation, onTurnEnd }: {
+export function AgentChat({ sessionId, initialDraft = "", page, writes, leaseReview = false, leaseRevoke = false, visible, greeting, onSession, onActivity, onNewConversation, onTurnEnd }: {
   sessionId: string | null;
   initialDraft?: string;
   page: DashboardPage;
   writes: boolean;
+  leaseReview?: boolean;
+  leaseRevoke?: boolean;
   visible: boolean;
   greeting: string;
   onSession: (sessionId: string) => void;
@@ -75,8 +83,9 @@ export function AgentChat({ sessionId, initialDraft = "", page, writes, visible,
   const open = useMemo(() => openInteractions(agent.view).filter(item => item.request.kind !== "sign-in"), [agent.view]);
   const openIds = useMemo(() => new Set(open.map(item => item.interactionId)), [open]);
   const approvalOpen = open.length > 0;
+  const questionOnly = approvalOpen && open.every(item => item.request.kind === "question");
   const working = sending || turn !== undefined && !approvalOpen;
-  useEffect(() => { onActivity(approvalOpen ? "approval" : working ? "working" : "idle"); }, [approvalOpen, working, onActivity]);
+  useEffect(() => { onActivity(questionOnly ? "question" : approvalOpen ? "approval" : working ? "working" : "idle"); }, [approvalOpen, questionOnly, working, onActivity]);
 
   const send = useCallback(async (text: string) => {
     const message = text.trim();
@@ -96,7 +105,7 @@ export function AgentChat({ sessionId, initialDraft = "", page, writes, visible,
     event.preventDefault();
     void send(draft);
   };
-  const answer = async (interactionId: string, optionId: string) => { await agent.respond([{ interactionId, optionId }]); };
+  const answer = async (interactionId: string, choice: string | { optionId?: string; text?: string }) => { await agent.respond([{ interactionId, ...(typeof choice === "string" ? { optionId: choice } : choice) }]); };
 
   // Grow with the text, up to a third of the panel.
   useLayoutEffect(() => {
@@ -129,9 +138,11 @@ export function AgentChat({ sessionId, initialDraft = "", page, writes, visible,
   const error = sendError ?? (agent.error ? { text: agentErrorText(agent.error), stale: isStaleConversation(agent.error), retry: null } : null);
   const lastAssistant = [...messages].reverse().find(message => message.role === "assistant");
   const usedTools = useMemo(() => (lastAssistant?.parts ?? []).flatMap(part => part.type === "tool" ? [part.name] : []), [lastAssistant]);
-  const starters = suggestionsFor(page, writes);
-  const next = !working && !approvalOpen && !error && messages.length > 0 ? followUps(usedTools, writes) : [];
-  const status = resuming ? "Loading the conversation" : approvalOpen ? "The agent needs your approval" : working ? "The agent is working" : "";
+  const capabilities: Capabilities = { writes, leaseReview, leaseRevoke };
+  const starters = suggestionsFor(page, capabilities);
+  const next = !working && !approvalOpen && !error && messages.length > 0 ? followUps(usedTools, capabilities) : [];
+  const revokeRunning = !approvalOpen && turn !== undefined && (lastAssistant?.parts ?? []).some(part => part.type === "tool" && part.name === "revoke_approved_leases" && ACTIVE.includes(part.state));
+  const status = resuming ? "Loading the conversation" : questionOnly ? "The agent has a question for you" : approvalOpen ? "The agent needs your approval" : revokeRunning ? "The agent is ending leases" : working ? "The agent is working" : "";
 
   const choose = (item: Suggestion) => void send(item.prompt);
   const empty = messages.length === 0 && !resuming;
@@ -142,7 +153,7 @@ export function AgentChat({ sessionId, initialDraft = "", page, writes, visible,
       {empty && !error && <div className="agent-empty">
         <p className="agent-empty-title">{greeting}</p>
         <p className="agent-muted">Ask about licenses, rewards and messages{writes ? ", or have me prepare a reply for you to approve" : ""}.</p>
-        <ul className="agent-suggestions" aria-label="Suggestions">{starters.map(item => <li key={item.label}><button type="button" onClick={() => choose(item)} disabled={sending}><span>{item.label}</span>{item.kind === "do" && <span className="agent-kind">Asks before sending</span>}</button></li>)}</ul>
+        <ul className="agent-suggestions" aria-label="Suggestions">{starters.map(item => <li key={item.label}><button type="button" onClick={() => choose(item)} disabled={sending}><span>{item.label}</span>{item.kind === "do" && <span className="agent-kind">{item.note ?? "Asks before sending"}</span>}</button></li>)}</ul>
       </div>}
       {messages.map(message => {
         if (message.role === "user") {
@@ -154,10 +165,17 @@ export function AgentChat({ sessionId, initialDraft = "", page, writes, visible,
         return <div key={message.id} className="agent-reply"><span className="sr-only">Agent: </span>{message.parts.map((part, index) => {
           if (part.type === "text") return part.text ? <AgentMarkdown key={part.id ?? index} text={part.text} /> : null;
           if (part.type === "interaction") {
-            const isOpen = openIds.has(part.interactionId);
-            return <div key={part.interactionId} className="agent-approval"><p>{part.request.prompt}</p>{isOpen && <div className="agent-approval-actions">{part.request.options?.map((option, i) => <Button key={option.id} size="sm" variant={i === 0 ? "default" : "outline"} disabled={resuming} onClick={() => void answer(part.interactionId, option.id)}>{option.label}</Button>)}</div>}</div>;
+            if (part.request.kind === "sign-in") return <div key={part.interactionId} className="agent-approval"><p>{part.request.prompt}</p></div>;
+            return <QuestionCard key={part.interactionId} interaction={part} open={openIds.has(part.interactionId)} resuming={resuming} onAnswer={choice => answer(part.interactionId, choice)} />;
           }
           if (part.type !== "tool") return null;
+          const args = part.input && typeof part.input === "object" ? part.input as { reviewId?: unknown; actionId?: unknown } : {};
+          if (part.name === "check_inactive_licenses" && typeof args.reviewId === "string") return <LeaseReportCard key={part.callId} reviewId={args.reviewId} active={ACTIVE.includes(part.state)} visible={visible} />;
+          if (part.name === "revoke_approved_leases" && typeof args.actionId === "string" && part.interaction) {
+            const interactionId = part.interaction.interactionId;
+            return <LeaseRevokeCard key={part.callId} actionId={args.actionId} callState={part.state} open={openIds.has(interactionId)} resuming={resuming} visible={visible} onAnswer={decision => answer(interactionId, decision)} />;
+          }
+          if (part.interaction && part.name !== "send_prepared_action") return <QuestionCard key={part.callId} interaction={part.interaction} open={openIds.has(part.interaction.interactionId)} resuming={resuming} onAnswer={choice => answer(part.interaction!.interactionId, choice)} />;
           const actionId = part.name === "send_prepared_action" && part.input && typeof part.input === "object" ? (part.input as { actionId?: unknown }).actionId : undefined;
           if (typeof actionId === "string" && part.interaction) {
             const interactionId = part.interaction.interactionId;
@@ -177,7 +195,8 @@ export function AgentChat({ sessionId, initialDraft = "", page, writes, visible,
     {!atEnd && messages.length > 0 && <button type="button" className="agent-jump" onClick={() => setAtEnd(true)} aria-label="Jump to the latest message"><ArrowDown size={16} aria-hidden="true" /></button>}
     <p className="sr-only" role="status">{status}</p>
     <form className="agent-composer" onSubmit={submit}>
-      {approvalOpen && <p className="agent-composer-note">Sending a message now cancels the approval above.</p>}
+      {approvalOpen && <p className="agent-composer-note">{questionOnly ? "Sending a message now answers or cancels the question above." : "Sending a message now cancels the approval above."}</p>}
+      {revokeRunning && <p className="agent-composer-note">Sending a message now pauses ending leases. Ask to continue afterwards.</p>}
       <div className="agent-composer-box">
         <textarea ref={input} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onKeyDown} rows={1} maxLength={MAX} disabled={resuming} placeholder={resuming ? "Loading…" : "Ask about your account"} aria-label="Message the agent" enterKeyHint="send" autoComplete="off" />
         {turn !== undefined && !draft.trim()

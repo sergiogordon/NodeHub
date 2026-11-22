@@ -2,14 +2,38 @@
 export type AgentModel = { id: string; label: string; note: string };
 export type AgentStatus =
   | { available: false }
-  | { available: true; ownerKey: string; writes: boolean; waiting: number; model: string; models: AgentModel[]; limits: { turnsToday: number; dailyTurns: number; monthUsd: number; monthlyUsd: number } };
+  | { available: true; ownerKey: string; writes: boolean; leaseReview?: boolean; leaseRevoke?: boolean; waiting: number; model: string; models: AgentModel[]; limits: { turnsToday: number; dailyTurns: number; monthUsd: number; monthlyUsd: number } };
 export type AgentConversation = { sessionId: string; title: string; updatedAt: number; createdAt: number };
 export type ActionState = "prepared" | "approved" | "rejected" | "executing" | "verified" | "unconfirmed" | "failed" | "expired";
 export type AgentAction = {
-  id: string; kind: "message_reply" | "queue_reply"; state: ActionState; digest: string; summary: string;
+  id: string; kind: "message_reply" | "queue_reply" | "lease_revoke"; state: ActionState; digest: string; summary: string;
   recipient: string | null; licenseId: string | null; decision: "send" | "reject" | null; body: string | null;
   replyingTo: { text: string; sentAt: string | null } | null; expiresAt: string; reason: string | null;
+  leases?: LeaseBatch | null;
 };
+
+export type HeldReason = { reason: string; label: string | null; count: number };
+export type LeaseReview = {
+  reviewId: string; state: "surveyed" | "checking" | "complete" | "failed" | string; reason: string | null; windowDays: number; asOf: string | null;
+  criteria: { definition: string; meaning: string } | null;
+  totalLicenses: number | null; leased: number | null; checked: number; toCheck: number; eligible: number;
+  held: { reason: string; label: string; count: number }[];
+  history: { since: string | null; days: number | null; controls: number; proven?: boolean } | null;
+  completedAt: string | null; fresh: boolean; retryAfterMs: number; pause: string | null; help?: string;
+};
+export type LeaseItem = {
+  licenseId: string; name: string | null; verdict: string | null; label: string | null; proof: string | null;
+  lastCheckIn: string | null; leaseStart: string | null; leaseEnd: string | null; claimed: unknown; groups: unknown;
+  daysObserved: number | null; daysOnline: number | null; earnedMicros: string | number | null;
+};
+export type LeaseBatch = {
+  reviewId: string; count: number; eligible: number; windowDays: number; rule: string | null; caution: string | null; checkedInRecently: number; phrase: string;
+  state: "proposed" | "running" | "finished" | "stopped" | string; reason: string | null;
+  counts: Partial<Record<"queued" | "dispatching" | "revoked" | "failed" | "skipped" | "already_ended" | "unconfirmed", number>>;
+  reasons: HeldReason[];
+  left?: number; done?: boolean;
+};
+export type LeaseRevokeItem = { licenseId: string; state: string; reason: string | null; label: string | null; name: string | null; lastCheckIn: string | null; leaseEnd: string | null };
 
 export class AgentApiError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code); }
@@ -29,7 +53,11 @@ export const getAgentStatus = (signal?: AbortSignal) => call<AgentStatus>("statu
 export const getConversations = (signal?: AbortSignal) => call<{ conversations: AgentConversation[] }>("conversations", { signal }).then(data => data.conversations);
 export const setAgentModel = (model: string) => call<{ model: string }>("settings", { method: "POST", body: JSON.stringify({ model }) });
 export const getAction = (id: string, signal?: AbortSignal) => call<AgentAction>(`actions/${encodeURIComponent(id)}`, { signal });
-export const decideAction = (id: string, decision: "approve" | "reject", digest: string) => call<AgentAction>(`actions/${encodeURIComponent(id)}/decision`, { method: "POST", body: JSON.stringify({ decision, digest }) });
+export const decideAction = (id: string, decision: "approve" | "reject", digest: string, acknowledgement?: string) => call<AgentAction>(`actions/${encodeURIComponent(id)}/decision`, { method: "POST", body: JSON.stringify(acknowledgement === undefined ? { decision, digest } : { decision, digest, acknowledgement }) });
+export const getLeaseReview = (id: string, signal?: AbortSignal) => call<LeaseReview>(`lease-reviews/${encodeURIComponent(id)}`, { signal });
+export const getLeaseReviewItems = (id: string, after: string | null, signal?: AbortSignal) => call<{ items: LeaseItem[]; next: string | null }>(`lease-reviews/${encodeURIComponent(id)}/items${after ? `/${encodeURIComponent(after)}` : ""}`, { signal });
+export const getLeaseRevokeList = (id: string, after: number | null, signal?: AbortSignal) => call<{ items: LeaseRevokeItem[]; next: number | null }>(`actions/${encodeURIComponent(id)}/list${after === null ? "" : `/${after}`}`, { signal });
+export const stopAction = (id: string) => call<AgentAction>(`actions/${encodeURIComponent(id)}/stop`, { method: "POST", body: "{}" });
 export async function endConversation(sessionId: string) {
   const response = await fetch(`/eve/v1/session/${encodeURIComponent(sessionId)}/end`, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}" });
   if (!response.ok && response.status !== 404 && response.status !== 409) throw new AgentApiError("AGENT_REQUEST_FAILED", response.status);
@@ -51,6 +79,10 @@ const MESSAGES: Record<string, string> = {
   AGENT_ACTION_ALREADY_DECIDED: "This was already decided.",
   AGENT_ACTION_CHANGED: "This action changed. Ask the agent to prepare it again.",
   AGENT_WRITES_DISABLED: "Sending is switched off right now.",
+  AGENT_PHRASE_REQUIRED: "The confirmation text didn’t match. Type it exactly as shown.",
+  AGENT_LEASE_REVOKE_DISABLED: "Ending leases is switched off right now.",
+  AGENT_LEASE_REVIEW_UNAVAILABLE: "Inactive-license reports aren’t available right now.",
+  AGENT_REVIEW_NOT_FOUND: "This report is no longer available. Ask the agent to run it again.",
 };
 const STALE = new Set(["AGENT_SESSION_NOT_FOUND", "session_not_active", "session_stranded", "session_expired"]);
 export function agentErrorCode(error: unknown): string {

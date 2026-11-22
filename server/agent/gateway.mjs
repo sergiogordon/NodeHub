@@ -12,6 +12,8 @@ import { AGENT_MESSAGE_MAX } from "./config.mjs";
 const SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const IDEMPOTENCY = /^[A-Za-z0-9_.:-]{1,256}$/;
 const INTERACTION_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
+// A question's options are identified by their own words.
+const OPTION_ID = /^[^\u0000-\u001f\u007f]{1,200}$/;
 const PAGE = /^[A-Za-z ]{1,40}$/;
 const LICENSE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CODE = /^[A-Z0-9_]{1,64}$/;
@@ -66,7 +68,7 @@ function answers(value) {
     if (!answer || typeof answer !== "object" || !INTERACTION_ID.test(answer.interactionId ?? "")) throw fail("AGENT_ANSWER_INVALID", 400);
     const clean = { interactionId: answer.interactionId };
     if (answer.optionId !== undefined) {
-      if (!INTERACTION_ID.test(answer.optionId)) throw fail("AGENT_ANSWER_INVALID", 400);
+      if (typeof answer.optionId !== "string" || !OPTION_ID.test(answer.optionId)) throw fail("AGENT_ANSWER_INVALID", 400);
       clean.optionId = answer.optionId;
     }
     if (answer.text !== undefined) clean.text = messageText(answer.text);
