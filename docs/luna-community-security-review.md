@@ -110,12 +110,12 @@ customer outreach or paid provider call was performed.
   secret scan and client artifact audit passed. Log:
   `/tmp/nodehub-combined-verify-release-candidate.log`. Public upstream audits were excluded.
 - Community browser: **46 checks**, four widths, zero browser errors or sends.
-  [Report](luna-community-evidence/community-report.json).
+  [Report](archive/luna-community-evidence/community-report.json).
 - Production text-only browser: **3 workflows**, four widths, complete **58,292
   byte Markdown guide / 10 reviewed blocks**, zero extraction/model calls.
-  [Report](luna-community-evidence/text-only-report.json),
-  [375px](luna-community-evidence/knowledge-375.png),
-  [1440px](luna-community-evidence/knowledge-1440.png).
+  [Report](archive/luna-community-evidence/text-only-report.json),
+  [375px](archive/luna-community-evidence/knowledge-375.png),
+  [1440px](archive/luna-community-evidence/knowledge-1440.png).
 - Existing optional binary-profile browser: 8 workflows, four widths, all
   provider adapters synthetic. This does not enable binary processing.
 - Independent initial follow-up review passed 88 cases, then exact-head review

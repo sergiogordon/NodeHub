@@ -25,19 +25,19 @@ The focused application/security review binds **aba954b43dd7ebbc4838736b685c3536
 its full reviewed tree is **c78b8ae4b8e00c0d46478b4952563671c955638d**.
 The prior scoped access review remains historical at f1a52244; its runtime gates
 and configuration are unchanged. Current tests and local CPU observations are in
-[audience optimization evidence](luna-community-evidence/audience-capacity-optimization.json).
+[audience optimization evidence](archive/luna-community-evidence/audience-capacity-optimization.json).
 Earlier bounded CPU/workflow measurements bind **3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47**
 and remain historical estimates, not billed production CPU or a measurement of the new gate.
 Main baseline is **072d17efa426de2de72962aceab39f2e162be71c**.
 
-The published [pilot decision](luna-community-evidence/free-pilot/decision.md),
-[checked repeated evidence](luna-community-evidence/free-pilot/summary.json) and
-[source/migration inventory](luna-community-evidence/free-pilot/release-inventory.json)
+The published [pilot decision](archive/luna-community-evidence/free-pilot/decision.md),
+[checked repeated evidence](archive/luna-community-evidence/free-pilot/summary.json) and
+[source/migration inventory](archive/luna-community-evidence/free-pilot/release-inventory.json)
 cover one synthetic authenticated owner and the complete preserved CCV archive.
 Three runs passed 1,113 timed requests, 27 mocked replies, source preservation and
 recovery; 38 focused safeguards passed. The earlier application passed 1,445
 application + 131 script tests and 135 independent review tests. The replacement review-gate evidence is recorded in
-[owner-review verification](luna-community-evidence/owner-review-access.json).
+[owner-review verification](archive/luna-community-evidence/owner-review-access.json).
 A documentation child does not itself constitute a deployed candidate or billed CPU pass.
 Complete local BFF timings still vary above 10ms. Keep evaluation paused until
 Mac releases this exact reviewed replacement under its existing authority and

@@ -200,14 +200,14 @@ feature or an enablement. Identical changes can be reconciled when #60 merges.
 - Cloudflare staging bundle dry-run passed. It was a local `--dry-run`, not a
   deployment, remote migration or proof of production CPU performance.
 
-Browser evidence: [report](community-manager-evidence/report.json),
-[375px](community-manager-evidence/community-375.png),
-[768px](community-manager-evidence/community-768.png),
-[1280px](community-manager-evidence/community-1280.png),
-[1440px](community-manager-evidence/community-1440.png),
-[mobile settings](community-manager-evidence/community-settings-375.png),
-[desktop settings](community-manager-evidence/community-settings-1280.png),
-[dark mobile](community-manager-evidence/community-dark-375.png).
+Browser evidence: [report](archive/community-manager-evidence/report.json),
+[375px](archive/community-manager-evidence/community-375.png),
+[768px](archive/community-manager-evidence/community-768.png),
+[1280px](archive/community-manager-evidence/community-1280.png),
+[1440px](archive/community-manager-evidence/community-1440.png),
+[mobile settings](archive/community-manager-evidence/community-settings-375.png),
+[desktop settings](archive/community-manager-evidence/community-settings-1280.png),
+[dark mobile](archive/community-manager-evidence/community-dark-375.png).
 Run `npm run test:messages:community-browser` with the installed Playwright
 module and Chromium executable (override `PLAYWRIGHT_MODULE` and
 `PLAYWRIGHT_EXECUTABLE` where needed). All provider data is synthetic.

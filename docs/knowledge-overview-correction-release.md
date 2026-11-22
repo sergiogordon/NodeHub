@@ -12,7 +12,7 @@ Application tree: `c9b214352173b259bd29f2aa576a8d634ba829bd`.
 Its preceding Knowledge commit is `8b58d8706e2f3a48cf297b1a64556153f737a5c8`.
 The exact final docs-only child head and tree are recorded in the PR handoff;
 compare them before using the existing authenticated GitHub source route.
-The [correction inventory](luna-community-evidence/knowledge-overview-corrections.json)
+The [correction inventory](archive/luna-community-evidence/knowledge-overview-corrections.json)
 binds every changed source file, browser report and preserved application object.
 
 ## Knowledge workflow
