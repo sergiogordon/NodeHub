@@ -47,11 +47,16 @@ function benignTimelineForm(clause) {
 }
 const PROVIDER_WAIT = /\b(?:before|after|until)\b[^.!?\n]*\b(?:payment|payout|rewards?|withdrawal|account)\b/i;
 const DECLINE_START = /^(?:(?:i|we)\s+)?(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\s+(?:guarantee|promise)\s+(?:that\s+)?/i;
+// The approved reward wording, as a whole clause with nothing after it.
+const NO_GUARANTEE = /^there (?:are|is) no guaranteed (?:rewards?|earnings|income|reward amounts?|amounts?)[.,!]?$/i;
 function declinedAssertion(clause) {
+  if (NO_GUARANTEE.test(clause)) return true;
   const start = clause.match(DECLINE_START);
   if (!start || !NEGATED_GUARD.test(clause)) return false;
   const complement = clause.slice(start[0].length).replace(/[.!]$/, "").trim();
-  return Boolean(complement) && /^[\p{L}\p{N}\s'\u2019-]+$/u.test(complement)
+  // A declined amount may be a dollar figure; a second "you will" is a promise.
+  return Boolean(complement) && /^(?:[\p{L}\p{N}\s'\u2019-]|\$(?=\d))+$/u.test(complement)
+    && (complement.match(/\byou(?:['\u2019]ll| will)\b/giu)?.length ?? 0) <= 1
     && !/--|\s-\s|\b(?:and|but|because|although|though|since|once|after|before|until|while|when|where|which|who|whose|that|unless|except|whereas|yet|so|however|therefore|thus|nevertheless|despite|without)\b/i.test(complement);
 }
 function replyClauses(reply) {

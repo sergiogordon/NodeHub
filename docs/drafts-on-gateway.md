@@ -15,7 +15,7 @@ keeps its Luna settings. A listed account never falls back to an OpenAI key.
 | --- | --- |
 | `NODEHUB_DRAFTS_GATEWAY_ENABLED` | `1` to turn it on |
 | `NODEHUB_DRAFTS_GATEWAY_TENANT_IDS` | Comma-separated `acct_…` ids |
-| `NODEHUB_DRAFTS_GATEWAY_MODEL` | Optional. One of `GATEWAY_DRAFT_MODELS` in `server/support-gateway.mjs`; default `anthropic/claude-haiku-5.5`. An unknown id turns drafting off |
+| `NODEHUB_DRAFTS_GATEWAY_MODEL` | Optional. One of `GATEWAY_DRAFT_MODELS` in `server/support-gateway.mjs`; default `openai/gpt-6-luna`. An unknown id turns drafting off |
 
 None is a secret. Requests use the Function's short-lived Vercel OIDC token, so
 there is no key to store. The Cloudflare Worker has no such token and cannot
@@ -45,6 +45,23 @@ be approved or sent. A draft already in the ULO queue carries no revision (the
 same as with an owner's key): it stays there for a person to approve or reject.
 Changing these settings stops new queued drafts, not existing ones.
 
+## Live test, 2026-11-22
+
+Synthetic messages only, about five cents in total. The runs predate the final list-number fix. The transport worked on
+both models and every response confirmed zero data retention.
+
+- Before the reply-check fix: no usable draft in 14 runs on either model.
+- `anthropic/claude-haiku-5.5`: with reasoning at "low" it used up its output on
+  thinking; with reasoning off it added sentences no source states. No usable
+  draft in 12 runs after the fix. It stays selectable, not the default.
+- `openai/gpt-6-luna`: 2 or 3 usable drafts of 6 per run after the fix (set-up,
+  low rewards, uptime sometimes). Withdrawal status and "which SIM should I buy"
+  were refused each time and go to a person.
+
+A refused draft leaves the owner to write the reply. No accepted draft was seen with
+an unsupported fact. This is a small sample with no account evidence
+or owner knowledge.
+
 ## Release
 
 1. Merge, let Verify pass on the `main` commit, promote that Vercel deployment.
@@ -59,3 +76,13 @@ Not done here: the Luna settings page and wording, community replies, knowledge
 image extraction, and removing the OpenAI path (after the Worker rollback is
 retired). Internal names such as the `luna_*` tables and `luna-knowledge-v1` stay:
 the latter is part of an encryption key derivation.
+
+## Reply checks
+
+`server/support-claim-grounding.mjs` compares each sentence with the cited source
+clause by clause. It used to compare a claim with a whole policy, which refused
+ordinary guidance (20 of 22 policies contain a word such as "not") and let an
+invented sentence ride along with a supported one. Support must now be local,
+agree in polarity, and include every number. `server/support-claim-relevance.test.mjs`
+holds the sweep over the real policies, as written and flattened to one line as
+the engine sends them. It is still word matching, so a person reviews every draft.
