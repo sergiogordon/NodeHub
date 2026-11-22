@@ -25,7 +25,7 @@ const SYSTEM_PAGES = [
   { name: "Bridge", href: "#/bridge", description: "Transfers and assets moving between networks." },
   { name: "Account", href: "#/account", description: "Your NodeHub account, current plan, and usage." },
   { name: "Billing", href: "#/billing", description: "Subscription status, invoices, and secure billing actions." },
-  { name: "Security", href: "#/security", description: "Verification status and account messages." },
+  { name: "Security", href: "#/security", description: "Your wallet session, sign out, and identity verification." },
   { name: "Settings", href: "#/settings", description: "Your current leasing and marketplace preferences." },
 ] as const satisfies readonly DashboardPageDefinition[];
 

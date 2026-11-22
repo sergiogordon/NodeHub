@@ -42,9 +42,9 @@ export function AccountPlanSummary({ session }: { session: AccountSession }) {
       </> : <>
         <dl className="account-facts">
           <div><dt>Plan</dt><dd>{entitlements?.planLabel ?? "Plan unavailable"}</dd></div>
-          <div><dt>Recommended for</dt><dd>{entitlements?.recommendedFor ?? "Not specified"}</dd></div>
+          {entitlements?.recommendedFor && <div><dt>Recommended for</dt><dd>{entitlements.recommendedFor}</dd></div>}
           <div><dt>Subscription</dt><dd>{statusLabels[session.subscriptionStatus ?? ""] ?? "Status unavailable"}</dd></div>
-          <div><dt>AI runs this month</dt><dd>{hasAiUsage ? `${aiUsage.used.toLocaleString()} of ${aiUsage.limit.toLocaleString()} · ${aiUsage.remaining.toLocaleString()} remaining` : typeof aiRunLimit === "number" ? `${aiRunLimit.toLocaleString()} included · usage unavailable` : "Not specified for this plan"}</dd></div>
+          <div><dt>AI runs this month</dt><dd>{hasAiUsage ? `${aiUsage.used.toLocaleString()} of ${aiUsage.limit.toLocaleString()} · ${aiUsage.remaining.toLocaleString()} remaining` : typeof aiRunLimit === "number" ? `${aiRunLimit.toLocaleString()} included · usage unavailable` : "No AI run allowance on this plan"}</dd></div>
           {hasAiUsage && <div><dt>AI usage period · UTC</dt><dd>{aiUsage.period}</dd></div>}
           {aiReset && <div><dt>AI allowance resets</dt><dd>{aiReset} UTC</dd></div>}
           <div><dt>Message-assist checks</dt><dd>{hasUsage ? used.toLocaleString() : "Unavailable"}{hasUsage && (limit === null ? " · no monthly cap" : hasLimit ? ` of ${limit.toLocaleString()}` : " · limit unavailable")}</dd></div>

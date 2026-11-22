@@ -1,16 +1,21 @@
 import { useState } from "react";
-import { ChartContainer, ChartCursorBand, ChartEmpty, ChartLegend, ChartSkeleton, ChartSurface, ChartTooltip, type ChartConfig } from "./ui/chart";
-import { formatRewards, formatRewardsUsd } from "../lib/reward-format";
+import { ChartBaseline, ChartContainer, ChartCursorBand, ChartEmpty, ChartGrid, ChartLegend, ChartSkeleton, ChartSurface, ChartTooltip, ChartYAxis, axisWidth, type ChartConfig } from "./ui/chart";
+import { formatCompactRewardsUsd, formatRewards, formatRewardsUsd } from "../lib/reward-format";
 import type { TaskReportBucket } from "../lib/bff-client";
+import { niceMicrosTicks } from "../lib/chart-scale";
 
-const STACK_COLORS: Record<string, string> = {
-  __telemetry__: "var(--chart-1)",
-  cli_task: "color-mix(in srgb, var(--chart-1) 42%, #8eb7ff)",
-  __other__: "color-mix(in srgb, var(--text-strong) 32%, var(--surface))",
-};
+// Distinct hues first, so a swatch can be matched to its segment at a glance.
+// Stack order (bottom first) matches legend order, which is the fallback cue.
+const STACK_PALETTE = [
+  "var(--chart-1)",
+  "var(--chart-pending)",
+  "color-mix(in srgb, var(--text-strong) 62%, var(--surface))",
+  "color-mix(in srgb, var(--chart-1) 38%, var(--surface))",
+  "color-mix(in srgb, var(--chart-pending) 40%, var(--surface))",
+];
 
-function stackColor(key: string, index: number) {
-  return STACK_COLORS[key] ?? `color-mix(in srgb, var(--chart-1) ${70 - index * 12}%, var(--text-strong))`;
+function stackColor(index: number) {
+  return STACK_PALETTE[index % STACK_PALETTE.length];
 }
 
 function money(micros: string) {
@@ -24,31 +29,39 @@ export function TasksEarningsChart({ series, note, loading }: { series: TaskRepo
   const keys = [...new Set(series.flatMap(bucket => bucket.stacks.map(stack => stack.key)))].sort((left, right) => rank(left) - rank(right));
   const config: ChartConfig = Object.fromEntries(keys.map((key, index) => {
     const label = series.flatMap(bucket => bucket.stacks).find(stack => stack.key === key)?.label ?? key;
-    return [key, { label, color: stackColor(key, index) }];
+    return [key, { label, color: stackColor(index) }];
   }));
   if (!series.length || series.every(bucket => bucket.stacks.length === 0)) {
     return <ChartEmpty>No task earnings in this Central Time window.</ChartEmpty>;
   }
   const totals = series.map(bucket => bucket.stacks.reduce((sum, stack) => sum + Number(stack.micros), 0));
-  const max = Math.max(...totals, 1);
+  const nice = niceMicrosTicks(0n, BigInt(Math.round(Math.max(...totals, 0))));
+  const max = Number(nice.max) || 1;
+  const tickLabels = nice.ticks.map(tick => ({ value: Number(tick), label: formatCompactRewardsUsd(tick) }));
+  const left = axisWidth(tickLabels.map(tick => tick.label)) + 4;
+  const order = (stacks: TaskReportBucket["stacks"]) => [...stacks].sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
   const hover = active === null ? null : series[active];
   return <figure className="tasks-chart">
-    <ChartContainer config={config} height={200} margin={{ top: 8, right: 8, bottom: 28, left: 4 }} aria-label="Task earnings over time">
+    <ChartContainer config={config} height={200} margin={{ top: 10, right: 8, bottom: 28, left }} aria-label="Task earnings over time">
       {frame => {
         const plotWidth = Math.max(1, frame.right - frame.left);
         const plotHeight = Math.max(1, frame.bottom - frame.top);
         const slot = plotWidth / series.length;
         const barWidth = Math.max(2, Math.min(18, slot * 0.62));
+        const y = (value: number) => frame.bottom - (value / max) * plotHeight;
         return <>
-          <ChartSurface frame={frame} role="img" aria-label={note ?? "Stacked task earnings"}>
+          <ChartSurface frame={frame} role="group" aria-label={note ? `Task earnings over time. ${note}` : "Task earnings over time"}>
+            <ChartGrid frame={frame} ys={tickLabels.filter(tick => tick.value > 0).map(tick => y(tick.value))} />
+            <ChartBaseline frame={frame} y={frame.bottom} />
+            <ChartYAxis frame={frame} ticks={tickLabels.map(tick => ({ y: y(tick.value), label: tick.label }))} />
             {series.map((bucket, index) => {
               const x = frame.left + slot * index + (slot - barWidth) / 2;
               let cursor = frame.bottom;
               return <g key={bucket.key}>
-                {bucket.stacks.map(stack => {
+                {order(bucket.stacks).map(stack => {
                   const height = (Number(stack.micros) / max) * plotHeight;
                   cursor -= height;
-                  return <rect key={stack.key} x={x} y={cursor} width={barWidth} height={Math.max(height, 0)} fill={stackColor(stack.key, keys.indexOf(stack.key))} rx={1} />;
+                  return <rect key={stack.key} x={x} y={cursor} width={barWidth} height={Math.max(height, 0)} fill={stackColor(keys.indexOf(stack.key))} stroke="var(--surface)" strokeWidth={1} />;
                 })}
                 <rect
                   x={frame.left + slot * index}
@@ -57,7 +70,7 @@ export function TasksEarningsChart({ series, note, loading }: { series: TaskRepo
                   height={plotHeight}
                   fill="transparent"
                   tabIndex={0}
-                  role="button"
+                  role="img"
                   aria-label={`${bucket.label}: ${bucket.stacks.map(stack => `${stack.label} ${money(stack.micros)}`).join(", ") || "no earnings"}`}
                   onPointerEnter={() => setActive(index)}
                   onFocus={() => setActive(index)}
@@ -80,7 +93,7 @@ export function TasksEarningsChart({ series, note, loading }: { series: TaskRepo
             frame={frame}
             x={frame.left + slot * active + slot / 2}
             title={hover.label}
-            items={hover.stacks.map(stack => ({ key: stack.key, label: stack.label, value: money(stack.micros), indicator: "bar", color: stackColor(stack.key, keys.indexOf(stack.key)) }))}
+            items={order(hover.stacks).reverse().map(stack => ({ key: stack.key, label: stack.label, value: money(stack.micros), indicator: "bar", color: stackColor(keys.indexOf(stack.key)) }))}
           />}
         </>;
       }}

@@ -686,6 +686,9 @@ body:has(.app-shell) {
 .chart-window-stats > .chart-stat { padding: 12px 16px; border-left: 1px solid var(--border-soft); }
 .chart-window-stats > .chart-stat:first-child { padding-left: 0; border-left: 0; }
 .chart-legend-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
+.chart-legend-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.chart-inline-status { color: var(--text-subtle); font-size: var(--type-caption); line-height: 1.4; }
+.chart-inline-status:empty { display: none; }
 .chart-footnote { margin-top: 10px; color: var(--text-subtle); font-size: var(--type-caption); line-height: 1.45; }
 /* The selected-day readout is HTML rather than SVG text so a tap or focus on a
    narrow screen still produces readable numbers. */
@@ -964,6 +967,13 @@ path.chart-bar[data-partial="true"],
 .trends-disclosure { border-top: 1px solid var(--border-soft); }
 .trends-disclosure > summary { min-height: 44px; display: flex; align-items: center; color: var(--text-strong); font-size: var(--type-label); font-weight: 500; cursor: pointer; }
 .trends-disclosure[open] > summary { margin-bottom: 8px; }
+/* Folded sections sit as one ruled list; the summary carries the section name. */
+.trends-blocks > .trends-disclosure + .trends-disclosure { margin-top: 0; }
+.trends-fold > summary { justify-content: flex-start; gap: 4px 12px; }
+.trends-fold-note { color: var(--text-subtle); font-size: var(--type-caption); font-weight: 400; }
+.trends-fold > .trends-block, .trends-fold > .reward-analytics { padding-bottom: 16px; }
+.trends-page > .trends-fold { border-bottom: 1px solid var(--border-soft); }
+.activity-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 8px; color: var(--text-muted); font-size: var(--type-caption); }
 .trends-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--text-muted); font-size: var(--type-caption); }
 .trends-pager > div { display: flex; gap: 8px; }
 .trends-selected { display: grid; gap: 2px; }
@@ -1031,6 +1041,12 @@ path.chart-bar[data-partial="true"],
   border-radius: var(--radius);
   background: var(--warning-soft);
   color: var(--warning);
+}
+/* Partial data is a normal state, not a warning. */
+.state-callout-info {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
 }
 
 .ranked-list { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -2493,6 +2509,30 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 @media (max-width: 639px) {
   .tasks-workspace .tasks-filters > label, .tasks-workspace .tasks-filters .ui-select, .tasks-workspace .tasks-filters .ui-field { height: 44px; min-height: 44px; }
 }
+.tasks-export-error { flex-basis: 100%; margin: 0; color: var(--danger); font-size: var(--console-caption); }
+.tasks-id-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tasks-id-tail { flex: 0 0 auto; }
+@media (max-width: 639px) {
+  .tasks-family-table .tasks-col-extra, .tasks-share-track { display: none; }
+  .tasks-family-table th, .tasks-family-table td { padding-inline: 8px; }
+  .tasks-family-table th:last-child, .tasks-family-table td:last-child { text-align: right; }
+  .tasks-table-wrap { max-height: none; overflow: visible; }
+  .tasks-allocation-table, .tasks-allocation-table tbody { display: block; }
+  .tasks-allocation-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tasks-allocation-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "amount status" "license license" "task date" "unlocks unlocks"; gap: 2px 12px; padding: 10px 0; border-bottom: 1px solid var(--border-soft); }
+  .tasks-allocation-table td { padding: 0; border: 0; min-width: 0; }
+  .tasks-allocation-table td[colspan] { grid-column: 1 / -1; padding: 6px 0; }
+  .tasks-allocation-table .tasks-c-amount { grid-area: amount; display: flex; align-items: baseline; gap: 8px; font-weight: 600; color: var(--text-strong); }
+  .tasks-allocation-table .tasks-c-status { grid-area: status; align-self: center; }
+  .tasks-allocation-table .tasks-c-license { grid-area: license; overflow: hidden; color: var(--text-muted); }
+  .tasks-allocation-table .tasks-c-license .tasks-id { display: flex; }
+  .tasks-allocation-table .tasks-c-task { grid-area: task; color: var(--text-muted); }
+  .tasks-allocation-table .tasks-c-date { grid-area: date; justify-self: end; color: var(--text-subtle); }
+  .tasks-allocation-table .tasks-c-unlocks { grid-area: unlocks; color: var(--text-subtle); }
+  .tasks-allocation-table .tasks-c-unlocks:not([data-label]) { display: none; }
+  .tasks-allocation-table .tasks-c-unlocks::before { content: attr(data-label); }
+  .tasks-row-skeleton { display: block !important; }
+}
 .tasks-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-subtle); font-size: var(--type-caption); }
 .tasks-links { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--text-subtle); font-size: var(--type-caption); }
 .tasks-links a { color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; }
@@ -2596,3 +2636,30 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   transition: transform 150ms ease;
 }
 .app-shell details[open] > summary:not(.license-pass-advanced-summary, .dashboard-manage > *, .insights-data-quality > *, .license-pass-more > *)::before { transform: rotate(45deg); }
+
+/* Security session block */
+.account-facts-1 { grid-template-columns: minmax(0, 1fr); }
+.security-wallet { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.security-wallet .font-mono { font-weight: 600; }
+
+/* Bridge: read-only line, toolbar, and stacked requests on narrow screens */
+.bridge-readonly { margin: 0 0 16px; color: var(--text-muted); font-size: var(--type-label); line-height: 1.5; }
+.bridge-toolbar .bridge-search { flex: 1 1 14rem; }
+.bridge-table table { min-width: 0; }
+.bridge-table .record-details { max-width: none; }
+@media (max-width: 479px) {
+  .bridge-toolbar > .chart-control-label { flex: 1 1 100%; }
+}
+@media (max-width: 639px) {
+  .bridge-table table, .bridge-table tbody { display: block; width: 100%; }
+  .bridge-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .bridge-table tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; border-bottom: 1px solid var(--border-soft); padding: 14px 0; }
+  .bridge-table tbody tr:last-child { border-bottom: 0; }
+  .bridge-table td { display: block; min-width: 0; padding: 0; }
+  .bridge-table .bridge-cell-status { grid-column: 1 / -1; grid-row: 1; }
+  .bridge-table .bridge-cell-created { grid-column: 1 / -1; grid-row: 2; }
+  .bridge-table .bridge-cell-route { grid-row: 3; }
+  .bridge-table .bridge-cell-asset { grid-row: 3; }
+  .bridge-table .bridge-cell-licenses { grid-row: 3; }
+  .bridge-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 2px; color: var(--text-subtle); font-size: var(--type-caption); }
+}

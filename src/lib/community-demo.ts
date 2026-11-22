@@ -60,7 +60,7 @@ export const DEMO_COMMUNITY_STATUS: CommunityStatus = {
       createdAt: iso(20), nextEligibleAt: null, observedAt: iso(20), knowledgeVersion: 'community-help-v1', provenance: null, liveDispatchEnabled: false,
     },
     {
-      jobId: hex('c'), revision: REVISION, contactId: hex('3'), state: 'suppressed', reason: 'SHARED_COOLDOWN_ACTIVE',
+      jobId: hex('c'), revision: REVISION, contactId: hex('3'), state: 'suppressed', reason: 'SHARED_CONTACT_COOLDOWN',
       licenseId: 'demo-license-0003', alias: 'Toronto node 07', category: null, body: null,
       createdAt: iso(30), nextEligibleAt: new Date(Date.now() + 40 * HOUR).toISOString(), observedAt: iso(30), knowledgeVersion: null, provenance: null, liveDispatchEnabled: false,
     },

@@ -29,6 +29,13 @@ test("account plan distinguishes missing values, unlimited plans, exhausted and 
   assert.doesNotMatch(render({ ...session, demo: true }), /acct_test|99 of 100/);
 });
 
+test("account plan omits or explains absent plan facts instead of printing Not specified", () => {
+  const html = render({ ...session, entitlements: { ...session.entitlements, recommendedFor: null, limits: { ...session.entitlements.limits, monthlyAiRuns: null } } });
+  assert.doesNotMatch(html, /Not specified|Recommended for/);
+  assert.match(html, /No AI run allowance on this plan/);
+  assert.match(render({ ...session, entitlements: { ...session.entitlements, recommendedFor: "Small fleets" } }), /Recommended for/);
+});
+
 test("Free account status uses the server-provided subscription requirement", () => {
   const html = render({
     ...session,
