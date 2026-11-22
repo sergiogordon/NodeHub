@@ -150,9 +150,9 @@ node scripts/community-capacity-profile.mjs current
 
 Raw profiles remain local under `artifacts/community-capacity/`. Sanitized
 reports are available for remote review:
-[baseline](luna-community-evidence/capacity-baseline.json),
-[single-read intermediate](luna-community-evidence/capacity-single-read.json),
-[final runtime](luna-community-evidence/capacity-current.json).
+[baseline](archive/luna-community-evidence/capacity-baseline.json),
+[single-read intermediate](archive/luna-community-evidence/capacity-single-read.json),
+[final runtime](archive/luna-community-evidence/capacity-current.json).
 
 ## Release decision and next architectural discussion
 

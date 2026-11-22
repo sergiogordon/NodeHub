@@ -18,7 +18,7 @@
 
 > PR #15 update (2026-09-17): a controlled safe-test lease generation was
 > captured and is documented in
-> [provider-lease-code-contract.md](../provider-lease-code-contract.md). The
+> provider-lease-code-contract.md. The
 > narrow internal adapter now uses the verified two-write sequence plus the
 > selected-license readback. Public issuing and lease mutation paths without
 > their own live approval remain disabled; the historical observations below
