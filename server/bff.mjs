@@ -2222,7 +2222,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   };
   const fixtureSupportRuns = createSupportRuns({
     ...runDependencies,
-    brain: wrapBrainWithSupportReplyStyle(fixtureRunBrain, { loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics }),
+    // A fixture session has no billing tenant, so its runs use the fixed pilot
+    // limits, and it never reads live license metrics with its synthetic token.
+    // Live runs keep both.
+    maxDailyRunsForSession: null,
+    maxTenantRunsForSession: null,
+    brain: wrapBrainWithSupportReplyStyle(fixtureRunBrain),
     manualSendEnabled: false,
   });
   const liveMessageAssist = createMessageAssist({
