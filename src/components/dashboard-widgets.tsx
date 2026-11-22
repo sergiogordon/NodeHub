@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { ArrowUpRight } from "lucide-react";
 import type { DashboardSummary, StatisticsOverview, LicenseInventorySnapshot, LicenseHistoryData } from "../lib/bff-client";
 import type { DashboardWidget } from "../lib/dashboard-schema.mjs";
 import { widgetDefinition } from "../lib/dashboard-schema.mjs";
@@ -26,8 +27,17 @@ export type DashboardData = {
   fleet?: FleetScanResource; inventory?: Resource<LicenseInventorySnapshot> | null;
 };
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
-function Freshness({ source, observedAt, children }: { source: string; observedAt?: string | null; children?: React.ReactNode }) {
-  return <details className="dashboard-provenance"><summary>{source}</summary><p>Observed {observationLabel(observedAt)}</p>{children}</details>;
+function Freshness({ source, observedAt }: { source: string; observedAt?: string | null }) {
+  return <p className="panel-note dashboard-provenance">{source} · {observationLabel(observedAt)}</p>;
+}
+/** One figure with its label and a single supporting line. The source and read
+    time ride on the value's tooltip; the page states each source once below. */
+function MetricCard({ title, value, detail, href, source, observedAt, controls }: { title: string; value: ReactNode; detail?: ReactNode; href?: string; source: string; observedAt?: string | null; controls?: ReactNode }) {
+  return <Card className="dashboard-metric"><div className="dashboard-metric-body">
+    <div className="dashboard-metric-head"><h2 className="stat-rail-label">{title}</h2>{controls}{href && <a className="dashboard-metric-link" href={href} aria-label={"View " + title}><ArrowUpRight size={15} aria-hidden="true" /></a>}</div>
+    <p className="stat-rail-value" title={source + " · " + observationLabel(observedAt)}>{value}</p>
+    {detail ? <p className="panel-note">{detail}</p> : null}
+  </div></Card>;
 }
 function Unavailable({ title, children }: { title: string; children: React.ReactNode }) {
   return <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent><p className="panel-note">{children}</p></CardContent></Card>;
@@ -37,13 +47,13 @@ export function NetworkHealth({ title, context }: { title: string; context: Dash
   const rows = statistics && !statisticsMissing.includes("statistics.license-performance") ? statistics.licensePerformance : null;
   const values = (rows ?? []).map(row => row.uptime7d).filter((value): value is number => typeof value === "number" && value >= 0 && value <= 1);
   const flagged = rows === null || rows.some(row => typeof row.flagged !== "boolean") ? null : rows.filter(row => row.flagged).length;
-  return <Card><CardHeader><CardTitle>{title}</CardTitle><p className="panel-note mt-1">Signals beyond the fleet summary, from the reads NodeHub has returned.</p></CardHeader><CardContent>
+  return <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent>
     <div className="network-list">
       <div className="network-row"><span>Flagged licenses</span>{flagged ? <a href="#/licenses?status=flagged">{count(flagged)}</a> : <strong>{count(flagged)}</strong>}</div>
       <div className="network-row"><span>Lowest 7D uptime</span><strong>{formatUptime(values.length ? values.reduce((a, v) => Math.min(a, v)) : null)}</strong></div>
       <div className="network-row"><span>Assets in transit</span>{data.bridge.transitAssetCount ? <a href="#/bridge">{count(data.bridge.transitAssetCount)}</a> : <strong>{count(data.bridge.transitAssetCount)}</strong>}</div>
     </div>
-    <p className="panel-note mt-3">Performance signals cover returned rows, not a complete fleet analysis.</p>
+    <p className="panel-note mt-3">Based on the licenses loaded so far, not the whole fleet.</p>
     {statisticsMissing.length > 0 && <p className="panel-note mt-3">Some fleet signals are unavailable and stay blank instead of reading as zero.</p>}
     {statisticsError && !statistics && <p className="panel-note mt-3">Fleet performance could not be loaded. Open Nodes to retry the read.</p>}
     {context.statisticsRefreshError && <p role="status" className="panel-note mt-3">{context.statisticsRefreshError}</p>}
@@ -83,13 +93,10 @@ function AverageEarningMetric({ widget, context, onRangeChange }: { widget: Dash
     setPreviewRange(next);
     onRangeChange?.(next);
   };
-  return <Card className="dashboard-metric"><div className="dashboard-metric-body">
-    <div className="dashboard-average-header"><h2 className="stat-rail-label">{widget.title}</h2><div role="group" aria-label="Average earnings period" className="dashboard-average-periods chart-periods">
+  return <MetricCard title={widget.title} value={value.value} detail={value.detail} href={value.href} source={value.source} observedAt={value.observedAt ?? context.dataUpdatedAt}
+    controls={<div role="group" aria-label="Average earnings period" className="dashboard-average-periods chart-periods">
       {["1D", "7D", "30D"].map(option => <Button key={option} variant={range === option ? "outline" : "ghost"} size="sm" aria-pressed={range === option} onClick={() => selectRange(option)}>{option}</Button>)}
-    </div></div>
-    <p className="stat-rail-value">{value.value}</p><p className="panel-note">{value.detail}</p>
-    <div className="dashboard-metric-footer"><Freshness source={value.source} observedAt={value.observedAt ?? context.dataUpdatedAt} />{value.href && <a className="dashboard-metric-link" href={value.href} aria-label={"View " + widget.title}>View →</a>}</div>
-  </div></Card>;
+    </div>} />;
 }
 export function DashboardWidgetView({ widget, context, history, onRangeChange }: { widget: DashboardWidget; context: DashboardData; history?: Resource<LicenseHistoryData>; onRangeChange?: (range: string) => void }) {
   const def = widgetDefinition(widget.type);
@@ -112,8 +119,5 @@ export function DashboardWidgetView({ widget, context, history, onRangeChange }:
   if (widget.type === "earning-per-license") return <EarningPerLicenseMetric daily={context.data.daily} window={widget.range} />;
   if (widget.type === "average-per-license") return <AverageEarningMetric widget={widget} context={context} onRangeChange={onRangeChange} />;
   const value = metricValue(widget, context.data, context.missing, context.fleet?.data);
-  return <Card className="dashboard-metric"><div className="dashboard-metric-body">
-    <h2 className="stat-rail-label">{widget.title}</h2><p className="stat-rail-value">{value.value}</p><p className="panel-note">{value.detail}</p>
-    <div className="dashboard-metric-footer"><Freshness source={value.source} observedAt={value.observedAt ?? context.dataUpdatedAt} />{value.href && <a className="dashboard-metric-link" href={value.href} aria-label={"View " + widget.title}>View →</a>}</div>
-  </div></Card>;
+  return <MetricCard title={widget.title} value={value.value} detail={value.detail} href={value.href} source={value.source} observedAt={value.observedAt ?? context.dataUpdatedAt} />;
 }

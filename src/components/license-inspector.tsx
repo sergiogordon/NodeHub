@@ -6,7 +6,6 @@ import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, licenseDisplayName, maskIdentifier } from "../lib/license-display";
 import { formatUptime } from "../lib/uptime-format";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { CardContent, CardHeader, CardTitle } from "./ui/card";
 
@@ -22,13 +21,6 @@ function stage(license: License, performance?: Performance) {
   if (license.isBound === true) return "Bound";
   if (license.isBound === false) return "Unassigned";
   return "Not reported";
-}
-
-function tone(label: string): "success" | "warning" | "info" | "muted" {
-  if (["Earning", "Reporting", "Bound"].includes(label)) return "success";
-  if (label === "Flagged") return "warning";
-  if (["Leased", "In transit"].includes(label)) return "info";
-  return "muted";
 }
 
 function displayValue(value: string, fallback = "Not reported") {
@@ -57,15 +49,14 @@ export function LicenseInspector({ license, performance, masked = false, identit
   const maskedId = maskIdentifier(license.id, masked || license.id.length > 20, 8, 6);
   const uptime = performance?.uptime7d ?? license.uptime;
   const uptimeValue = displayValue(formatUptime(uptime));
-  const uptimeSource = performance?.uptime7d != null ? "live" : license.uptime != null ? "snapshot" : "not returned";
   const rewardsValue = performance ? displayValue(formatRewardsUsd(performance.ups7dMicros), "Not returned") : "Not returned";
   const assignment = license.isBound === true ? "Assigned" : license.isBound === false ? "Unassigned" : "Not reported";
   const checkIn = license.validationLastSuccessAt;
   const checkInAge = checkIn ? formatRelativeTime(checkIn, now) : null;
   const hasCheckIn = checkInAge != null && checkInAge !== "—";
   const freshnessNote = performance
-    ? `Snapshot: identity, lease end, and last check-in · Live overlay: stage, assignment, and rewards${performance.uptime7d != null ? ", uptime" : ""}.`
-    : "Snapshot: identity, assignment, uptime, lease end, and last check-in · Live overlay: unavailable.";
+    ? `Status, assignment and rewards${performance.uptime7d != null ? ", and uptime" : ""} are live. Lease end and check-in come from the saved list.`
+    : "Live data is not available, so these are the last saved values.";
 
   // Relative labels age on their own instead of waiting for the next reload.
   useEffect(() => {
@@ -103,23 +94,21 @@ export function LicenseInspector({ license, performance, masked = false, identit
   return <aside ref={panel} tabIndex={-1} className="ui-panel license-inspector license-inspector-drawer" aria-label="Focused license inspector" aria-describedby={titleId}>
     <CardHeader className="license-inspector-header">
       <div className="min-w-0">
-        <p className="license-inspector-kicker">Focused license</p>
         <CardTitle id={titleId} className="truncate">{licenseDisplayName(license.alias, license.id)}</CardTitle>
         <p className="license-inspector-id" title={maskedId}>{maskedId}</p>
       </div>
-      <div className="flex items-center gap-2"><Badge variant={tone(currentStage)}>{currentStage}</Badge>{onClose && <Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button>}</div>
+      <div className="flex items-center gap-2">{onClose && <Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button>}</div>
     </CardHeader>
     <CardContent>
       <dl className="license-inspector-facts">
-        <div><dt>Stage · {performance ? "live" : "snapshot"}</dt><dd>{currentStage}</dd></div>
-        <div><dt>Assignment · {performance ? "live" : "snapshot"}</dt><dd>{assignment}</dd></div>
-        <div><dt>7D uptime · {uptimeSource}</dt><dd>{uptimeValue}</dd></div>
-        <div><dt>7D rewards · {performance ? "live" : "not returned"}</dt><dd>{rewardsValue}</dd></div>
-        <div><dt>Lease ends · snapshot</dt><dd>{displayValue(formatDate(license.leaseTo))}</dd></div>
+        <div><dt>Status</dt><dd>{currentStage}</dd></div>
+        <div><dt>Assignment</dt><dd>{assignment}</dd></div>
+        <div><dt>7D uptime</dt><dd>{uptimeValue}</dd></div>
+        <div><dt>7D rewards</dt><dd>{rewardsValue}</dd></div>
+        <div><dt>Lease ends</dt><dd>{displayValue(formatDate(license.leaseTo))}</dd></div>
       </dl>
       <div className="license-inspector-status">
-        <span className="license-chip-dot" aria-hidden="true" />
-        <span title={hasCheckIn ? formatTimestampUtc(checkIn) : undefined}>{hasCheckIn ? `Last check-in ${checkInAge} · snapshot` : "Last check-in not reported · snapshot"}</span>
+        <span title={hasCheckIn ? formatTimestampUtc(checkIn) : undefined}>{hasCheckIn ? `Last check-in ${checkInAge}` : "Last check-in not reported"}</span>
       </div>
       <div className="license-inspector-actions">
         <Button size="sm" onClick={onOpen} aria-label="Open full workspace"><ArrowRight size={14} aria-hidden="true" />Open full workspace</Button>

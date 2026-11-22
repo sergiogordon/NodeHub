@@ -124,7 +124,7 @@ export function SeriesChart({
     return <>
       <ChartSurface frame={frame} role={interactive ? "group" : "img"} aria-label={ariaLabel} {...(interactive ? {} : { onPointerMove: (event: PointerEvent<SVGSVGElement>) => navigation.pointerMove(event, xs), onPointerLeave: navigation.pointerLeave })}>
         <defs>
-          <ChartGradient id={`${gradientId}-bar`} series="primary" from={0.95} to={0.6} />
+          <ChartGradient id={`${gradientId}-bar`} series="primary" from={0.9} to={0.9} />
           <ChartGradient id={`${gradientId}-area`} series="primary" from={0.28} to={0} />
         </defs>
         <ChartGrid frame={frame} ys={domain.ticks.map(tick => y(tick.value)).filter(tickY => Math.abs(tickY - zeroY) > 0.5)} />

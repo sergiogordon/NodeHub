@@ -123,7 +123,7 @@ function CaseDetail({ item, identity, onBack, onChanged, onPrepareFollowUp }: { 
     </div>
     <p className="reward-case-sent-detail">{item.firstMarkedSentAt ? `Marked sent by you on ${formatTimestampUtc(item.firstMarkedSentAt)} UTC.` : "This case has not been reported to support."}</p>
     <section className="reward-review-section" aria-labelledby="reward-case-evidence-title">
-      <div className="reward-review-section-heading"><div><h3 id="reward-case-evidence-title">Evidence for this case</h3><p className="panel-note">Daily provider records for this license. Each observation is shown with its reporting date and time.</p></div><a className="section-link" href={licenseRef}>Open license <ArrowUpRight size={14} aria-hidden="true" /></a></div>
+      <div className="reward-review-section-heading"><div><h3 id="reward-case-evidence-title">Evidence for this case</h3><p className="panel-note">Daily records for this license.</p></div><a className="section-link" href={licenseRef}>Open license <ArrowUpRight size={14} aria-hidden="true" /></a></div>
       <EvidenceHistory rows={item.evidence ?? []} />
     </section>
     <section className="reward-case-status-grid" aria-label="Support response and measured recovery">
@@ -261,8 +261,8 @@ export function RewardReviewWorkspace({ identity = "anonymous", demo = false }: 
 
   if (demo) return <div className="reward-review-workspace">
     <InsightsViewNav active="reward-review" context={context} />
-    <div className="reward-review-heading-row"><div><h2>Reward review</h2><p className="panel-note">Daily provider records and account-owned license history.</p></div></div>
-    <div className="state-callout reward-review-gate" role="note"><strong>Reward review needs a live Unetwork account.</strong><span>Synthetic demo values do not establish provider ownership, owner-share attribution, or daily reward history. No cases or support drafts are generated in demo mode.</span></div>
+    <div className="reward-review-heading-row"><div><h2>Reward review</h2><p className="panel-note">Licenses with strong uptime but low owner rewards.</p></div></div>
+    <div className="state-callout reward-review-gate" role="note"><strong>Reward review needs a live Unetwork account.</strong><span>Demo data cannot show owner shares or daily reward history, so no cases or support drafts are created.</span></div>
   </div>;
 
   if (selectedCase) return <CaseDetail item={selectedCase} identity={identity} onBack={backToList} onChanged={refresh} onPrepareFollowUp={prepareFollowUp} />;
@@ -270,17 +270,17 @@ export function RewardReviewWorkspace({ identity = "anonymous", demo = false }: 
   return <div className="reward-review-workspace">
     <InsightsViewNav active="reward-review" context={context} />
     <div className="reward-review-heading-row">
-      <div><h2>Reward review</h2><p className="panel-note">{reportDate ? `Review findings for ${reportDate} UTC` : "Review provider daily records after an eligible run."}</p>{run?.startedAt && <p className="reward-review-observed">Observed at {observedTime(run.startedAt)}</p>}{run && <p className="reward-review-observed">{rewardBasisLabel(run.uptimeThresholdBasisPoints, run.rewardThresholdMicros)}</p>}</div>
+      <div><h2>Reward review</h2><p className="panel-note">{reportDate ? `Review findings for ${reportDate} UTC` : "Run a review to see findings."}</p>{run?.startedAt && <p className="reward-review-observed">Checked at {observedTime(run.startedAt)}</p>}{run && <p className="reward-review-observed">{rewardBasisLabel(run.uptimeThresholdBasisPoints, run.rewardThresholdMicros)}</p>}</div>
       <Button variant="outline" size="sm" onClick={() => void refresh().catch(cause => setError(cause instanceof Error ? cause.message : "Refresh failed."))} disabled={loading || busy}><RefreshCw size={14} aria-hidden="true" />Refresh</Button>
     </div>
-    <div className="reward-review-warning" role="note"><strong>Rewards may still change after this completed day.</strong><span>A completed UTC calendar day does not prove finalized rewards.</span></div>
-    {!dashboard?.status.providerSemanticsVerified && <div className="state-callout reward-review-gate" role="status"><strong>Reward scheduling is paused until the provider record is verified.</strong><span>The daily endpoint’s owner-share, UTC-boundary, and pending-reward semantics must be confirmed. No record is counted as zero while that gate is closed.</span></div>}
+    <div className="reward-review-warning" role="note"><strong>Rewards may still change after a day ends.</strong></div>
+    {!dashboard?.status.providerSemanticsVerified && <div className="state-callout reward-review-gate" role="status"><strong>Reward scheduling is paused until the provider record is verified.</strong><span>Owner share, day boundaries and pending rewards still need confirming. Nothing is counted as zero in the meantime.</span></div>}
     <section className="reward-review-coverage" aria-label="Review coverage">
-      <div><span className="metric-label">Coverage</span><strong>{run ? `${run.evaluatedCount.toLocaleString()} daily records evaluated${coverageExpected !== null ? ` of ${coverageExpected.toLocaleString()}` : ""}` : "Not evaluated"}</strong><small>{run ? `${run.notEvaluatedCount.toLocaleString()} not evaluated · ${runStatusLabel(run)}` : dashboard?.status.providerGateCode ? "Waiting for provider record verification" : "No completed reward-review run"}</small></div>
+      <div><span className="metric-label">Coverage</span><strong>{run ? `${run.evaluatedCount.toLocaleString()} daily records evaluated${coverageExpected !== null ? ` of ${coverageExpected.toLocaleString()}` : ""}` : "Not evaluated"}</strong><small>{run ? runStatusLabel(run) : dashboard?.status.providerGateCode ? "Waiting for provider record verification" : "No completed reward-review run"}</small></div>
       <div className="reward-review-coverage-unknown"><span className="metric-label">Not evaluated</span><strong>{run ? run.notEvaluatedCount.toLocaleString() : "—"}</strong><small>Missing or uncertain data stays unknown.</small></div>
     </section>
     <section className="reward-review-section" aria-labelledby="reward-review-findings-title">
-      <div className="reward-review-section-heading"><div><h3 id="reward-review-findings-title">Licenses meeting review criteria</h3><p className="panel-note">Uptime above the configured threshold and provider-reported owner rewards below the configured minimum.</p></div><Button variant="outline" size="sm" onClick={() => void runNow()} disabled={busy || !dashboard?.status.providerSemanticsVerified}><RefreshCw size={14} aria-hidden="true" />Run review</Button></div>
+      <div className="reward-review-section-heading"><div><h3 id="reward-review-findings-title">Licenses meeting review criteria</h3><p className="panel-note">Uptime above the threshold and owner rewards below the minimum.</p></div><Button variant="outline" size="sm" onClick={() => void runNow()} disabled={busy || !dashboard?.status.providerSemanticsVerified}><RefreshCw size={14} aria-hidden="true" />Run review</Button></div>
       {loading ? <p className="reward-review-empty" role="status">Loading reward-review findings…</p> : cases.length ? <div className="reward-review-table" role="table" aria-label="Open reward-review cases">
         <div className="reward-review-table-header" role="row"><span role="columnheader">License</span><span role="columnheader">UTC date</span><span role="columnheader">Uptime</span><span role="columnheader">Owner earnings</span><span role="columnheader">First occurrence</span><span role="columnheader">Latest occurrence</span><span role="columnheader">Reporting freshness</span><span role="columnheader">Case</span></div>
         {cases.map(item => <TableEvidence key={item.caseId} evidence={item} identity={identity} masked={ids.masked} onSelect={selectCase} />)}

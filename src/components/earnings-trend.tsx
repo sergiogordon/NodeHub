@@ -383,7 +383,7 @@ export function Trend({
           tree, so keyboard and screen-reader users would lose the days. */}
       <ChartSurface frame={frame} role="group" aria-label={chartLabel}>
         <defs>
-          <ChartGradient id={`${gradientId}-bar`} series={licensesPrimary ? "licenses" : "rewards"} from={0.95} to={0.6} />
+          <ChartGradient id={`${gradientId}-bar`} series={licensesPrimary ? "licenses" : "rewards"} from={0.9} to={0.9} />
           <ChartGradient id={`${gradientId}-area`} series={licensesPrimary ? "licenses" : "rewards"} from={0.28} to={0} />
         </defs>
         <ChartGrid frame={frame} ys={leftTicks.map(tick => tick.y).filter(tickY => Math.abs(tickY - primaryBaseline) > 0.5)} />
@@ -502,7 +502,7 @@ export function Trend({
             <div><dt>{aggregated ? "Peak recorded daily licenses" : "Earning licenses"}</dt><dd>{activePoint.licenseCount === null ? "Unavailable" : activePoint.licenseCount.toLocaleString()}</dd></div>
           </dl>
         </div>}
-        <p className="chart-footnote">{aggregated ? "Each bar sums its returned UTC days. Unreturned days stay unreported; select a period for its totals." : allocationAvailable ? "Days inside the returned allocation range include true zero days; days outside it stay unreported. Select a day for its totals." : "Gaps indicate days without a returned record."}</p>
+        <p className="chart-footnote">{aggregated ? "Each bar totals its UTC days. Select a period for its breakdown; days with no data are left blank." : allocationAvailable ? "Select a day for its breakdown. Days with no data are left blank, not counted as zero." : "Blank days have no reward record."}</p>
       </> : <ChartEmpty>{dailySeries.missingAmounts || dailySeries.invalidRecords ? "Earnings records could not be plotted." : "No earnings recorded in this period."}</ChartEmpty>}
       {!overview && series.points.length > 0 && <details className="mt-4 text-sm text-[var(--text-muted)]" open={showData} onToggle={event => setShowData(event.currentTarget.open)}>
         <summary className="min-h-11 cursor-pointer py-3">View earnings data</summary>

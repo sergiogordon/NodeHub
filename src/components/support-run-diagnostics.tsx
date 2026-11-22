@@ -22,10 +22,10 @@ export function SupportRunDiagnostics({ run, licenseId, conversationRef }: { run
   };
   return <details className="message-optional-details">
     <summary>Luna diagnostics</summary>
-    <p className="panel-note">Read an existing run without generating a reply or using the model budget.</p>
+    <p className="panel-note">Reads an existing run. No reply is generated and no model budget is used.</p>
     {diagnostics && <div role="status" className="break-words">
       <p className="panel-note">Run ID: {diagnostics.runId}</p>
-      {diagnostics.calls.length ? diagnostics.calls.map((call, index) => <p className="panel-note" key={index}>Phase: {call.phase} · Validation: {call.validationFailure} · Response: {call.responseStatus} · Incomplete reason: {call.incompleteReason}</p>) : <p className="panel-note">No provider diagnostic metadata was recorded for this run.</p>}
+      {diagnostics.calls.length ? diagnostics.calls.map((call, index) => <p className="panel-note" key={index}>Phase: {call.phase} · Validation: {call.validationFailure} · Response: {call.responseStatus} · Incomplete reason: {call.incompleteReason}</p>) : <p className="panel-note">No diagnostics were recorded for this run.</p>}
     </div>}
     <label className="text-sm" htmlFor={inputId}>Existing run ID</label>
     <Input id={inputId} value={runId} maxLength={96} autoComplete="off" spellCheck={false} disabled={busy} onChange={event => setRunId(event.target.value)} />

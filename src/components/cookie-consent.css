@@ -9,7 +9,7 @@
   justify-content: space-between;
   gap: 20px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--surface-raised);
   isolation: isolate;
   box-shadow: 0 16px 42px rgb(0 0 0 / 18%);
@@ -18,12 +18,12 @@
 }
 
 .cookie-consent-copy { min-width: 0; }
-.cookie-consent h2 { color: var(--text-strong); font-size: 13px; font-weight: 650; }
-.cookie-consent p { margin-top: 4px; background: var(--surface-raised); color: var(--text-strong); font-size: 12px; line-height: 1.5; }
+.cookie-consent h2 { color: var(--text-strong); font-size: var(--type-label); font-weight: 650; }
+.cookie-consent p { margin-top: 4px; background: var(--surface-raised); color: var(--text-strong); font-size: var(--type-caption); line-height: 1.5; }
 .cookie-consent-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 12px; }
-.cookie-consent-actions a { color: var(--text-strong); font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.cookie-consent-actions a { color: var(--text-strong); font-size: var(--type-caption); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .cookie-consent-actions a:hover { color: var(--accent-strong); }
-.cookie-consent-actions button { min-height: 38px; border: 1px solid var(--accent-strong); border-radius: 7px; background: var(--button-bg); color: var(--accent-ink); padding: 0 13px; font-size: 12px; font-weight: 650; touch-action: manipulation; }
+.cookie-consent-actions button { min-height: 38px; border: 1px solid var(--accent-strong); border-radius: var(--radius); background: var(--button-bg); color: var(--accent-ink); padding: 0 13px; font-size: var(--type-caption); font-weight: 650; touch-action: manipulation; }
 .cookie-consent-actions button:hover { background: var(--accent-strong); }
 .cookie-consent-actions a:focus-visible, .cookie-consent-actions button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 

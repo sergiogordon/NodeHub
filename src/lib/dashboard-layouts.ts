@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { defaultLayouts, newWidget, templateWidgets, validateLayouts, MAX_LAYOUT_BYTES, widgetDefinition } from "./dashboard-schema.mjs";
+import { newWidget, validateLayouts, MAX_LAYOUT_BYTES, widgetDefinition } from "./dashboard-schema.mjs";
+import { defaultLayouts, isSchemaMainTemplate, templateWidgets } from "./dashboard-templates";
 import { createLayoutController, LayoutError, type LayoutRecord, type LayoutTransport } from "./dashboard-layout-state";
 
 const LEGACY_MAIN_TYPES = ["available", "pending", "recorded", "fleet-summary", "attention", "reward-history", "network-health"];
 const PREVIOUS_MAIN_TYPES = ["available", "pending", "recorded", "total-rewards", "fleet-summary", "reward-history", "earning", "attention"];
 function isUntouchedLegacyMain(dashboard: LayoutRecord["config"]["dashboards"][number]) {
   if (dashboard.template !== "main") return false;
+  // An unmodified starter layout follows the current presentation default.
+  if (isSchemaMainTemplate(dashboard)) return true;
   if (dashboard.widgets.length === LEGACY_MAIN_TYPES.length) {
     const widgets = LEGACY_MAIN_TYPES.map((type, index) => newWidget(type, dashboard.id + "-" + index));
     widgets[4].size = "full";

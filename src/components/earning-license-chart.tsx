@@ -38,11 +38,11 @@ function ObservedHistory({ daily, history, chartType, metric: metricChoice }: { 
   const [historyWindow, setHistoryWindow] = useState<EarningLicenseHistoryWindow>("7D");
   const allRows = buildObservedEarningLicenseHistory({ daily, history }, historyWindow);
   const licenseCountLabel = historyWindow === "24H" ? "24H earning licenses" : historyWindow === "30D" ? "30D earning licenses" : "7D earning licenses";
-  if (!allRows.length) return <ChartEmpty className="mt-6">No completed NodeHub scan snapshots exist yet. Run a full earning-license scan to start a real history; NodeHub will not backfill or interpolate days.</ChartEmpty>;
+  if (!allRows.length) return <ChartEmpty className="mt-6">No scan history yet. Calculate earning counts to start one; NodeHub does not backfill missing days.</ChartEmpty>;
   const windowed = observedHistoryWindow(allRows, historyWindow);
   const rows = windowed.points;
   const metric: Metric = metricChoice === "rewards" && rows.length > 0 && rows.every(row => row.rewardsMicros === null) ? "licenses" : metricChoice;
-  const heading = <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-semibold text-[var(--text-strong)]">Observed earning-license trend</h3><p className="panel-note mt-1">{rows.length ? `Each point is the latest complete fleet scan observed on that UTC date. The selected ${historyWindow} series uses the provider’s matching rolling window; rewards use the provider’s UTC-day record. Missing scan days remain gaps.` : `No completed scan snapshot falls inside the selected ${historyWindow} window. Run a full scan to record a real observation.`}</p></div><WindowSelect value={historyWindow} onChange={setHistoryWindow} /></div>;
+  const heading = <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-semibold text-[var(--text-strong)]">Observed earning-license trend</h3><p className="panel-note mt-1">{rows.length ? "One point per UTC day, from the latest complete scan that day. Days without a scan are left blank." : `No scan falls inside the selected ${historyWindow} window. Run a full scan to record one.`}</p></div><WindowSelect value={historyWindow} onChange={setHistoryWindow} /></div>;
   if (!rows.length) return <section aria-label="Observed earning-license history" className="mt-6 border-t border-[var(--border-soft)] pt-5">{heading}</section>;
   const first = utcDay(windowed.startDate!)!;
   const last = utcDay(windowed.endDate!)!;
@@ -107,15 +107,15 @@ export function EarningLicenseChart({
   const config = metricConfig(metric);
 
   return <Card className="chart-panel mt-5">
-    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>Earnings &amp; earning licenses</CardTitle><p className="panel-note mt-1">Compare reward value with unique licenses that earned in each provider window.</p></div><div className="chart-controls">
+    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>Earnings &amp; earning licenses</CardTitle><p className="panel-note mt-1">Reward value and earning licenses for 24H, 7D and 30D.</p></div><div className="chart-controls">
       <div role="group" aria-label="Chart metric" className="chart-periods">{(["rewards", "licenses"] as const).map(value => <Button key={value} variant="ghost" size="sm" aria-pressed={metric === value} disabled={Boolean(counts) && !metricAvailable[value]} title={Boolean(counts) && !metricAvailable[value] ? `${METRIC_LABEL[value]} not returned for these windows` : undefined} onClick={() => setMetric(value)}>{METRIC_LABEL[value]}</Button>)}</div>
       <label className="chart-control-label">Window<select aria-label="Earning-license chart window" value={windowKey} onChange={event => setWindowKey(event.target.value as EarningWindowKey | "ALL")} className="ui-select"><option value="ALL">All windows</option><option value="24H">24H</option><option value="7D">7D</option><option value="30D">30D</option></select></label>
       <label className="chart-control-label">Chart<select aria-label="Earning-license chart type" value={chartType} onChange={event => setChartType(event.target.value as SeriesChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label>
     </div></div></CardHeader>
     <CardContent>
-      <p className="panel-note mb-4">Rewards are USD from returned account records. License counts are unique licenses with positive net rewards after a complete fleet scan. The 24H count is rolling; the reward value uses Unetwork’s UTC-day field.</p>
-      {!counts ? <ChartEmpty>Run the complete earning-license scan above to populate this comparison. Until both sources are available, NodeHub does not draw a guessed license trend.</ChartEmpty> : !canPlot ? <ChartEmpty>The account returned no plottable reward records for these windows. License counts remain available above.</ChartEmpty> : <>
-        {dailyUnavailable && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Daily reward history is unavailable for some windows. Missing reward values are shown as —; the license counts remain from the completed fleet scan.</p>}
+      <p className="panel-note mb-4">License counts come from a complete scan. The 24H count is rolling; 24H rewards cover the UTC day.</p>
+      {!counts ? <ChartEmpty>Calculate earning counts above to fill this chart. NodeHub does not draw a guessed license trend.</ChartEmpty> : !canPlot ? <ChartEmpty>No reward records for these windows. License counts are still shown above.</ChartEmpty> : <>
+        {dailyUnavailable && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Daily reward history is missing for some windows; those rewards show as —.</p>}
         <div className="chart-window-stats">{rows.map(row => <ChartStat key={row.key} label={row.label} value={row.rewardsMicros === null ? "—" : formatRewards(row.rewardsMicros)} detail={row.licenseCount === null ? "License count unavailable" : `${row.licenseCount.toLocaleString()} earning licenses`} />)}</div>
         <ChartLegend className="mb-3" config={config} items={[{ key: "primary", label: METRIC_LABEL[metric], indicator: chartType === "bar" ? "bar" : "line", series: "primary" }]} />
         <SeriesChart config={config} ariaLabel={`${METRIC_LABEL[metric]} by ${chartType} chart for ${windowKey === "ALL" ? "24H, 7D and 30D" : windowKey}`} points={points} slots={Math.max(1, points.length)} type={chartType} domain={metric === "rewards" ? microsDomain(chartRows.map(row => row.rewardsMicros)) : countDomain(chartRows.map(row => row.licenseCount))} focusMode="points" height={220} maxBarWidth={56} />

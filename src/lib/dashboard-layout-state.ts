@@ -1,4 +1,5 @@
-import { defaultLayouts, validateLayouts, MAX_DASHBOARDS, type DashboardLayouts } from "./dashboard-schema.mjs";
+import { validateLayouts, MAX_DASHBOARDS, type DashboardLayouts } from "./dashboard-schema.mjs";
+import { defaultLayouts } from "./dashboard-templates.ts";
 
 export type LayoutRecord = { revision: number; config: DashboardLayouts; updatedAt: string | null; mutationId: string | null };
 export type LayoutCommand = { expectedRevision: number; mutationId: string; config: DashboardLayouts };

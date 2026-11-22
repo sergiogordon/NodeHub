@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, CheckCircle2, Clock3, Database, Gauge, WalletCards } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clock3, Database, Gauge } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getRewardReviewSummary, type DashboardSummary, type StatisticsOverview, type RewardReviewSummary } from "../lib/bff-client";
 import { operatorContextHref } from "../lib/operator-context";
@@ -50,11 +50,11 @@ export function buildAttentionItems({ summary, summaryMissing, summaryMissingLab
   }
   const performance = statistics && !performanceMissing ? statistics.licensePerformance ?? [] : [];
   const flagged = performance.filter(row => row.flagged === true).length;
-  if (flagged > 0) items.push({ id: "flagged-licenses", kind: "urgent", title: `${flagged.toLocaleString()} flagged license${flagged === 1 ? "" : "s"} returned`, detail: "Provider-reported flags on the current performance page need review.", action: "Review flagged licenses", href: operatorContextHref("#/licenses?status=flagged") });
+  if (flagged > 0) items.push({ id: "flagged-licenses", kind: "urgent", title: `${flagged.toLocaleString()} flagged license${flagged === 1 ? "" : "s"} returned`, detail: "Unetwork has flagged these licenses.", action: "Review flagged licenses", href: operatorContextHref("#/licenses?status=flagged") });
   const zeroUptime = performance.filter(row => row.uptime7d === 0).length;
   if (zeroUptime > 0) items.push({ id: "zero-uptime", kind: "review", title: `${zeroUptime.toLocaleString()} license${zeroUptime === 1 ? "" : "s"} report 0% uptime`, detail: "This is a returned 7-day value for the current page, not an inferred offline state.", action: "Inspect fleet performance", href: operatorContextHref("#/nodes") });
-  if (positiveMicros(summary.pendingMicros)) items.push({ id: "pending-rewards", kind: "info", title: "Pending rewards are waiting", detail: `${formatRewardsUsd(summary.pendingMicros)} is reported as pending by the account summary.`, action: "Review rewards", href: operatorContextHref("#/rewards") });
-  if ((summary.bridge.transitAssetCount ?? 0) > 0) items.push({ id: "bridge-transit", kind: "info", title: `${summary.bridge.transitAssetCount?.toLocaleString()} asset${summary.bridge.transitAssetCount === 1 ? "" : "s"} in transit`, detail: "The provider reports bridge activity that may need monitoring.", action: "Review bridge activity", href: operatorContextHref("#/bridge") });
+  if (positiveMicros(summary.pendingMicros)) items.push({ id: "pending-rewards", kind: "info", title: "Pending rewards are waiting", detail: `${formatRewardsUsd(summary.pendingMicros)} has not completed yet.`, action: "Review rewards", href: operatorContextHref("#/rewards") });
+  if ((summary.bridge.transitAssetCount ?? 0) > 0) items.push({ id: "bridge-transit", kind: "info", title: `${summary.bridge.transitAssetCount?.toLocaleString()} asset${summary.bridge.transitAssetCount === 1 ? "" : "s"} in transit`, detail: "A bridge transfer has not finished.", action: "Review bridge activity", href: operatorContextHref("#/bridge") });
   if (rewardReview?.state === "unavailable") items.push({ id: "reward-review-unavailable", kind: "urgent", title: "Reward review status is unavailable", detail: "NodeHub cannot confirm whether open reward cases need attention. Review the run status before treating this as clear.", action: "Open reward review", href: operatorContextHref("#/insights?view=reward-review") });
   else if (rewardReview?.data) {
     if (rewardReview.data.openCaseCount > 0) items.push({ id: "reward-review-open", kind: "review", title: `${rewardReview.data.openCaseCount.toLocaleString()} license${rewardReview.data.openCaseCount === 1 ? "" : "s"} in reward review`, detail: `${rewardReview.data.unreportedCaseCount.toLocaleString()} not reported · ${rewardReview.data.waitingForSupportCount.toLocaleString()} waiting for support.`, action: "Review findings", href: operatorContextHref("#/insights?view=reward-review") });
@@ -88,13 +88,12 @@ export function AttentionCenter({ onRetry, ...inputs }: AttentionInputs & { onRe
   const pending = inputs.statisticsLoading && !inputs.statistics;
   const refreshNotice = inputs.statisticsRefreshError ?? (inputs.statisticsError && inputs.statistics ? "Fleet performance could not be refreshed. Showing the last successful snapshot." : null);
   return <Card className="attention-center" role="region" aria-label="Operator attention center">
-    <CardHeader className="attention-center-header"><div><div className="attention-center-title"><CardTitle>Needs attention</CardTitle>{items.length > 0 ? <span className="attention-count">{items.length}</span> : null}</div><p className="panel-note mt-1">Exceptions and incomplete reads in the account data NodeHub has already returned.</p></div><span className="attention-source"><Database size={13} aria-hidden="true" />Current account reads</span></CardHeader>
+    <CardHeader className="attention-center-header"><div><div className="attention-center-title"><CardTitle>Needs attention</CardTitle>{items.length > 0 ? <span className="attention-count">{items.length}</span> : null}</div></div></CardHeader>
     <CardContent>
       {/* Summary-derived items stay visible while the statistics read is pending. */}
       {pending ? <div className="attention-empty" role="status"><div className="attention-empty-icon"><Database size={16} aria-hidden="true" /></div><div><strong>Checking current fleet signals</strong><p>NodeHub is reading the returned performance page. No fleet-wide health conclusion is shown until it responds.</p></div></div> : null}
       {refreshNotice ? <p role="status" className="attention-refresh-notice">{refreshNotice}</p> : null}
       {items.length > 0 ? <div className="attention-list">{items.map(item => <div key={item.id} className={`attention-row attention-row-${item.kind}`}><span className="attention-row-icon">{itemIcon(item.kind)}</span><div className="attention-row-copy"><div className="attention-row-heading"><strong>{item.title}</strong>{itemBadge(item.kind)}</div><p>{item.detail}</p></div>{item.href ? <a className="attention-action" href={item.href}>{item.action}<ArrowRight size={14} aria-hidden="true" /></a> : <Button className="attention-action-button" variant="outline" size="sm" onClick={() => void onRetry?.()} disabled={!onRetry}>{item.action}<ArrowRight size={14} aria-hidden="true" /></Button>}</div>)}</div> : pending || rewardReview.state === "loading" ? <p className="attention-empty" role="status">Checking current account and reward-review status…</p> : <div className="attention-empty attention-empty-clear" role="status"><div className="attention-empty-icon"><CheckCircle2 size={16} aria-hidden="true" /></div><div><strong>All clear</strong><p>No issues reported in the current account reads.</p></div></div>}
-      {items.length > 0 && <p className="attention-footnote"><WalletCards size={13} aria-hidden="true" />Triage over returned reads, not a whole-fleet monitor.</p>}
     </CardContent>
   </Card>;
 }

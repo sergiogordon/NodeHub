@@ -2,7 +2,7 @@
   --community-gap: .75rem;
   --community-field-gap: .5rem;
   --community-field-width: 13rem;
-  --community-text-size: .875rem;
+  --community-text-size: var(--type-body);
 }
 .community-fields {
   display: grid;

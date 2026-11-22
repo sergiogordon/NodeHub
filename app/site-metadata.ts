@@ -3,10 +3,10 @@ import { HOME_METADATA } from "../src/lib/public-metadata";
 
 const ORIGIN = "https://manage.unetworknodes.io";
 const IMAGE = {
-  url: `${ORIGIN}/assets/landing/overview-light-v4.webp`,
-  type: "image/webp",
-  width: 1440,
-  height: 1240,
+  url: `${ORIGIN}/assets/landing/og-v5.png`,
+  type: "image/png",
+  width: 1200,
+  height: 630,
   alt: "NodeHub Overview showing reward totals, the average per earning license, and the earnings trend with synthetic demo data.",
 };
 

@@ -97,7 +97,7 @@ test("connected-wallet UI shows two explicit steps and one sign-in action", () =
   assert.match(card, /Required · Account access/);
   assert.equal((card.match(/<button\b/g) ?? []).length, 1);
   assert.doesNotMatch(card, /Sign in with wallet|Account not signed in/);
-  assert.equal((shellSource.match(/<ConnectionStatus state=\{connection\}/g) ?? []).length, 2);
+  assert.equal((shellSource.match(/<ConnectionStatus state=\{connection\}/g) ?? []).length, 1); // header only; the sidebar copy was a duplicate
   assert.doesNotMatch(source, /Account not signed in|\? "Wallet connected"/);
 });
 
@@ -173,9 +173,10 @@ test("dashboard shell uses real section links, a skip link and a closed native m
 test("demo shell labels synthetic data and provides an exit action", () => {
   const connection = connectionPresentation({ authenticated: true, demo: true, walletReady: false, checking: false, busy: false });
   const html = render("DashboardShell", { active: "Overview", connection, walletLabel: "Demo wallet · Local chain", authenticated: true, busy: false, loading: false, demoMode: true, lastUpdated: new Date("2026-09-13T12:00:00Z"), onLogout() {}, onConnect() {}, async onRefresh() {}, children: createElement("p", null, "Demo content") });
-  assert.match(html, /Demo data/);
-  assert.match(html, /Demo session/);
-  assert.match(html, /Synthetic fixture data · Local demo/);
+  // One demo indicator: the badge. The session label, wallet line and footer
+  // no longer repeat it.
+  assert.equal((html.match(/Demo data/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /Demo session|Synthetic fixture data|Local fixture/);
   assert.match(html, /aria-label="Exit demo session"/);
 });
 
@@ -1062,7 +1063,7 @@ test("every account page renders its populated read projection", () => {
   const today = new Date().toISOString().slice(0, 10);
   const summary = { balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000", rewardWindows: { todayMicros: "1000000", thisWeekMicros: "7000000", last7DaysMicros: "9000000" }, daily: [{ date: today, amountMicros: "1000000" }], withdrawals: [{ date: today, amountMicros: "100000000", source: "Rewards withdrawal", status: "Completed" }], licenseSummary: { totalLicensesCount: 3, boundLicensesCount: 2, leasedLicensesCount: 1 }, bridge: { transitAssetCount: 0 } };
   const overview = render("Overview", { data: summary, missing: [] });
-  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Total Rewards", "Earning licenses"]) assert.ok(overview.includes(label), label);
+  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Total Rewards"]) assert.ok(overview.includes(label), label);
   assert.doesNotMatch(overview, /Active licenses|NETWORK HEALTH/);
   assert.ok(overview.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
   assert.match(overview, /7D · UTC/);
@@ -1130,8 +1131,9 @@ test("overview adds total rewards and earning licenses without misleading active
     daily: [], withdrawals: [], bridge: { transitAssetCount: 0 },
     licenseSummary: { totalLicensesCount: 8, activeLicensesCount: 5, leasedLicensesCount: 4, boundLicensesCount: 3, recentlyValidLicensesCount: 2 },
   } });
-  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Earning licenses", "Total Rewards"]) assert.ok(html.includes(label), label);
-  assert.doesNotMatch(html, /Active licenses|NETWORK HEALTH/);
+  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Total Rewards"]) assert.ok(html.includes(label), label);
+  // The default Overview no longer carries the Earning licenses tile; it stays in the metric library.
+  assert.doesNotMatch(html, /Active licenses|NETWORK HEALTH|>Earning licenses</);
   assert.ok(html.indexOf("Available rewards") < html.indexOf("Fleet summary"));
   for (const label of ["Available rewards", "Pending rewards", "Lifetime recorded rewards"]) assert.ok(html.includes(label));
   for (const value of ["$1.25", "$2.00", "$3.25", "$20.00", "$0.00", "$7.50"]) assert.ok(html.includes(value), value);
@@ -1151,12 +1153,12 @@ test("overview adds total rewards and earning licenses without misleading active
 test("overview keeps missing values unavailable and only opens bridge activity that exists", () => {
   const base = { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null };
   const unavailable = render("Overview", { missing: ["licenses.uno-summary", "rewards.allocations-summary"], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: null } } });
-  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Earning licenses", "Total Rewards"]) assert.ok(unavailable.includes(label), label);
+  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Total Rewards"]) assert.ok(unavailable.includes(label), label);
   assert.doesNotMatch(unavailable, /Active licenses|NETWORK HEALTH/);
   // Every primary KPI stays "—" instead of becoming a fabricated zero.
   // The extra mark is the default 1D average card, which has no complete-day
   // license counts in this render.
-  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 9);
+  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 8); // one fewer since the Earning licenses tile left the default
   assert.equal((unavailable.match(/Average per earning license, complete days only/g) ?? []).length, 1);
   assert.match(unavailable, /data-window="1D"/);
   assert.doesNotMatch(unavailable, /href="#\/bridge"/);
@@ -1205,7 +1207,7 @@ test("Nodes groups complete owned scans and withholds page-scoped fleet signals"
     ],
   };
   const html = render("Nodes", { missing: [], data: { fleetSummary: [], daily: [], licensePerformance: [] }, scan: { resource: { identity: "test-account:0:fleet-performance", data: scan, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] }, data: scan, requested: true, refresh() {}, cancel() {} } });
-  for (const text of ["Node rewards · received", "Complete ownership-checked scan", "Refresh node totals", "Node reward totals", "node-a", "node-b", "$120.00", "$0.00"]) assert.ok(html.includes(text), text);
+  for (const text of ["Updated Sep 16", "Refresh", "Node reward totals", "node-a", "node-b", "$120.00", "$0.00"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /Current page ·|Needs review|0% uptime/);
 });
 

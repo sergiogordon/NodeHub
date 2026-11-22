@@ -11,17 +11,17 @@ export interface LandingPageProps {
 }
 
 /** Captures are versioned because `/assets/landing/*` is served immutable. */
-const CAPTURE_VERSION = 'v4';
+const CAPTURE_VERSION = 'v5';
 
 const CAPTURES = {
-  overview: { width: 1440, height: 1240 },
-  'earnings-chart': { width: 1120, height: 524 },
-  nodes: { width: 1440, height: 900 },
-  licenses: { width: 1440, height: 1000 },
+  overview: { width: 1440, height: 1400 },
+  'earnings-chart': { width: 1120, height: 528 },
+  nodes: { width: 1440, height: 820 },
+  licenses: { width: 1440, height: 992 },
   messages: { width: 1440, height: 900 },
-  'license-pass': { width: 1440, height: 1000 },
-  'license-pass-frame': { width: 380, height: 362 },
-  'overview-blue': { width: 1440, height: 1240 },
+  'license-pass': { width: 1440, height: 1200 },
+  'license-pass-frame': { width: 380, height: 442 },
+  'overview-blue': { width: 1440, height: 1400 },
 } as const;
 
 type CaptureName = keyof typeof CAPTURES;
@@ -76,7 +76,7 @@ export function LandingPage({ authenticated = false, workspaceHref }: LandingPag
           <h2 id="landing-earnings">See how earnings move, day by day.</h2>
           <p>Daily rewards split into unlocked and pending, next to the number of licenses that earned on each UTC day. Point at any day for its totals.</p>
         </div>
-        <Capture name="earnings-chart" className="landing-chart-capture" alt="Earnings and earning licenses chart with synthetic data, showing 30 daily bars and a tooltip for September 20 with $447.47 earned by 781 licenses." />
+        <Capture name="earnings-chart" className="landing-chart-capture" alt="Earnings and earning licenses chart with synthetic data, showing 30 daily bars and a tooltip for November 5 with $456.79 earned by 781 licenses." />
         <dl className="landing-facts">
           <div><dt>Average per earning license</dt><dd>NodeHub counts complete days only, so the open UTC day never pulls it down.</dd></div>
           <div><dt>Change against the prior window</dt><dd>Appears only when returned data covers both windows.</dd></div>
@@ -101,10 +101,10 @@ export function LandingPage({ authenticated = false, workspaceHref }: LandingPag
       </section>
 
       <section id="messages" className="landing-section landing-container landing-story" aria-labelledby="landing-messages">
-        <Capture name="messages" alt="Messages with a synthetic license operator conversation open, the Needs you queue, and a reply composer with Suggest reply." />
+        <Capture name="messages" alt="Messages with a synthetic license operator conversation open, the Needs reply queue, and a reply composer with Regenerate." />
         <div className="landing-story-copy">
           <h2 id="landing-messages">Operator messages, sorted by who needs you.</h2>
-          <p>License operators (ULOs) who lease your licenses message you from the Unetwork app. The inbox sorts their threads into <strong>Needs you</strong>, <strong>Drafts ready</strong>, and <strong>Waiting</strong>. Open one to see the license behind it, ask for a suggested reply, or start from a template.</p>
+          <p>License operators (ULOs) who lease your licenses message you from the Unetwork app. The inbox sorts their threads into <strong>Needs reply</strong>, <strong>Waiting</strong>, and <strong>All conversations</strong>. Open one to see the license behind it, ask for a suggested reply, or start from a template.</p>
           <p>You review every reply before it sends. To reach a group of ULOs with one note, send a broadcast. NodeHub checks each operator’s messaging opt-in first.</p>
         </div>
       </section>
@@ -120,7 +120,7 @@ export function LandingPage({ authenticated = false, workspaceHref }: LandingPag
           <div className="landing-pass-visual">
             <Capture name="license-pass" alt="License Pass settings with synthetic data: an enabled public dispenser, lease terms, and the website embed snippet with its token masked." />
             <figure className="landing-pass-frame">
-              <Capture name="license-pass-frame" alt="The embedded License Pass frame as a visitor sees it: a Get a lease code button and three redemption steps." />
+              <Capture name="license-pass-frame" alt="The embedded License Pass frame as a visitor sees it: an email field, a Get a lease code button, and three redemption steps." />
               <figcaption>What a visitor sees</figcaption>
             </figure>
           </div>

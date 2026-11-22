@@ -252,7 +252,7 @@ export function DispenserOperator({
         </div>
         {!token ? <p className="panel-note license-pass-share-token-note">{hasSavedToken ? "Use More → Saved integration token to load your existing link and embed. This browser does not store the token." : "Create an integration token from More to get your public link and website embed."}</p> : null}
       </div>
-      {syntheticDemoToken ? <p className="state-callout" role="status">This is a synthetic demo token. It is not a live dispenser credential and cannot issue a lease.</p> : null}
+      {syntheticDemoToken ? <p className="license-pass-note" role="status">This is a synthetic demo token. It is not a live dispenser credential and cannot issue a lease.</p> : null}
       {envBlock ? <details className="license-pass-manual-setup">
         <summary>Manual setup</summary>
         <div className="license-pass-manual-body">

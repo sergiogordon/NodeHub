@@ -60,23 +60,26 @@ export function LicensePerformanceChart({ data, widget, rewardLabel = "Rewards" 
   const uptimes = rows.flatMap(row => row.uptime === null ? [] : [row.uptime]);
   const averageUptime = uptimes.length ? uptimes.reduce((sum, value) => sum + value, 0) / uptimes.length : null;
 
+  const summary = !plotted ? <ChartEmpty>No reward or uptime records returned for this period.</ChartEmpty> : <>
+    <div className="chart-summary">
+      <div className="chart-summary-stats">
+        <ChartHeadline label={`${rewardLabel} · ${data.days} days`} value={formatRewards(total)} />
+        <ChartStat label="Avg uptime" value={averageUptime === null ? "—" : formatUptime(averageUptime)} />
+      </div>
+      <ChartLegend config={config} label="License performance chart legend" items={[
+        { key: "reward", label: `${rewardLabel} (USD)`, indicator: chartType === "bar" ? "bar" : "line", series: "primary" },
+        { key: "uptime", label: "Uptime", indicator: "line", series: "secondary" },
+      ]} />
+    </div>
+    <SeriesChart config={config} ariaLabel={`Daily license uptime and ${rewardLabel.toLowerCase()} ${chartType} chart for the last ${data.days} days`} points={points} slots={slots} type={chartType} domain={microsDomain(rewards)} secondaryDomain={PERCENT_DOMAIN} />
+    <p className="chart-footnote">{rewardLabel} use the left USD axis, uptime the right percentage axis. Gaps are days with no report.</p>
+  </>;
+  if (!widget) return <section className="trends-block">
+    <header className="trends-block-head"><div><h3>Reward &amp; uptime correlation</h3><p className="panel-note">Daily rewards and uptime for the selected window.</p></div><label className="trends-field">Chart<select aria-label="License performance chart type" value={chartType} onChange={event => setChartType(event.target.value as SeriesChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label></header>
+    {summary}
+  </section>;
   return <Card className="chart-panel">
-    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>{widget?.title ?? "Reward & uptime correlation"}</CardTitle><p className="panel-note mt-1">Daily license performance across the selected UTC window.</p></div>{!widget && <label className="chart-control-label">Chart<select aria-label="License performance chart type" value={chartType} onChange={event => setChartType(event.target.value as SeriesChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label>}</div></CardHeader>
-    <CardContent>
-      {!plotted ? <ChartEmpty>No reward or uptime records returned for this period.</ChartEmpty> : <>
-        <div className="chart-summary">
-          <div className="chart-summary-stats">
-            <ChartHeadline label={`${rewardLabel} · ${data.days} days`} value={formatRewards(total)} />
-            <ChartStat label="Avg uptime" value={averageUptime === null ? "—" : formatUptime(averageUptime)} />
-          </div>
-          <ChartLegend config={config} label="License performance chart legend" items={[
-            { key: "reward", label: `${rewardLabel} (USD)`, indicator: chartType === "bar" ? "bar" : "line", series: "primary" },
-            { key: "uptime", label: "Uptime", indicator: "line", series: "secondary" },
-          ]} />
-        </div>
-        <SeriesChart config={config} ariaLabel={`Daily license uptime and ${rewardLabel.toLowerCase()} ${chartType} chart for the last ${data.days} days`} points={points} slots={slots} type={chartType} domain={microsDomain(rewards)} secondaryDomain={PERCENT_DOMAIN} />
-        <p className="chart-footnote">{rewardLabel} use the left USD axis; uptime uses the right percentage axis. A gap means that value was not reported for that day.</p>
-      </>}
-    </CardContent>
+    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>{widget.title}</CardTitle><p className="panel-note mt-1">Daily license performance across the selected UTC window.</p></div></div></CardHeader>
+    <CardContent>{summary}</CardContent>
   </Card>;
 }

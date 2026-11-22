@@ -2,7 +2,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import type { HTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
-const badgeVariants = cva("status-badge inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-[11px] font-medium tracking-wide", {
+const badgeVariants = cva("status-badge inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs font-medium whitespace-nowrap", {
   variants: {
     variant: {
       success: "badge-success",
