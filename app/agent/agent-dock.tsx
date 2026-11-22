@@ -7,6 +7,7 @@ import { History, Maximize2, MessageSquareText, Minimize2, Minus, Plus, Settings
 import { Button } from "../../src/components/ui/button";
 import { subscribeSessionScope } from "../../src/lib/session-read-cache";
 import type { DashboardPage } from "../../src/lib/dashboard-pages";
+import { collapseWindow } from "../../src/lib/window-motion";
 import { pageForSection } from "../(workspace)/workspace-sections";
 import { AgentChat, type ChatActivity } from "./agent-chat";
 import { agentErrorText, endConversation, getAgentStatus, getConversations, setAgentModel, type AgentConversation, type AgentStatus } from "./api";
@@ -70,9 +71,17 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
   const page: DashboardPage = pageForSection(pathname.split("/")[1] ?? "");
   const isOpen = mode !== "closed";
 
-  const open = useCallback((next: Exclude<Mode, "closed"> = lastOpen.current) => { lastOpen.current = next; setEverOpened(true); setUnseen(false); setMode(next); }, []);
+  const open = useCallback((next: Exclude<Mode, "closed"> = lastOpen.current) => { collapsing.current?.(); collapsing.current = null; lastOpen.current = next; setEverOpened(true); setUnseen(false); setMode(next); }, []);
   const returnFocus = useRef(false);
-  const minimize = useCallback(() => { returnFocus.current = true; setMode("closed"); }, []);
+  // Shrinks into the corner the launcher sits in, then hides. Opening again mid-way takes it back.
+  const collapsing = useRef<(() => void) | null>(null);
+  const minimize = useCallback(() => {
+    if (collapsing.current) return;
+    let closed = false;
+    const reopen = collapseWindow(panel.current, () => { closed = true; collapsing.current = null; returnFocus.current = true; setMode("closed"); }, "scale(.28)");
+    if (!closed) collapsing.current = reopen;
+  }, []);
+  useEffect(() => () => collapsing.current?.(), []);
   // After the launcher is visible again, not before.
   useEffect(() => {
     if (mode !== "closed" || !returnFocus.current) return;

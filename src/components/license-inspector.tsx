@@ -1,11 +1,12 @@
 import { ArrowRight, ArrowUpRight, Check, Clipboard, X } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
 import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, licenseDisplayName, maskIdentifier } from "../lib/license-display";
 import { formatUptime } from "../lib/uptime-format";
+import { useWindowMotion } from "../lib/window-motion";
 import { Button } from "./ui/button";
 import { CardContent, CardHeader, CardTitle } from "./ui/card";
 
@@ -39,11 +40,12 @@ export function LicenseInspector({ license, performance, masked = false, identit
   identity?: string;
   onOpen: () => void;
   onViewRewards: () => void;
-  onClose?: () => void;
+  onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const panel = useRef<HTMLElement>(null);
+  const panel = useRef<HTMLDialogElement>(null);
+  const pressedOutside = useRef(false);
   const titleId = useId();
   const currentStage = stage(license, performance);
   const maskedId = maskIdentifier(license.id, masked || license.id.length > 20, 8, 6);
@@ -75,29 +77,26 @@ export function LicenseInspector({ license, performance, masked = false, identit
     }
   };
 
-  useLayoutEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    const element = panel.current;
-    element?.focus({ preventScroll: true });
-    return () => {
-      if (element?.contains(document.activeElement) && opener?.isConnected) opener.focus({ preventScroll: true });
-    };
-  }, [license.id]);
+  // It grows out of the license's own row and returns to it. A row that has
+  // scrolled out of the virtual list is gone, and the card settles in place.
+  useWindowMotion(panel, () => document.querySelector(".license-row.is-focused .license-identity-button"));
+  useLayoutEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
 
-  useEffect(() => {
-    if (!onClose) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  // A press that both starts and ends on the backdrop dismisses; selecting text
+  // and letting go outside does not.
+  const outside = (event: PointerEvent<HTMLDialogElement>) => {
+    if (event.target !== panel.current) return false;
+    const box = panel.current.getBoundingClientRect();
+    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  };
 
-  return <aside ref={panel} tabIndex={-1} className="ui-panel license-inspector license-inspector-drawer" aria-label="Focused license inspector" aria-describedby={titleId}>
+  return <dialog ref={panel} tabIndex={-1} className="ui-panel license-inspector" aria-label="Focused license inspector" aria-describedby={titleId} onCancel={event => { event.preventDefault(); onClose(); }} onClose={() => { if (!panel.current?.open) onClose(); }} onPointerDown={event => { pressedOutside.current = outside(event); }} onPointerUp={event => { if (pressedOutside.current && outside(event)) onClose(); pressedOutside.current = false; }}>
     <CardHeader className="license-inspector-header">
       <div className="min-w-0">
         <CardTitle id={titleId} className="truncate">{licenseDisplayName(license.alias, license.id)}</CardTitle>
         <p className="license-inspector-id" title={maskedId}>{maskedId}</p>
       </div>
-      <div className="flex items-center gap-2">{onClose && <Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button>}</div>
+      <div className="flex items-center gap-2"><Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button></div>
     </CardHeader>
     <CardContent>
       <dl className="license-inspector-facts">
@@ -120,5 +119,5 @@ export function LicenseInspector({ license, performance, masked = false, identit
       </div>
       <p className="license-inspector-note">{freshnessNote}</p>
     </CardContent>
-  </aside>;
+  </dialog>;
 }

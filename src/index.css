@@ -38,6 +38,26 @@
   --radius-sm: 0.375rem;
 }
 
+/* Floating windows: cards and dialogs that open over the page. The motion itself
+   is in src/lib/window-motion.ts. */
+:root {
+  --window-in-duration: 300ms;
+  --window-in-ease: cubic-bezier(.2, .9, .25, 1);
+  --window-out-duration: 220ms;
+  --window-out-ease: cubic-bezier(.4, 0, .8, .3);
+  --window-radius: .75rem;
+  --window-backdrop: color-mix(in srgb, var(--app-bg) 62%, transparent);
+  --window-shadow: 0 24px 72px color-mix(in srgb, #000 32%, transparent), 0 2px 8px color-mix(in srgb, #000 16%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .license-inspector::backdrop, .dashboard-dialog::backdrop, .message-confirm-dialog::backdrop { animation: window-backdrop var(--window-in-duration) ease-out; }
+  .license-action-menu { animation: window-menu 140ms var(--window-in-ease); }
+}
+@keyframes window-backdrop { from { opacity: 0; } }
+@keyframes window-menu { from { opacity: 0; transform: translateY(-4px); } }
+.window-exit { position: fixed; z-index: 80; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; overflow: clip; border: 0; background: none; color: inherit; pointer-events: none; }
+.window-exit-backdrop { position: absolute; inset: 0; }
+
 :root {
   color-scheme: light;
   font-family: var(--font-sans);
@@ -1250,17 +1270,15 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 /* Dense operator workspaces: keep the controls close to the data they affect. */
 .license-ops-panel { overflow: hidden; }
 .license-workbench-layout { display: block; }
-/* The preview is a viewport panel at every breakpoint. Do not make it a
-   sticky grid child: that stacks it beneath the virtualized inventory. */
+/* The license card is a centered modal window at every breakpoint. */
 .license-inspector {
-  --inspector-width: 24rem;
+  --inspector-width: 28rem;
   --inspector-gap: 1rem;
-  --inspector-top: 5rem;
-  --inspector-radius: var(--radius);
-  --inspector-shadow: -8px 12px 32px rgb(0 0 0 / 16%);
 }
-.license-inspector.license-inspector-drawer { position: fixed; z-index: 40; top: var(--inspector-top); right: var(--inspector-gap); bottom: auto; left: auto; width: min(var(--inspector-width), calc(100vw - 2 * var(--inspector-gap))); max-height: calc(100dvh - var(--inspector-top) - var(--inspector-gap)); overflow-y: auto; overscroll-behavior: contain; border-radius: var(--inspector-radius); background: var(--surface); box-shadow: var(--inspector-shadow); }
-.license-inspector:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.license-inspector[open] { position: fixed; inset: 0; width: min(var(--inspector-width), calc(100vw - 2 * var(--inspector-gap))); max-width: none; height: fit-content; max-height: calc(100dvh - 2 * var(--inspector-gap)); margin: auto; padding: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border-strong); border-radius: var(--window-radius); background: var(--surface); color: var(--text); box-shadow: var(--window-shadow); }
+/* Focus rests on the window itself so nothing inside is preselected; its controls keep their own rings. */
+.license-inspector:focus-visible { outline: none; }
+.license-inspector::backdrop { background: var(--window-backdrop); }
 .license-inspector-header { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .license-inspector-kicker { color: var(--text-subtle); font-family: var(--font-sans); font-size: var(--type-caption); }
 .license-inspector-id { margin-top: 6px; overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--type-caption); text-overflow: ellipsis; white-space: nowrap; }
