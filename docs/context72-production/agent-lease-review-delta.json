@@ -1,0 +1,72 @@
+{
+  "baselineSource": "10c910b174db4d8fe953b758a3544825e0fa9ca2",
+  "purpose": "NodeHub agent: inactive-license reviews and approved lease revokes (docs/eve-agent.md). Off unless NODEHUB_AGENT_LEASE_REVIEW and NODEHUB_AGENT_LEASE_REVOKE are set. Existing routes are unchanged.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/agent/config.mjs",
+    "server/agent/routes.mjs",
+    "server/agent/service.mjs",
+    "server/audit-log.mjs",
+    "server/bff.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/agent/lease-provider.mjs",
+    "server/agent/lease-review.mjs",
+    "server/agent/lease-rules.mjs",
+    "server/agent/lease-store.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0067_agent_lease_review.sql",
+      "sha256": "e5a415fb9c8e0509b5b82bd8a92f7db6bb6e7fbc0d13cd66c23bfbed6dd82b7a"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/agent/config.mjs": {
+        "before": "858d1e53ff48342f0639d49d5dfddffa2d916a10a52bdf3a23e150bd039a6142",
+        "after": "a0f4db21e0b075283c8a008b1e51a56746f2b1846ff513e0ac9e60e65900d44d"
+      },
+      "server/agent/lease-provider.mjs": {
+        "before": null,
+        "after": "250bd3d94cc3b76db9b9bb44d00705118f47d1ad537558e45675ad433889b8ad"
+      },
+      "server/agent/lease-review.mjs": {
+        "before": null,
+        "after": "b74cc3bf46a2d31ea3a64bddbc6ba91731d9acb471d4972cb6154f28d711251f"
+      },
+      "server/agent/lease-rules.mjs": {
+        "before": null,
+        "after": "823f5c96e4efde6366a2d761f692b149a0ea9230340a877372505089cc320ead"
+      },
+      "server/agent/lease-store.mjs": {
+        "before": null,
+        "after": "0de1328ba6be9fe8e4c1f84d5dca9e0ae6342ae5107964eacf65890674f01955"
+      },
+      "server/agent/routes.mjs": {
+        "before": "f720032cd7e1864763b4a1714c4819a73df0156b45424dc7dc33e94abdcf269c",
+        "after": "2395fa2fafab7e796688fa885301ee50c0b8568d4911990349896dd595bcb848"
+      },
+      "server/agent/service.mjs": {
+        "before": "d2b76d2581c754a145f5c51486084c958cfde25ed6c2966e6fccbb488580b150",
+        "after": "d34251572ad2e436d6ed641f6d9146c277b9e832ec853ae244a983651d508669"
+      },
+      "server/audit-log.mjs": {
+        "before": "eae460521d48751f7a90b1fd03812447723a73e9ec28156fb1a97c58b327849c",
+        "after": "0bdc2ffbbe783f2b69c84e671bcb7db44ad34caba1b8e6bd1e3afd2f951c535f"
+      },
+      "server/bff.mjs": {
+        "before": "e2b23bf0e5ff85536efcfe01f34ff9313fbbd90f846e6b09dee2fb337612f787",
+        "after": "929a211b404749f8fd841ed78f634961a578728cec218ce9d616527cb309b5dc"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/audit-log.mjs": {
+        "before": "eae460521d48751f7a90b1fd03812447723a73e9ec28156fb1a97c58b327849c",
+        "after": "0bdc2ffbbe783f2b69c84e671bcb7db44ad34caba1b8e6bd1e3afd2f951c535f"
+      }
+    }
+  }
+}

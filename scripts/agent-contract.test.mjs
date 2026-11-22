@@ -11,17 +11,21 @@ const tools = readdirSync(new URL("../agents/nodehub/agent/tools/", import.meta.
 const tiers = read("agents/nodehub/agent/lib/tiers.ts");
 const listed = tier => [...new RegExp(`${tier}: \\[([^\\]]*)\\]`).exec(tiers)[1].matchAll(/"([a-z_]+)"/g)].map(match => match[1]);
 
-test("every agent tool has a tier, and only one tool can act", () => {
+const ACTING = ["revoke_approved_leases", "send_prepared_action"];
+
+test("every agent tool has a tier, and only two tools can act", () => {
   const read = listed("read"), prepare = listed("prepare"), approve = listed("approve");
   assert.deepEqual([...read, ...prepare, ...approve].sort(), tools);
-  assert.deepEqual(approve, ["send_prepared_action"]);
-  assert.deepEqual(prepare.sort(), ["prepare_queue_reply", "prepare_reply"]);
+  assert.deepEqual([...approve].sort(), ACTING);
+  assert.deepEqual(prepare.sort(), ["prepare_lease_revoke", "prepare_queue_reply", "prepare_reply"]);
 });
 
 test("every read tool exists in NodeHub's catalogue, and the reverse", () => {
-  const own = ["list_reply_queue", "search_knowledge"];
+  const own = ["list_reply_queue", "search_knowledge", "ask_question", "check_inactive_licenses", "survey_inactive_licenses", "get_inactive_report"];
   assert.deepEqual(listed("read").filter(name => !own.includes(name)).sort(), Object.keys(AGENT_READS).sort());
-  for (const name of tools) if (name !== "send_prepared_action") assert.match(read(`agents/nodehub/agent/tools/${name}.ts`), new RegExp(`readTool\\(\\s*"${name}"`), name);
+  const direct = [...ACTING, ...own];
+  for (const name of tools) if (!direct.includes(name)) assert.match(read(`agents/nodehub/agent/tools/${name}.ts`), new RegExp(`readTool\\(\\s*"${name}"`), name);
+  assert.match(read("agents/nodehub/agent/tools/ask_question.ts"), /export default askQuestion/);
 });
 
 test("the agent has no shell, file, web or subagent tools, and denies unlisted ones", () => {
@@ -34,15 +38,35 @@ test("the agent has no shell, file, web or subagent tools, and denies unlisted o
   for (const banned of ["connections", "sandbox", "sandbox.ts", "subagents", "extensions", "memory"]) assert.ok(!entries.includes(banned), banned);
 });
 
-test("the one acting tool rechecks the stored action and always asks", () => {
-  const source = read("agents/nodehub/agent/tools/send_prepared_action.ts");
-  assert.match(source, /check_action/);
-  assert.match(source, /"user-approval"/);
-  assert.doesNotMatch(source, /"approved"|never\(\)|once\(\)|not-applicable/);
+test("both acting tools recheck the stored action and always ask", () => {
+  const policy = read("agents/nodehub/agent/lib/approval.ts");
+  assert.match(policy, /check_action/);
+  assert.match(policy, /"user-approval"/);
+  assert.doesNotMatch(policy, /"approved"|never\(\)|once\(\)|not-applicable|always\(\)/);
+  for (const name of ACTING) {
+    const source = read(`agents/nodehub/agent/tools/${name}.ts`);
+    assert.match(source, /approval: \{ request: checkedAction, prompt:/, name);
+    assert.match(source, /from "\.\.\/lib\/approval\.ts"/, name);
+    assert.doesNotMatch(source, /"approved"|never\(\)|once\(\)|not-applicable/, name);
+  }
+});
+
+test("the lease tools keep their workflow shape: approval-gated end, bounded loops, no clock or environment in a body", () => {
+  const revoke = read("agents/nodehub/agent/tools/revoke_approved_leases.ts"), check = read("agents/nodehub/agent/tools/check_inactive_licenses.ts");
+  for (const source of [revoke, check]) {
+    assert.match(source, /"use workflow"/);
+    assert.match(source, /availableInSubagents: false/);
+    assert.match(source, /MAX_STEPS/);
+    assert.match(source, /abortSignal\.aborted/);
+    assert.doesNotMatch(source, /Date\.|process\.env|Math\.random|randomUUID/);
+  }
+  assert.match(revoke, /run_lease_revoke/);
+  assert.match(check, /approval: never\(\)/);
+  assert.match(read("agents/nodehub/agent/lib/steps.ts"), /"use step"/);
 });
 
 test("the agent project holds no NodeHub credential", () => {
-  const files = ["agent.ts", "lib/identity.ts", "lib/nodehub.ts", "lib/tools.ts", "hooks/usage.ts", "channels/eve.ts", "tools/send_prepared_action.ts"].map(file => read(`agents/nodehub/agent/${file}`)).join("\n");
+  const files = ["agent.ts", "lib/identity.ts", "lib/nodehub.ts", "lib/tools.ts", "hooks/usage.ts", "channels/eve.ts", "lib/approval.ts", "lib/steps.ts", "lib/wait.ts", "lib/refusal.ts", "tools/send_prepared_action.ts", "tools/revoke_approved_leases.ts", "tools/check_inactive_licenses.ts", "tools/ask_question.ts"].map(file => read(`agents/nodehub/agent/${file}`)).join("\n");
   const names = new Set([...files.matchAll(/process\.env\.([A-Z_]+)/g)].map(match => match[1]));
   assert.deepEqual([...names].sort(), ["EVE_DEV", "NODEHUB_AGENT_DEV_MODEL", "NODEHUB_AGENT_DEV_TOKEN", "NODEHUB_OIDC_TEAM", "NODEHUB_PROJECT_ID", "NODEHUB_PROJECT_NAME", "NODEHUB_URL", "VERCEL"]);
   assert.doesNotMatch(files, /from "\.\.\/\.\.\/\.\.\/|server\//);

@@ -92,6 +92,15 @@ assert.deepEqual(queuedReplyTarget.addedMigrations,[]);
 assert.equal(queuedReplyTarget.productionPackageSeal,false);
 assert.equal(queuedReplyTarget.productionDeploymentVerified,false);
 assert.equal(queuedReplyTarget.productionMigrationApplied,false);
+const agentLeaseReview=JSON.parse(readFileSync(new URL('../docs/context72-production/agent-lease-review-delta.json',import.meta.url)));
+assert.equal(agentLeaseReview.baselineSource,'10c910b174db4d8fe953b758a3544825e0fa9ca2');
+assert.deepEqual(agentLeaseReview.allowedPaths,['server/agent/config.mjs','server/agent/routes.mjs','server/agent/service.mjs','server/audit-log.mjs','server/bff.mjs']);
+assert.deepEqual(agentLeaseReview.addedRuntimeFiles,['server/agent/lease-provider.mjs','server/agent/lease-review.mjs','server/agent/lease-rules.mjs','server/agent/lease-store.mjs']);
+assert.deepEqual(agentLeaseReview.addedMigrations.map(migration=>migration.path),['migrations/0067_agent_lease_review.sql']);
+for(const migration of agentLeaseReview.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
+assert.equal(agentLeaseReview.productionPackageSeal,false);
+assert.equal(agentLeaseReview.productionDeploymentVerified,false);
+assert.equal(agentLeaseReview.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -141,7 +150,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),queuedReplyTarget.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -972,7 +981,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const beforeQueuedReplyTarget=revertGraph({...candidate},queuedReplyTarget.graphs[entry]);
+  const beforeAgentLeaseReview=revertGraph({...candidate},agentLeaseReview.graphs[entry]);
+  const beforeQueuedReplyTarget=revertGraph({...beforeAgentLeaseReview},queuedReplyTarget.graphs[entry]);
   const live=revertGraph({...beforeQueuedReplyTarget},nodehubAgent.graphs[entry]);
   const beforeDemoBilling=revertGraph({...live},demoBilling.graphs[entry]);
   const current=revertGraph({...beforeDemoBilling},grokHmacOverlap.graphs[entry]);
@@ -1033,7 +1043,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(queuedReplyTarget.graphs[entry]??{})) {
    assert.ok(queuedReplyTarget.allowedPaths.includes(path),'the queued reply binding stays within the reply automation');
    assert.equal(expected[path]??null,change.before,'the queued reply binding starts from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'the queued reply binding binds exact candidate bytes');
+   assert.equal(beforeAgentLeaseReview[path]??null,change.after,'the queued reply binding binds exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(agentLeaseReview.graphs[entry]??{})) {
+   assert.ok(agentLeaseReview.allowedPaths.includes(path)||agentLeaseReview.addedRuntimeFiles.includes(path),'the lease review stays within its own runtime and the named integration points');
+   assert.equal(expected[path]??null,change.before,'the lease review starts from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'the lease review binds exact candidate bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);

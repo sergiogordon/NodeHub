@@ -556,7 +556,7 @@ test("the gateway forwards a clean request and never the cookie", async t => {
   await refused("same site, other subdomain", call(alice, "/eve/v1/session/wrun_gateway_one/stream", { method: "GET", headers: { "sec-fetch-site": "same-site" } }), 403);
   await refused("form post", call(alice, "/eve/v1/session", { body: { message: "Hi" }, headers: { "content-type": "text/plain" } }), 415);
   for (const message of ["", "   ", "x".repeat(4001), 5, null, [{ type: "file", data: "x", mediaType: "text/html" }], [{ type: "text", text: "a" }, { type: "text", text: "b" }], [{ type: "text", text: "a", providerOptions: {} }]]) await refused(`message ${JSON.stringify(message)?.slice(0, 40)}`, call(alice, "/eve/v1/session/wrun_gateway_one", { body: { message } }), 400, "AGENT_MESSAGE_INVALID");
-  for (const answers of [[], "x", [{}], [{ interactionId: "a b" }], new Array(9).fill({ interactionId: "a" }), [{ interactionId: "a", optionId: "../x" }]]) await refused("answers", call(alice, "/eve/v1/session/wrun_gateway_one", { body: { answers } }), 400, "AGENT_ANSWER_INVALID");
+  for (const answers of [[], "x", [{}], [{ interactionId: "a b" }], new Array(9).fill({ interactionId: "a" }), [{ interactionId: "a", optionId: "bad\u0000id" }], [{ interactionId: "a", optionId: "x".repeat(201) }], [{ interactionId: "a", optionId: {} }]]) await refused("answers", call(alice, "/eve/v1/session/wrun_gateway_one", { body: { answers } }), 400, "AGENT_ANSWER_INVALID");
   for (const path of ["/eve/v1/info", "/eve/v1/health", "/eve/v1/callback/x", "/eve/v1/session/wrun_gateway_one/clear", "/eve/v1/session/wrun_gateway_one/compact", "/eve/v1/session/..%2f..%2finfo", "/eve/v1/dev/schedules/x", "/eve/v1/mcp", "/eve/other/v1/session", "/.well-known/workflow/v1/flow"]) await refused(path, call(alice, path, { body: { message: "Hi" } }), 404);
   await refused("wrong host", gateway(new Request("https://preview.example/eve/v1/session", { method: "POST", headers: { origin: "https://preview.example", "content-type": "application/json" }, body: "{}" })), 421);
   assert.equal(forwarded.length, count, "nothing refused was forwarded");
@@ -586,4 +586,9 @@ test("the gateway forwards a clean request and never the cookie", async t => {
   answer = () => Response.json({ ok: false, code: "session_not_active" }, { status: 409 });
   assert.equal((await call(alice, "/eve/v1/session/wrun_gateway_one/end", { body: {} })).status, 409);
   assert.deepEqual((await h.browser(alice, "/api/agent/conversations")).body.data.conversations, []);
+});
+
+test("a question's options are answered by their own words, as eve names them", async () => {
+  const { cleanBody } = await import("./agent/gateway.mjs");
+  assert.deepEqual(cleanBody("send", { answers: [{ interactionId: "wrun_x-ask-1", optionId: "All three: no uptime, no rewards, no check-in", extra: "dropped" }] }), { answers: [{ interactionId: "wrun_x-ask-1", optionId: "All three: no uptime, no rewards, no check-in" }] });
 });

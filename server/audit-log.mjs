@@ -71,6 +71,9 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   agent_action_prepared: Object.freeze(["action", "state"]),
   agent_action_decided: Object.freeze(["action", "state"]),
   agent_action_finished: Object.freeze(["action", "state", "reason"]),
+  agent_lease_review: Object.freeze(["state", "reason", "quantity"]),
+  agent_lease_batch: Object.freeze(["state", "reason", "quantity"]),
+  agent_lease_revoke: Object.freeze(["state", "reason"]),
   message_assist_used: Object.freeze(["route", "quantity"]),
   // AI cap denials name only the bounded route purpose and stable error code;
   // prompt text, idempotency keys and provider credentials never enter audit.

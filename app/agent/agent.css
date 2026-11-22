@@ -17,7 +17,7 @@ body:has(.cookie-consent) .agent-launcher { bottom: calc(var(--agent-gap) + 108p
 .agent-launcher:focus-visible, .agent-panel button:focus-visible, .agent-panel [tabindex]:focus-visible, .agent-panel label:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .agent-dot { display: none; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .agent-launcher[data-activity="working"] .agent-dot, .agent-launcher[data-activity="unseen"] .agent-dot { display: block; }
-.agent-launcher[data-activity="approval"] .agent-dot { display: block; background: var(--warning); }
+.agent-launcher[data-activity="approval"] .agent-dot, .agent-launcher[data-activity="question"] .agent-dot { display: block; background: var(--warning); }
 .agent-launcher[data-activity="working"] .agent-dot { animation: agent-pulse 1.4s ease-in-out infinite; }
 
 .agent-panel { position: fixed; z-index: var(--agent-z); right: max(var(--agent-gap), env(safe-area-inset-right)); bottom: max(var(--agent-gap), env(safe-area-inset-bottom)); display: flex; flex-direction: column; width: min(420px, calc(100vw - 2 * var(--agent-gap))); height: min(660px, calc(100dvh - 2 * var(--agent-gap))); overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--agent-radius); background: var(--surface-raised); color: var(--text); box-shadow: var(--agent-shadow); transform-origin: bottom right; transition: width .2s ease, height .2s ease; animation: agent-in var(--window-in-duration) var(--window-in-ease); }
@@ -98,6 +98,46 @@ body:has(.cookie-consent) .agent-launcher { bottom: calc(var(--agent-gap) + 108p
 .agent-settings label strong { display: block; color: var(--text-strong); font-weight: 600; } .agent-settings small { color: var(--text-muted); font-size: var(--type-label); }
 .agent-settings dl { display: grid; gap: 8px; } .agent-settings dl div { display: flex; justify-content: space-between; gap: 16px; } .agent-settings dt { color: var(--text-muted); } .agent-settings dd { color: var(--text-strong); font-variant-numeric: tabular-nums; text-align: right; }
 
+/* Lease report, lease revoke and question cards. */
+.agent-lease-rule { color: var(--text); font-size: var(--type-label); }
+.agent-lease-figure { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.agent-lease-figure strong { color: var(--text-strong); font-size: var(--type-display); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.agent-lease-figure span { color: var(--text-muted); font-size: var(--type-label); }
+.agent-lease-note { align-items: flex-start; }
+.agent-meter { height: 8px; overflow: hidden; border-radius: 4px; background: var(--surface-inset); border: 1px solid var(--border-soft); }
+.agent-meter i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
+.agent-lease-held ul, .agent-lease-reasons { display: grid; margin-top: 4px; border-top: 1px solid var(--border-soft); }
+.agent-lease-held li, .agent-lease-reasons li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); color: var(--text); font-size: var(--type-label); }
+.agent-lease-held li b, .agent-lease-reasons li b { color: var(--text-strong); font-weight: 600; font-variant-numeric: tabular-nums; }
+.agent-link { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; color: var(--accent-strong); font-size: var(--type-label); text-align: left; cursor: pointer; }
+@media (min-width: 640px) { .agent-link { min-height: 32px; } }
+.agent-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.agent-link svg { transition: transform .15s ease; } .agent-link svg[data-open] { transform: rotate(180deg); }
+.agent-lease-failed, .agent-lease-warning { display: flex; gap: 8px; align-items: flex-start; padding: 9px 11px; border-radius: var(--radius); background: var(--warning-soft); color: var(--text-strong); font-size: var(--type-label); }
+.agent-lease-failed svg, .agent-lease-warning svg { flex: none; margin-top: 2px; color: var(--warning); }
+.agent-approval-title { display: flex; align-items: center; gap: 8px; }
+.agent-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.agent-counts div { display: grid; gap: 2px; min-width: 0; }
+.agent-counts dd { color: var(--text-strong); font-size: var(--type-title); font-weight: 600; font-variant-numeric: tabular-nums; white-space: normal; }
+.agent-counts dt { overflow-wrap: anywhere; }
+.agent-lease-progress { display: grid; gap: 10px; }
+.agent-lease-rows { display: grid; gap: 8px; max-height: 240px; overflow-y: auto; overscroll-behavior: contain; margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 10px 8px; scrollbar-width: thin; }
+.agent-lease-rows li { display: grid; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); font-size: var(--type-label); }
+.agent-lease-rows li:last-child { border-bottom: 0; }
+.agent-lease-name { color: var(--text-strong); overflow-wrap: anywhere; }
+.agent-lease-name small { margin-left: 8px; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--type-caption); }
+.agent-lease-dates { display: flex; flex-wrap: wrap; gap: 0 14px; color: var(--text-muted); font-size: var(--type-caption); }
+.agent-field { display: grid; gap: 6px; }
+.agent-field label, .agent-question-label { color: var(--text); font-size: var(--type-label); }
+.agent-field code { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-inset); color: var(--text-strong); font-family: var(--font-mono); font-size: .92em; overflow-wrap: anywhere; }
+.agent-field input, .agent-question-row input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 11px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text-strong); font: inherit; font-size: max(16px, var(--type-body)); }
+@media (min-width: 640px) { .agent-field input, .agent-question-row input { min-height: 36px; font-size: var(--type-body); } }
+.agent-field input:focus-visible, .agent-question-row input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.agent-field input[aria-invalid="true"] { border-color: var(--danger); }
+.agent-question-form { display: grid; gap: 6px; }
+.agent-question-row { display: flex; gap: 8px; align-items: center; }
+@media (max-width: 400px) { .agent-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 @media (max-width: 639px) {
   .agent-launcher { width: 52px; height: 52px; justify-content: center; padding: 0; border-radius: 50%; }
   .agent-launcher-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -107,5 +147,8 @@ body:has(.cookie-consent) .agent-launcher { bottom: calc(var(--agent-gap) + 108p
 }
 @keyframes agent-in { from { opacity: 0; transform: scale(.28); } 50% { opacity: 1; } }
 @keyframes agent-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .agent-panel, .agent-launcher, .agent-suggestions button, .agent-dot, .agent-thinking i { animation: none !important; transition: none !important; } .agent-launcher:hover { transform: none; } }
+.agent-question-notes { display: grid; gap: 6px; margin: 0; font-size: .8125rem; }
+.agent-question-notes dt { color: var(--text-strong); }
+.agent-question-notes dd { margin: 0; color: var(--text-muted); }
+@media (prefers-reduced-motion: reduce) { .agent-panel, .agent-launcher, .agent-suggestions button, .agent-dot, .agent-thinking i, .agent-meter i, .agent-link svg { animation: none !important; transition: none !important; } .agent-launcher:hover { transform: none; } }
 @media print { .agent-dock { display: none; } }

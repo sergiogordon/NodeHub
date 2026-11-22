@@ -24,11 +24,13 @@ const STALE_EXECUTION_MS = 120_000;
 const REPEAT_WINDOW_MS = 6 * 3600_000;
 const fail = (code, status = 400) => new ProviderError(code, status);
 const sha256 = value => createHash("sha256").update(value).digest("hex");
-export const actionDigest = ({ id, kind, accountId, subjectId, sessionId, payload }) => sha256(JSON.stringify([id, kind, accountId, subjectId, sessionId, payload.licenseId ?? null, payload.queueId ?? null, payload.decision ?? null, payload.body ?? null]));
+export const actionDigest = ({ id, kind, accountId, subjectId, sessionId, payload }) => sha256(JSON.stringify([id, kind, accountId, subjectId, sessionId, payload.licenseId ?? null, payload.queueId ?? null, payload.decision ?? null, payload.body ?? null,
+  ...(kind === "lease_revoke" ? [payload.reviewId, payload.count, payload.setDigest, payload.windowDays, payload.definition] : [])]));
 
 /** What the owner is asked to approve. Built here, never by the model. */
 export function actionSummary(action) {
   const { payload } = action;
+  if (action.kind === "lease_revoke") return `End ${payload.count} inactive lease${payload.count === 1 ? "" : "s"}`;
   const to = payload.alias ? `“${clip(payload.alias, 60)}”` : "this license";
   if (action.kind === "queue_reply" && payload.decision === "reject") return `Reject the queued draft for ${to}`;
   return `Send to ${to}: ${clip(payload.body, 160)}`;
@@ -42,9 +44,14 @@ const MEANINGS = {
   executing: "Still in progress. Do not prepare or send it again. Ask for its outcome in a moment.",
 };
 
+const LEASE_MEANINGS = {
+  verified: "Finished. Every lease counted as ended was read back as ended.", failed: "Nothing was ended.", rejected: "The owner did not approve it. Nothing was ended.",
+  unconfirmed: "At least one end could not be confirmed. It will not be sent again. Tell the owner to check those licenses on the Licenses page.",
+};
+
 export function createAgentService({
   config, store, contexts, sessions, authorizeAccount, assertTenantOwner, readRoute, messagingFor, uloReply = null, polishDraft = value => value,
-  normalizeMessageBody, retrieveKnowledge = null, verifyService, auditLog, origin, demoEnabled = false, now = () => Date.now(),
+  normalizeMessageBody, retrieveKnowledge = null, leases = null, verifyService, auditLog, origin, demoEnabled = false, now = () => Date.now(),
 }) {
   const day = () => new Date(now()).toISOString().slice(0, 10);
   const audit = (eventType, accountId, metadata) => auditLog?.record({ eventType, accountId: accountId === AGENT_DEMO_PRINCIPAL.accountId ? null : accountId, metadata });
@@ -77,6 +84,7 @@ export function createAgentService({
       // Changes with the owner, reveals nothing about them. The panel remounts on it.
       ownerKey: sha256(`agent-owner:${owner.accountId}:${owner.subjectId}`).slice(0, 24),
       writes: config.writes,
+      leaseReview: Boolean(leases) && config.leaseReview, leaseRevoke: Boolean(leases) && config.leaseReview && config.leaseRevoke && config.writes,
       waiting,
       model: isAgentModel(model) ? model : AGENT_DEFAULT_MODEL,
       models: AGENT_MODELS,
@@ -98,25 +106,57 @@ export function createAgentService({
 
   async function getAction(context, id, options) {
     const owner = await ownerFromContext(context, options);
-    return actionCard(await requireAction(owner, id));
+    return withLeases(owner, await requireAction(owner, id));
+  }
+  /** A lease action's card also carries its list's progress, read fresh. */
+  async function withLeases(owner, action) {
+    return action.kind === "lease_revoke" && leases ? { ...actionCard(action), leases: await leases.batchCard(owner, action) } : actionCard(action);
+  }
+  async function requireLeaseAction(context, id, options) {
+    const owner = await ownerFromContext(context, options);
+    const action = await requireAction(owner, id);
+    if (action.kind !== "lease_revoke" || !leases) throw fail("AGENT_ACTION_NOT_FOUND", 404);
+    return { owner, action };
+  }
+  const requireLeases = () => { if (!leases || !config.leaseReview) throw fail("AGENT_LEASE_REVIEW_UNAVAILABLE", 404); };
+  async function leaseReview(context, id, options) { const owner = await ownerFromContext(context, options); requireLeases(); return leases.reviewCard(owner, id); }
+  async function leaseReviewItems(context, id, after, options) { const owner = await ownerFromContext(context, options); requireLeases(); return leases.reviewItems(owner, id, after); }
+  async function leaseRevokeList(context, id, after, options) { const { owner, action } = await requireLeaseAction(context, id, options); return leases.batchList(owner, action, after); }
+  async function leaseRevokeStop(context, id, body, options) {
+    const { owner, action } = await requireLeaseAction(context, id, options);
+    if (!body || Object.keys(body).length) throw fail("AGENT_DECISION_INVALID");
+    owner.assertCurrent();
+    // Stopping is always allowed, including while the revoke switch is off.
+    const batch = await leases.stop(owner, action);
+    // Nothing is running it and nothing is in doubt, so it is over. Otherwise the runner settles it.
+    if (batch && action.state === "executing" && await leases.idle(owner, action)) await settleLeases(owner, action, batch);
+    audit("agent_action_decided", owner.accountId, { action: action.kind, state: "stopped" });
+    return withLeases(owner, await requireAction(owner, id));
   }
 
   async function decideAction(context, id, body, options) {
     const owner = await ownerFromContext(context, options);
     requireWrites();
-    if (!body || Object.keys(body).sort().join(",") !== "decision,digest" || !["approve", "reject"].includes(body.decision) || !DIGEST.test(body.digest ?? "")) throw fail("AGENT_DECISION_INVALID");
+    const keys = body && typeof body === "object" ? Object.keys(body).filter(key => key !== "acknowledgement").sort().join(",") : "";
+    if (keys !== "decision,digest" || "acknowledgement" in body && typeof body.acknowledgement !== "string" || !["approve", "reject"].includes(body.decision) || !DIGEST.test(body.digest ?? "")) throw fail("AGENT_DECISION_INVALID");
     const action = await requireAction(owner, id);
     if (action.digest !== body.digest) throw fail("AGENT_ACTION_CHANGED", 409);
+    if (action.kind === "lease_revoke" && body.decision === "approve") {
+      if (!leases || !config.leaseRevoke) throw fail("AGENT_LEASE_REVOKE_DISABLED", 503);
+      // The exact phrase, with this list's count, typed by the owner; and the list still the one shown.
+      leases.assertPhrase(action, body.acknowledgement);
+      await leases.assertList(action);
+    } else if ("acknowledgement" in body) throw fail("AGENT_DECISION_INVALID");
     const target = body.decision === "approve" ? "approved" : "rejected";
     // A repeated click is answered with the state it already produced.
-    if (action.state === target) return actionCard(action);
+    if (action.state === target) return withLeases(owner, action);
     if (action.state !== "prepared") throw fail("AGENT_ACTION_ALREADY_DECIDED", 409);
     if (action.expiresAt <= now()) throw fail("AGENT_ACTION_EXPIRED", 409);
     owner.assertCurrent();
     const next = await store.transitionAction(action, { ...scopeOf(owner), state: target });
     if (!next) throw fail("AGENT_ACTION_ALREADY_DECIDED", 409);
     audit("agent_action_decided", owner.accountId, { action: action.kind, state: target });
-    return actionCard(next);
+    return withLeases(owner, next);
   }
 
   const scopeOf = owner => ({ accountId: owner.accountId, subjectId: owner.subjectId });
@@ -281,6 +321,11 @@ export function createAgentService({
     let action = await requireAction(principal, actionId);
     sameSession(principal, action);
     if (action.digest !== digest) return { ok: false, state: action.state, reason: "AGENT_ACTION_CHANGED", meaning: null };
+    if (action.kind === "lease_revoke") {
+      const enabled = config.writes && config.leaseRevoke && leases, open = action.state === "executing" ? true : ["prepared", "approved"].includes(action.state) && action.expiresAt > now();
+      // One already under way may be continued: same list, same approval, and the owner is asked to continue.
+      return { ok: Boolean(enabled && open), state: action.state, reason: !enabled ? "AGENT_LEASE_REVOKE_DISABLED" : open ? null : ["prepared", "approved"].includes(action.state) ? "AGENT_ACTION_EXPIRED" : "AGENT_ACTION_DECIDED", meaning: open || ["prepared", "approved"].includes(action.state) ? null : LEASE_MEANINGS[action.state] };
+    }
     // Already carried out, or possibly so: say what happened, after reading it back. Never "try again".
     if (!["prepared", "approved"].includes(action.state)) {
       if (action.state === "unconfirmed" || action.state === "executing" && action.updatedAt <= now() - STALE_EXECUTION_MS) action = await recheck(principal, action);
@@ -295,7 +340,7 @@ export function createAgentService({
     requireWrites();
     let action = await requireAction(principal, actionId);
     sameSession(principal, action);
-    if (action.digest !== digest) throw fail("AGENT_ACTION_CHANGED", 409);
+    if (action.digest !== digest || action.kind === "lease_revoke") throw fail("AGENT_ACTION_CHANGED", 409);
     const scope = scopeOf(principal);
     if (["verified", "failed", "rejected"].includes(action.state)) return outcome(action);
     if (action.state === "unconfirmed") return outcome(await recheck(principal, action));
@@ -381,7 +426,54 @@ export function createAgentService({
     }
   }
 
-  const WRITE_TOOLS = Object.freeze({ list_reply_queue: listQueue, search_knowledge: searchKnowledge, prepare_reply: prepareReply, prepare_queue_reply: prepareQueueReply, check_action: checkAction, execute_action: executeAction });
+  // --- Inactive leases ----------------------------------------------------------
+  const leaseTool = name => (principal, input) => { requireLeases(); return leases[name](principal, input); };
+  async function prepareLeaseRevoke(principal, input) {
+    requireWrites(); requireLeases();
+    const proposal = await leases.propose(principal, input);
+    const id = randomBytes(24).toString("base64url"), kind = "lease_revoke";
+    const digest = actionDigest({ id, kind, accountId: principal.accountId, subjectId: principal.subjectId, sessionId: principal.sessionId, payload: proposal.payload });
+    const action = await store.insertAction({ id, accountId: principal.accountId, subjectId: principal.subjectId, sessionId: principal.sessionId, kind, digest, payload: proposal.payload, expiresAt: now() + AGENT_ACTION_TTL_MS, openLimit: OPEN_ACTIONS, hourlyLimit: HOURLY_ACTIONS });
+    // Until the list has landed the action cannot be approved: the digest check finds no list.
+    await leases.attach(principal, action, proposal);
+    audit("agent_action_prepared", principal.accountId, { action: kind, state: "prepared" });
+    return { actionId: id, digest, count: proposal.payload.count, eligible: proposal.payload.eligible, shows: actionSummary(action), expiresAt: new Date(action.expiresAt).toISOString(), next: "The owner cannot see this yet. Call revoke_approved_leases now with exactly this actionId and digest; it shows them the list to approve. Nothing happens until they type the phrase on the card." };
+  }
+  async function settleLeases(owner, action, { counts, reason }) {
+    const { revoked = 0, unconfirmed = 0, dispatching = 0 } = counts;
+    return settle(owner, action, unconfirmed + dispatching > 0 ? "unconfirmed" : revoked > 0 ? "verified" : "failed", { reason: reason ?? (revoked ? null : "NOTHING_ENDED") });
+  }
+  /** One step of an approved list. The approval was recorded by the owner's own browser session. */
+  async function runLeaseRevoke(principal, input) {
+    const { actionId, digest } = parseInput({ actionId: take.text(64), digest: take.text(64) }, input);
+    requireWrites(); requireLeases();
+    let action = await requireAction(principal, actionId);
+    sameSession(principal, action);
+    if (action.kind !== "lease_revoke" || action.digest !== digest) throw fail("AGENT_ACTION_CHANGED", 409);
+    const scope = scopeOf(principal);
+    const answer = async state => ({ ...state, state: action.state, list: state.state, meaning: LEASE_MEANINGS[action.state] ?? null });
+    if (["verified", "unconfirmed", "failed", "rejected"].includes(action.state)) return answer({ done: true, ...await leases.batchCard(principal, action) });
+    if (action.state === "approved") {
+      if (action.expiresAt <= now()) throw fail("AGENT_ACTION_EXPIRED", 409);
+      const claimed = await store.transitionAction(action, { ...scope, state: "executing", payload: { ...action.payload, startedAt: now() } });
+      action = claimed ?? await requireAction(principal, actionId);
+    }
+    if (action.state !== "executing") throw fail("AGENT_APPROVAL_REQUIRED", 409);
+    const held = action;
+    const result = await leases.runStep(principal, action, { assertCurrent: async () => {
+      if (!allowed(principal.accountId) || !config.writes || !config.leaseRevoke) throw fail("AGENT_LEASE_REVOKE_DISABLED", 503);
+      if (principal.session) assertTenantOwner(principal.session);
+      const latest = await store.getAction({ id: held.id, ...scope });
+      if (latest?.state !== "executing" || latest.revision !== held.revision) throw fail("AGENT_ACTION_CHANGED", 409);
+    } });
+    if (result.done) {
+      action = await settleLeases(principal, held, result);
+      audit("agent_action_finished", principal.accountId, { action: action.kind, state: action.state, ...(action.payload.reason && CODE.test(action.payload.reason.toUpperCase()) ? { reason: action.payload.reason.toUpperCase() } : {}) });
+    }
+    return answer(result);
+  }
+
+  const WRITE_TOOLS = Object.freeze({ survey_inactive_licenses: leaseTool("survey"), check_inactive_licenses: leaseTool("advance"), get_inactive_report: leaseTool("report"), prepare_lease_revoke: prepareLeaseRevoke, run_lease_revoke: runLeaseRevoke, list_reply_queue: listQueue, search_knowledge: searchKnowledge, prepare_reply: prepareReply, prepare_queue_reply: prepareQueueReply, check_action: checkAction, execute_action: executeAction });
 
   async function callTool(authorization, body, { waitUntil } = {}) {
     if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.tool !== "string") throw fail("AGENT_INPUT_INVALID");
@@ -407,5 +499,5 @@ export function createAgentService({
     return { recorded: true };
   }
 
-  return Object.freeze({ status, setModel, conversations, getAction, decideAction, authorizeGateway, bindConversation, archiveConversation, callTool, runtime, reportUsage });
+  return Object.freeze({ status, setModel, conversations, getAction, decideAction, leaseReview, leaseReviewItems, leaseRevokeList, leaseRevokeStop, authorizeGateway, bindConversation, archiveConversation, callTool, runtime, reportUsage });
 }

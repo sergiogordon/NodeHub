@@ -34,22 +34,27 @@ export async function handleAgentRoute({ agent, req, res, url, requestId, allowe
     if (read && url.pathname === "/api/agent/conversations") return ok(await agent.conversations(sessionContext, options));
     if (!read && url.pathname === "/api/agent/settings") return ok(await agent.setModel(sessionContext, await readJsonBody(req, 1024), options));
     if (read && action && !action[2]) return ok(await agent.getAction(sessionContext, action[1], options));
+    const lease = /^\/api\/agent\/lease-reviews\/([A-Za-z0-9_-]{1,64})(?:\/items(?:\/([A-Za-z0-9_-]{1,128}))?)?$/.exec(url.pathname);
+    if (read && lease) return ok(url.pathname.includes("/items") ? await agent.leaseReviewItems(sessionContext, lease[1], lease[2] ?? "", options) : await agent.leaseReview(sessionContext, lease[1], options));
+    const revoke = /^\/api\/agent\/actions\/([A-Za-z0-9_-]{1,64})\/(list|stop)(?:\/(\d{1,6}))?$/.exec(url.pathname);
+    if (read && revoke?.[2] === "list") return ok(await agent.leaseRevokeList(sessionContext, revoke[1], revoke[3] === undefined ? -1 : Number(revoke[3]), options));
+    if (!read && revoke?.[2] === "stop" && revoke[3] === undefined) return ok(await agent.leaseRevokeStop(sessionContext, revoke[1], await readJsonBody(req, 64), options));
     if (!read && action?.[2]) return ok(await agent.decideAction(sessionContext, action[1], await readJsonBody(req, 1024), options));
     throw fail("APP_ROUTE_NOT_FOUND", 404);
   } catch (error) {
     const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : "AGENT_REQUEST_FAILED";
     const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : 502;
-    if (status >= 500) console.error(JSON.stringify({ event: "agent_request_failed", code, status, route: url.pathname.replace(/actions\/[^/]+/, "actions/:id") }));
+    if (status >= 500) console.error(JSON.stringify({ event: "agent_request_failed", code, status, route: url.pathname.replace(/(actions|lease-reviews)\/[^/]+(\/items)?.*/, "$1/:id") }));
     json(res, status, { ...errorBody(code), ...(typeof error?.field === "string" ? { field: error.field } : {}) }, requestId, allowedOrigin);
   }
 }
 
 /** Runs one GET through the same handler a browser request takes, as the owner in `context`. */
-export function createInternalReader({ handle, requests, origin, demo = false }) {
-  const prefixes = new Set(Object.values(AGENT_READS).map(definition => {
+export function createInternalReader({ handle, requests, origin, demo = false, extraPaths = [] }) {
+  const prefixes = new Set([...extraPaths, ...Object.values(AGENT_READS).map(definition => {
     try { return definition.path({ licenseId: "x", page: 1, query: "", status: "all", days: 30, window: "7d", conversationId: null }).split("?")[0]; }
     catch { return null; }
-  }));
+  })]);
   return async function readRoute(path, context, waitUntil) {
     // Only catalogue routes; a path can never be chosen by a caller.
     if (!prefixes.has(path.split("?")[0])) throw fail("AGENT_READ_NOT_ALLOWED", 500);

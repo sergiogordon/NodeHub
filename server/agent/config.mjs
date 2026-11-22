@@ -45,6 +45,9 @@ export function agentConfigFromEnv(env = {}) {
   return Object.freeze({
     enabled: env.NODEHUB_AGENT_ENABLED === "1",
     writes: env.NODEHUB_AGENT_WRITES === "1",
+    leaseReview: env.NODEHUB_AGENT_LEASE_REVIEW === "1",
+    // Ending leases needs its own switch, on top of writes and the deployment's UNETWORK_LIVE_MUTATIONS.
+    leaseRevoke: env.NODEHUB_AGENT_LEASE_REVOKE === "1",
     tenants,
     url,
     oidc: team && teamId && projectId && project ? Object.freeze({ team, teamId, projectId, project }) : null,
