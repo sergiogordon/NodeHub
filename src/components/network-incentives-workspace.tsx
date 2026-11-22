@@ -1,4 +1,3 @@
-import { ArrowLeft } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { MetricStrip } from "./metric-strip";
 import { NetworkAnalytics } from "./network-analytics";
@@ -6,7 +5,8 @@ import { ChartSkeleton } from "./ui/chart";
 import { Trend } from "./earnings-trend";
 import { formatPostedDailyTotal, formatRewardsUsd as formatRewards, formatTimestampUtc } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
-import { operatorContextHref } from "../lib/operator-context";
+import { useOperatorContext } from "../lib/operator-context";
+import { InsightsViewNav } from "./insights-view-nav";
 import type { DashboardSummary, EarningLicenseCounts, StatisticsOverview } from "../lib/bff-client";
 
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -27,10 +27,11 @@ type Props = {
  * the primary Rewards/Trends workspaces.
  */
 export function NetworkIncentivesDetail({ statistics, statisticsMissing = [], statisticsLoading = false }: Pick<Props, "statistics" | "statisticsMissing" | "statisticsLoading">) {
-  return <div className="network-incentives-detail space-y-5">
+  const { context } = useOperatorContext();
+  return <div className="network-incentives-detail insights-workspace space-y-8">
+    <InsightsViewNav active="network" context={context} />
     <div className="network-incentives-detail-heading">
-      <a className="section-link" href={operatorContextHref("#/insights")}><ArrowLeft size={14} aria-hidden="true" />Back to Insights</a>
-      <h2 className="mt-3 text-lg font-semibold text-[var(--text-strong)]">Network incentive detail</h2>
+      <h2 className="text-lg font-semibold text-[var(--text-strong)]">Network incentive detail</h2>
       <p className="panel-note mt-1">Hourly incentives and withdrawals for this account.</p>
     </div>
     {statistics ? <NetworkAnalytics data={statistics} /> : <Card role={statisticsLoading ? "status" : "alert"} className="table-panel"><CardContent className="p-6 text-sm text-[var(--text-muted)]">{statisticsLoading ? "Network incentive statistics are loading…" : "Network incentive statistics are unavailable for this account."}{statisticsLoading && <ChartSkeleton className="mt-4" height={200} />}</CardContent></Card>}

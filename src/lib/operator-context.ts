@@ -45,9 +45,13 @@ const LICENSE_ID_PATTERN = /^[a-zA-Z0-9:_./-]{1,240}$/;
 const NODES_ROUTE = "#/nodes";
 const INSIGHTS_ROUTE = "#/insights";
 const TASKS_ROUTE = "#/tasks";
+const TRENDS_ROUTE = "#/trends";
 const NODES_VIEW_KEYS = new Set(["q", "filter", "sort"]);
 const INSIGHTS_VIEW_KEYS = new Set(["view", "period"]);
-const TASKS_VIEW_KEYS = new Set(["q", "page"]);
+const TASKS_VIEW_KEYS = new Set(["q", "page", "range"]);
+const TASKS_RANGE_VALUES = new Set(["1d", "7d", "30d", "all"]);
+const TRENDS_VIEW_KEYS = new Set(["range"]);
+const TRENDS_NINETY_DAY = "90d";
 const INSIGHTS_VIEW_VALUES = new Set(["overview", "network", "reward-review"]);
 const INSIGHTS_PERIOD_VALUES = new Set(["7D", "30D", "90D", "All"]);
 const NODES_FILTER_VALUES = new Set(["all", "needs-review", "flagged", "zero-uptime", "earning", "bound", "leased", "unassigned"]);
@@ -86,7 +90,7 @@ export function isValidOperatorContextQuery(hash: string) {
   // Tasks owns only its bounded local filter/page state. Ambient operator
   // context (window, license, status) is intentionally not accepted there so
   // a deep link cannot leak another workspace's scope into task allocations.
-  const allowedKeys = route === NODES_ROUTE ? new Set([...CONTEXT_KEYS, ...NODES_VIEW_KEYS]) : route === INSIGHTS_ROUTE ? new Set([...CONTEXT_KEYS, ...INSIGHTS_VIEW_KEYS]) : route === TASKS_ROUTE ? TASKS_VIEW_KEYS : CONTEXT_KEYS;
+  const allowedKeys = route === NODES_ROUTE ? new Set([...CONTEXT_KEYS, ...NODES_VIEW_KEYS]) : route === INSIGHTS_ROUTE ? new Set([...CONTEXT_KEYS, ...INSIGHTS_VIEW_KEYS]) : route === TASKS_ROUTE ? TASKS_VIEW_KEYS : route === TRENDS_ROUTE ? new Set([...CONTEXT_KEYS, ...TRENDS_VIEW_KEYS]) : CONTEXT_KEYS;
   for (const key of params.keys()) if (!allowedKeys.has(key)) return false;
   for (const key of allowedKeys) if (params.getAll(key).length > 1) return false;
   if (params.has("window") && !isWindow(params.get("window"))) return false;
@@ -101,7 +105,9 @@ export function isValidOperatorContextQuery(hash: string) {
     if (search !== null && (CONTROL_CHARACTERS.test(search) || search.trim().length > NODES_QUERY_MAX_LENGTH)) return false;
     const page = params.get("page");
     if (page !== null && (!/^[1-9]\d{0,3}$/.test(page) || Number(page) > 5001)) return false;
+    if (params.has("range") && !TASKS_RANGE_VALUES.has(params.get("range") ?? "")) return false;
   }
+  if (route === TRENDS_ROUTE && params.has("range") && params.get("range") !== TRENDS_NINETY_DAY) return false;
   if (route === NODES_ROUTE) {
     const search = params.get("q");
     if (search !== null && (CONTROL_CHARACTERS.test(search) || search.trim().length > NODES_QUERY_MAX_LENGTH)) return false;
@@ -144,8 +150,35 @@ function appendTasksViewQuery(hash: string, sourceQuery: string) {
     if (query.trim()) params.set("q", query.trim());
   }
   if (source.getAll("page").length === 1 && page !== null && /^[1-9]\d{0,3}$/.test(page) && Number(page) <= 5001 && page !== "1") params.set("page", page);
+  const range = source.get("range");
+  if (source.getAll("range").length === 1 && range && TASKS_RANGE_VALUES.has(range) && range !== "all") params.set("range", range);
   const nextQuery = params.toString();
   return TASKS_ROUTE + (nextQuery ? `?${nextQuery}` : "");
+}
+
+function appendTrendsViewQuery(hash: string, sourceQuery: string) {
+  const source = new URLSearchParams(sourceQuery);
+  const params = new URLSearchParams(hash.split("?")[1] ?? "");
+  if (source.getAll("range").length === 1 && source.get("range") === TRENDS_NINETY_DAY) params.set("range", TRENDS_NINETY_DAY);
+  const nextQuery = params.toString();
+  return TRENDS_ROUTE + (nextQuery ? `?${nextQuery}` : "");
+}
+
+export function isTrendsNinetyDay(hash?: string) {
+  const { route, query } = splitHash(hashValue(hash));
+  if (route !== TRENDS_ROUTE || !query) return false;
+  const params = new URLSearchParams(query);
+  return params.getAll("range").length === 1 && params.get("range") === TRENDS_NINETY_DAY;
+}
+
+export function setTrendsNinetyDay() {
+  if (typeof window === "undefined") return;
+  const currentHash = readWorkspaceHash();
+  if (splitHash(currentHash).route !== TRENDS_ROUTE) return;
+  const current = parseOperatorContext(currentHash);
+  const built = buildOperatorHash(TRENDS_ROUTE, { ...current, window: DEFAULT_OPERATOR_CONTEXT.window });
+  const nextHash = appendTrendsViewQuery(built, `range=${TRENDS_NINETY_DAY}`);
+  if (currentHash !== nextHash) navigateWorkspace(nextHash);
 }
 
 export function parseOperatorContext(hash?: string): OperatorContext {
@@ -206,6 +239,7 @@ export function operatorContextRoute(href: string, patch: OperatorContextPatch =
   if (route === NODES_ROUTE) return appendNodesViewQuery(built, query);
   if (route === INSIGHTS_ROUTE) return appendInsightsViewQuery(built, query);
   if (route === TASKS_ROUTE) return appendTasksViewQuery(built, query);
+  if (route === TRENDS_ROUTE && patch.window === undefined) return appendTrendsViewQuery(built, query);
   return built;
 }
 
@@ -253,7 +287,9 @@ export function updateOperatorContext(patch: OperatorContextPatch) {
       ? appendInsightsViewQuery(built, query)
       : route === TASKS_ROUTE && query
         ? appendTasksViewQuery(built, query)
-      : built;
+        : route === TRENDS_ROUTE && query && patch.window === undefined
+          ? appendTrendsViewQuery(built, query)
+          : built;
   if (currentHash !== nextHash) navigateWorkspace(nextHash);
 }
 

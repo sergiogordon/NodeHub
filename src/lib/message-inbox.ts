@@ -4,8 +4,8 @@ import { BffClientError, readEnvelope } from './bff-client';
 export type InboxItem = { conversationId: string; licenseId: string; alias: string | null; latestActivityAt: string; preview: string; latestFrom: 'you' | 'ulo' | 'unknown'; unreadCount: number; isArchived: boolean };
 type Cursor = { before: string; beforeId: string };
 export type InboxPage = { items: InboxItem[]; asOf: string; cutoff: string; older: boolean; next: Cursor | null };
-type State = { items: InboxItem[]; loading: boolean; loadingOlder: boolean; complete: boolean; error: string | null; hasOlder: boolean; olderLoaded: boolean; unauthorized: boolean };
-const EMPTY: State = { items: [], loading: false, loadingOlder: false, complete: false, error: null, hasOlder: true, olderLoaded: false, unauthorized: false };
+type State = { items: InboxItem[]; loading: boolean; loadingOlder: boolean; complete: boolean; error: string | null; hasOlder: boolean; olderLoaded: boolean; unauthorized: boolean; loadedCount: number };
+const EMPTY: State = { items: [], loading: false, loadingOlder: false, complete: false, error: null, hasOlder: true, olderLoaded: false, unauthorized: false, loadedCount: 0 };
 export const INBOX_FRESH_MS = 30000;
 
 export function createInboxResource(fetcher?: typeof fetch, now = Date.now) {
@@ -43,7 +43,7 @@ export function createInboxResource(fetcher?: typeof fetch, now = Date.now) {
     const currentGeneration = generation;
     controller = new AbortController();
     const signal = controller.signal;
-    publish({ loading: true, loadingOlder: older, error: null, unauthorized: false, ...(!older ? { complete: false } : {}) });
+    publish({ loading: true, loadingOlder: older, error: null, unauthorized: false, ...(!older ? { complete: false, loadedCount: 0 } : {}) });
     pending = (async () => {
       try {
         if (older) {
@@ -52,17 +52,21 @@ export function createInboxResource(fetcher?: typeof fetch, now = Date.now) {
           olderCursor = next.next;
           publish({ items: merge(next.items), hasOlder: next.next !== null, olderLoaded: true });
         } else {
-          // Refresh atomically replaces stale rows on the first successful page.
-          // Subsequent pages become visible immediately, without draft/detail reads.
+          // Refresh keeps the previous rows on screen and merges fresh pages by id.
+          // Once the last page lands, rows the fresh load did not return are dropped,
+          // so the final list equals the fresh load. Pages become visible immediately.
           page = null;
+          const fresh = new Set<string>();
           let cursor: Cursor | null = null;
           for (let count = 0; ; count++) {
             if (count >= 500) throw new BffClientError('MESSAGE_INBOX_COVERAGE_LIMIT', 502);
             const next = await read(false, cursor, signal);
             signal.throwIfAborted();
             page = next;
-            if (count === 0) { state = { ...state, items: [] }; olderCursor = null; }
-            publish({ items: merge(next.items), complete: next.next === null, hasOlder: true, olderLoaded: false });
+            next.items.forEach(item => fresh.add(item.conversationId));
+            if (count === 0) olderCursor = null;
+            const merged = merge(next.items);
+            publish({ items: next.next === null ? merged.filter(item => fresh.has(item.conversationId)) : merged, loadedCount: fresh.size, complete: next.next === null, hasOlder: true, olderLoaded: false });
             cursor = next.next;
             if (!cursor) break;
           }

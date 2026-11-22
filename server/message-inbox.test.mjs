@@ -223,3 +223,20 @@ test('unread discovery returns newest threads first without an id cursor', async
   })) });
   await assert.rejects(ignoredLimit.readUnreadMessagingConversationPage({ accessToken: 'test-token' }), { code: 'MESSAGE_SCAN_PAGINATION_UNSUPPORTED' });
 });
+
+test('refresh keeps previous rows until the first page lands and then equals the fresh load', async () => {
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  let fresh = false;
+  const resource = createInboxResource(async url => {
+    if (!fresh) return response(page([item('a'), item('gone')]));
+    if (url.includes('before=')) return response(page([item('c')]));
+    await gate; return response(page([item('a'), item('b')], { before: item('b').latestActivityAt, beforeId: 'b' }));
+  });
+  await resource.load(); assert.deepEqual(resource.snapshot().items.map(row => row.conversationId).sort(), ['a', 'gone']);
+  fresh = true; const pending = resource.load(false, true);
+  assert.equal(resource.snapshot().items.length, 2); assert.equal(resource.snapshot().loadedCount, 0);
+  release();
+  await pending;
+  assert.deepEqual(resource.snapshot().items.map(row => row.conversationId).sort(), ['a', 'b', 'c']);
+  assert.equal(resource.snapshot().loadedCount, 3);
+});

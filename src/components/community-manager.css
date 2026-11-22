@@ -12,6 +12,7 @@
 .community-fields label {
   display: grid;
   gap: var(--community-field-gap);
+  align-content: start;
   font-size: var(--community-text-size);
   color: var(--text-muted);
 }
@@ -79,3 +80,6 @@
 .community-broadcast-label { display: block; font-size: var(--community-text-size); color: var(--text-muted); }
 .community-broadcast-copy { resize: vertical; }
 .community-broadcast-example { white-space: pre-wrap; overflow-wrap: anywhere; border-left: var(--community-focus-width) solid var(--border); padding-left: var(--community-gap); }
+
+.community-range-note { color: var(--warning); font-size: var(--type-caption); line-height: 1.4; }
+.community-readonly { border: 0; margin: 0; padding: 0; min-width: 0; }
