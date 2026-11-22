@@ -1,0 +1,30 @@
+{
+  "baselineSource": "53f2f0d8da4e3b269092852b92236003e7096659",
+  "purpose": "Inactive-license review: no license is started late in a step, so slow provider reads stay inside the function limit and finished results are kept; and a review that cannot be built at startup is logged and left off instead of taking the API down. Same switches, routes and storage.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/agent/config.mjs",
+    "server/agent/lease-review.mjs",
+    "server/bff.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/agent/config.mjs": {
+        "before": "a0f4db21e0b075283c8a008b1e51a56746f2b1846ff513e0ac9e60e65900d44d",
+        "after": "9770b99247416212432e383521050c1a7a18952f4ae62b0808d2975379e3aa73"
+      },
+      "server/agent/lease-review.mjs": {
+        "before": "89008520e0fa5a9f1fc8d2f3ca2c5540a32b0f36bdeaa22754b2f82afa02e28e",
+        "after": "2a6058a1a1b355b51f4719acbf9cbbf589f634c321d94361469b4fbb8b6311a3"
+      },
+      "server/bff.mjs": {
+        "before": "732b98b9fc2500f4e8f9915ec716d8f14fee6c486ab8ce442c1fa4152990df42",
+        "after": "e8be81b7b5eb3b0f59a7f63d2f1cfc171da4780eabb2ce3b0abd8251e93a276a"
+      }
+    }
+  }
+}

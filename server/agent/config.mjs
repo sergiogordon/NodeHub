@@ -24,6 +24,19 @@ export const AGENT_DEMO_PRINCIPAL = Object.freeze({ accountId: `acct_${"demo".re
 
 export const isAgentModel = id => AGENT_MODELS.some(model => model.id === id);
 
+/**
+ * Builds a part of the agent that NodeHub can run without. Everything here is
+ * built at startup, so without this one mistake would take every route down.
+ */
+export function startOptional(event, build, log = console.error) {
+  try { return build(); }
+  catch (error) {
+    // The code only: a message could carry configuration.
+    log(JSON.stringify({ event, code: /^[A-Z0-9_]{1,64}$/.test(error?.code ?? "") ? error.code : error?.name ?? "Error" }));
+    return null;
+  }
+}
+
 function monthlyUsd(value) {
   if (value === undefined || value === "") return AGENT_MONTHLY_USD_DEFAULT;
   const parsed = Number(value);

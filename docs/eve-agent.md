@@ -59,7 +59,8 @@ owner's own session.
    upper limits. Leases already younger than the window are left out. The agent must ask the owner which
    definition they mean when they did not say.
 2. **Check** (`check_inactive_licenses`). For the survivors only, each license's own daily history is read, in
-   short steps of about 18 seconds that save their progress. The agent calls it until the review is complete.
+   short steps of about 18 seconds that save their progress. No license is started after 26 seconds, so a step
+   stays inside the function limit even when uNetwork is slow. The agent calls it until the review is complete.
 3. **Report** (`get_inactive_report`). Totals, the reasons licenses were held, and a short page of named
    licenses. The owner can see every row on the card in the panel.
 4. **Prepare** (`prepare_lease_revoke`). Freezes the proven list, at most 1,000, longest silent first. Each entry
@@ -156,6 +157,9 @@ reviews an hour per account, and at most 20,000 licenses per review.
 | --- | --- |
 | `NODEHUB_AGENT_LEASE_REVIEW` | `1` allows surveys, checks and reports. Reads only; nothing can be ended. Default off. |
 | `NODEHUB_AGENT_LEASE_REVOKE` | `1` allows preparing, approving and running a revoke. Default off. It also needs `NODEHUB_AGENT_WRITES=1` and `UNETWORK_LIVE_MUTATIONS=1`, and the review switch. |
+
+If the feature cannot be built at startup, it logs `agent_lease_review_unavailable` and stays off; the rest of NodeHub
+is unaffected. Turning a switch off mid-run pauses the list at its next step, and Stop keeps working.
 
 With any of these off the call is refused before a provider is read, and the panel shows no revoke controls.
 

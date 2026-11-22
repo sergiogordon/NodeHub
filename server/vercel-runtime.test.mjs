@@ -408,3 +408,28 @@ test("a real wallet sign-in through the Vercel runtime persists to libSQL and su
   const session = await fresh.fetch(new Request(`${ORIGIN}/api/session`, { headers: { origin: ORIGIN, cookie: cookie.split(";")[0] } }));
   assert.equal(session.status, 200);
 });
+
+test("a lease review that cannot be built is left off and logged, and every other route still answers", async (t) => {
+  const real = await openLibsqlD1({ url: ":memory:" });
+  t.after(() => real.close());
+  await real.exec(readMigrationSql());
+  // The database refuses only the lease store, as a bug in building it would.
+  const db = new Proxy(real, { get(target, name) {
+    if (name === "prepare" && new Error().stack.includes("createAgentLeaseStore")) throw Object.assign(new TypeError("private detail"), { code: "ERR_INVALID_ARG_TYPE" });
+    const value = Reflect.get(target, name, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  const logged = [], original = console.error;
+  console.error = line => logged.push(String(line));
+  t.after(() => { console.error = original; });
+  const origin = "https://manage.nodehub.example";
+  const keys = KEY_SHAPES["the rotated key alone, as in production"], optional = OPTIONAL["switched on"];
+  const runtime = await createVercelRuntimeFromEnv({ processEnv: { NODE_ENV: "production", BFF_MODE: "live", NODEHUB_DEPLOYMENT: "vercel-functions", UNETWORK_ALLOWED_ORIGINS: origin, TURSO_DATABASE_URL: "libsql://nodehub-example.turso.io", TURSO_AUTH_TOKEN: "synthetic-libsql-token", CRON_SECRET, ...keys, ...SWITCHES, ...optional }, queueClient: { send: async () => {} }, openDatabase: async () => db, log: () => {} });
+  console.error = original;
+  assert.notEqual(runtime.agentGateway, null);
+  for (const [path, status] of [["/api/health", 200], ["/api/account/status", 401], ["/api/agent/status", 200], [`/api/agent/lease-reviews/${"a".repeat(32)}`, 401]]) {
+    assert.equal((await runtime.fetch(new Request(origin + path, { headers: { origin } }))).status, status, path);
+  }
+  assert.deepEqual(logged.filter(line => line.includes("agent_lease")), ['{"event":"agent_lease_review_unavailable","code":"ERR_INVALID_ARG_TYPE"}']);
+  assert.doesNotMatch(logged.join("\n"), /private detail/);
+});
