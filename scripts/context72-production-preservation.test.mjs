@@ -84,6 +84,14 @@ for(const migration of nodehubAgent.addedMigrations) assert.equal(createHash('sh
 assert.equal(nodehubAgent.productionPackageSeal,false);
 assert.equal(nodehubAgent.productionDeploymentVerified,false);
 assert.equal(nodehubAgent.productionMigrationApplied,false);
+const draftsGateway=JSON.parse(readFileSync(new URL('../docs/context72-production/drafts-on-gateway-delta.json',import.meta.url)));
+assert.equal(draftsGateway.baselineSource,'380ded43707bcbacd519ca59bc2c32c967ae5a83');
+assert.deepEqual(draftsGateway.allowedPaths,['server/ai-run-meter.mjs','server/bff.mjs','server/support-ai-settings.mjs','server/support-providers/openai-responses.mjs','server/support-reply-draft.mjs','server/ulo-reply-brain.mjs']);
+assert.deepEqual(draftsGateway.addedRuntimeFiles,['server/support-gateway.mjs']);
+assert.deepEqual(draftsGateway.addedMigrations,[]);
+assert.equal(draftsGateway.productionPackageSeal,false);
+assert.equal(draftsGateway.productionDeploymentVerified,false);
+assert.equal(draftsGateway.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -133,7 +141,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -964,7 +972,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const live=revertGraph({...candidate},nodehubAgent.graphs[entry]);
+  const beforeDraftsGateway=revertGraph({...candidate},draftsGateway.graphs[entry]);
+  const live=revertGraph({...beforeDraftsGateway},nodehubAgent.graphs[entry]);
   const beforeDemoBilling=revertGraph({...live},demoBilling.graphs[entry]);
   const current=revertGraph({...beforeDemoBilling},grokHmacOverlap.graphs[entry]);
   for(const [path,change] of Object.entries(bulkStaleReport.graphs[entry]??{})) {
@@ -1018,7 +1027,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(nodehubAgent.graphs[entry]??{})) {
    assert.ok(nodehubAgent.allowedPaths.includes(path)||nodehubAgent.addedRuntimeFiles.includes(path),'the agent stays within its own runtime and the named integration points');
    assert.equal(expected[path]??null,change.before,'the agent starts from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'the agent binds exact candidate bytes');
+   assert.equal(beforeDraftsGateway[path]??null,change.after,'the agent binds exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(draftsGateway.graphs[entry]??{})) {
+   assert.ok(draftsGateway.allowedPaths.includes(path)||draftsGateway.addedRuntimeFiles.includes(path),'gateway drafting stays within the drafting runtime');
+   assert.equal(expected[path]??null,change.before,'gateway drafting starts from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'gateway drafting binds exact candidate bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);

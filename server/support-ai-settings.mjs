@@ -120,12 +120,18 @@ export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, a
   return Object.freeze({ status, command, runtime, enabled });
 }
 
+export const isGatewayRevision = value => typeof value === "string" && /^gateway-v1:[a-z0-9./-]{1,80}$/.test(value);
+
 /** Shared preview/confirmation gate; a reviewed draft is not enduring consent. */
 export async function authorizeLunaDelivery(input, { runs, settings, enabled, selfService } = {}) {
   if (!await enabled(input.session)) throw failure("SUPPORT_ASSIST_DISABLED", 503);
   const run = await runs.authorizeDelivery(input);
-  if (selfService) {
-    if (!run.settingsRevision || !revisionValid(run.settingsRevision)) throw failure("LUNA_SETTINGS_CHANGED", 409);
+  // A gateway draft is checked however the account is routed now, so turning
+  // the gateway off cannot leave it deliverable under another funding path.
+  if (selfService || isGatewayRevision(run.settingsRevision)) {
+    // A UUID is a saved Luna settings revision; the other form is a gateway
+    // draft (support-gateway.mjs). settings.runtime refuses any mismatch.
+    if (!run.settingsRevision || !revisionValid(run.settingsRevision) && !isGatewayRevision(run.settingsRevision)) throw failure("LUNA_SETTINGS_CHANGED", 409);
     await settings.runtime(input.session, run.settingsRevision);
   }
   return run;

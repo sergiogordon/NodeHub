@@ -2,18 +2,20 @@ import { AI_RUN_RESERVATION_MICRO_USD } from "./storage/d1-ai-run-ledger.mjs";
 
 const fail = (code, status = 503) => Object.assign(new Error(code), { code, status });
 
-function openAiRequest(input) {
+const PROVIDER_ORIGINS = new Set(["https://api.openai.com", "https://ai-gateway.vercel.sh"]);
+
+function providerRequest(input, providerOrigin) {
   let url;
   try {
     url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input?.url);
   } catch {
     throw fail("AI_RUN_PROVIDER_ORIGIN_INVALID", 502);
   }
-  if (url.protocol !== "https:" || url.origin !== "https://api.openai.com") throw fail("AI_RUN_PROVIDER_ORIGIN_INVALID", 502);
+  if (url.protocol !== "https:" || url.origin !== providerOrigin) throw fail("AI_RUN_PROVIDER_ORIGIN_INVALID", 502);
   return url;
 }
 
-/** Scope one OpenAI run to one quota reservation. Each run reserves a full
+/** Scope one model run to one quota reservation. Each run reserves a full
  * conservative 10-cent envelope before the first request leaves the Worker;
  * additional token-count/review requests share that run receipt. Provider
  * adapters separately bound model, request bytes, calls, and input/output
@@ -24,7 +26,10 @@ export function createMeteredAiRun({
   maxRuns,
   idempotencyKey,
   purpose,
+  // The wire protocol, recorded in the ledger. The gateway speaks it too.
   provider = "openai-responses",
+  // The only origin this run may reach.
+  providerOrigin = "https://api.openai.com",
   fundingMode = "platform",
   onDenied = null,
   beforeFetch = null,
@@ -32,7 +37,7 @@ export function createMeteredAiRun({
 } = {}) {
   if (!ledger || typeof ledger.reserve !== "function" || typeof ledger.dispatch !== "function"
     || typeof ledger.settle !== "function" || typeof ledger.markUncertain !== "function"
-    || typeof fetchImpl !== "function" || beforeFetch !== null && typeof beforeFetch !== "function") throw fail("AI_RUN_LEDGER_UNAVAILABLE");
+    || !PROVIDER_ORIGINS.has(providerOrigin) || typeof fetchImpl !== "function" || beforeFetch !== null && typeof beforeFetch !== "function") throw fail("AI_RUN_LEDGER_UNAVAILABLE");
 
   let phase = "not_started";
   let receipt = null;
@@ -89,7 +94,7 @@ export function createMeteredAiRun({
   }
 
   const meteredFetch = async (input, init) => {
-    openAiRequest(input);
+    providerRequest(input, providerOrigin);
     if (phase === "uncertain" || phase === "settled" || phase === "released") throw fail("AI_RUN_ALREADY_RESERVED", 409);
     if (phase === "denied") throw lastError ?? fail("AI_RUN_ALREADY_RESERVED", 409);
     await start();
