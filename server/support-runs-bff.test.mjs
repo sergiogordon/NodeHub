@@ -64,7 +64,8 @@ async function harness(t, gates = {}) {
   ] });
   const upstreamFetch = async (url, options = {}) => {
     const parsed = new URL(url);
-    if (parsed.hostname === "api.openai.com") {
+    const gatewayCall = parsed.hostname === "ai-gateway.vercel.sh";
+    if (parsed.hostname === "api.openai.com" || gatewayCall) {
       if (parsed.pathname === "/v1/models/gpt-6-luna") {
         state.accessChecks = (state.accessChecks ?? 0) + 1;
         if (gates.onAccessCheck) await gates.onAccessCheck(state);
@@ -74,7 +75,8 @@ async function harness(t, gates = {}) {
       const body = JSON.parse(options.body);
       if (parsed.pathname === "/v1/responses/input_tokens") return Response.json({ input_tokens: 16000 });
       state.calls.push(body);
-      assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, `Bearer ${state.settingsKey ?? "synthetic-test-key"}`);
+      assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, `Bearer ${gatewayCall ? "synthetic-oidc" : state.settingsKey ?? "synthetic-test-key"}`);
+      (state.hosts ??= []).push(parsed.hostname);
       if (gates.onModel) await gates.onModel(state);
       const modelInput = JSON.parse(body.input);
       const source = modelInput.transcript?.find(message => message.role === "ulo") ?? modelInput.transcript?.[0];
@@ -117,7 +119,7 @@ async function harness(t, gates = {}) {
   const challenge = await call("/api/auth/challenge", { address: account.address, chainId: 1 }); assert.equal(challenge.status, 200);
   const verified = await call("/api/auth/verify", { message: challenge.body.message, signature: await account.signMessage({ message: challenge.body.message }) }); assert.equal(verified.status, 200);
   const row = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind("uno-one").first();
-  const restart = (additionalEnv = {}) => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env, ...additionalEnv }, upstreamFetch }); };
+  const restart = (additionalEnv = {}) => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env, ...additionalEnv }, upstreamFetch, ...(gates.gatewayToken ? { gatewayToken: gates.gatewayToken } : {}) }); };
   const callRaw = async (path, { method = "GET", body, headers = {}, withSession = true } = {}) => runNodeHandler(handler, new Request(origin + path, {
     method,
     headers: { origin, ...(withSession ? { cookie: state.cookie } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
@@ -711,4 +713,68 @@ test("abandoned encrypted D1 claims expire across restart without a second reser
   assert.equal(recovered.body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(recovered.body.data.runId, runId); assert.equal(recovered.body.data.customerDraft, null); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.call(route, h.input)).body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+});
+
+const gatewayModel = "anthropic/claude-haiku-5.5";
+async function gatewayHarness(t, { listed = true, gates = {} } = {}) {
+  const h = await harness(t, { gatewayToken: async () => "synthetic-oidc", clock: new Date("2026-11-22T12:00:00Z"), messageTime: Date.parse("2026-11-22T10:00:00Z"), ...gates, env: { ...gates.env, SUPPORT_ASSIST_SELF_SERVICE: "1" } });
+  h.on = (extra = {}) => h.restart({ NODEHUB_DRAFTS_GATEWAY_ENABLED: "1", NODEHUB_DRAFTS_GATEWAY_TENANT_IDS: listed ? h.tenantId : `acct_${"0".repeat(32)}`, ...extra });
+  h.on();
+  return h;
+}
+
+test("a listed account drafts through AI Gateway after the Luna price window, with no key and no OpenAI request", async t => {
+  const h = await gatewayHarness(t);
+  const messaging = await h.call("/api/licenses/messaging?licenseId=license-one&page=1");
+  assert.deepEqual(messaging.body.data.replyAssist, { mode: "model", provider: "ai-gateway", model: gatewayModel });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const run = response.body.data;
+  assert.equal(run.availability, "generated", JSON.stringify(run)); assert.equal(run.deliveryPermission, "copy_only");
+  assert.equal(run.settingsRevision, `gateway-v1:${gatewayModel}`);
+  assert.equal(run.provenance.provider, "ai-gateway"); assert.equal(run.provenance.modelVersion, gatewayModel);
+  assert.deepEqual(h.state.hosts, ["ai-gateway.vercel.sh", "ai-gateway.vercel.sh"]);
+  assert.equal(h.state.sends ?? 0, 0);
+  const row = await h.db.prepare("SELECT provider, funding_mode, reserved_micro_usd, phase FROM ai_run_reservations").first();
+  assert.deepEqual({ ...row }, { provider: "openai-responses", funding_mode: "platform", reserved_micro_usd: 100_000, phase: "settled" });
+  assert.equal((await h.call(route, h.input)).body.data.runId, run.runId);
+  assert.equal(h.state.calls.length, 2, "a repeated request reuses the run");
+});
+
+test("an unlisted account, a missing token or an unknown model never reaches the gateway", async t => {
+  for (const [name, options, extra] of [
+    ["unlisted", { listed: false }, {}],
+    ["no token", { gates: { gatewayToken: null } }, {}],
+    ["unknown model", {}, { NODEHUB_DRAFTS_GATEWAY_MODEL: "someone/else" }],
+    ["flag off", {}, { NODEHUB_DRAFTS_GATEWAY_ENABLED: "0" }],
+  ]) await t.test(name, async t => {
+    const h = await gatewayHarness(t, options); h.on(extra);
+    const response = await h.call(route, h.input);
+    assert.equal(response.status, 503); assert.equal(response.body.error.code, "SUPPORT_ASSIST_DISABLED");
+    assert.equal(h.state.modelRequests ?? 0, 0);
+  });
+});
+
+test("turning the gateway off or changing its model retires a draft before it can be approved or sent", async t => {
+  const h = await gatewayHarness(t, { gates: { env: { NODEHUB_DEPLOYMENT: "cloudflare-workers", NODEHUB_REVIEWED_MESSAGING: "1" } } });
+  const run = (await h.call(route, h.input)).body.data;
+  assert.equal(run.availability, "generated");
+  const approved = await h.call(`${route}/${run.runId}/feedback`, { decision: "approved_unchanged", finalReply: run.customerDraft });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const preview = () => h.call("/api/licenses/messaging/send/preview", { licenseId: "license-one", page: 1, body: approved.body.data.finalReply, supportRunId: run.runId });
+  assert.equal((await preview()).status, 200);
+  h.on({ NODEHUB_DRAFTS_GATEWAY_MODEL: "openai/gpt-6-luna" });
+  const changed = await preview();
+  assert.equal(changed.status, 409, JSON.stringify(changed.body)); assert.equal(changed.body.error.code, "LUNA_SETTINGS_CHANGED");
+  h.on({ NODEHUB_DRAFTS_GATEWAY_ENABLED: "0" });
+  assert.notEqual((await preview()).status, 200);
+  assert.equal(h.state.sends ?? 0, 0);
+});
+
+test("gateway drafts still stop at the account's monthly AI run limit", async t => {
+  const h = await gatewayHarness(t);
+  for (let n = 0; n < 10; n += 1) await h.db.prepare("INSERT INTO ai_run_reservations(tenant_id,reservation_id,utc_month,idempotency_key_hash,purpose,provider,funding_mode,reserved_micro_usd,phase,created_at,updated_at) VALUES(?,?,'2026-11',?,'support_run','openai-responses','platform',100000,'settled','2026-11-01','2026-11-01')").bind(h.tenantId, `r${n}`, String(n).padStart(64, "0")).run();
+  const response = await h.call(route, h.input);
+  assert.equal(response.body.data.reason, "AI_RUN_MONTHLY_LIMIT_REACHED", JSON.stringify(response.body));
+  assert.equal(h.state.modelRequests ?? 0, 0);
 });

@@ -105,9 +105,10 @@ export function polishSupportReplyDraftText(text, { trimSentences = true } = {})
   return trimSentences ? polishSupportReplyDraft(text) : polishSupportReplyTypographyOnly(text);
 }
 
-export function createSupportReplyOpenAIProvider({ apiKey, fetchImpl = globalThis.fetch }) {
+export function createSupportReplyOpenAIProvider({ apiKey, gateway = null, fetchImpl = globalThis.fetch }) {
   return createOpenAIResponsesProvider({
     apiKey,
+    gateway,
     fetchImpl,
     toneReviewExtraInstructions: SUPPORT_REPLY_TONE_REVIEW_EXTRA,
   });

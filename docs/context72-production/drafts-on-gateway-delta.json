@@ -1,0 +1,107 @@
+{
+  "baselineSource": "380ded43707bcbacd519ca59bc2c32c967ae5a83",
+  "purpose": "Reply drafting through Vercel AI Gateway (docs/drafts-on-gateway.md) for listed accounts: same draft engine and checks, Responses transport on ai-gateway.vercel.sh with a Vercel OIDC token, platform-funded ledger reservations. Off unless NODEHUB_DRAFTS_GATEWAY_ENABLED=1 and the account is listed. Every other account keeps its own settings path.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/ai-run-meter.mjs",
+    "server/bff.mjs",
+    "server/support-ai-settings.mjs",
+    "server/support-providers/openai-responses.mjs",
+    "server/support-reply-draft.mjs",
+    "server/ulo-reply-brain.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/support-gateway.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/broadcast-community-production-api.mjs": {
+      "server/ai-run-meter.mjs": {
+        "before": "51be27e0d383e2814c30240cea10da09dde0c8fe249ee77125da8fa443a01c26",
+        "after": "b9c6f19bdd2a92a2525b9ecb1d2a25727995455148316e7c7a9fdcbf2be41941"
+      },
+      "server/support-ai-settings.mjs": {
+        "before": "6b54f9b394ca9fd87791c52d51bb7db1eaca40796d0ecdc1786937a5129f17c0",
+        "after": "56de2157a0e1686df424fcee6ee4d3c64eae55714667f37d74bc76b0022fe809"
+      }
+    },
+    "server/cloudflare-worker.mjs": {
+      "server/ai-run-meter.mjs": {
+        "before": "51be27e0d383e2814c30240cea10da09dde0c8fe249ee77125da8fa443a01c26",
+        "after": "b9c6f19bdd2a92a2525b9ecb1d2a25727995455148316e7c7a9fdcbf2be41941"
+      },
+      "server/bff.mjs": {
+        "before": "e2b23bf0e5ff85536efcfe01f34ff9313fbbd90f846e6b09dee2fb337612f787",
+        "after": "9cdc6fbea37ccceef9b491f165079ae3ae747f846633f746473d8c212708784d"
+      },
+      "server/support-ai-settings.mjs": {
+        "before": "6b54f9b394ca9fd87791c52d51bb7db1eaca40796d0ecdc1786937a5129f17c0",
+        "after": "56de2157a0e1686df424fcee6ee4d3c64eae55714667f37d74bc76b0022fe809"
+      },
+      "server/support-gateway.mjs": {
+        "before": null,
+        "after": "7955af956e54be227223d93324a42b34c6b6ad153ee6824b143ba2bdbdadb9b3"
+      },
+      "server/support-providers/openai-responses.mjs": {
+        "before": "6414da0e4a1ff62e4bdd6855da51614e5dff18d9a434eacccaa9b299f8a22695",
+        "after": "bfddb60f2e2595ff932e6030d0e975cd778ec7ceca102c881caeadd0557b2a07"
+      },
+      "server/support-reply-draft.mjs": {
+        "before": "63629dc26eff09a2d85882b19fc93325fd737fb082ec926ffcda7150ca722e10",
+        "after": "62b829eb7e15b77b9f1dd03cf7ba798cdfdf6ffe9050319dc0a4c43bebf328bc"
+      },
+      "server/ulo-reply-brain.mjs": {
+        "before": "9340ed2bcf9377bfd81f9088530592df564578b8e3ee0c97a099a2cce450d2e5",
+        "after": "e4a5b02d551cd235f10c52b8d54cb522adbbafc9643edd4d337c7b862e31d1f5"
+      }
+    },
+    "server/owner-context72-community-worker.mjs": {
+      "server/ai-run-meter.mjs": {
+        "before": "51be27e0d383e2814c30240cea10da09dde0c8fe249ee77125da8fa443a01c26",
+        "after": "b9c6f19bdd2a92a2525b9ecb1d2a25727995455148316e7c7a9fdcbf2be41941"
+      },
+      "server/support-ai-settings.mjs": {
+        "before": "6b54f9b394ca9fd87791c52d51bb7db1eaca40796d0ecdc1786937a5129f17c0",
+        "after": "56de2157a0e1686df424fcee6ee4d3c64eae55714667f37d74bc76b0022fe809"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/support-ai-settings.mjs": {
+        "before": "6b54f9b394ca9fd87791c52d51bb7db1eaca40796d0ecdc1786937a5129f17c0",
+        "after": "56de2157a0e1686df424fcee6ee4d3c64eae55714667f37d74bc76b0022fe809"
+      }
+    },
+    "server/owner-manual-production-worker.mjs": {
+      "server/ai-run-meter.mjs": {
+        "before": "51be27e0d383e2814c30240cea10da09dde0c8fe249ee77125da8fa443a01c26",
+        "after": "b9c6f19bdd2a92a2525b9ecb1d2a25727995455148316e7c7a9fdcbf2be41941"
+      },
+      "server/bff.mjs": {
+        "before": "e2b23bf0e5ff85536efcfe01f34ff9313fbbd90f846e6b09dee2fb337612f787",
+        "after": "9cdc6fbea37ccceef9b491f165079ae3ae747f846633f746473d8c212708784d"
+      },
+      "server/support-ai-settings.mjs": {
+        "before": "6b54f9b394ca9fd87791c52d51bb7db1eaca40796d0ecdc1786937a5129f17c0",
+        "after": "56de2157a0e1686df424fcee6ee4d3c64eae55714667f37d74bc76b0022fe809"
+      },
+      "server/support-gateway.mjs": {
+        "before": null,
+        "after": "7955af956e54be227223d93324a42b34c6b6ad153ee6824b143ba2bdbdadb9b3"
+      },
+      "server/support-providers/openai-responses.mjs": {
+        "before": "6414da0e4a1ff62e4bdd6855da51614e5dff18d9a434eacccaa9b299f8a22695",
+        "after": "bfddb60f2e2595ff932e6030d0e975cd778ec7ceca102c881caeadd0557b2a07"
+      },
+      "server/support-reply-draft.mjs": {
+        "before": "63629dc26eff09a2d85882b19fc93325fd737fb082ec926ffcda7150ca722e10",
+        "after": "62b829eb7e15b77b9f1dd03cf7ba798cdfdf6ffe9050319dc0a4c43bebf328bc"
+      },
+      "server/ulo-reply-brain.mjs": {
+        "before": "9340ed2bcf9377bfd81f9088530592df564578b8e3ee0c97a099a2cce450d2e5",
+        "after": "e4a5b02d551cd235f10c52b8d54cb522adbbafc9643edd4d337c7b862e31d1f5"
+      }
+    }
+  }
+}

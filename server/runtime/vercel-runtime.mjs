@@ -153,11 +153,11 @@ function requestForBff(request) {
  * Build the runtime from already-open bindings. `env` must already carry `DB`
  * and `AUTOMATION_QUEUE` (see `vercelBffEnv`).
  */
-export function createVercelRuntime({ env, requestHandler, upstreamFetch, log = console.error, now = Date.now, waitUntil } = {}) {
+export function createVercelRuntime({ env, requestHandler, upstreamFetch, gatewayToken = null, log = console.error, now = Date.now, waitUntil } = {}) {
   if (!env) throw new Error("VERCEL_ENV_REQUIRED");
   if (typeof env.AUTOMATION_QUEUE?.send !== "function") throw new Error("AUTOMATION_QUEUE_BINDING_REQUIRED");
   const config = configFromEnv(env);
-  const api = requestHandler ?? createBffRequestHandler({ env, config, upstreamFetch, bufferedResponse: true });
+  const api = requestHandler ?? createBffRequestHandler({ env, config, upstreamFetch, gatewayToken, bufferedResponse: true });
   const host = new URL(config.allowedOrigins[0]).host;
   const deadLetterTopic = `${env.AUTOMATION_QUEUE.topic ?? DEFAULT_AUTOMATION_TOPIC}-failed`;
 

@@ -177,6 +177,7 @@ import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeSer
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
 import { createGuideService, GUIDE_UPLOAD_MAX_BODY_BYTES } from './luna-guides.mjs';
+import { GATEWAY_ORIGIN, createDraftSettings, gatewayDraftConfigFromEnv } from "./support-gateway.mjs";
 import { createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
 import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
@@ -1414,7 +1415,7 @@ export async function runGrokBroadcastThenInventory({
   return { grokBroadcast, licensePassInventory, earlyMatchInventory };
 }
 
-export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, stripeFetch = globalThis.fetch, bufferedResponse = false, now = Date.now } = {}) {
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, gatewayToken = null, stripeFetch = globalThis.fetch, bufferedResponse = false, now = Date.now } = {}) {
   const licensePassWritesFrozen = licensePassWritesFrozenFromEnv(env);
   // Checked before any store is constructed: with a D1 binding present, any
   // filesystem store configuration is an ambiguity rather than a preference
@@ -2044,16 +2045,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const supportRunDecisionLayer = createSupportDecisionLayer();
   const supportAssistTenant = typeof env.SUPPORT_ASSIST_TENANT_ID === "string" ? env.SUPPORT_ASSIST_TENANT_ID : null;
   const selfServiceLuna = env.SUPPORT_ASSIST_SELF_SERVICE === "1";
+  const assertLunaOwner = session => {
+    authorizeAccount(session, "account.read");
+    const tenant = tenantDirectory.resolveSession(session);
+    if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError("LUNA_OWNER_REQUIRED", 403);
+  };
   const lunaSettings = createLunaSettings({
     now,
     store: selfServiceLuna && env.DB ? createD1SupportAISettingsStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null,
     fetchImpl: upstreamFetch,
-    assertOwner: session => {
-      authorizeAccount(session, "account.read");
-      const tenant = tenantDirectory.resolveSession(session);
-      if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError("LUNA_OWNER_REQUIRED", 403);
-    },
+    assertOwner: assertLunaOwner,
   });
+  const draftGatewayConfig = gatewayDraftConfigFromEnv(env);
+  const draftSettings = createDraftSettings({ config: draftGatewayConfig, token: gatewayToken, lunaSettings, assertOwner: assertLunaOwner });
+  // A listed gateway account, or any account under self-service Luna, drafts
+  // under settings that are checked again at each step.
+  const settingsBacked = session => selfServiceLuna || draftSettings.usesGateway(session);
   const knowledgeStore = env.DB ? createD1KnowledgeStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const guideStore = env.DB ? createD1GuideStore({db:env.DB,storageKey:requireStorageKey(env)}) : null;
   // Cloudflare stays text-only even if the rollout variable is omitted.
@@ -2111,7 +2118,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
     sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
   });
-  const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
+  const supportAssistEnabled = async session => settingsBacked(session) ? draftSettings.enabled(session)
     : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
   const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
   const supportBudgetApproved = env.SUPPORT_ASSIST_BUDGET_APPROVED === "1";
@@ -2120,7 +2127,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // review state, never plaintext copies in the legacy brain tables.
   const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
   const supportRunBrain = { async prepare(input, { session, assertSession = () => {} } = {}) {
-    const settings = selfServiceLuna ? await lunaSettings.runtime(session) : null;
+    const settings = settingsBacked(session) ? await draftSettings.runtime(session) : null;
+    const gateway = settings?.gateway ?? null;
     const pricingCheckedAt = now();
     const pricingClock = () => pricingCheckedAt;
     const platformPricingCurrent = lunaRatesCurrent(pricingClock);
@@ -2128,15 +2136,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const current = async () => {
       assertSession();
       // A saved replacement, disable or deletion invalidates an in-flight run.
-      if (settings) await lunaSettings.runtime(session, settings.revision);
+      if (settings) await draftSettings.runtime(session, settings.revision);
       await lunaKnowledge.assertSnapshot(session, knowledgeSnapshot);
       assertSession();
     };
-    const apiKey = settings?.apiKey ?? (platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: env.OPENAI_API_KEY, now: pricingClock }) ? env.OPENAI_API_KEY : null);
+    // A gateway account never falls back to a deployment key.
+    const apiKey = gateway ? null : settings?.apiKey ?? (platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: env.OPENAI_API_KEY, now: pricingClock }) ? env.OPENAI_API_KEY : null);
     const fundingMode = settings?.apiKey ? "byok" : "platform";
     const assertPlatformPricingCurrent = () => {
       // Recheck the live clock at each provider edge; do not reuse the prepare-start snapshot.
-      if (fundingMode === "platform" && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+      if (fundingMode === "platform" && !gateway && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
     };
     const beforeProviderFetch = async () => {
       // Meter dispatch awaits D1, so repeat caller-controlled BYOK revocation,
@@ -2144,11 +2153,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       await current();
       assertPlatformPricingCurrent();
     };
-    const meter = apiKey ? await createAiMeter({
+    const meter = apiKey || gateway ? await createAiMeter({
       session,
       purpose: "support_run",
       idempotencyKey: input.aiRunIdempotencyKey ?? randomUUID(),
       fundingMode,
+      ...(gateway ? { providerOrigin: GATEWAY_ORIGIN } : {}),
       beforeFetch: beforeProviderFetch,
     }) : null;
     const guardedFetch = async (...args) => {
@@ -2158,7 +2168,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     };
     const relevantPolicies=retrieveKnowledge(knowledgeSnapshot,input.messages);
     const modelBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
-      draftProvider: apiKey ? createSupportReplyOpenAIProvider({ apiKey, fetchImpl: guardedFetch })
+      draftProvider: apiKey || gateway ? createSupportReplyOpenAIProvider({ apiKey, gateway, fetchImpl: guardedFetch })
           : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : !platformPricingCurrent ? "MODEL_PRICING_REVIEW_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
       policyPack: supportReplyPolicyPackWithExtra(relevantPolicies) });
     const brain = wrapBrainWithSupportReplyStyle(modelBrain, { loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics });
@@ -2203,7 +2213,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   };
   const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
   const authorizeSupportDelivery = async input => {
-    const run = await authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
+    const run = await authorizeLunaDelivery(input, { runs: supportRuns, settings: draftSettings, enabled: supportAssistEnabled, selfService: settingsBacked(input.session) });
     const knowledgeGuard = await lunaKnowledge.assertSnapshot(input.session, run.provenance?.knowledgeSnapshot);
     return { ...run, knowledgeGuard };
   };
@@ -2343,11 +2353,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       store: supportBrainStore,
       supportBrainThreadInput,
       loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics,
-      lunaSettings: selfServiceLuna ? lunaSettings : null,
+      lunaSettings: draftSettings,
       lunaKnowledge: knowledgeStore ? lunaKnowledge : null,
       retrieveKnowledge,
       upstreamFetch,
-      selfServiceLuna,
+      selfServiceLuna: settingsBacked,
       supportConsent,
       supportBudgetApproved,
       platformTenantId: supportAssistTenant,
@@ -3997,7 +4007,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             try {
               walletSessions.assertCurrentSession(sessionContext, session);
               if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
-              if (selfServiceLuna && data.settingsRevision) await lunaSettings.runtime(session, data.settingsRevision);
+              if (settingsBacked(session) && data.settingsRevision) await draftSettings.runtime(session, data.settingsRevision);
               walletSessions.assertCurrentSession(sessionContext, session);
               json(res, 200, result, requestId, allowedOrigin);
             } catch (error) {
@@ -4183,7 +4193,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if (receipt.supportRunId) await supportRuns.verifiedSent({ session, runId: receipt.supportRunId, body: receipt.supportRunBody, sentAt: receipt.sentAt });
             result.data.deliveryReceipt = { messageId: receipt.messageId, sentAt: receipt.sentAt, body: receipt.body };
           }
-          result.data.replyAssist = { mode: await supportAssistEnabled(session) ? "model" : "legacy", provider: "openai-responses", model: "gpt-6-luna" };
+          result.data.replyAssist = { mode: await supportAssistEnabled(session) ? "model" : "legacy", ...(draftSettings.usesGateway(session) ? { provider: "ai-gateway", model: draftGatewayConfig.model } : { provider: "openai-responses", model: "gpt-6-luna" }) };
           walletSessions.assertCurrentSession(sessionContext, session);
           json(res, 200, result, requestId, allowedOrigin);
         } else {

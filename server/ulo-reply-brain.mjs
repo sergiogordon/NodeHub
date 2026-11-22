@@ -9,6 +9,7 @@ import {
 } from "./support-reply-draft.mjs";
 import { retrieveKnowledge } from "./luna-knowledge.mjs";
 import { annotateOperatorMessages } from "./ulo-reply-thread.mjs";
+import { GATEWAY_ORIGIN } from "./support-gateway.mjs";
 import { lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 
 function draftBodyFromPrepare(result) {
@@ -46,22 +47,28 @@ export function createUloReplyDraftPreparer({
   const jev = decisionLayer ?? createSupportDecisionLayer();
 
   async function resolveDraftProvider(session, messages) {
+    // Per account: whether drafting follows the account's own saved settings.
+    const settingsBacked = typeof selfServiceLuna === "function" ? selfServiceLuna(session) : selfServiceLuna;
     if (draftProviderOverride) {
       return { draftProvider: draftProviderOverride, policyPack: supportReplyPolicyPackWithExtra(), meter: null };
     }
     let extra = [];
     let apiKey = null;
+    let gateway = null;
     let fundingMode = null;
     let settingsRevision = null;
     let knowledgeSnapshot = null;
-    if (selfServiceLuna && lunaSettings && lunaKnowledge && typeof retrieveKnowledgeFn === "function") {
+    if (settingsBacked && lunaSettings && lunaKnowledge && typeof retrieveKnowledgeFn === "function") {
       try {
         const settings = await lunaSettings.runtime(session);
         const snapshot = await lunaKnowledge.snapshot(session);
         settingsRevision = settings?.revision ?? null;
         knowledgeSnapshot = snapshot;
         extra = retrieveKnowledgeFn(snapshot, messages ?? []);
-        if (settings?.apiKey) {
+        if (settings?.gateway) {
+          gateway = settings.gateway;
+          fundingMode = "platform";
+        } else if (settings?.apiKey) {
           apiKey = settings.apiKey;
           fundingMode = "byok";
         }
@@ -71,14 +78,14 @@ export function createUloReplyDraftPreparer({
         // deterministic provider below.
       }
     }
-    if (!apiKey && !selfServiceLuna && platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: openAiApiKey, now })
+    if (!apiKey && !settingsBacked && platformSupportFundingAvailable({ consent: supportConsent, budgetApproved: supportBudgetApproved, apiKey: openAiApiKey, now })
       && typeof platformTenantId === "string" && platformTenantId.length > 0
       && (session?.tenantId ?? session?.subjectId) === platformTenantId
     ) {
       apiKey = openAiApiKey;
       fundingMode = "platform";
     }
-    if (apiKey) return { apiKey, fundingMode, settingsRevision, knowledgeSnapshot, policyPack: supportReplyPolicyPackWithExtra(extra), meter: null };
+    if (apiKey || gateway) return { apiKey, gateway, fundingMode, settingsRevision, knowledgeSnapshot, policyPack: supportReplyPolicyPackWithExtra(extra), meter: null };
     return {
       draftProvider: createSupportReplyDeterministicDraftProvider(),
       policyPack: supportReplyPolicyPackWithExtra(extra),
@@ -98,10 +105,10 @@ export function createUloReplyDraftPreparer({
     });
     const resolved = await resolveDraftProvider(session, input.messages);
     let { draftProvider, policyPack, meter } = resolved;
-    if (resolved.apiKey) {
+    if (resolved.apiKey || resolved.gateway) {
       const assertProviderAuthorization = async () => {
-        if (resolved.fundingMode === "platform" && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
-        if (resolved.fundingMode === "byok") {
+        if (resolved.fundingMode === "platform" && !resolved.gateway && !lunaRatesCurrent(now)) throw Object.assign(new Error("MODEL_PRICING_REVIEW_REQUIRED"), { code: "MODEL_PRICING_REVIEW_REQUIRED" });
+        if (resolved.fundingMode === "byok" || resolved.gateway) {
           try {
             if (typeof resolved.settingsRevision !== "string" || !resolved.settingsRevision) throw new Error("SETTINGS_REVISION_UNAVAILABLE");
             await lunaSettings.runtime(session, resolved.settingsRevision);
@@ -121,9 +128,10 @@ export function createUloReplyDraftPreparer({
         purpose: "ulo_scheduled_draft",
         idempotencyKey: aiRunIdempotencyKey ?? `${session.tenantId}:${threadId}:${input.messages.at(-1)?.id ?? "latest"}`,
         fundingMode: resolved.fundingMode,
+        ...(resolved.gateway ? { providerOrigin: GATEWAY_ORIGIN } : {}),
         beforeFetch: assertProviderAuthorization,
       }) : null;
-      draftProvider = createSupportReplyOpenAIProvider({ apiKey: resolved.apiKey, fetchImpl: async (...args) => {
+      draftProvider = createSupportReplyOpenAIProvider({ apiKey: resolved.apiKey, gateway: resolved.gateway, fetchImpl: async (...args) => {
         await assertProviderAuthorization();
         return meter?.fetchImpl ? meter.fetchImpl(...args) : upstreamFetch(...args);
       } });
@@ -134,7 +142,7 @@ export function createUloReplyDraftPreparer({
       draftProvider,
       policyPack,
       exampleRetrievalEnabled: false,
-      groundedModelContext: draftProvider.provider === "openai-responses",
+      groundedModelContext: ["openai-responses", "ai-gateway"].includes(draftProvider.provider),
       now,
     });
     let result;

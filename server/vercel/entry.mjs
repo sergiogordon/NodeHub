@@ -40,7 +40,7 @@ export function createVercelEntryPoints({
 } = {}) {
   let pending = null;
   const runtime = () => {
-    pending ??= createRuntime({ processEnv, queueClient, waitUntil, log }).catch((error) => {
+    pending ??= createRuntime({ processEnv, queueClient, waitUntil, log, gatewayToken: getVercelOidcToken }).catch((error) => {
       pending = null;
       log(JSON.stringify({ event: "vercel_runtime_configuration_failed", message: error instanceof Error ? error.message : "unknown" }));
       throw error;
