@@ -1,5 +1,5 @@
 {
-  "baselineSource": "10c910b174db4d8fe953b758a3544825e0fa9ca2",
+  "baselineSource": "72f1d9fe28086160ad0f03e80b52ed65b6eab952",
   "purpose": "NodeHub agent: inactive-license reviews and approved lease revokes (docs/eve-agent.md). Off unless NODEHUB_AGENT_LEASE_REVIEW and NODEHUB_AGENT_LEASE_REVOKE are set. Existing routes are unchanged.",
   "productionPackageSeal": false,
   "productionDeploymentVerified": false,
@@ -59,8 +59,8 @@
         "after": "0bdc2ffbbe783f2b69c84e671bcb7db44ad34caba1b8e6bd1e3afd2f951c535f"
       },
       "server/bff.mjs": {
-        "before": "e2b23bf0e5ff85536efcfe01f34ff9313fbbd90f846e6b09dee2fb337612f787",
-        "after": "03b9f6534b8dce60a75c4cc45ee0ba4b7b8bc77c4b625583a6949153d5aca0d7"
+        "before": "712c5cceff89a92898a86c60ec766744615c105b000a50627be50a00b3c68a65",
+        "after": "435a9158177fa2ab4d845fcbbabecc68c398290e7dd4393c33229663dbde7e03"
       },
       "server/storage/d1-grok-stale-revoke-store.mjs": {
         "before": "424458cd40e0567c6e13401991549839d4a3b6957538864b3f35fc6b61715098",

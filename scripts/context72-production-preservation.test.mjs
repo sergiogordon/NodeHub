@@ -84,6 +84,14 @@ for(const migration of nodehubAgent.addedMigrations) assert.equal(createHash('sh
 assert.equal(nodehubAgent.productionPackageSeal,false);
 assert.equal(nodehubAgent.productionDeploymentVerified,false);
 assert.equal(nodehubAgent.productionMigrationApplied,false);
+const draftsGateway=JSON.parse(readFileSync(new URL('../docs/context72-production/drafts-on-gateway-delta.json',import.meta.url)));
+assert.equal(draftsGateway.baselineSource,'380ded43707bcbacd519ca59bc2c32c967ae5a83');
+assert.deepEqual(draftsGateway.allowedPaths,['server/ai-run-meter.mjs','server/bff.mjs','server/support-ai-settings.mjs','server/support-providers/openai-responses.mjs','server/support-reply-draft.mjs','server/ulo-reply-brain.mjs']);
+assert.deepEqual(draftsGateway.addedRuntimeFiles,['server/support-gateway.mjs']);
+assert.deepEqual(draftsGateway.addedMigrations,[]);
+assert.equal(draftsGateway.productionPackageSeal,false);
+assert.equal(draftsGateway.productionDeploymentVerified,false);
+assert.equal(draftsGateway.productionMigrationApplied,false);
 const queuedReplyTarget=JSON.parse(readFileSync(new URL('../docs/context72-production/queued-reply-target-delta.json',import.meta.url)));
 assert.equal(queuedReplyTarget.baselineSource,'4d6b8fd01b93501a24aab85b58106432729538c4');
 assert.deepEqual(queuedReplyTarget.allowedPaths,['server/ulo-reply-automation.mjs']);
@@ -93,7 +101,7 @@ assert.equal(queuedReplyTarget.productionPackageSeal,false);
 assert.equal(queuedReplyTarget.productionDeploymentVerified,false);
 assert.equal(queuedReplyTarget.productionMigrationApplied,false);
 const agentLeaseReview=JSON.parse(readFileSync(new URL('../docs/context72-production/agent-lease-review-delta.json',import.meta.url)));
-assert.equal(agentLeaseReview.baselineSource,'10c910b174db4d8fe953b758a3544825e0fa9ca2');
+assert.equal(agentLeaseReview.baselineSource,'72f1d9fe28086160ad0f03e80b52ed65b6eab952');
 assert.deepEqual(agentLeaseReview.allowedPaths,['server/agent/config.mjs','server/agent/routes.mjs','server/agent/service.mjs','server/audit-log.mjs','server/bff.mjs','server/storage/d1-grok-stale-revoke-store.mjs']);
 assert.deepEqual(agentLeaseReview.addedRuntimeFiles,['server/agent/lease-provider.mjs','server/agent/lease-review.mjs','server/agent/lease-rules.mjs','server/agent/lease-store.mjs']);
 assert.deepEqual(agentLeaseReview.addedMigrations.map(migration=>migration.path),['migrations/0067_agent_lease_review.sql']);
@@ -150,7 +158,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -983,7 +991,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   const candidate=localGraph(root,entry);
   const beforeAgentLeaseReview=revertGraph({...candidate},agentLeaseReview.graphs[entry]);
   const beforeQueuedReplyTarget=revertGraph({...beforeAgentLeaseReview},queuedReplyTarget.graphs[entry]);
-  const live=revertGraph({...beforeQueuedReplyTarget},nodehubAgent.graphs[entry]);
+  const beforeDraftsGateway=revertGraph({...beforeQueuedReplyTarget},draftsGateway.graphs[entry]);
+  const live=revertGraph({...beforeDraftsGateway},nodehubAgent.graphs[entry]);
   const beforeDemoBilling=revertGraph({...live},demoBilling.graphs[entry]);
   const current=revertGraph({...beforeDemoBilling},grokHmacOverlap.graphs[entry]);
   for(const [path,change] of Object.entries(bulkStaleReport.graphs[entry]??{})) {
@@ -1037,7 +1046,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(nodehubAgent.graphs[entry]??{})) {
    assert.ok(nodehubAgent.allowedPaths.includes(path)||nodehubAgent.addedRuntimeFiles.includes(path),'the agent stays within its own runtime and the named integration points');
    assert.equal(expected[path]??null,change.before,'the agent starts from the pinned source graph');
-   assert.equal(beforeQueuedReplyTarget[path]??null,change.after,'the agent binds exact candidate bytes');
+   assert.equal(beforeDraftsGateway[path]??null,change.after,'the agent binds exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(draftsGateway.graphs[entry]??{})) {
+   assert.ok(draftsGateway.allowedPaths.includes(path)||draftsGateway.addedRuntimeFiles.includes(path),'gateway drafting stays within the drafting runtime');
+   assert.equal(expected[path]??null,change.before,'gateway drafting starts from the pinned source graph');
+   assert.equal(beforeQueuedReplyTarget[path]??null,change.after,'gateway drafting binds exact candidate bytes');
    expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(queuedReplyTarget.graphs[entry]??{})) {
