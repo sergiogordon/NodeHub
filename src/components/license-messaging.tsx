@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import { sendReviewedLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, type SupportRun, type LicenseMessage, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
 import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
@@ -113,33 +113,46 @@ function suggestedText(assist: MessageAssistItem | null | undefined, context: { 
   return assist?.state === "ready" || assist?.state === "hold" ? assist.draft : null;
 }
 
-function MessageAssistPanel({ resource, context, draft, onRefresh, onUseDraft }: {
-  resource: Resource<MessageAssistItem>;
+// Live regions stay mounted and only their text changes, so assistive
+// technology announces the update. They are visually hidden while empty.
+function LiveStatus({ active, className, children }: { active: boolean; className: string; children?: ReactNode }) {
+  return <p role="status" className={active ? className : "sr-only"}>{active ? children : null}</p>;
+}
+
+function MessageAssistPanel({ resource, context, draft, onRefresh, onUseDraft, children }: {
+  resource: Resource<MessageAssistItem> | null;
   context: { alias: string; licenseId: string };
   draft: string;
   onRefresh: () => void;
   onUseDraft: (draft: string) => void;
+  children?: ReactNode;
 }) {
-  const assist = resource.data;
-  const error = resource.error || resource.refreshError;
-  const preparing = resource.loading || resource.refreshing;
+  const assist = resource?.data;
+  const error = resource?.error || resource?.refreshError;
+  const preparing = Boolean(resource?.loading || resource?.refreshing);
   const suggestion = suggestedText(assist, context);
   const warning = assist?.reasonCode === "LICENSE_FLAGGED"
     ? "Flagged license. Check the flag and conversation before using this reply."
     : assist?.state === "escalation" ? "This issue needs Unetwork support. Review the suggested referral before using it."
       : assist && !suggestion ? assist.summary : null;
+  const showAlternative = Boolean(suggestion && suggestion.trim() !== draft.trim() && !preparing && !error);
   return <div className="message-reply-context" aria-label="Reply assistance">
-    {preparing && <p role="status" className="message-assist-loading"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Preparing your reply…</p>}
+    <LiveStatus active={preparing} className="message-assist-loading"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Preparing your reply…</LiveStatus>
     {error && <div role="alert" className="message-inline-error"><span>{error}</span><Button size="sm" variant="outline" disabled={preparing} onClick={onRefresh}>Retry suggestion</Button></div>}
     {warning && <p role="note" className="message-reply-warning"><AlertTriangle size={15} aria-hidden="true" />{warning}</p>}
-    {suggestion && suggestion.trim() !== draft.trim() && !preparing && !error && <details className="message-optional-details">
-      <summary>Suggested alternative</summary><blockquote className="message-assist-draft">{suggestion}</blockquote>
-      <Button size="sm" variant="outline" onClick={() => onUseDraft(suggestion)}>{draft.trim() ? "Replace with suggestion" : "Use suggestion"}</Button>
-    </details>}
-    {assist && <details className="message-optional-details message-reply-evidence"><summary>Reply context</summary>
-      <p>{assist.summary}</p>
-      <dl className="message-assist-evidence">{assist.evidence.map(item => <div key={item.label + item.value}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
-      <ul>{assist.limitations.map(item => <li key={item}>{item}</li>)}</ul>
+    {(assist || children) && <details className="message-optional-details message-draft-details">
+      <summary>Draft details</summary>
+      {assist && <section className="message-reply-evidence" aria-label="Reply context">
+        <h4>Reply context</h4>
+        <p>{assist.summary}</p>
+        <dl className="message-assist-evidence">{assist.evidence.map(item => <div key={item.label + item.value}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
+        <ul>{assist.limitations.map(item => <li key={item}>{item}</li>)}</ul>
+      </section>}
+      {showAlternative && suggestion && <section aria-label="Suggested alternative">
+        <h4>Suggested alternative</h4><blockquote className="message-assist-draft">{suggestion}</blockquote>
+        <Button size="sm" variant="outline" onClick={() => onUseDraft(suggestion)}>{draft.trim() ? "Replace with suggestion" : "Use suggestion"}</Button>
+      </section>}
+      {children}
     </details>}
   </div>;
 }
@@ -171,12 +184,11 @@ function MessageList({ conversation, query, unreadOnly, onQueryChange, onUnreadO
     initialScrollDone.current = true;
   }, [visibleMessages.length]);
   const knownUnread = conversation.unreadCount;
-  const visibleLabel = `${visibleMessages.length.toLocaleString()} of ${conversation.messages.length.toLocaleString()} returned`;
   const latestReturnedId = orderedMessages.at(-1)?.id ?? null;
   const canJumpToLatest = Boolean(latestReturnedId && visibleMessages.at(-1)?.id === latestReturnedId);
 
   return <section className="message-thread" aria-label="Message history">
-    <details className="message-history-tools"><summary>Search conversation</summary><div className="message-thread-toolbar">
+    {conversation.messages.length > 1 && <details className="message-history-tools"><summary>Search conversation</summary><div className="message-thread-toolbar">
       <label className="message-search-field">
         <span className="sr-only">Search messages in this conversation</span>
         <Input name="message-search" autoComplete="off" aria-label="Search messages in this conversation" type="search" placeholder="Search this conversation" value={query} onChange={event => onQueryChange(event.target.value)} />
@@ -191,10 +203,7 @@ function MessageList({ conversation, query, unreadOnly, onQueryChange, onUnreadO
         </Button>
       </div>
     </div>
-    </details><div className="message-thread-meta" aria-live="polite">
-      <span>{visibleLabel}</span>
-      <span>{knownUnread === null ? "Unread state not fully reported" : `${knownUnread.toLocaleString()} unread from ULO`}</span>
-    </div>
+    </details>}
     {conversation.messages.length === 0 ? <div className="message-thread-empty">No messages have been returned for this conversation.</div> : visibleMessages.length === 0 ? <div className="message-thread-empty">No messages match the current {unreadOnly ? "unread filter" : "search"}. <Button variant="ghost" size="sm" onClick={() => { onQueryChange(""); onUnreadOnlyChange(false); }}>Clear filters</Button></div> : <div ref={listRef} className="message-thread-list" aria-label="Messages with ULO">
       {visibleMessages.map(message => <article ref={message.id === latestReturnedId ? latestMessage : undefined} key={message.id} className={`message-bubble ${message.isMine ? "is-mine" : "is-theirs"} ${messageIsUnread(message) ? "is-unread" : ""}`}>
         <div className="message-bubble-meta"><span>{message.isMine ? "You" : "ULO"}{messageIsUnread(message) && <span className="message-unread-label">Unread</span>}{message.readState === "unknown" && <span className="message-unknown-label">Read state unavailable</span>}</span><time dateTime={message.sentAt}>{formatTimestampUtc(message.sentAt)} UTC</time></div>
@@ -294,7 +303,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       setDraftStatus("idle");
       setNotice("");
     } else {
-      setNotice(assistResult.error || assistResult.refreshError || (text && draft !== original ? "Your edits are kept. A suggested alternative is available above the reply." : ""));
+      setNotice(assistResult.error || assistResult.refreshError || (text && draft !== original ? "Your edits are kept. A suggested alternative is available under Draft details." : ""));
     }
   }, [assistResult, draft, readIdentity, licenseAlias, licenseId, result?.data?.alias]);
 
@@ -404,7 +413,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       if (controller.signal.aborted) return;
       setSupportRun(run);
       if (run.customerDraft && latestDraft.current === original && (!original.trim() || replace)) { setDraft(run.customerDraft); setAssistApplied(true); setDraftStatus("idle"); }
-      else if (run.customerDraft) setNotice("Your edits are kept. Review the suggested alternative above.");
+      else if (run.customerDraft) setNotice("Your edits are kept. Review the suggested alternative under Draft details.");
     } catch (error) {
       if (!controller.signal.aborted) {
         setModelError(error instanceof LicenseMessagingError ? error.code : error instanceof Error && error.message === "SUPPORT_RUN_RECOVERY_LIMIT" ? error.message : "SUPPORT_RUN_REQUEST_FAILED");
@@ -494,7 +503,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
 
   return <section className="message-conversation-content" aria-label={`Messages for ${licenseAlias || "selected license"}`}>
     <div className="message-conversation-body">
-      {current.refreshing && !current.refreshError && <p role="status" className="state-callout p-3 text-sm">Refreshing this conversation. The last verified snapshot stays on screen until the new read lands.</p>}
+      <LiveStatus active={Boolean(current.refreshing && !current.refreshError)} className="state-callout p-3 text-sm">Refreshing this conversation. The last verified snapshot stays on screen until the new read lands.</LiveStatus>
       {current.refreshError && <div role="alert" className="state-callout state-callout-refresh p-3 text-sm"><span>{current.refreshError}</span><Button variant="outline" size="sm" disabled={current.refreshing} onClick={refreshConversation}><RefreshCw size={14} aria-hidden="true" />Refresh conversation</Button></div>}
       {current.partial && <p role="status" className="state-callout p-3 text-sm">Some messaging records were unavailable. NodeHub is showing only the records it could verify.</p>}
       <details className="message-optional-details"><summary>Conversation details</summary><Button variant="ghost" size="sm" disabled={busy || current.refreshing} onClick={refreshConversation}>Refresh conversation</Button><dl className="grid gap-3 sm:grid-cols-3"><div><dt className="metric-label">Operator</dt><dd className="mt-1 break-all text-sm font-medium text-[var(--text-strong)]">{displayAlias}</dd></div><div><dt className="metric-label">License</dt><dd className="mt-1 break-all font-mono text-xs text-[var(--text-strong)]">{shortLicenseId(licenseId)}</dd></div><div><dt className="metric-label">Messaging</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{eligible ? "Eligible" : reasonLabel(data.eligibility.reason)}</dd></div><div><dt className="metric-label">Lease ends</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{formatDate(data.lease.endAt)}</dd></div><div><dt className="metric-label">Conversation</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{conversation ? `${conversation.messages.length.toLocaleString()} returned` : "Not started"}{conversation?.unreadCount == null ? "" : conversation.unreadCount > 0 ? ` · ${conversation.unreadCount.toLocaleString()} unread` : " · none unread"}</dd></div><div><dt className="metric-label">Last update</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{formatTimestampUtc(conversation?.updatedAt)}</dd></div></dl>
@@ -520,9 +529,10 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
               {supportRun.provenance?.toneCheck && <p className="panel-note">{supportToneIssues(supportRun.provenance.toneCheck).length ? `Tone needs your review: ${supportToneIssues(supportRun.provenance.toneCheck).join(", ")}. Edit as needed before approving the reply.` : "Tone reviewed: engaged, understanding, natural and personable."}</p>}
               {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}
             </div>}
-            {data.conversationRef && <SupportRunDiagnostics key={`${identity}:${licenseId}:${data.conversationRef}:${supportRun?.runId ?? ""}`} run={supportRun} licenseId={licenseId} conversationRef={data.conversationRef} />}
             {supportRun?.dataView && <SupportFacts data={supportRun.dataView} />}
-            {displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
+            {(displayedAssist || data.conversationRef) && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft}>
+              {data.conversationRef && <SupportRunDiagnostics key={`${identity}:${licenseId}:${data.conversationRef}:${supportRun?.runId ?? ""}`} run={supportRun} licenseId={licenseId} conversationRef={data.conversationRef} />}
+            </MessageAssistPanel>}
             <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendReply(); else void copyReply(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
             <div className="message-composer-footer">
               <p id={`license-message-help-${licenseId}`} className="panel-note">{draftStatus === "saved" ? "Saved · " : ""}{draft.length.toLocaleString()}/5,000</p>
@@ -531,7 +541,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             <details className="message-optional-details message-template-disclosure"><summary>Templates</summary><fieldset disabled={busy}><TemplateTools identity={identity} draft={draft} templates={templates} onTemplatesChange={setTemplates} onInsert={template => { if (busy) return; setDraft(renderMessageTemplate(template.body, templateContext)); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} onNotice={setNotice} /></fieldset></details>
           </div>}
       {deliveryUnconfirmed && <Button variant="outline" size="sm" disabled={busy} onClick={() => { setNotice(""); setRetry(value => value + 1); }}><CheckCircle2 size={14} aria-hidden="true" />Refresh and check current conversation</Button>}
-      {notice && <p role="status" className="rounded-lg border border-[var(--border)] p-3 text-sm leading-5 text-[var(--text-muted)]">{notice}</p>}
+      <LiveStatus active={Boolean(notice)} className="rounded-lg border border-[var(--border)] p-3 text-sm leading-5 text-[var(--text-muted)]">{notice}</LiveStatus>
 
     </div>
   </section>;

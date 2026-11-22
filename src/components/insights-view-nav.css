@@ -19,3 +19,10 @@
 }
 .insights-view-nav a:hover { color: var(--text-strong); }
 .insights-view-nav a[aria-current="page"] { border-color: var(--accent); color: var(--text-strong); font-weight: 650; }
+.insights-view-nav { --iv-fade: 32px; scrollbar-width: none; }
+.insights-view-nav::-webkit-scrollbar { display: none; }
+.insights-view-nav[data-more-ahead="true"] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--iv-fade)), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--iv-fade)), transparent);
+}
+@media (max-width: 400px) { .insights-view-nav { --iv-space: 10px; --iv-label-size: 12px; } }

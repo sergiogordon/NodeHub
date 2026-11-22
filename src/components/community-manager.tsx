@@ -56,7 +56,7 @@ function CommunityManager({ onUnauthorized, demo = false }: { onUnauthorized: ()
   const [data,setData] = useState<CommunityStatus | null>(demo ? DEMO_COMMUNITY_STATUS : null), [draft,setDraft] = useState<CommunityPolicy | null>(demo ? DEMO_COMMUNITY_STATUS.policy : null);
   const [numberDrafts,setNumberDrafts] = useState<Partial<Record<NumberKey,string>>>({});
   const [broadcastDraft,setBroadcastDraft] = useState<CommunityBroadcast | null>(null);
-  const [audience,setAudience] = useState<CommunityAudience | null>(demo ? DEMO_COMMUNITY_AUDIENCE : null), [cursor,setCursor] = useState<string | null>(null);
+  const [audience,setAudience] = useState<CommunityAudience | null>(demo ? DEMO_COMMUNITY_AUDIENCE : null), [cursor,setCursor] = useState<string | null>(null), [pageNo,setPageNo] = useState(1);
   const [progress,setProgress] = useState<string | null>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null), restoreReviewFocus = useRef(false);
   const viewNavigation = useRef<HTMLDivElement>(null);
@@ -109,12 +109,12 @@ function CommunityManager({ onUnauthorized, demo = false }: { onUnauthorized: ()
     } catch (cause) { if (!controller.signal.aborted) { setError(communityError(cause)); if (cause instanceof LicenseMessagingError && cause.status === 401) { setData(null);onUnauthorized(); } } }
     finally { locked.current = false;if (!controller.signal.aborted) { setBusy(false);setProgress(null); } }
   }
-  async function loadAudience(next: string | null) {
+  async function loadAudience(next: string | null, page = 1) {
     if (demo || locked.current) return;
     rememberFocus();
     locked.current = true;setBusy(true);setError(null);setNotice(null);setProgress('Checking community audience…');
     active.current?.abort();const controller = new AbortController();active.current = controller;
-    try { const value = await requestCommunityAudience(next,controller.signal);if (!controller.signal.aborted) { setAudience(value);setCursor(next); } }
+    try { const value = await requestCommunityAudience(next,controller.signal);if (!controller.signal.aborted) { setAudience(value);setCursor(next);setPageNo(page); } }
     catch (cause) { if (!controller.signal.aborted) { setError(communityError(cause));if (cause instanceof LicenseMessagingError && cause.status === 401) onUnauthorized(); } }
     finally { locked.current = false;if (!controller.signal.aborted) { setBusy(false);setProgress(null); } }
   }
@@ -168,7 +168,7 @@ function CommunityManager({ onUnauthorized, demo = false }: { onUnauthorized: ()
       onChange={e => { const next = e.target.value; setNotice(null);setNumberDrafts(current => ({...current,[key]:next}));if (draftInRange(next,min,max)) edit({[key]:Number.parseInt(next,10)}); }} onBlur={() => commitNumber(key,min,max)} />
       {invalid && <span id={errorId} role="status" className="community-range-note">Enter a whole number from {min} to {max}. It is adjusted to the nearest allowed value when you leave the field.</span>}</label>;
   }
-  return <section className="community-manager space-y-5" aria-label="Community Manager workspace">
+  return <section className="community-manager space-y-5" aria-label="Community Manager workspace" data-unsaved-changes={dirty || undefined}>
     <details><summary className="cursor-pointer text-sm font-medium">How Community Manager works</summary><div className="mt-3 max-w-3xl space-y-2 text-sm text-[var(--text-muted)]"><p>Community Manager welcomes enrolled ULOs, checks in after engagement and offers help through their existing conversations. Each opportunity is timed to the recipient’s activity and your settings. All your enrolled ULOs are included when planning is enabled. Provider messaging opt-outs remain binding; inclusion does not change permission to contact them. Check-ins respect quiet hours, shared operator and support cooldowns, unanswered messages and stop requests.</p><p>Approve reusable wording once in Broadcast, then review the exact personalized recipients and messages here. Approved previews require a separate finite activation before delivery. Beta delivery stays disabled.</p><p>Messages remains your inbox for individual conversations. Community Manager keeps its own cadence, recipient protections and review queue.</p></div></details>
     {demo && <div className="state-callout p-3 text-sm" role="note"><strong>Demo data.</strong> These reviews, recipients and settings are examples; nothing can be saved or sent. Community Manager needs a live Unetwork account.</div>}
     <div className="community-tabs" data-cue-start={tabCue.start || undefined} data-cue-end={tabCue.end || undefined}>
@@ -216,7 +216,7 @@ function CommunityManager({ onUnauthorized, demo = false }: { onUnauthorized: ()
       {audience && <section className="space-y-3" aria-label="Community audience page"><p role="status" className="panel-note">Checked {audience.checked} licenses on this page of {audience.total} bound, leased licenses. {audience.unresolved} unresolved. Eligibility is checked again for each preview.</p>
         <Button size="sm" disabled={busy || dirty || !audience.recipients.length} onClick={() => void preparePage()}>Prepare this community page</Button>
         {audience.recipients.length === 0 && audience.excluded.length === 0 && <p className="panel-note">No recipients found on this page. Only bound, leased licenses can appear here.</p>}<ul className="community-review-list">{audience.recipients.map((r,index) => <li key={r.licenseId}><div><strong id={`community-recipient-${index}`}>{r.alias ?? 'Unnamed license'}</strong><p className="panel-note break-all">{r.licenseId}</p></div><Button size="sm" variant="outline" disabled={busy || dirty} aria-describedby={`community-recipient-${index}`} onClick={() => void perform({action:'preview',licenseId:r.licenseId})}>Check and preview</Button></li>)}{audience.excluded.map(r => <li key={r.licenseId}><span>{r.alias ?? 'Unnamed license'}</span><span className="panel-note">{reason(r.reason)}</span></li>)}</ul>
-        <div className="community-actions">{cursor && <Button size="sm" variant="outline" disabled={busy} onClick={() => void loadAudience(null)}>First page</Button>}{audience.nextCursor && <Button size="sm" variant="outline" disabled={busy} onClick={() => void loadAudience(audience.nextCursor)}>Check next page</Button>}</div>
+        <div className="community-actions">{(cursor || audience.nextCursor) && <p className="panel-note" aria-live="polite">Page {pageNo}</p>}{cursor && <Button size="sm" variant="outline" disabled={busy} onClick={() => void loadAudience(null)}>First page</Button>}{audience.nextCursor && <Button size="sm" variant="outline" disabled={busy} onClick={() => void loadAudience(audience.nextCursor,pageNo + 1)}>Check next page</Button>}</div>
       </section>}
       </section>}
       {view === 'reviews' && <section id="community-reviews" role="tabpanel" aria-labelledby="community-tab-reviews" className="community-view space-y-3"><div className="flex flex-wrap items-center justify-between gap-3"><h3 ref={reviewHeading} tabIndex={-1} className="community-review-heading text-base font-semibold">Review queue and recent checks</h3><Button size="sm" variant="outline" disabled={busy} onClick={() => void perform()}>Refresh queue</Button></div><p className="panel-note">Shows up to 50 checks, with pending reviews first. Tailored drafts use current conversation activity and published guidance when generation is enabled. Device and reward activity are unavailable. Reviews expire after 24 hours.</p>{data.jobs.length === 0 ? <p className="panel-note">No previews yet. Check recipients to find useful opportunities.</p> : <ul className="community-review-list">{data.jobs.map((j,index) => { // A job carries no contact-level muted flag; only the RECIPIENT_MUTED reason identifies a muted ULO, so other rows keep both controls.

@@ -424,7 +424,7 @@ try:
             expect(page.get_by_text("rewards are missing", exact=False)).to_be_visible(timeout=15000)
             page.get_by_role("button", name="Suggest reply").click()
             expect(page.get_by_text("This issue needs Unetwork support.", exact=False)).to_be_visible(timeout=15000)
-            page.get_by_text("Suggested alternative", exact=True).click()
+            page.get_by_text("Draft details", exact=True).click()
             page.get_by_role("button", name="Replace with suggestion", exact=True).click()
             escalation_draft = composer.input_value()
             check(f"{width}/{theme}: escalation draft addresses official support", "support@unetwork.io" in escalation_draft and "Nothing has been sent to Unetwork yet" in escalation_draft)

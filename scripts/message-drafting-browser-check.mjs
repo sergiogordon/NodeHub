@@ -181,7 +181,7 @@ try {
       assert.match(await page.locator("textarea.message-composer-input").inputValue(), /uptime|online|status/i);
       assert.equal(requests.at(-1).searchParams.get("conversationId"), record.conversation.id);
       assert.equal(requests.length, 1, "opening the thread prepares exactly one draft");
-      assert.equal(await page.locator(".message-inbox-filters button").filter({ hasText: "Needs reply" }).getAttribute("aria-pressed"), "true");
+      assert.equal(await page.locator("[role=tab]").filter({ hasText: /^Needs reply/ }).getAttribute("aria-selected"), "true");
       assert.equal(await page.locator(".message-conversation-row").count(), 2);
       await page.getByText(/Flagged license. Check/).waitFor();
       assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).isEnabled(), true);
@@ -304,7 +304,7 @@ try {
     });
     await check(`browser ${width}: answered and historical threads stay out of reply queue`, async () => {
       await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
-      await page.getByRole("button", { name: /All conversations/ }).click();
+      await page.getByRole("tab", { name: /All conversations/ }).click();
       assert.equal(await page.locator(".message-conversation-row").count(), 4);
       const requestCount = requests.length;
       await page.locator(".message-conversation-row").filter({ hasText: "Answered operator" }).click();
@@ -542,9 +542,9 @@ try {
       await page.getByRole("button", { name: "Prepare all drafts", exact: true }).click();
       await page.getByText(/Scan completed/).waitFor();
       await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
-      await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).getByText("Draft ready", { exact: true }).waitFor();
+      await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).getByText(/^Draft ready/).waitFor();
       confirmed = true;
-      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await page.getByRole("button", { name: "Refresh inbox", exact: true }).click();
       await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).waitFor({ state: "hidden" });
       assert.equal(await page.locator(".message-conversation-row").count(), 1);
     });
