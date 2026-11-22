@@ -59,7 +59,8 @@ owner's own session.
    upper limits. Leases already younger than the window are left out. The agent must ask the owner which
    definition they mean when they did not say.
 2. **Check** (`check_inactive_licenses`). For the survivors only, each license's own daily history is read, in
-   short steps of about 18 seconds that save their progress. The agent calls it until the review is complete.
+   short steps of about 18 seconds that save their progress. No license is started after 26 seconds, so a step
+   stays inside the function limit even when uNetwork is slow. The agent calls it until the review is complete.
 3. **Report** (`get_inactive_report`). Totals, the reasons licenses were held, and a short page of named
    licenses. The owner can see every row on the card in the panel.
 4. **Prepare** (`prepare_lease_revoke`). Freezes the proven list, at most 1,000, longest silent first. Each entry

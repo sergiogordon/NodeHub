@@ -636,3 +636,46 @@ test("a session or owner that changed between the recheck and the end sends noth
   h.hooks.sessionProof = () => ({ id });
   assert.equal((await h.execute(h.owners.alice, action)).counts.revoked, 1);
 });
+
+/** Time passes while a call is open, for overlapping calls at once, as it does in production. */
+function slowly(h, ms) {
+  let started = null;
+  return async () => { const at = started = started !== null && h.clock.ms - started < ms ? started : h.clock.ms; await new Promise(resolve => setImmediate(resolve)); h.clock.ms = Math.max(h.clock.ms, at + ms); };
+}
+
+test("however slow uNetwork is, a check step ends inside the limit, keeps what it finished, and the review completes", async t => {
+  for (const [name, read, claim] of [["reads at 3 seconds", 3_000, 0], ["reads at their 8-second timeout", 8_000, 0], ["slow claims and slow reads", 7_900, 15_000]]) {
+    const h = await harness(t, { licenses: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`d${String(i).padStart(2, "0")}`, {}])) });
+    const { reviewId } = await h.service.survey(h.owners.alice, {});
+    h.hooks.history = h.hooks.lease = h.hooks.identities = slowly(h, read);
+    if (claim) h.hooks.claims = async ids => { h.clock.ms += claim; return new Map(ids.map(id => [id, "none"])); };
+    let checked = 0, idle = 0, result;
+    for (let step = 0; step < 200; step += 1) {
+      const at = h.clock.ms;
+      result = await h.service.advance(h.owners.alice, { reviewId, definition: "all_three" });
+      assert.ok(h.clock.ms - at < 55_000, `${name}: a step took ${h.clock.ms - at} ms`);
+      idle = result.checked > checked ? 0 : idle + 1;
+      assert.ok(idle < 3, `${name}: steps keep making progress`);
+      checked = result.checked;
+      if (result.state !== "checking") break;
+    }
+    assert.deepEqual([result.state, result.eligible], ["complete", 40], name);
+  }
+});
+
+test("a run step with slow claims and reads ends inside the limit and still ends every lease once", async t => {
+  const h = await harness(t, { licenses: Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`d${i}`, { checkinDays: 300 - i }])) });
+  const done = await h.review(h.owners.alice);
+  const action = await h.prepare(h.owners.alice, done.reviewId);
+  h.hooks.history = h.hooks.lease = h.hooks.identities = slowly(h, 7_900);
+  h.hooks.claims = async ids => { h.clock.ms += 15_000; return new Map(ids.map(id => [id, "none"])); };
+  h.hooks.end = async id => { h.clock.ms += 7_900; h.fleet.get(id).lease = null; };
+  let result;
+  for (let step = 0; step < 60; step += 1) {
+    const at = h.clock.ms;
+    result = await h.service.runStep(h.owners.alice, action, { assertCurrent: async () => {} });
+    assert.ok(h.clock.ms - at < 55_000, `a step took ${h.clock.ms - at} ms`);
+    if (result.done) break;
+  }
+  assert.deepEqual([result.state, result.counts.revoked, h.calls.end.length], ["finished", 6, 6]);
+});

@@ -25,6 +25,12 @@ export const REVOKE_MAX = 1000;
 /** An approved list that has not finished by then stops; the rest needs a new approval. */
 const RUN_MAX_MS = 12 * 3600_000;
 const CHUNK = 20, WORKERS = 3, READ_GAP_MS = 100, STEP_MS = 18_000, LOCK_MS = 90_000;
+/**
+ * No license is started after this point in a step. One license costs at most
+ * three 8-second calls in a row, so a step ends well inside the caller's 55-second
+ * and the function's 60-second limits, however slow uNetwork is.
+ */
+const START_MS = 26_000;
 const END_GAP_MS = 1_000, READ_TIMEOUT_MS = 8_000, END_TIMEOUT_MS = 8_000;
 const CONTROLS = 6, BREAKER = 2, CLAIM_BATCH = 10, CLAIM_FRESH_MS = 60_000;
 const MAX_LICENSES = 20_000;
@@ -44,7 +50,7 @@ export const revokePhrase = count => `REVOKE ${count} LEASE${count === 1 ? "" : 
 
 class Pause extends Error { constructor(reason, retryAfterMs = 0) { super(reason); this.reason = reason; this.retryAfterMs = retryAfterMs; } }
 
-export function createLeaseReview({ config, store, provider, refKey, audit = () => {}, now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), readGapMs = READ_GAP_MS, endGapMs = END_GAP_MS, stepMs = STEP_MS }) {
+export function createLeaseReview({ config, store, provider, refKey, audit = () => {}, now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), readGapMs = READ_GAP_MS, endGapMs = END_GAP_MS, stepMs = STEP_MS, startMs = START_MS }) {
   const scopeOf = principal => ({ accountId: principal.accountId, subjectId: principal.subjectId });
   const require = () => { if (!config.leaseReview || !store || !provider) throw fail("AGENT_LEASE_REVIEW_UNAVAILABLE", 503); };
   const requireRevokes = () => { require(); if (!config.writes || !config.leaseRevoke) throw fail("AGENT_LEASE_REVOKE_DISABLED", 503); };
@@ -186,10 +192,15 @@ export function createLeaseReview({ config, store, provider, refKey, audit = () 
     if (detail.history === null) {
       // Prove the window on licenses known to have been active before trusting any silence.
       const results = [];
-      for (const licenseId of detail.controls) {
-        try { results.push({ history: summarizeHistory(await paced(() => provider.history(principal, { licenseId, since: win.since, until: win.until, membership }, READ)), win) }); }
-        catch (error) { if (error instanceof Pause) return pauseOf(error); results.push({ history: null }); }
-      }
+      let next = 0, stopped = null;
+      await Promise.all(Array.from({ length: WORKERS }, async () => {
+        while (!stopped && next < detail.controls.length) {
+          const licenseId = detail.controls[next++];
+          try { results.push({ history: summarizeHistory(await paced(() => provider.history(principal, { licenseId, since: win.since, until: win.until, membership }, READ)), win) }); }
+          catch (error) { if (error instanceof Pause) stopped ??= error; else results.push({ history: null }); }
+        }
+      }));
+      if (stopped) return pauseOf(stopped);
       detail = { ...detail, history: provenHistory(results, win) };
       if (!detail.history.proven) {
         await save("failed", detail.history.reason, detail);
@@ -211,13 +222,14 @@ export function createLeaseReview({ config, store, provider, refKey, audit = () 
       const results = [];
       let index = 0, stopped = null;
       const worker = async () => {
-        while (!stopped && index < chunk.length) {
+        while (!stopped && index < chunk.length && now() - startedAt < startMs) {
           const item = chunk[index++];
           try { results.push(await examine(principal, item, { win, paced, membership, definition: detail.criteria.definition, claim: claims.get(item.licenseId), licensePass: passes === null ? null : passes.has(item.licenseId) })); }
           catch (error) { stopped ??= error; }
         }
       };
       await Promise.all(Array.from({ length: WORKERS }, worker));
+      // What was finished is kept, whatever happens to the rest of the chunk.
       await store.saveItems({ id: review.id, lockId, items: results });
       if (stopped) pause = pauseOf(stopped);
     }
@@ -428,6 +440,8 @@ export function createLeaseReview({ config, store, provider, refKey, audit = () 
         // A missing answer is recorded, so it is not asked again for every row.
         for (const row of queue) if (!claims.has(row.licenseId)) claims.set(row.licenseId, "unknown");
         claimsAt = now();
+        // A slow claim answer must not push an end past the step's limit. The next step asks again.
+        if (now() - startedAt >= startMs) return {};
       }
       // Waiting comes before the recheck, so what it read is moments old when the end is sent.
       if (lastEndAt !== null) { const wait = lastEndAt + endGapMs - now(); if (wait > 0) await sleep(wait); }

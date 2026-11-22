@@ -1,0 +1,20 @@
+{
+  "baselineSource": "4e1fd573d3e6a2ebcc95b68f13a12fc8e7e83adf",
+  "purpose": "Inactive-license review: no license is started late in a step, so slow provider reads stay inside the function limit and finished results are kept. Same switches, routes and storage.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/agent/lease-review.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/agent/lease-review.mjs": {
+        "before": "89008520e0fa5a9f1fc8d2f3ca2c5540a32b0f36bdeaa22754b2f82afa02e28e",
+        "after": "2a6058a1a1b355b51f4719acbf9cbbf589f634c321d94361469b4fbb8b6311a3"
+      }
+    }
+  }
+}
