@@ -191,6 +191,9 @@ layout itself throws; its markup shows, its scripts are refused).
 - `app/(workspace)/server-reads.tsx`: a page names its reads in the static
   frame (`<template data-nodehub-read-expected>`), and a `<Suspense>` boundary
   streams each body as `<template data-nodehub-read>` (empty on any failure).
+  The reads start after `await connection()`: the in-process BFF calls
+  `Date.now()`, which aborts a runtime prefetch and used to run every read
+  twice per request (`scripts/next-server-reads.test.mjs`).
 - `src/lib/session-read-cache.ts`: the first browser read of such a route in
   this document takes the streamed body from the DOM instead of the network
   (waiting, at most until the document finishes streaming, if it has not
