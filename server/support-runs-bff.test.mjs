@@ -768,6 +768,11 @@ test("turning the gateway off or changing its model retires a draft before it ca
   assert.equal(changed.status, 409, JSON.stringify(changed.body)); assert.equal(changed.body.error.code, "LUNA_SETTINGS_CHANGED");
   h.on({ NODEHUB_DRAFTS_GATEWAY_ENABLED: "0" });
   assert.notEqual((await preview()).status, 200);
+  // Legacy platform flags still match this account; the gateway draft stays retired.
+  h.on({ NODEHUB_DRAFTS_GATEWAY_ENABLED: "0", SUPPORT_ASSIST_SELF_SERVICE: "0" });
+  const legacy = await preview();
+  assert.equal(legacy.status, 503, JSON.stringify(legacy.body));
+  assert.equal(legacy.body.error.code, "LUNA_STORAGE_UNAVAILABLE");
   assert.equal(h.state.sends ?? 0, 0);
 });
 

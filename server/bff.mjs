@@ -87,7 +87,7 @@ import { createD1AiRunLedger } from "./storage/d1-ai-run-ledger.mjs";
 import { createMeteredAiRun } from "./ai-run-meter.mjs";
 import { DEFAULT_PLAN_ID, effectivePlanId, getPlanDefinition } from "./entitlements.mjs";
 import { supportPilotForTenant } from "./support-pilot-budget.mjs";
-import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery, lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
+import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery, isGatewayRevision, lunaRatesCurrent, platformSupportFundingAvailable } from "./support-ai-settings.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createD1UloReplyStore } from "./storage/d1-ulo-reply-store.mjs";
@@ -4007,7 +4007,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             try {
               walletSessions.assertCurrentSession(sessionContext, session);
               if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
-              if (settingsBacked(session) && data.settingsRevision) await draftSettings.runtime(session, data.settingsRevision);
+              if (data.settingsRevision && (settingsBacked(session) || isGatewayRevision(data.settingsRevision))) await draftSettings.runtime(session, data.settingsRevision);
               walletSessions.assertCurrentSession(sessionContext, session);
               json(res, 200, result, requestId, allowedOrigin);
             } catch (error) {

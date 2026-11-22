@@ -39,8 +39,11 @@ consent screen and the legal pages name the gateway and its providers.
   `nodehub-agent` project and does not cover this project: set one on `nodehub`
   before turning this on.
 
-A draft records the model as its settings revision. Turning the gateway off,
-removing the account or changing the model retires unsent drafts.
+A suggested reply records the model as its settings revision. Turning the
+gateway off, removing the account or changing the model retires it before it can
+be approved or sent. A draft already in the ULO queue carries no revision (the
+same as with an owner's key): it stays there for a person to approve or reject.
+Changing these settings stops new queued drafts, not existing ones.
 
 ## Release
 
