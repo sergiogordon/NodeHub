@@ -876,7 +876,7 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   assert.ok(inbox.indexOf("Search all licenses by alias or ID") < inbox.indexOf("Browse leased operators"), "search must lead the browse fallback");
   // The inbox has explicit operational filters and a manual account-wide scan;
   // it does not imply that the current provider page is the whole queue.
-  for (const label of ["Needs reply", "Waiting", "All conversations", "Prepare all drafts", "Refresh"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
+  for (const label of ["Needs reply", "Waiting", "All conversations", "Prepare all drafts", "Refresh inbox"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
   assert.match(inbox, /Recent conversations load automatically when connected/);
   assert.doesNotMatch(inbox, /Reply triage queue|Prepare replies for this queue|Current page · max 12|does not scan thousands of licenses/);
   const workspaceSource = readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8");
@@ -901,7 +901,8 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   // Assist evidence is inspectable, escalation is explicit, archived threads
   // stay visible, and a failed revalidation keeps the last good conversation.
   const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
-  assert.match(messagingSource, /<summary>Reply context<\/summary>/);
+  assert.match(messagingSource, /<summary>Draft details<\/summary>/);
+  assert.match(messagingSource, /<h4>Reply context<\/h4>/);
   assert.match(messagingSource, /assist\.limitations/);
   assert.match(messagingSource, /This issue needs Unetwork support/);
   assert.match(messagingSource, /escalation\.destination/);

@@ -24,7 +24,7 @@ function buildRows(data: LicenseHistoryData) {
   return { rows, slots: Math.round((end - start) / DAY_MS) + 1, start };
 }
 
-export function LicensePerformanceChart({ data, widget, rewardLabel = "Rewards" }: { data: LicenseHistoryData; rewardLabel?: string; widget?: { title: string; display: "bar" | "line" | "area" } }) {
+export function LicensePerformanceChart({ data, widget, rewardLabel = "Rewards", fold = false }: { data: LicenseHistoryData; rewardLabel?: string; /** Trends: collapse the chart behind a disclosure. Ignored for dashboard widgets. */ fold?: boolean; widget?: { title: string; display: "bar" | "line" | "area" } }) {
   const [internalChartType, setChartType] = useState<SeriesChartType>("bar");
   const chartType = widget?.display ?? internalChartType;
   const { rows, slots, start } = buildRows(data);
@@ -74,6 +74,13 @@ export function LicensePerformanceChart({ data, widget, rewardLabel = "Rewards" 
     <SeriesChart config={config} ariaLabel={`Daily license uptime and ${rewardLabel.toLowerCase()} ${chartType} chart for the last ${data.days} days`} points={points} slots={slots} type={chartType} domain={microsDomain(rewards)} secondaryDomain={PERCENT_DOMAIN} />
     <p className="chart-footnote">{rewardLabel} use the left USD axis, uptime the right percentage axis. Gaps are days with no report.</p>
   </>;
+  if (!widget && fold) return <details className="trends-disclosure trends-fold" aria-label="Reward and uptime correlation">
+    <summary>Reward &amp; uptime correlation<span className="trends-fold-note">Last {data.days} days</span></summary>
+    <div className="trends-block">
+      <label className="trends-field">Chart<select aria-label="License performance chart type" value={chartType} onChange={event => setChartType(event.target.value as SeriesChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label>
+      {summary}
+    </div>
+  </details>;
   if (!widget) return <section className="trends-block">
     <header className="trends-block-head"><div><h3>Reward &amp; uptime correlation</h3><p className="panel-note">Daily rewards and uptime for the selected window.</p></div><label className="trends-field">Chart<select aria-label="License performance chart type" value={chartType} onChange={event => setChartType(event.target.value as SeriesChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label></header>
     {summary}

@@ -8,6 +8,8 @@
   --message-panel-padding: 1.25rem;
   --message-note-size: var(--type-caption);
   --message-thread-max-height: 20rem;
+  /* Small text steps up one token so 12px copy keeps contrast on both themes. */
+  --message-small-text: var(--text);
   display: grid;
   gap: var(--message-gap);
   min-width: 0;
@@ -145,6 +147,14 @@
 .message-reply-evidence { font-size: var(--message-note-size); }
 .message-reply-evidence dl, .message-reply-evidence ul { margin-block: var(--message-small-gap); }
 .message-reply-evidence ul { padding-inline-start: var(--message-panel-padding); list-style: disc; }
+/* One disclosure holds the drafting evidence; sections inside are separated by
+   rules, and the nested diagnostics disclosure reads as the last section. */
+.message-draft-details > section, .message-draft-details > details { display: grid; gap: var(--message-small-gap); justify-items: start; margin-top: var(--message-small-gap); border-top: 1px solid var(--border-soft); padding-top: var(--message-small-gap); }
+.message-draft-details > section:first-of-type { margin-top: 0; border-top: 0; padding-top: 0; }
+.message-draft-details dl, .message-draft-details blockquote { justify-self: stretch; }
+.message-draft-details h4 { color: var(--text-strong); font-size: var(--type-caption); font-weight: 600; }
+.message-draft-details > details > summary { padding-block: 0; }
+.message-draft-details > details[open] > summary { margin-bottom: 0; }
 .message-tools { color: var(--text-muted); font-size: var(--message-note-size); }
 .message-tools > summary { cursor: pointer; padding: var(--message-small-gap); }
 .message-tools[open] > div { display: grid; gap: var(--message-small-gap); padding-block: var(--message-small-gap); }
@@ -153,7 +163,6 @@
 .message-optional-details > summary, .message-history-tools > summary { cursor: pointer; padding-block: var(--message-small-gap); }
 .message-optional-details[open] > summary { margin-bottom: var(--message-small-gap); }
 .messages-workspace .message-thread { border: 0; background: transparent; padding: 0; }
-.messages-workspace .message-thread-meta { display: none; }
 .messages-workspace .message-bubble > p:not(.message-read-at) { font-size: var(--message-reading-size); line-height: var(--message-reading-line); }
 .messages-workspace .message-thread-list { min-height: 6rem; padding: var(--message-small-gap) 0; }
 .messages-workspace .message-bubble.is-unread { border-color: var(--border); box-shadow: none; }
@@ -188,16 +197,16 @@
 .message-search-result > span { display: grid; min-width: 0; gap: .15rem; }
 .message-search-result strong { overflow: hidden; color: var(--text-strong); font-size: var(--console-label); text-overflow: ellipsis; white-space: nowrap; }
 .message-search-result small { overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--type-caption); text-overflow: ellipsis; white-space: nowrap; }
-.message-coverage-note { display: flex; align-items: center; gap: .4rem; color: var(--text-subtle); font-size: var(--message-note-size); line-height: 1.45; }
+.message-coverage-note { display: flex; align-items: center; gap: .4rem; color: var(--message-small-text); font-size: var(--message-note-size); line-height: 1.45; }
 .message-inline-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; border: 0; border-left: 2px solid var(--warning); border-radius: 0; background: transparent; padding: .25rem 0 .25rem .75rem; color: var(--text-muted); font-size: var(--type-caption); line-height: 1.45; }
 .message-inbox-split { display: grid; grid-template-columns: minmax(21rem, 24rem) minmax(0, 1fr); gap: 0; min-width: 0; border-top: 1px solid var(--border); }
 .message-inbox-list, .message-conversation-panel { min-width: 0; border: 0; border-radius: 0; background: var(--surface); }
 .message-inbox-list { display: grid; align-content: start; overflow: hidden; }
 .message-inbox-filters { display: flex; flex-wrap: wrap; gap: .125rem; border-bottom: 1px solid var(--border-soft); padding: .375rem .5rem; }
-.message-inbox-filters button { display: inline-flex; align-items: center; gap: .375rem; min-height: 2rem; border-radius: var(--radius-sm); padding: 0 .5rem; white-space: nowrap; color: var(--text-muted); font-size: var(--message-note-size); text-align: left; }
+.message-inbox-filters button { display: inline-flex; align-items: center; gap: .375rem; min-height: 2rem; border-radius: var(--radius-sm); padding: 0 .5rem; white-space: nowrap; color: var(--message-small-text); font-size: var(--message-note-size); text-align: left; }
 .message-inbox-filters button:hover { background: var(--surface-hover); color: var(--text-strong); }
 .message-inbox-filters button.is-active { background: var(--surface-hover); color: var(--text-strong); font-weight: 600; }
-.message-inbox-filters button span { color: var(--text-subtle); font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-size: var(--message-note-size); font-weight: 400; }
+.message-inbox-filters button span { color: var(--message-small-text); font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-size: var(--message-note-size); font-weight: 400; }
 .message-conversation-list { display: grid; min-width: 0; }
 .message-conversation-row { display: flex; align-items: flex-start; width: 100%; border-bottom: 1px solid var(--border-soft); padding: .75rem 1rem; color: inherit; text-align: left; }
 .message-conversation-row:last-child { border-bottom: 0; }
@@ -206,13 +215,13 @@
 .message-conversation-row-main { display: grid; min-width: 0; flex: 1; gap: .25rem; }
 .message-conversation-row-title { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; min-width: 0; }
 .message-conversation-row-title strong { min-width: 0; overflow: hidden; color: var(--text-strong); font-size: var(--type-label); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.message-conversation-row-time { flex: 0 0 auto; color: var(--text-subtle); font-size: var(--message-note-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.message-conversation-row-status { display: inline-flex; align-items: center; gap: .375rem; color: var(--text-subtle); font-size: var(--message-note-size); }
+.message-conversation-row-time { flex: 0 0 auto; color: var(--message-small-text); font-size: var(--message-note-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.message-conversation-row-status { display: inline-flex; align-items: center; gap: .375rem; color: var(--message-small-text); font-size: var(--message-note-size); }
 .message-conversation-row-status::before { content: ""; width: .375rem; height: .375rem; flex: 0 0 auto; border-radius: 50%; background: var(--text-subtle); }
-.message-conversation-row-status.is-attention { color: var(--text-muted); }
+.message-conversation-row-status.is-attention { color: var(--text-strong); }
 .message-conversation-row-status.is-attention::before { background: var(--warning); }
 .message-conversation-row-status.is-ready::before { background: var(--accent-strong); }
-.message-conversation-row-summary { overflow: hidden; color: var(--text-muted); font-size: var(--message-note-size); line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.message-conversation-row-summary { overflow: hidden; color: var(--message-small-text); font-size: var(--message-note-size); line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
 .message-list-more { justify-self: start; margin: .5rem .75rem; }
 .message-list-state, .message-list-empty { margin: .75rem; color: var(--text-muted); font-size: var(--type-caption); line-height: 1.5; }
 .message-list-empty { display: grid; justify-items: start; gap: .25rem; padding: .5rem .25rem; }
@@ -243,7 +252,7 @@
   .message-inbox-split { grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr); }
 }
 @media (max-width: 767px) {
-  .message-inbox-header { flex-direction: column; }
+  .message-inbox-header { flex-direction: column; align-items: flex-start; }
   .message-inbox-header-actions { justify-content: flex-start; }
   .message-summary-boundary { flex-basis: 100%; margin-left: 0; }
   .message-inbox-split { display: block; }

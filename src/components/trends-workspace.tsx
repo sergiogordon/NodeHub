@@ -156,9 +156,11 @@ function EarningLicenseObservationHistory({ history }: { history: NonNullable<Ea
 function EarningLicenseObservations({ scan, counts }: { scan?: FleetScanResource; counts?: EarningLicenseCounts | null }) {
   const data = scan?.data ?? counts ?? null;
   const history = counts?.history ?? [];
-  return <Card className="table-panel" role="region" aria-label="Earning-license observations">
-    <CardHeader><CardTitle>Earning-license observations</CardTitle><p className="panel-note">Counts come from NodeHub's complete scans of your account, one reading per scan. Missing scan dates are never backfilled. Trends never starts a scan.</p></CardHeader>
-    <CardContent className="trends-body">
+  const hint = data ? `${data.totalLicenses.toLocaleString()} licenses · scan ${formatTimestampUtc(data.fetchedAt)} UTC` : scan?.resource?.loading ? "Loading" : "No complete scan yet";
+  return <details className="trends-disclosure trends-fold" aria-label="Earning-license observations">
+    <summary>Earning-license observations<span className="trends-fold-note">{hint}</span></summary>
+    <div className="trends-body">
+      <p className="panel-note">Counts come from NodeHub's complete scans of your account, one reading per scan. Missing scan dates are never backfilled. Trends never starts a scan.</p>
       {data ? <>
         <TrendsStats>
           <TrendsStat label="Licenses covered" value={data.totalLicenses.toLocaleString()} note="Every owned page checked" />
@@ -170,8 +172,8 @@ function EarningLicenseObservations({ scan, counts }: { scan?: FleetScanResource
         <p className="panel-note">Counts appear after a complete ownership-checked scan.</p>
         <a className="section-link" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis</a>
       </div>}
-    </CardContent>
-  </Card>;
+    </div>
+  </details>;
 }
 
 function LicenseDrilldown({ choices, selectedId, onSelect, historyContext }: { choices: LicenseChoice[]; selectedId: string | null; onSelect: (choice: LicenseChoice) => void; historyContext: HistoryContext }) {

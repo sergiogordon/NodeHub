@@ -95,6 +95,8 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
 
   const refresh = async () => {
     if (refreshPending.current || loading || busy) return;
+    // Pages that hold unsaved drafts mark their root with data-unsaved-changes; a refresh remounts the page and drops them.
+    if (document.querySelector("[data-unsaved-changes]") && !window.confirm("You have unsaved changes on this page. Refresh and discard them?")) return;
     refreshPending.current = true;
     setRefreshing(true); setRefreshMessage("");
     try { await onRefresh(); setRefreshMessage(authenticated ? "Refresh requested." : "Connection checked."); }
@@ -136,13 +138,13 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
                 <ConnectionStatus state={connection} className="text-xs font-medium" />
                 <p className="topbar-wallet max-w-64 truncate">{walletLabel}</p>
               </div>}
-            {authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label={demoMode ? "Exit demo session" : "Sign out of Unetwork"}><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">{demoMode ? "Exit demo" : "Sign out"}</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
+            {authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label={demoMode ? "Exit demo session" : "Sign out of Unetwork"}><LogOut size={15} aria-hidden="true" /><span className="topbar-signout-label">{demoMode ? "Exit demo" : "Sign out"}</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
         </header>
         <main id="main-content" className={"main-content mx-auto " + (active === "Tasks" || active === "Licenses" ? "main-content-dense px-5 md:px-8" : "p-5 md:p-8")}>
           <div className={active === "Messages" && authenticated ? "sr-only" : "page-intro flex items-start justify-between gap-4 " + (active === "Tasks" || active === "Licenses" ? "page-intro-dense" : "mb-6")}>
             <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className="page-heading" title={page.description}>{active}</h1><p className={active === "Tasks" || active === "Licenses" ? "sr-only" : "page-description mt-2"}>{page.description}</p></div>
             <div className="page-actions shrink-0 text-right"><Button variant="outline" size="sm" onClick={refresh} disabled={loading || busy || refreshing} aria-label={authenticated ? "Refresh account" : "Check connection"}>
-              <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
+              <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className={authenticated ? "" : "hidden sm:inline"}>{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
           {!["Settings", "Security", "Account", "Billing", "Bridge", "Licenses", "License Pass", "Messages", "Community Manager"].includes(active) && <OperatorContextBar authenticated={authenticated} />}

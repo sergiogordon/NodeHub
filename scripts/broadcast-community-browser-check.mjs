@@ -52,7 +52,7 @@ const vite=await createViteServer({cacheDir:out+'/vite-cache',server:{host:'127.
 });}}]});
 let browser;
 const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PASS '+name);};
-const view=(page,name)=>page.getByRole('navigation',{name:'Community Manager views'}).getByRole('button',{name,exact:false});
+const view=(page,name)=>page.getByRole('tablist',{name:'Community Manager sections'}).getByRole('tab',{name,exact:false});
 const navigate=async(page,name,width)=>{
   if(width<1024)await page.getByRole('button',{name:'Open navigation',exact:true}).click();
   await page.getByRole('navigation',{name:'Primary navigation'}).filter({visible:true}).getByRole('link',{name,exact:true}).click();
@@ -67,19 +67,19 @@ try{
     await check(`${width}: standalone owner navigation and NodeHub feature explanation`,async()=>{
       await navigate(page,'Community Manager',width);await page.getByRole('heading',{name:'Community Manager',exact:true}).waitFor();
       const section=page.getByRole('region',{name:'Community Manager workspace'});await section.getByText('All enrolled ULOs included',{exact:true}).waitFor();
-      assert.match(await section.textContent(),/Community Manager is a NodeHub feature/);assert.match(await section.textContent(),/Delivery is disabled/);
+      assert.match(await section.textContent(),/Community Manager welcomes enrolled ULOs/);assert.match(await section.textContent(),/Delivery is disabled/);
       assert.equal(await page.getByRole('heading',{name:'Broadcast to ULOs',exact:true}).count(),0);
       await section.getByText('How Community Manager works',{exact:true}).click();assert.match(await section.textContent(),/Messages remains your inbox/);
     });
     const section=page.getByRole('region',{name:'Community Manager workspace'});
     await view(page,'Settings').click();
     await check(`${width}: own labeled settings retain unsaved draft across views`,async()=>{
-      await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('8');
+      await section.getByLabel('Follow-up wait (days)',{exact:true}).fill('8');
       await view(page,'Recipients').click();await section.getByText('Save community controls before',{exact:false}).waitFor();assert.equal(await section.getByRole('button',{name:'Check community audience',exact:true}).isDisabled(),true);
-      await view(page,'Review queue').click();await section.getByRole('button',{name:'Refresh community reviews',exact:true}).click();await section.getByText('Community reviews refreshed.',{exact:true}).waitFor();
-      await section.getByRole('button',{name:'Return to unsaved settings',exact:true}).click();assert.equal(await section.getByLabel('Unanswered first message (days)',{exact:true}).inputValue(),'8');
-      await section.getByRole('button',{name:'Discard unsaved changes',exact:true}).click();assert.equal(await section.getByLabel('Unanswered first message (days)',{exact:true}).inputValue(),'7');
-      await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('7');
+      await view(page,'Review queue').click();await section.getByRole('button',{name:'Refresh queue',exact:true}).click();await section.getByText('Community reviews refreshed.',{exact:true}).waitFor();
+      await section.getByRole('button',{name:'Return to unsaved settings',exact:true}).click();assert.equal(await section.getByLabel('Follow-up wait (days)',{exact:true}).inputValue(),'8');
+      await section.getByRole('button',{name:'Discard unsaved changes',exact:true}).click();assert.equal(await section.getByLabel('Follow-up wait (days)',{exact:true}).inputValue(),'7');
+      await section.getByLabel('Follow-up wait (days)',{exact:true}).fill('7');
       await section.getByRole('button',{name:'Save community controls',exact:true}).focus();await page.keyboard.press('Enter');await section.getByText('Community controls saved for this account.',{exact:true}).waitFor();
     });
     await check(`${width}: owner pause and resume customize planning only`,async()=>{
@@ -98,11 +98,11 @@ try{
     await view(page,'Recipients').click();await section.getByRole('button',{name:'Check community audience',exact:true}).click();await section.getByRole('button',{name:'Prepare this community page',exact:true}).waitFor();
     await check(`${width}: separate recipient workflow prepares useful and suppressed checks`,async()=>{
       await section.getByRole('button',{name:'Prepare this community page',exact:true}).click();await section.getByText('Checked 2 community opportunities.',{exact:false}).waitFor();
-      await view(page,'Review queue').click();assert.match(await section.textContent(),/Welcome to Synthetic license-first! Reply here for setup help\./);assert.match(await section.textContent(),/Approved reusable broadcast/);assert.match(await section.textContent(),/recent enrollment/);assert.match(await section.textContent(),/first nonresponse cooldown/);assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),1);
+      await view(page,'Review queue').click();assert.match(await section.textContent(),/Welcome to Synthetic license-first! Reply here for setup help\./);assert.match(await section.textContent(),/Approved reusable broadcast/);assert.match(await section.textContent(),/Recently enrolled/);assert.match(await section.textContent(),/Waiting after first unanswered message/);assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),1);
     });
     await check(`${width}: unread Messages alert opens the standalone review queue`,async()=>{
       await navigate(page,'Messages',width);const link=page.getByRole('link',{name:'Community Manager reviews (1)',exact:true});await link.waitFor();assert.equal(await link.getAttribute('href'),'#/community-manager');await link.click();
-      await page.getByRole('heading',{name:'Community Manager',exact:true}).waitFor();await section.getByRole('button',{name:'Approve for QA',exact:true}).waitFor();assert.equal(await view(page,'Review queue').getAttribute('aria-pressed'),'true');
+      await page.getByRole('heading',{name:'Community Manager',exact:true}).waitFor();await section.getByRole('button',{name:'Approve for QA',exact:true}).waitFor();assert.equal(await view(page,'Review queue').getAttribute('aria-selected'),'true');
     });
     await check(`${width}: approval remains QA with no delivery control`,async()=>{await section.getByRole('button',{name:'Approve for QA',exact:true}).click();await section.getByText('QA review recorded. Delivery remains disabled.',{exact:true}).waitFor();assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),0);assert.equal(await section.getByRole('heading',{name:'Review queue and recent checks',exact:true}).evaluate(n=>n===document.activeElement),true);});
     await check(`${width}: owner prepares a disabled finite scope, sees caps/expiry and pauses without dispatch`,async()=>{
@@ -115,11 +115,11 @@ try{
       await view(page,'Review queue').click();
     });
     await check(`${width}: immediate mute preserves unsaved customizations`,async()=>{
-      await view(page,'Settings').click();await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('8');await view(page,'Review queue').click();
+      await view(page,'Settings').click();await section.getByLabel('Follow-up wait (days)',{exact:true}).fill('8');await view(page,'Review queue').click();
       await section.locator('li.community-review-item').filter({hasText:'Synthetic license-first'}).getByRole('button',{name:'Mute ULO',exact:true}).click();await section.getByText('Recipient protections saved immediately.',{exact:true}).waitFor();
-      await view(page,'Settings').click();assert.equal(await section.getByLabel('Unanswered first message (days)',{exact:true}).inputValue(),'8');
-      await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('7');await section.getByRole('button',{name:'Save community controls',exact:true}).click();await section.getByText('Community controls saved for this account.',{exact:true}).waitFor();
-      await view(page,'Recipients').click();await section.getByRole('button',{name:'Check community audience',exact:true}).click();await section.getByRole('button',{name:'Check and preview',exact:true}).first().click();await section.getByText('Preview checked.',{exact:false}).waitFor();await view(page,'Review queue').click();assert.match(await section.textContent(),/recipient muted/);
+      await view(page,'Settings').click();assert.equal(await section.getByLabel('Follow-up wait (days)',{exact:true}).inputValue(),'8');
+      await section.getByLabel('Follow-up wait (days)',{exact:true}).fill('7');await section.getByRole('button',{name:'Save community controls',exact:true}).click();await section.getByText('Community controls saved for this account.',{exact:true}).waitFor();
+      await view(page,'Recipients').click();await section.getByRole('button',{name:'Check community audience',exact:true}).click();await section.getByRole('button',{name:'Check and preview',exact:true}).first().click();await section.getByText('Preview checked.',{exact:false}).waitFor();await view(page,'Review queue').click();assert.match(await section.textContent(),/Muted by you/);
     });
     await check(`${width}: responsive review queue and accessible navigation`,async()=>{
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -143,7 +143,7 @@ try{
     });
     await check(`${width}: direct route, reload and browser back restore standalone page`,async()=>{
       await navigate(page,'Community Manager',width);await section.getByText('Review queue and recent checks',{exact:true}).waitFor();await page.reload();await section.getByText('Review queue and recent checks',{exact:true}).waitFor();
-      await navigate(page,'Messages',width);await page.goBack();await page.getByRole('heading',{name:'Community Manager',exact:true}).waitFor();assert.equal(await view(page,'Review queue').getAttribute('aria-pressed'),'true');
+      await navigate(page,'Messages',width);await page.goBack();await page.getByRole('heading',{name:'Community Manager',exact:true}).waitFor();assert.equal(await view(page,'Review queue').getAttribute('aria-selected'),'true');
     });
     const path=`${out}/community-${width}.png`;await page.evaluate(async()=>{document.activeElement?.blur();window.scrollTo({top:0,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await page.screenshot({path,fullPage:true,animations:'disabled'});report.screenshots.push(path);await context.close();
   }
