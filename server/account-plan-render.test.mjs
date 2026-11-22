@@ -25,7 +25,7 @@ test("account plan distinguishes missing values, unlimited plans, exhausted and 
   assert.match(render({ ...session, subscriptionStatus: "unpaid" }), /Subscription access is unavailable/);
   assert.match(render({ ...session, entitlements: { ...session.entitlements, usage: { ...session.entitlements.usage, monthlyMessageAssist: 100 } } }), /Monthly draft allowance reached/);
   assert.match(render({ ...session, planId: "pilot", entitlements: { ...session.entitlements, limits: { monthlyMessageAssist: null } } }), /no monthly cap/);
-  assert.match(render({ ...session, demo: true }), /Demo mode has no paid subscription/);
+  assert.match(render({ ...session, demo: true }), /These are demo values, not a real plan or usage/);
   assert.doesNotMatch(render({ ...session, demo: true }), /acct_test|99 of 100/);
 });
 

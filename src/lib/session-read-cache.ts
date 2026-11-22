@@ -143,8 +143,8 @@ export function sessionReadFetch(path: string, init: RequestInit = {}, fetcher: 
 }
 
 /** Two light reads at a time; a failing optional page never blocks the rest. */
-export async function warmWorkspaceReads(signal: AbortSignal, onUnauthorized: () => void, communityAvailable = false) {
-  const paths: string[] = [...WORKSPACE_READS, ...(communityAvailable ? [COMMUNITY_READ] : [])];
+export async function warmWorkspaceReads(signal: AbortSignal, onUnauthorized: () => void, communityAvailable = false, skip: ReadonlySet<string> = new Set()) {
+  const paths: string[] = [...WORKSPACE_READS.filter(path => !skip.has(path)), ...(communityAvailable ? [COMMUNITY_READ] : [])];
   const run = async () => {
     while (paths.length && !signal.aborted) {
       const path = paths.shift()!;

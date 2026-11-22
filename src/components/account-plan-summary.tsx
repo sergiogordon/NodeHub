@@ -8,6 +8,14 @@ const statusLabels: Record<string, string> = {
   not_configured: "Billing not configured",
 };
 
+const DEMO_FACTS: Array<[string, string]> = [
+  ["Plan", "Demo plan (sample)"],
+  ["Subscription", "No subscription in demo"],
+  ["AI runs this month", "12 of 100 · 88 remaining (sample)"],
+  ["Message-assist checks", "34 of 500 (sample)"],
+  ["Usage period · UTC", "Current month (sample)"],
+];
+
 /** Session-derived account facts remain available even if provider reads fail. */
 export function AccountPlanSummary({ session }: { session: AccountSession }) {
   const entitlements = session.entitlements;
@@ -26,7 +34,12 @@ export function AccountPlanSummary({ session }: { session: AccountSession }) {
   return <Card>
     <CardHeader><CardTitle>Account & plan</CardTitle><p className="panel-note mt-1">Membership, AI run allowance, and message-assist usage.</p></CardHeader>
     <CardContent>
-      {session.demo ? <p className="panel-note pt-4">Demo mode has no paid subscription or metered account. Sign in with your wallet in live mode to view your membership.</p> : <>
+      {session.demo ? <>
+        <dl className="account-facts">
+          {DEMO_FACTS.map(([term, detail]) => <div key={term}><dt>{term}</dt><dd>{detail}</dd></div>)}
+        </dl>
+        <p className="panel-note mt-3">These are demo values, not a real plan or usage. Signing in with your wallet in live mode shows your actual plan and allowance.</p>
+      </> : <>
         <dl className="account-facts">
           <div><dt>Plan</dt><dd>{entitlements?.planLabel ?? "Plan unavailable"}</dd></div>
           <div><dt>Recommended for</dt><dd>{entitlements?.recommendedFor ?? "Not specified"}</dd></div>

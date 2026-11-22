@@ -452,6 +452,10 @@ function History({ identity, revision, onUnauthorized }: { identity: string; rev
   </section>;
 }
 
+// The demo session has no billing account or License Pass store, so those
+// reads are not warmed there. A live session warms every entry read.
+const DEMO_SKIPPED_READS: ReadonlySet<string> = new Set(["/api/license-pass/passes", "/api/billing/status", "/api/billing/invoices"]);
+
 export function App() {
   const active = useDashboardPage();
   const insightsState = parseInsightsState();
@@ -532,11 +536,11 @@ export function App() {
     const controller = new AbortController();
     const stopTasks = warmTasks(identity, sessionKey, expireSession);
     const stopInbox = warmMessageInbox(sessionKey, expireSession);
-    void warmWorkspaceReads(controller.signal, expireSession, session.communityAvailable === true);
+    void warmWorkspaceReads(controller.signal, expireSession, session.communityAvailable === true && session.demo !== true, session.demo === true ? DEMO_SKIPPED_READS : undefined);
     // Module downloads start after the entry render and are shared with lazy().
     const timer = setTimeout(() => { for (const load of workspaceLoaders) void load().catch(() => {}); }, 0);
     return () => { clearTimeout(timer); controller.abort(); stopTasks(); stopInbox(); };
-  }, [authenticated, identity, sessionKey, expireSession, session.communityAvailable, revision]);
+  }, [authenticated, identity, sessionKey, expireSession, session.communityAvailable, session.demo, revision]);
   const layouts = useDashboardLayouts(sessionKey, Boolean(session.demo), authenticated, expireSession);
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
   const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
@@ -660,7 +664,7 @@ export function App() {
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
   const loading = active === "Tasks" ? taskLoading : active === "Bridge" ? bridge.loading : ["Security", "Settings", "License Pass"].includes(active) ? account.loading : active === "Licenses" ? inventory.resource?.loading === true : summary.loading;
-  return <DashboardShell communityAvailable={authenticated && session.communityAvailable === true} active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} theme={theme.theme} onToggleTheme={theme.toggle} onRefresh={refresh}>
+  return <DashboardShell communityAvailable={authenticated && (session.communityAvailable === true || session.demo === true)} active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} theme={theme.theme} onToggleTheme={theme.toggle} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {authenticated && !session.demo && session.providerSession?.status === "reconnect_required" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6"><strong>Reconnect Unetwork.</strong> The provider rejected a session refresh, so live reads and automation are paused. Sign out and sign in again with your wallet to restore the connection.{session.providerSession.reconnectReason ? ` (${session.providerSession.reconnectReason})` : ""}</div>}
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} rememberDevice={rememberDevice} onRememberDeviceChange={setRememberDevice} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={authenticated}><Suspense fallback={<WorkspaceLoading />}>
@@ -675,7 +679,7 @@ export function App() {
       : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyInsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} scan={fleet} identity={identity} revision={revision} onUnauthorized={expireSession} view="overview" />}</Surface>
       : active === "Tasks" ? <LazyTasksWorkspace key={sessionKey} identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} />
       : active === "License Pass" ? <LazyDispenserWorkspace snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(inventoryActive, inventory.resource)} handoff={handoff} onRemoveLicenseId={removeHandoffLicense} terms={account.data?.wallet ?? null} missing={inventory.resource?.missing ?? []} historyContext={{ identity, revision, onUnauthorized: expireSession }} onSelectionChange={updateHandoffSelection} />
-      : active === "Community Manager" ? <LazyCommunityManager key={`${sessionKey}:${revision}`} available={session.communityAvailable === true} onUnauthorized={expireSession} />
+      : active === "Community Manager" ? <LazyCommunityManager key={`${sessionKey}:${revision}`} available={session.communityAvailable === true} demo={session.demo === true} onUnauthorized={expireSession} />
       : active === "Messages" ? <LazyMessagesWorkspace communityAvailable={session.communityAvailable === true} missing={[]} scopeKey={sessionKey} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
       : active === "Bridge" ? <Surface value={bridge} onRetry={refresh}>{data => <Bridge data={data} />}</Surface> : <Surface value={account} onRetry={refresh}>{(data, missing) => <Account data={data} missing={missing} onUnauthorized={expireSession} lunaSettingsAvailable={session.lunaSettingsAvailable === true} communityAvailable={session.communityAvailable === true} settings={active === "Settings"} identity={identity} demo={session.demo === true} accent={theme.accent} onAccentColorChange={theme.setAccentColor} onAccentColorReset={theme.resetAccent} onSaved={refresh} />}</Surface>}
     </Suspense></DailyAllocationsProvider>}

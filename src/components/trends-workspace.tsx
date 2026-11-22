@@ -7,7 +7,7 @@ import { LicenseHistory, TrendsStat, TrendsStats, type HistoryContext } from "./
 import { RewardAnalytics } from "./reward-analytics";
 import { DataTable } from "./data-table";
 import type { DashboardSummary, EarningLicenseCounts, StatisticsOverview } from "../lib/bff-client";
-import { earningsRangeToOperatorWindow, operatorContextHref, operatorWindowToEarningsRange, useOperatorContext } from "../lib/operator-context";
+import { earningsRangeToOperatorWindow, isTrendsNinetyDay, operatorContextHref, setTrendsNinetyDay, operatorWindowToEarningsRange, useOperatorContext } from "../lib/operator-context";
 import { formatDate, formatTimestampUtc } from "../lib/reward-format";
 import { maskIdentifier } from "../lib/license-display";
 import type { EarningsRange } from "../lib/earnings-series";
@@ -198,7 +198,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext, sc
   const { context, updateContext } = useOperatorContext();
   const contextRange = operatorWindowToEarningsRange(context.window);
   const contextTrendRange = TREND_RANGES.includes(contextRange) ? contextRange : null;
-  const [range, setRange] = useState<EarningsRange>(() => contextTrendRange ?? "30D");
+  const range: EarningsRange = isTrendsNinetyDay() ? "90D" : contextTrendRange ?? "30D";
   const [selectedId, setSelectedId] = useState<string | null>(context.licenseId);
   const choices = useMemo(() => licenseChoices(statistics, scan, context.licenseId), [statistics, scan, context.licenseId]);
   const unavailable = summaryMissing.includes("rewards.daily-statistics");
@@ -210,13 +210,16 @@ export function Trends({ summary, summaryMissing, statistics, historyContext, sc
   // chart follows it. A 24-hour window has no Trends series (the source returns
   // one UTC-day total, not an intra-day curve), so it is normalised to 30D
   // instead of labelling a single day a historical range.
+  const ninetyDay = range === "90D";
   useEffect(() => {
-    if (contextTrendRange) setRange(contextTrendRange);
-    else updateContext({ window: "30d" });
-  }, [contextTrendRange, updateContext]);
+    if (!ninetyDay && !contextTrendRange) updateContext({ window: "30d" });
+  }, [ninetyDay, contextTrendRange, updateContext]);
 
   const selectRange = (next: EarningsRange) => {
-    setRange(next);
+    if (next === "90D") {
+      setTrendsNinetyDay();
+      return;
+    }
     const operatorWindow = earningsRangeToOperatorWindow(next);
     if (operatorWindow) updateContext({ window: operatorWindow });
   };
@@ -228,7 +231,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext, sc
 
   return <div className="trends-page">
     <section className="trends-history chart-toolbar" aria-labelledby="trends-history-title">
-      <div><h2 id="trends-history-title">Rewards history</h2><p className="panel-note">The range you pick here also sets the window on other pages.</p></div>
+      <div><h2 id="trends-history-title">Rewards history</h2><p className="panel-note">7D, 30D and All also set the window on other pages. 90D applies to this page only.</p></div>
       <div role="group" aria-label="Rewards range" className="chart-periods">
         {TREND_RANGES.map(value => <Button key={value} variant={range === value ? "outline" : "ghost"} size="sm" aria-pressed={range === value} onClick={() => selectRange(value)}>{value}</Button>)}
       </div>

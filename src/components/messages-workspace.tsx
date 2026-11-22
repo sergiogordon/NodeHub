@@ -1,7 +1,7 @@
 import { LicenseMessagingError } from "../lib/bff-client";
 import { requestCommunitySummary } from "../lib/broadcast-community";
 import { useMessageInbox, type InboxItem } from '../lib/message-inbox';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, LoaderCircle, Megaphone, MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { getMessageScanStatus, startMessageScan, retryMessageScan, type AccountStatus, type LicensesOverview, type MessageAssistItem, type MessageScanResult } from "../lib/bff-client";
 import { formatTimestampUtc } from "../lib/reward-format";
@@ -166,6 +166,24 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   const returnToInbox = useRef(false);
   const broadcastRef = useRef<HTMLElement>(null);
   const broadcastTriggerRef = useRef<HTMLDetailsElement>(null);
+  const closeToolsOnEscape = useCallback((event: ReactKeyboardEvent<HTMLDetailsElement>) => {
+    const menu = event.currentTarget;
+    if (event.key !== "Escape" || !menu.open) return;
+    event.preventDefault();
+    menu.open = false;
+    menu.querySelector("summary")?.focus();
+  }, []);
+  useEffect(() => {
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const menu = broadcastTriggerRef.current;
+      if (menu?.open && !menu.contains(event.target as Node)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePress);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePress);
+  }, []);
+  const closeToolsOnItemClick = useCallback((event: ReactMouseEvent<HTMLDetailsElement>) => {
+    if ((event.target as Element).closest("button, a")) event.currentTarget.open = false;
+  }, []);
   const previousMode = useRef(mode);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedIdentity = useRef(historyContext?.identity);
@@ -351,13 +369,13 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
       <div className="message-inbox-header-actions">
         <Button size="sm" variant="outline" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
         {communityAvailable && communityReviews !== null && communityReviews > 0 && <Button asChild size="sm" variant="outline"><a href="#/community-manager">Community Manager reviews ({communityReviews})</a></Button>}
-        <details ref={broadcastTriggerRef} className="message-tools"><summary>More actions</summary><div>
+        <details ref={broadcastTriggerRef} className="message-tools" onKeyDown={closeToolsOnEscape} onClick={closeToolsOnItemClick}><summary>More actions</summary><div>
           <Button size="sm" variant="ghost" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</Button>
           {historyContext && <Button size="sm" variant="ghost" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</Button>}
         </div></details>
       </div>
     </header>
-    <p className="message-coverage-note" role="status">{inbox.loading ? `Loading ${inbox.loadingOlder ? "older history" : "the last 7 days"}…` : inbox.complete ? `Last 7 days loaded · ${inbox.items.length} ${inbox.items.length === 1 ? "conversation" : "conversations"}${inbox.olderLoaded ? " including older history" : ""}` : "Recent conversations load automatically when connected."}</p>
+    <p className="message-coverage-note" role="status">{inbox.loading ? <>{`Loading ${inbox.loadingOlder ? "older history" : "the last 7 days"}…`}{!inbox.loadingOlder && inbox.loadedCount > 0 && <span aria-hidden="true">{` ${inbox.loadedCount} ${inbox.loadedCount === 1 ? "conversation" : "conversations"} so far`}</span>}</> : inbox.complete ? `Last 7 days loaded · ${inbox.items.length} ${inbox.items.length === 1 ? "conversation" : "conversations"}${inbox.olderLoaded ? " including older history" : ""}` : "Recent conversations load automatically when connected."}</p>
     {inbox.error && <div className="message-inline-error" role="alert"><span>{inbox.error}</span><Button size="sm" variant="outline" onClick={() => void (inbox.complete ? inbox.loadOlder() : inbox.refresh())}>Retry history</Button></div>}
     {accountError && <div className="message-inline-error" role="status"><span>Account summary is unavailable; the conversation workspace can still be used.</span>{onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry summary</Button>}</div>}
     {mode === "broadcast" && historyContext ? <section ref={broadcastRef} tabIndex={-1} className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
