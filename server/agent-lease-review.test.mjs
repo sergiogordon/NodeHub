@@ -556,7 +556,7 @@ test("without the agent's ledger the Grok path cannot dispatch", async t => {
 });
 
 test("an end whose answer is unclear stays unresolved, so no other list can send it again", async t => {
-  for (const code of ["PROVIDER_TIMEOUT", "PROVIDER_HTTP_504", "PROVIDER_HTTP_500", "PROVIDER_HTTP_409", "PROVIDER_HTTP_408", "PROVIDER_NETWORK_ERROR", "PROVIDER_UNEXPECTED_STATUS", undefined]) {
+  for (const code of ["PROVIDER_TIMEOUT", "PROVIDER_HTTP_504", "PROVIDER_HTTP_503", "PROVIDER_HTTP_502", "PROVIDER_HTTP_500", "PROVIDER_HTTP_409", "PROVIDER_HTTP_408", "PROVIDER_NETWORK_ERROR", "PROVIDER_UNEXPECTED_STATUS", undefined]) {
     const h = await harness(t, { licenses: { a: {} } });
     const done = await h.review(h.owners.alice);
     const one = await h.prepare(h.owners.alice, done.reviewId), two = await h.prepare(h.owners.alice, done.reviewId);
@@ -581,24 +581,58 @@ test("an end refused outright is a failure; one refused for a lost session waits
   assert.equal((await h.execute(h.owners.alice, action)).counts.revoked, 1);
 });
 
-test("signing out during a step stops the next end, on this instance or another", async t => {
-  const h = await harness(t, { licenses: { a: { checkinDays: 300 }, b: { checkinDays: 200 } } });
-  const { accountId, subjectId } = h.owners.alice;
+/** A live session row for an owner, as the sign-in store writes one. */
+async function liveSession(h, owner, id = "s".repeat(43)) {
+  const { accountId, subjectId } = owner;
   const wallet = (await h.db.prepare("SELECT wallet_address FROM accounts WHERE id = ?").bind(accountId).first()).wallet_address;
   const columns = (await h.db.prepare("SELECT name, type, \"notnull\" AS required, dflt_value FROM pragma_table_info('sessions')").all()).results;
-  const known = { id: "s".repeat(43), account_id: accountId, unetwork_subject: subjectId, wallet_address: wallet, expires_at: h.clock.ms + DAY, access_expires_at: h.clock.ms + DAY };
+  const known = { id: id, account_id: accountId, unetwork_subject: subjectId, wallet_address: wallet, expires_at: h.clock.ms + DAY, access_expires_at: h.clock.ms + DAY };
   const names = columns.filter(column => Object.hasOwn(known, column.name) || Number(column.required) && column.dflt_value === null).map(column => column.name);
   const organization = (await h.db.prepare("SELECT id FROM organizations LIMIT 1").first())?.id ?? null;
   const value = name => known[name] ?? (name === "organization_id" ? organization : columns.find(column => column.name === name).type === "INTEGER" ? h.clock.ms : name === "origin" ? "https://manage.unetworknodes.io" : "sealed");
   await h.db.prepare("PRAGMA foreign_keys = OFF").run();
   await h.db.prepare(`INSERT INTO sessions (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`).bind(...names.map(value)).run();
+  return id;
+}
+
+test("signing out during a step stops the next end, on this instance or another", async t => {
+  const h = await harness(t, { licenses: { a: { checkinDays: 300 }, b: { checkinDays: 200 } } });
+  const id = await liveSession(h, h.owners.alice);
   const done = await h.review(h.owners.alice);
   const action = await h.prepare(h.owners.alice, done.reviewId);
-  h.hooks.sessionProof = () => ({ id: known.id });
+  h.hooks.sessionProof = () => ({ id });
   h.hooks.end = async id => { h.fleet.get(id).lease = null; await h.db.prepare("DELETE FROM sessions").run(); };
   const elsewhere = await h.service.runStep(h.owners.alice, action, { assertCurrent: async () => {} });
   assert.deepEqual([h.calls.end, elsewhere.counts.revoked, elsewhere.counts.queued, elsewhere.done], [["a"], 1, 1, false], "signed out on another instance");
   h.hooks.sessionProof = () => { throw Object.assign(new Error("out"), { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 }); };
   const here = await h.service.runStep(h.owners.alice, action, { assertCurrent: async () => {} });
   assert.deepEqual([h.calls.end.length, here.counts.queued, here.done], [1, 1, false], "signed out on this one");
+});
+
+test("a session or owner that changed between the recheck and the end sends nothing", async t => {
+  const changes = {
+    "signed out": h => h.db.prepare("DELETE FROM sessions").run(),
+    "session replaced by a new sign-in": async h => { await h.db.prepare("DELETE FROM sessions").run(); await liveSession(h, h.owners.alice, "n".repeat(43)); },
+    "session expired": h => h.db.prepare("UPDATE sessions SET expires_at = ?").bind(h.clock.ms - 1).run(),
+    "provider access expired": h => h.db.prepare("UPDATE sessions SET access_expires_at = ?").bind(h.clock.ms - 1).run(),
+    "session handed to another account": h => h.db.prepare("UPDATE sessions SET account_id = ?").bind(h.owners.bruno.accountId).run(),
+    "account's uNetwork owner changed": h => h.db.prepare("UPDATE accounts SET unetwork_subject = 'someone-else' WHERE id = ?").bind(h.owners.alice.accountId).run(),
+    "account's wallet changed": h => h.db.prepare("UPDATE accounts SET wallet_address = ? WHERE id = ?").bind(`0x${"9".repeat(40)}`, h.owners.alice.accountId).run(),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const h = await harness(t, { licenses: { a: {} } });
+    const id = await liveSession(h, h.owners.alice);
+    const done = await h.review(h.owners.alice);
+    const action = await h.prepare(h.owners.alice, done.reviewId);
+    h.hooks.sessionProof = () => ({ id });
+    // The last thing to run before the claim: the recheck has already passed.
+    const result = await h.service.runStep(h.owners.alice, action, { assertCurrent: async () => { await change(h); } });
+    assert.deepEqual([h.calls.end.length, result.counts.queued, result.done], [0, 1, false], name);
+  }
+  // The same list, with the session intact, does send.
+  const h = await harness(t, { licenses: { a: {} } });
+  const id = await liveSession(h, h.owners.alice);
+  const action = await h.prepare(h.owners.alice, (await h.review(h.owners.alice)).reviewId);
+  h.hooks.sessionProof = () => ({ id });
+  assert.equal((await h.execute(h.owners.alice, action)).counts.revoked, 1);
 });
