@@ -13,7 +13,7 @@ import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage }
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
 import { createD1DashboardLayoutStore } from "./storage/d1-dashboard-layout-store.mjs";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
 import { authenticatedReadsFixture as authenticatedFixture, bridgeConfigFixture as bridgeFixture, kycCountriesFixture } from "./fixtures.mjs";
@@ -28,6 +28,13 @@ import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from 
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
 import { storageKeyFromEnv } from "./storage/cloudflare-crypto.mjs";
 import { STORAGE_REKEY_ROUTE, handleStorageRekeyRequest } from "./storage-rekey.mjs";
+import { agentConfigFromEnv } from "./agent/config.mjs";
+import { createAgentContexts, withAgentContexts } from "./agent/contexts.mjs";
+import { createAgentServiceVerifier } from "./agent/oidc.mjs";
+import { createAgentService } from "./agent/service.mjs";
+import { AGENT_ROUTE_PREFIX, createFixtureAgentMessaging, createInternalReader, handleAgentRoute } from "./agent/routes.mjs";
+import { createD1AgentStore, createMemoryAgentStore } from "./agent/store.mjs";
+import { polishUloReplyDraft } from "./ulo-reply-style.mjs";
 import { createD1AuthSecurityStore } from "./storage/d1-auth-security-store.mjs";
 import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
@@ -1634,7 +1641,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   // The trail is handed to the broker so a token rotation can be recorded by the
   // code path that owns it; the broker calls `record()`, which never throws.
-  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, authSecurityStore, tenantDirectory, auditLog });
+  // Agent requests carry no cookie. Their context is an object this process
+  // minted for one verified owner (server/agent/contexts.mjs); anything else,
+  // including every browser request, reaches the broker unchanged.
+  const agentConfig = agentConfigFromEnv(env);
+  const agentContexts = createAgentContexts();
+  const agentRequests = new WeakMap();
+  const walletSessions = withAgentContexts(createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, authSecurityStore, tenantDirectory, auditLog }), agentContexts);
   /**
    * A denial is audited with the capability and the directory's own code, and
    * with the account the session was bound to when it had one. Never the
@@ -2343,6 +2356,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       decisionLayer: supportDecisionLayer,
     })
     : null;
+  // Same binding the ULO automation uses: a stable per-owner key, so a send can
+  // still be read back after the owner signs in again.
+  const agentMessagingSessions = session => ({
+    requireSession: async () => session,
+    assertCurrentSession: (_context, expected) => {
+      if (expected !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+      walletSessions.assertCurrentTenantSession(session.tenantId, session);
+    },
+    confirmationSessionKey: () => createHash("sha256").update(`agent-reply:v1:${session.tenantId}:${session.subjectId}`).digest("hex"),
+  });
   const uloReplyAutomation = uloReplyStore && prepareUloReplyDraft
     ? createUloReplyAutomation({
       store: uloReplyStore,
@@ -2550,7 +2573,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
+    const sessionContext = agentRequests.get(req) ?? { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
     let liveSessionPresent = false;
     const ownerLicensePassRequest = url.pathname === LICENSE_PASS_LIST_ROUTE
       || url.pathname === LICENSE_PASS_CONFIG_ROUTE
@@ -2823,6 +2846,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         });
         json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_REQUEST_FAILED"), requestId, allowedOrigin);
       }
+      return;
+    }
+
+    if (url.pathname.startsWith(AGENT_ROUTE_PREFIX)) {
+      await handleAgentRoute({
+        agent: agentService, req, res, url, requestId, allowedOrigin, hostOrigin, requestOrigin, sessionContext, json, errorBody, readJsonBody,
+        mode: runtimeConfig.mode, demo: demoSessionForRequest,
+      });
       return;
     }
 
@@ -4814,6 +4845,30 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     json(res, 503, unavailableResponse(url.pathname), requestId, allowedOrigin);
   };
 
+  const agentDemoEnabled = runtimeConfig.mode === "fixture" && runtimeConfig.demoSessionEnabled === true;
+  const agentDatabase = d1DatabaseFromEnv(env);
+  const readAgentRoute = createInternalReader({ handle: handleRequest, requests: agentRequests, origin: runtimeConfig.allowedOrigins[0], demo: agentDemoEnabled });
+  const agentService = createAgentService({
+    config: agentConfig,
+    store: agentDatabase ? createD1AgentStore({ db: agentDatabase, storageKey: requireStorageKey(env) }) : agentDemoEnabled ? createMemoryAgentStore() : null,
+    contexts: agentContexts,
+    sessions: walletSessions,
+    authorizeAccount,
+    assertTenantOwner,
+    readRoute: readAgentRoute,
+    messagingFor: principal => principal.session
+      ? tenantMessagingFactory(agentMessagingSessions(principal.session))
+      : createFixtureAgentMessaging({ readRoute: readAgentRoute }),
+    uloReply: uloReplyAutomation,
+    polishDraft: polishUloReplyDraft,
+    normalizeMessageBody,
+    retrieveKnowledge: async (session, query) => retrieveKnowledge(await lunaKnowledge.snapshot(session), [{ body: query }]),
+    verifyService: createAgentServiceVerifier({ oidc: agentConfig.oidc, fetchImpl: upstreamFetch }),
+    auditLog,
+    origin: runtimeConfig.allowedOrigins[0],
+    demoEnabled: agentDemoEnabled,
+  });
+
   const durableBffRequestHandler = async function durableBffRequestHandler(req, res) {
     let failure = null;
     let publish = null;
@@ -4875,6 +4930,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
     throw failure;
   };
+  // In process only (server/agent/gateway.mjs): decides whether a browser
+  // request may reach the agent. Same storage boundary as a request.
+  const agentBoundary = async work => {
+    await storage.hydrate();
+    try { return await work(); }
+    finally { await flushStorage(); }
+  };
+  durableBffRequestHandler.agentGateway = Object.freeze({
+    demoEnabled: agentDemoEnabled,
+    authorize: (context, request) => agentBoundary(() => agentService.authorizeGateway(context, request, { demo: agentDemoEnabled })),
+    bind: (principal, conversation) => agentBoundary(() => agentService.bindConversation(principal, conversation)),
+    archive: (principal, sessionId) => agentBoundary(() => agentService.archiveConversation(principal, sessionId)),
+  });
   durableBffRequestHandler.automation = Object.freeze({
     async scheduled(controller = {}) {
       await knowledgeStore?.purgeExpired();

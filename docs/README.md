@@ -5,6 +5,7 @@ Start with the root [README](../README.md) for what NodeHub is and how to run it
 ## Runtime and architecture
 
 - [Vercel runtime](vercel-runtime.md): how the Next.js app, API Functions, cron and queue consumer run on Vercel and Turso.
+- [NodeHub agent](eve-agent.md): the eve agent, its isolation rules, configuration and release. The original [plan](eve-agent-plan.md) has the later phases.
 - [Vercel front door](vercel-front-door.md): how the hostname reaches Vercel and why the Worker origin sits behind its own host.
 - [Vercel backend migration](vercel-backend-migration.md): the cutover plan and its record.
 - [Cloudflare migration](cloudflare-migration.md): the frozen Worker and D1 rollback, and the hostname cutover order.

@@ -1,7 +1,7 @@
 "use client";
 
 import "./path-routing";
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { WorkspaceBoundary } from "../../src/components/workspace-boundary";
 import { navigateWorkspace, notifyWorkspaceLocation, pathToWorkspaceHash, setWorkspaceNavigator } from "../../src/lib/workspace-location";
@@ -16,6 +16,14 @@ function workspaceRouteForLink(anchor: HTMLAnchorElement): string | null {
   const url = new URL(anchor.href);
   if (url.origin !== window.location.origin || !SECTIONS.has(url.pathname.slice(1))) return null;
   return pathToWorkspaceHash(url.pathname, url.search) || null;
+}
+
+const LazyAgentDock = lazy(() => import("../agent/agent-dock").then(module => ({ default: module.AgentDock })));
+function AgentDock() { return <Suspense fallback={null}><LazyAgentDock /></Suspense>; }
+class AgentBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? null : this.props.children; }
 }
 
 // A failed chunk load renders the boundary's own fallback.
@@ -76,5 +84,10 @@ export function WorkspaceApp({ frame }: { frame: ReactNode }) {
   }, []);
 
   if (!App) return frame;
-  return <WorkspaceBoundary><App /></WorkspaceBoundary>;
+  // The agent is a sibling with its own boundary: it can fail without taking
+  // the workspace down, and it renders nothing for an owner without one.
+  return <>
+    <WorkspaceBoundary><App /></WorkspaceBoundary>
+    <AgentBoundary><AgentDock /></AgentBoundary>
+  </>;
 }

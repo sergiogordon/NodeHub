@@ -65,6 +65,12 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   // route's own response is where rows live.
   fleet_scan_started: Object.freeze(["status"]),
   fleet_scan_completed: Object.freeze(["status", "durationMs"]),
+  // NodeHub agent: what kind of action and how it ended. Never the text, the
+  // recipient, the license or the conversation.
+  agent_session_started: Object.freeze(["state"]),
+  agent_action_prepared: Object.freeze(["action", "state"]),
+  agent_action_decided: Object.freeze(["action", "state"]),
+  agent_action_finished: Object.freeze(["action", "state", "reason"]),
   message_assist_used: Object.freeze(["route", "quantity"]),
   // AI cap denials name only the bounded route purpose and stable error code;
   // prompt text, idempotency keys and provider credentials never enter audit.

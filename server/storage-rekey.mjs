@@ -29,6 +29,7 @@ import { createD1CommunityGenerationBudget } from "./storage/d1-community-genera
 import { createD1MessagingOutbox } from "./storage/d1-messaging-outbox.mjs";
 import { createD1BroadcastCommunityStore } from "./storage/d1-broadcast-community-store.mjs";
 import { createD1KnowledgeStore } from "./storage/d1-luna-knowledge.mjs";
+import { createD1AgentStore } from "./agent/store.mjs";
 import { createD1GuideStore } from "./storage/d1-luna-guides.mjs";
 
 export const STORAGE_REKEY_ROUTE = "/api/operator/storage/rekey";
@@ -53,6 +54,7 @@ export function storageRekeyTargets({ db, storageKey }) {
     createD1BroadcastCommunityStore({ db, storageKey }),
     createD1KnowledgeStore({ db, storageKey }),
     createD1GuideStore({ db, storageKey }),
+    createD1AgentStore({ db, storageKey }),
   ];
   return stores.flatMap(store => store.rekeyTargets);
 }

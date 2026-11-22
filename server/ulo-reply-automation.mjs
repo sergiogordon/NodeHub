@@ -371,6 +371,17 @@ export function createUloReplyAutomation({
     });
   }
 
+  /** The signed-in owner's own queue, for a caller that already holds the owner's session. */
+  async function listPendingForOwner({ tenantId, session }) {
+    if (!session || session.tenantId !== tenantId) throw new ProviderError("ULO_REPLY_OWNER_APPROVAL_REQUIRED", 403);
+    await assertTenantAutomationAllowed(tenantId);
+    return (await store.listPending({ tenantId })).map(item => queueItemPublicFields(item));
+  }
+
+  async function queueState({ tenantId, queueId }) {
+    return (await store.getQueue({ tenantId, queueId }))?.state ?? null;
+  }
+
   async function resolveConversationPublic({ tenantId, query }) {
     assertHmacTenantAllowed(tenantId);
     await assertTenantAutomationAllowed(tenantId);
@@ -498,6 +509,8 @@ export function createUloReplyAutomation({
     pollTenant,
     dispatchScheduledPoll,
     listPendingPublic,
+    listPendingForOwner,
+    queueState,
     resolveConversationPublic,
     composeManualPublic,
     decide,

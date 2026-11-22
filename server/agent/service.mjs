@@ -1,0 +1,387 @@
+/**
+ * The NodeHub agent's server side.
+ *
+ * Three callers, three kinds of proof:
+ *   browser  the owner's session cookie and exact Origin (settings, approvals)
+ *   gateway  the same cookie, in process, before a byte is forwarded to the agent
+ *   service  the agent project's OIDC token plus a conversation this owner opened
+ *
+ * Isolation rule: the account always comes from a verified session or from a
+ * conversation row bound to one, never from a field a model or client chose.
+ */
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { ProviderError } from "../provider-http.mjs";
+import { AGENT_ACTION_TTL_MS, AGENT_DAILY_TURNS, AGENT_DEFAULT_MODEL, AGENT_DEMO_PRINCIPAL, AGENT_MESSAGE_MAX, AGENT_MODELS, isAgentModel } from "./config.mjs";
+import { AGENT_READS, boundedResult, parseInput, take, untrusted } from "./reads.mjs";
+
+const SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
+const ACTION_ID = /^[A-Za-z0-9_-]{32}$/;
+const DIGEST = /^[a-f0-9]{64}$/;
+const CODE = /^[A-Z0-9_]{1,64}$/;
+const OPEN_ACTIONS = 8;
+const HOURLY_ACTIONS = 60;
+const STALE_EXECUTION_MS = 120_000;
+const fail = (code, status = 400) => new ProviderError(code, status);
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+export const actionDigest = ({ id, kind, accountId, subjectId, sessionId, payload }) => sha256(JSON.stringify([id, kind, accountId, subjectId, sessionId, payload.licenseId ?? null, payload.queueId ?? null, payload.decision ?? null, payload.body ?? null]));
+const clip = (text, max) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+/** What the owner is asked to approve. Built here, never by the model. */
+export function actionSummary(action) {
+  const { payload } = action;
+  const to = payload.alias ? `“${clip(payload.alias, 60)}”` : "this license";
+  if (action.kind === "queue_reply" && payload.decision === "reject") return `Reject the queued draft for ${to}`;
+  return `Send to ${to}: ${clip(payload.body, 160)}`;
+}
+
+// confirm() refuses with these before it makes its one provider call.
+const NOT_DISPATCHED = new Set(["MESSAGING_CONFIRMATION_INVALID", "MESSAGING_TARGET_CHANGED", "MESSAGING_TARGET_INVALID", "MESSAGING_INPUT_CHANGED", "MESSAGING_INPUT_ALREADY_CLAIMED", "MESSAGING_BLOCKED", "MY_OPT_IN_REQUIRED", "THEIR_OPT_IN_REQUIRED", "MESSAGING_PARTICIPANT_MISMATCH", "MESSAGING_NOT_ELIGIBLE", "MESSAGING_CONVERSATION_REQUIRED", "MESSAGING_RATE_LIMITED", "MESSAGING_AUTHORIZATION_CHANGED", "MESSAGING_STORAGE_UNAVAILABLE"]);
+
+export function createAgentService({
+  config, store, contexts, sessions, authorizeAccount, assertTenantOwner, readRoute, messagingFor, uloReply = null, polishDraft = value => value,
+  normalizeMessageBody, retrieveKnowledge = null, verifyService, auditLog, origin, demoEnabled = false, now = () => Date.now(),
+}) {
+  const day = () => new Date(now()).toISOString().slice(0, 10);
+  const audit = (eventType, accountId, metadata) => auditLog?.record({ eventType, accountId: accountId === AGENT_DEMO_PRINCIPAL.accountId ? null : accountId, metadata });
+  const allowed = accountId => config.enabled && Boolean(store) && (config.tenants.has(accountId) || demoEnabled && accountId === AGENT_DEMO_PRINCIPAL.accountId);
+  const requireEnabled = () => { if (!config.enabled || !store) throw fail("AGENT_UNAVAILABLE", 404); };
+  const requireWrites = () => { if (!config.writes) throw fail("AGENT_WRITES_DISABLED", 503); };
+
+  // --- Owner (browser and gateway) -----------------------------------------
+  async function ownerFromContext(context, { demo = false } = {}) {
+    requireEnabled();
+    if (demo && demoEnabled) return { ...AGENT_DEMO_PRINCIPAL, assertCurrent: () => {} };
+    const session = await sessions.requireSession(context);
+    // Not on the list, not the owner, or no tenant: one answer for all of them.
+    if (!allowed(session.tenantId)) throw fail("AGENT_UNAVAILABLE", 404);
+    try { authorizeAccount(session, "account.read"); assertTenantOwner(session); }
+    catch { throw fail("AGENT_UNAVAILABLE", 404); }
+    return { accountId: session.tenantId, subjectId: session.subjectId, assertCurrent: () => { sessions.assertCurrentSession(context, session); assertTenantOwner(session); } };
+  }
+
+  async function status(context, options) {
+    let owner;
+    try { owner = await ownerFromContext(context, options); }
+    catch (error) {
+      if ([401, 404].includes(error?.status)) return { available: false };
+      throw error;
+    }
+    const [usage, model, waiting] = await Promise.all([store.usage({ accountId: owner.accountId, day: day() }), store.getModel(owner), store.countOpenActions(scopeOf(owner))]);
+    return {
+      available: true,
+      // Changes with the owner, reveals nothing about them. The panel remounts on it.
+      ownerKey: sha256(`agent-owner:${owner.accountId}:${owner.subjectId}`).slice(0, 24),
+      writes: config.writes,
+      waiting,
+      model: isAgentModel(model) ? model : AGENT_DEFAULT_MODEL,
+      models: AGENT_MODELS,
+      limits: { turnsToday: usage.turnsToday, dailyTurns: AGENT_DAILY_TURNS, monthUsd: Math.round(usage.monthCostMicros / 10000) / 100, monthlyUsd: config.monthlyUsd },
+    };
+  }
+
+  async function setModel(context, body, options) {
+    const owner = await ownerFromContext(context, options);
+    if (!body || Object.keys(body).join(",") !== "model" || !isAgentModel(body.model)) throw fail("AGENT_MODEL_INVALID");
+    await store.setModel({ accountId: owner.accountId, model: body.model });
+    return { model: body.model };
+  }
+
+  async function conversations(context, options) {
+    const owner = await ownerFromContext(context, options);
+    return { conversations: await store.listConversations({ ...scopeOf(owner), limit: 20 }) };
+  }
+
+  async function getAction(context, id, options) {
+    const owner = await ownerFromContext(context, options);
+    return actionCard(await requireAction(owner, id));
+  }
+
+  async function decideAction(context, id, body, options) {
+    const owner = await ownerFromContext(context, options);
+    requireWrites();
+    if (!body || Object.keys(body).sort().join(",") !== "decision,digest" || !["approve", "reject"].includes(body.decision) || !DIGEST.test(body.digest ?? "")) throw fail("AGENT_DECISION_INVALID");
+    const action = await requireAction(owner, id);
+    if (action.digest !== body.digest) throw fail("AGENT_ACTION_CHANGED", 409);
+    const target = body.decision === "approve" ? "approved" : "rejected";
+    // A repeated click is answered with the state it already produced.
+    if (action.state === target) return actionCard(action);
+    if (action.state !== "prepared") throw fail("AGENT_ACTION_ALREADY_DECIDED", 409);
+    if (action.expiresAt <= now()) throw fail("AGENT_ACTION_EXPIRED", 409);
+    owner.assertCurrent();
+    const next = await store.transitionAction(action, { ...scopeOf(owner), state: target });
+    if (!next) throw fail("AGENT_ACTION_ALREADY_DECIDED", 409);
+    audit("agent_action_decided", owner.accountId, { action: action.kind, state: target });
+    return actionCard(next);
+  }
+
+  const scopeOf = owner => ({ accountId: owner.accountId, subjectId: owner.subjectId });
+  async function requireAction(owner, id) {
+    if (!ACTION_ID.test(id ?? "")) throw fail("AGENT_ACTION_NOT_FOUND", 404);
+    const action = await store.getAction({ id, ...scopeOf(owner) });
+    if (!action) throw fail("AGENT_ACTION_NOT_FOUND", 404);
+    return action;
+  }
+  function actionCard(action) {
+    const { payload } = action;
+    const expired = ["prepared", "approved"].includes(action.state) && action.expiresAt <= now();
+    return {
+      id: action.id, kind: action.kind, state: expired ? "expired" : action.state, digest: action.digest, summary: actionSummary(action),
+      recipient: payload.alias ?? null, licenseId: payload.licenseId ?? null, decision: payload.decision ?? null, body: payload.body ?? null,
+      replyingTo: payload.replyingTo ?? null, expiresAt: new Date(action.expiresAt).toISOString(), reason: payload.reason ?? null,
+    };
+  }
+
+  // --- Gateway ---------------------------------------------------------------
+  /** Decides whether one browser request may reach the agent, and as whom. */
+  async function authorizeGateway(context, { operation, sessionId = null, countsTurn = false }, options) {
+    const owner = await ownerFromContext(context, options);
+    if (sessionId !== null) {
+      if (!SESSION_ID.test(sessionId) || !await store.getConversation({ sessionId, ...scopeOf(owner) })) throw fail("AGENT_SESSION_NOT_FOUND", 404);
+    } else if (operation !== "create") throw fail("AGENT_SESSION_NOT_FOUND", 404);
+    if (countsTurn) {
+      const usage = await store.usage({ accountId: owner.accountId, day: day() });
+      if (usage.monthCostMicros >= config.monthlyUsd * 1_000_000) throw fail("AGENT_MONTHLY_LIMIT", 429);
+      if (!await store.takeTurn({ accountId: owner.accountId, day: day(), limit: AGENT_DAILY_TURNS })) throw fail("AGENT_DAILY_LIMIT", 429);
+      if (sessionId !== null) await store.touchConversation({ sessionId, ...scopeOf(owner) });
+    }
+    return scopeOf(owner);
+  }
+  async function bindConversation(principal, { sessionId, title }) {
+    if (!allowed(principal.accountId) || !SESSION_ID.test(sessionId ?? "")) throw fail("AGENT_SESSION_NOT_FOUND", 404);
+    await store.bindConversation({ sessionId, accountId: principal.accountId, subjectId: principal.subjectId, title: clip(String(title ?? "").replace(/\s+/g, " ").trim() || "New conversation", 80) });
+    audit("agent_session_started", principal.accountId, { state: "open" });
+  }
+  async function archiveConversation(principal, sessionId) {
+    return store.archiveConversation({ sessionId, accountId: principal.accountId, subjectId: principal.subjectId });
+  }
+
+  // --- Agent service ---------------------------------------------------------
+  /** Proves the caller is the agent project and the conversation belongs to the named owner. No upstream session. */
+  async function serviceScope(authorization, body) {
+    requireEnabled();
+    if (demoEnabled && config.devToken) {
+      const given = Buffer.from(authorization ?? ""), expected = Buffer.from(`Bearer ${config.devToken}`);
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw fail("AGENT_SERVICE_UNAUTHORIZED", 401);
+    } else await verifyService(authorization);
+    const { accountId, subjectId, sessionId } = body ?? {};
+    if (typeof accountId !== "string" || typeof subjectId !== "string" || !subjectId || subjectId.length > 200 || !SESSION_ID.test(sessionId ?? "") || !allowed(accountId)) throw fail("AGENT_SESSION_NOT_FOUND", 404);
+    // The agent names an owner; only a conversation that owner opened in the
+    // browser makes it true. A conversation of another owner is "not found".
+    if (!await store.getConversation({ sessionId, accountId, subjectId })) throw fail("AGENT_SESSION_NOT_FOUND", 404);
+    return { accountId, subjectId, sessionId };
+  }
+  async function servicePrincipal(authorization, body) {
+    const principal = await serviceScope(authorization, body);
+    const { accountId, subjectId } = principal;
+    if (demoEnabled && accountId === AGENT_DEMO_PRINCIPAL.accountId) return { ...principal, session: null, context: contexts.create({ accountId, subjectId, origin }) };
+    const session = await sessions.requireTenantSession(accountId);
+    if (session.tenantId !== accountId || session.subjectId !== subjectId) throw fail("AGENT_OWNER_MISMATCH", 403);
+    authorizeAccount(session, "account.read");
+    assertTenantOwner(session);
+    return { ...principal, session, context: contexts.create({ accountId, subjectId, origin }) };
+  }
+
+  async function read(principal, tool, input) {
+    const definition = AGENT_READS[tool];
+    const parsed = parseInput(definition.fields, input);
+    const { status: httpStatus, body } = await readRoute(definition.path(parsed), principal.context);
+    if (httpStatus !== 200 || !body || body.data == null) {
+      const code = body?.error?.code ?? body?.reason;
+      throw fail(typeof code === "string" && CODE.test(code) ? code : "AGENT_READ_UNAVAILABLE", httpStatus >= 400 ? httpStatus : 503);
+    }
+    const data = boundedResult(definition.project(body.data, parsed));
+    return { state: body.state === "ok" ? "complete" : "partial", asOf: body.data.fetchedAt ?? new Date(now()).toISOString(), data };
+  }
+
+  async function searchKnowledge(principal, input) {
+    const { query } = parseInput({ query: take.text(300) }, input);
+    if (!retrieveKnowledge || !principal.session) return { policies: [] };
+    const policies = await retrieveKnowledge(principal.session, query);
+    return { policies: policies.slice(0, 6).map(policy => ({ title: clip(String(policy.title ?? policy.policyId ?? "Policy"), 120), text: clip(String(policy.content ?? ""), 1200) })) };
+  }
+
+  async function listQueue(principal, input) {
+    parseInput({}, input);
+    if (!uloReply || !principal.session) return { drafts: [] };
+    const items = await uloReply.listPendingForOwner({ tenantId: principal.accountId, session: principal.session });
+    return { drafts: items.slice(0, 15).map(item => ({ queueId: item.queueId, licenseId: item.licenseId, createdAt: item.createdAt, inbound: untrusted(item.inboundPreview, 400), draft: item.draftBody, note: item.reason ?? item.draftSummary ?? null })) };
+  }
+
+  async function prepare(principal, kind, payload) {
+    requireWrites();
+    const id = randomBytes(24).toString("base64url");
+    const digest = actionDigest({ id, kind, accountId: principal.accountId, subjectId: principal.subjectId, sessionId: principal.sessionId, payload });
+    const action = await store.insertAction({ id, accountId: principal.accountId, subjectId: principal.subjectId, sessionId: principal.sessionId, kind, digest, payload, expiresAt: now() + AGENT_ACTION_TTL_MS, openLimit: OPEN_ACTIONS, hourlyLimit: HOURLY_ACTIONS });
+    audit("agent_action_prepared", principal.accountId, { action: kind, state: "prepared" });
+    return { actionId: id, digest, summary: actionSummary(action), expiresAt: new Date(action.expiresAt).toISOString(), next: "The owner cannot see this yet. Call send_prepared_action now with exactly this actionId, digest and summary; it shows them the approval card. Nothing happens until they approve." };
+  }
+
+  async function prepareReply(principal, input) {
+    requireWrites();
+    const { licenseId, page, body } = parseInput({ licenseId: take.id, page: take.int(1, 5001, 1), body: take.text(AGENT_MESSAGE_MAX) }, input);
+    const text = normalizeMessageBody(body);
+    const messaging = messagingFor(principal);
+    const { data } = await messaging.read(principal.context, new URLSearchParams({ licenseId, page: String(page) }));
+    if (!data.conversationRef || !data.draftScope) throw fail("MESSAGING_CONVERSATION_REQUIRED", 409);
+    if (!data.eligibility?.isEligible) throw fail("MESSAGING_NOT_ELIGIBLE", 409);
+    if (data.deliveryUnconfirmed) throw fail("MESSAGING_DELIVERY_UNCONFIRMED", 409);
+    if (!data.sendingEnabled) throw fail("MESSAGING_SENDING_UNAVAILABLE", 409);
+    const messages = data.conversation?.messages ?? [];
+    const inbound = [...messages].reverse().find(message => !message.isMine);
+    return prepare(principal, "message_reply", {
+      licenseId, page, body: text, alias: data.alias ?? null, draftScope: data.draftScope, latestMessageId: messages.at(-1)?.id ?? null,
+      replyingTo: inbound ? { text: clip(String(inbound.body ?? ""), 600), sentAt: inbound.sentAt ?? null } : null, confirmationId: null,
+    });
+  }
+
+  async function prepareQueueReply(principal, input) {
+    requireWrites();
+    const { queueId, decision, body } = parseInput({ queueId: take.id, decision: take.oneOf(["send", "reject"]), body: take.text(AGENT_MESSAGE_MAX, "") }, input);
+    if (!uloReply || !principal.session || !decision) throw fail("AGENT_QUEUE_UNAVAILABLE", 503);
+    const item = (await uloReply.listPendingForOwner({ tenantId: principal.accountId, session: principal.session })).find(row => row.queueId === queueId);
+    if (!item) throw fail("ULO_REPLY_QUEUE_NOT_FOUND", 404);
+    // The queue row has no name. The card must say who this goes to.
+    const { data } = await messagingFor(principal).read(principal.context, new URLSearchParams({ licenseId: item.licenseId, page: "1" }));
+    let outbound = null;
+    if (decision === "send") {
+      outbound = polishDraft(normalizeMessageBody(body || item.draftBody || ""));
+      // The sender polishes again. What is shown must already be what is sent.
+      if (polishDraft(outbound) !== outbound || normalizeMessageBody(outbound) !== outbound) throw fail("AGENT_DRAFT_UNSTABLE", 409);
+    }
+    return prepare(principal, "queue_reply", {
+      queueId, decision, body: outbound, licenseId: item.licenseId, alias: data.alias ?? null,
+      replyingTo: item.inboundPreview ? { text: clip(item.inboundPreview, 600), sentAt: item.createdAt ?? null } : null,
+    });
+  }
+
+  function sameSession(principal, action) { if (action.sessionId !== principal.sessionId) throw fail("AGENT_ACTION_NOT_FOUND", 404); }
+
+  /** The agent's approval policy calls this: the card must describe exactly the stored action. */
+  async function checkAction(principal, input) {
+    const { actionId, digest, summary } = parseInput({ actionId: take.text(64), digest: take.text(64), summary: take.text(400) }, input);
+    const action = await requireAction(principal, actionId);
+    sameSession(principal, action);
+    const matches = action.digest === digest && actionSummary(action) === summary;
+    const open = ["prepared", "approved"].includes(action.state) && action.expiresAt > now();
+    return { ok: config.writes && matches && open, state: action.state, reason: !config.writes ? "AGENT_WRITES_DISABLED" : !matches ? "AGENT_ACTION_CHANGED" : !open ? "AGENT_ACTION_EXPIRED" : null };
+  }
+
+  async function executeAction(principal, input) {
+    const { actionId, digest, summary } = parseInput({ actionId: take.text(64), digest: take.text(64), summary: take.text(400) }, input);
+    requireWrites();
+    let action = await requireAction(principal, actionId);
+    sameSession(principal, action);
+    if (action.digest !== digest || actionSummary(action) !== summary) throw fail("AGENT_ACTION_CHANGED", 409);
+    const scope = scopeOf(principal);
+    if (["verified", "failed", "rejected"].includes(action.state)) return outcome(action);
+    if (action.state === "unconfirmed") return outcome(await recheck(principal, action));
+    if (action.state === "executing") {
+      if (action.updatedAt > now() - STALE_EXECUTION_MS) return outcome(action);
+      return outcome(await recheck(principal, action));
+    }
+    if (action.state !== "approved") throw fail("AGENT_APPROVAL_REQUIRED", 409);
+    if (action.expiresAt <= now()) throw fail("AGENT_ACTION_EXPIRED", 409);
+    const claimed = await store.transitionAction(action, { ...scope, state: "executing" });
+    if (!claimed) return outcome(await requireAction(principal, actionId));
+    action = claimed.kind === "message_reply" ? await executeReply(principal, claimed) : await executeQueueReply(principal, claimed);
+    audit("agent_action_finished", principal.accountId, { action: action.kind, state: action.state, ...(action.payload.reason ? { reason: action.payload.reason } : {}) });
+    return outcome(action);
+  }
+  const outcome = action => ({
+    state: action.state, reason: action.payload.reason ?? null, sentAt: action.payload.sentAt ?? null,
+    meaning: { verified: action.payload.decision === "reject" ? "The draft was rejected. Nothing was sent." : "Delivered. NodeHub read the message back.", failed: "Not sent.", rejected: "The owner rejected it. Nothing was sent.", unconfirmed: "NodeHub could not confirm delivery. It must not be sent again; check the conversation.", executing: "Still in progress." }[action.state] ?? action.state,
+  });
+  async function settle(principal, action, state, extra = {}) {
+    const next = await store.transitionAction(action, { ...scopeOf(principal), state, payload: { ...action.payload, ...extra } });
+    return next ?? requireAction(principal, action.id);
+  }
+  const codeOf = error => typeof error?.code === "string" && CODE.test(error.code) ? error.code : "AGENT_EXECUTION_FAILED";
+
+  async function executeReply(principal, action) {
+    const { payload } = action;
+    const messaging = messagingFor(principal);
+    let current = action;
+    let confirmationId;
+    try {
+      const preview = await messaging.preview(principal.context, { licenseId: payload.licenseId, page: payload.page, body: payload.body });
+      // A new message, another lease or another person since the owner read the card.
+      if (preview.draftScope !== payload.draftScope || (preview.latestMessageId ?? null) !== payload.latestMessageId) return settle(principal, current, "failed", { reason: "CONVERSATION_CHANGED" });
+      confirmationId = preview.confirmationId;
+      // Stored before the only call that can send, so a crash can be read back and never repeated.
+      const saved = await store.transitionAction(current, { ...scopeOf(principal), state: "executing", payload: { ...payload, confirmationId } });
+      if (!saved) return requireAction(principal, action.id);
+      current = saved;
+    } catch (error) { return settle(principal, current, "failed", { reason: codeOf(error) }); }
+    try {
+      const result = await messaging.confirm(principal.context, { confirmationId });
+      return result.state === "verified" ? settle(principal, current, "verified", { sentAt: result.sentAt ?? null, messageId: result.messageId ?? null }) : settle(principal, current, "unconfirmed", { reason: "DELIVERY_UNCONFIRMED" });
+    } catch (error) {
+      const code = codeOf(error);
+      return settle(principal, current, NOT_DISPATCHED.has(code) ? "failed" : "unconfirmed", { reason: code });
+    }
+  }
+
+  async function recheck(principal, action) {
+    if (action.kind !== "message_reply") return action.state === "unconfirmed" ? action : settle(principal, action, "unconfirmed", { reason: "DELIVERY_UNCONFIRMED" });
+    // No stored confirmation means the process died before it could send.
+    if (!action.payload.confirmationId) return action.state === "executing" ? settle(principal, action, "failed", { reason: "INTERRUPTED_BEFORE_SEND" }) : action;
+    try {
+      // A dispatched confirmation is only ever read back by the outbox.
+      const result = await messagingFor(principal).confirm(principal.context, { confirmationId: action.payload.confirmationId });
+      if (result.state === "verified") return settle(principal, action, "verified", { sentAt: result.sentAt ?? null, messageId: result.messageId ?? null, reason: null });
+    } catch (error) {
+      const code = codeOf(error);
+      if (action.state === "executing" && code === "MESSAGING_CONFIRMATION_INVALID") return settle(principal, action, "unconfirmed", { reason: code });
+    }
+    return action.state === "unconfirmed" ? action : settle(principal, action, "unconfirmed", { reason: "DELIVERY_UNCONFIRMED" });
+  }
+
+  async function executeQueueReply(principal, action) {
+    const { payload } = action;
+    const ownerApproval = {
+      tenantId: principal.accountId,
+      assertCurrent: async () => {
+        // Recheck the switch, the owner and this action's claim at the send boundary.
+        if (!allowed(principal.accountId) || !config.writes) throw fail("AGENT_WRITES_DISABLED", 503);
+        assertTenantOwner(principal.session);
+        const latest = await store.getAction({ id: action.id, ...scopeOf(principal) });
+        if (latest?.state !== "executing" || latest.revision !== action.revision) throw fail("AGENT_ACTION_CHANGED", 409);
+      },
+    };
+    try {
+      const result = await uloReply.decide({ tenantId: principal.accountId, queueId: payload.queueId, decision: payload.decision === "reject" ? "reject" : "edit", body: payload.body, ownerApproval });
+      if (["sent", "rejected"].includes(result.state)) return settle(principal, action, "verified", { sentAt: result.state === "sent" ? new Date(now()).toISOString() : null });
+      return settle(principal, action, "unconfirmed", { reason: "DELIVERY_UNCONFIRMED" });
+    } catch (error) {
+      const state = await uloReply.queueState({ tenantId: principal.accountId, queueId: payload.queueId }).catch(() => null);
+      return settle(principal, action, state === "pending" || error?.code === "ULO_REPLY_QUEUE_NOT_FOUND" ? "failed" : "unconfirmed", { reason: codeOf(error) });
+    }
+  }
+
+  const WRITE_TOOLS = Object.freeze({ list_reply_queue: listQueue, search_knowledge: searchKnowledge, prepare_reply: prepareReply, prepare_queue_reply: prepareQueueReply, check_action: checkAction, execute_action: executeAction });
+
+  async function callTool(authorization, body) {
+    if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.tool !== "string") throw fail("AGENT_INPUT_INVALID");
+    const principal = await servicePrincipal(authorization, body);
+    const { tool, input } = body;
+    if (Object.hasOwn(AGENT_READS, tool)) return read(principal, tool, input ?? {});
+    if (Object.hasOwn(WRITE_TOOLS, tool)) return WRITE_TOOLS[tool](principal, input ?? {});
+    throw fail("AGENT_TOOL_UNKNOWN", 404);
+  }
+
+  async function runtime(authorization, body) {
+    const principal = await serviceScope(authorization, body);
+    const model = await store.getModel({ accountId: principal.accountId });
+    return { model: isAgentModel(model) ? model : AGENT_DEFAULT_MODEL, writes: config.writes };
+  }
+
+  async function reportUsage(authorization, body) {
+    const principal = await serviceScope(authorization, body);
+    const { turnId, costUsd } = body;
+    if (typeof turnId !== "string" || !SESSION_ID.test(turnId) || typeof costUsd !== "number" || !Number.isFinite(costUsd) || costUsd < 0 || costUsd > 100) throw fail("AGENT_INPUT_INVALID");
+    await store.reportCost({ reportId: sha256(`${principal.sessionId}:${turnId}`), accountId: principal.accountId, day: day(), costMicros: Math.round(costUsd * 1_000_000) });
+    return { recorded: true };
+  }
+
+  return Object.freeze({ status, setModel, conversations, getAction, decideAction, authorizeGateway, bindConversation, archiveConversation, callTool, runtime, reportUsage });
+}

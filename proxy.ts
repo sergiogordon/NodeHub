@@ -38,7 +38,7 @@ export const config = {
     "/api/:path*",
     "/widget.js",
     // Documents only: never Next.js build output, public files, or the proxied paths.
-    "/((?!_next/|api/|assets/|docs/|widget\\.js|icon\\.svg|robots\\.txt|sitemap\\.xml|llms\\.txt|favicon\\.ico).*)",
+    "/((?!_next/|api/|eve/v1/|assets/|docs/|widget\\.js|icon\\.svg|robots\\.txt|sitemap\\.xml|llms\\.txt|favicon\\.ico).*)",
   ],
 };
 
