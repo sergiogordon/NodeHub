@@ -171,7 +171,7 @@ try {
       mode = "delay"; gate = new Promise(resolve => { release = resolve; }); await page.getByRole("button", { name: "Regenerate", exact: true }).click();
       await page.getByRole("button", { name: "Preparing reply", exact: false }).waitFor(); assert.equal(await page.getByRole("button", { name: "Preparing reply", exact: false }).isDisabled(), true);
       await page.locator("textarea.message-composer-input").fill("My own reply, edited while preparing."); mode = "ok"; release();
-      await page.getByText("Your edits are kept. Review the suggested alternative above.", { exact: true }).waitFor(); assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
+      await page.getByText("Your edits are kept. Review the suggested alternative under Draft details.", { exact: true }).waitFor(); assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
       await page.screenshot({ path: `${out}/followup-${width}.png`, fullPage: true });
     });
     await check(`${width}: switching threads drops a late result`, async () => {

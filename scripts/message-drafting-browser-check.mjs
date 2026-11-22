@@ -10,6 +10,7 @@ import { authenticatedReadsFixture as fixture } from "../server/fixtures.mjs";
 const out = "artifacts/message-drafting";
 const reportPath = `${out}/${process.argv.includes("--workspace-ux-only") ? "workspace-ux-report" : "report"}.json`;
 await mkdir(out, { recursive: true });
+const COMPLETED_CHECK_CLAIM = /already (?:checked|confirmed)|you(?:'ve| have) (?:checked|confirmed)|confirmed (?:that )?the (?:app|device)|since the app is open|glad the app is open/i;
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const stamp = new Date().toISOString();
 const row = fixture.licenses.list.find(item => item.id === "fixture-license-1");
@@ -78,7 +79,7 @@ try {
   vite = await createViteServer({ cacheDir: out + "/vite-cache", server: { host: "127.0.0.1", port: uiPort, strictPort: true, watch: null, hmr: false, proxy: { "/api": { target: bffUrl, changeOrigin: false } } } });
   await vite.listen();
   const base = `http://127.0.0.1:${vite.httpServer.address().port}`;
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome", headless: true });
+  browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE } : { channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome" }), headless: true });
   report.browser = browser.version();
   for (const width of process.argv.includes("--http-only") ? [] : [375, 768, 1280, 1440]) {
     scenario();
@@ -370,8 +371,9 @@ try {
       await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
       const draft = await page.locator("textarea.message-composer-input").inputValue();
       assert.doesNotMatch(draft, /Thanks for confirming|maintenance update|expected start and end/);
-      assert.match(draft, /Check whether the Unetwork app is open now/);
-      assert.match(draft, /Check whether the device is connected to the network now/);
+      assert.match(draft, /Please check whether the Unetwork app is open now\./);
+      assert.doesNotMatch(draft, COMPLETED_CHECK_CLAIM);
+      assert.match(draft, /Please check whether the device is connected to the network now\./);
       await page.screenshot({ path: `${out}/router-context-${width}.png`, fullPage: true });
     });
     await check(`browser ${width}: device follow-up retains details without false rewards or entitlement`, async () => {
@@ -393,8 +395,9 @@ try {
       await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
       const draft = await page.locator("textarea.message-composer-input").inputValue();
       assert.doesNotMatch(draft, /Thanks for confirming/);
-      assert.match(draft, /Check whether the Unetwork app is open/);
-      assert.match(draft, /Check whether the device is connected/);
+      assert.match(draft, /Please check whether the Unetwork app is open now\./);
+      assert.match(draft, /Please check whether the device is connected to the network now\./);
+      assert.doesNotMatch(draft, COMPLETED_CHECK_CLAIM);
       await page.screenshot({ path: `${out}/negated-router-${width}.png`, fullPage: true });
     });
     for (const [name, detail] of [
@@ -410,8 +413,9 @@ try {
         await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
         const draft = await page.locator("textarea.message-composer-input").inputValue();
         assert.doesNotMatch(draft, /Thanks for confirming/);
-        assert.match(draft, /Check whether the Unetwork app is open now/);
-        assert.match(draft, /Check whether the device is connected to the network now/);
+        assert.match(draft, /Please check whether the Unetwork app is open now\./);
+        assert.doesNotMatch(draft, COMPLETED_CHECK_CLAIM);
+        assert.match(draft, /Please check whether the device is connected to the network now\./);
         await page.screenshot({ path: `${out}/unconfirmed-${name}-${width}.png`, fullPage: true });
       });
     }

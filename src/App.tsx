@@ -30,6 +30,7 @@ import { sourceLabel } from "./lib/source-labels";
 import { downloadCsv } from "./lib/csv";
 import { chainIdLabel, chainRoute, formatWei, hasChainId, titleCaseStatus } from "./lib/display-format";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
+import { useLicenseDayRewards, withDayRewards } from "./lib/license-day-rewards";
 import { invalidateLicenseInventory, licenseInventoryStatus, useLicenseInventorySnapshot, type LicenseInventoryStatus } from "./lib/license-directory-search";
 import { useTheme } from "./lib/theme";
 import { useLicenseIdsMasked } from "./lib/license-display";
@@ -235,7 +236,7 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
     </section>
   </>;
 }
-function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisabled = false, pendingRewards, pendingRewardsUnavailable, historyContext, initialSelectedIds = [], onPrepareDistribution, workingState, onWorkingStateChange }: { snapshot: Resource<LicenseInventorySnapshot> | null; snapshotStatus: LicenseInventoryStatus; onRefreshInventory: () => void; scan?: FleetScanResource; scanDisabled?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; initialSelectedIds?: string[]; onPrepareDistribution?: (licenseIds: string[]) => void; workingState?: import("./components/license-inventory").LicenseInventoryWorkingState; onWorkingStateChange?: (patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => void }) {
+function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan: fleetScan, scanDisabled = false, pendingRewards, pendingRewardsUnavailable, historyContext, initialSelectedIds = [], onPrepareDistribution, workingState, onWorkingStateChange }: { snapshot: Resource<LicenseInventorySnapshot> | null; snapshotStatus: LicenseInventoryStatus; onRefreshInventory: () => void; scan?: FleetScanResource; scanDisabled?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; initialSelectedIds?: string[]; onPrepareDistribution?: (licenseIds: string[]) => void; workingState?: import("./components/license-inventory").LicenseInventoryWorkingState; onWorkingStateChange?: (patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => void }) {
   const { context, updateContext } = useOperatorContext();
   const routeIdentity = historyContext?.identity ?? "anonymous";
   const routeLicenseId = resolveLicenseRouteRef(routeIdentity, context.licenseId);
@@ -247,6 +248,8 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisa
   const openerRef = useRef<HTMLButtonElement | null>(null);
   const rewardScanCatalogKey = useRef<string | null>(null);
   const rows = snapshot?.data?.licenses;
+  const dayRewards = useLicenseDayRewards(historyContext?.identity, historyContext?.revision ?? 0, historyContext?.onUnauthorized);
+  const scan = useMemo(() => fleetScan?.data ? { ...fleetScan, data: { ...fleetScan.data, rows: withDayRewards(fleetScan.data.rows, dayRewards.rewards) } } : fleetScan, [dayRewards.rewards, fleetScan]);
   useEffect(() => {
     const owner = historyContext?.identity;
     if (scanDisabled || !scan || !owner || owner === "anonymous" || owner === "signed-out" || scan.resource?.loading) return;
@@ -331,7 +334,7 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisa
   };
   return <div className="license-route">
     <div hidden={Boolean(selected)} aria-hidden={selected ? true : undefined}>
-      <LazyLicenseInventory snapshot={snapshot} snapshotStatus={snapshotStatus} onRefreshInventory={onRefreshInventory} scan={scan} scanDisabled={scanDisabled} identity={historyContext?.identity} verifiedAliases={verifiedAliases} initialSelectedIds={initialSelectedIds} onPrepareDistribution={onPrepareDistribution} onOpen={openLicense} onVisibleRowsChange={rememberVisibleRows} workingState={workingState} onWorkingStateChange={onWorkingStateChange} />
+      <LazyLicenseInventory snapshot={snapshot} snapshotStatus={snapshotStatus} onRefreshInventory={onRefreshInventory} scan={scan} scanDisabled={scanDisabled} dayRewards={dayRewards} identity={historyContext?.identity} verifiedAliases={verifiedAliases} initialSelectedIds={initialSelectedIds} onPrepareDistribution={onPrepareDistribution} onOpen={openLicense} onVisibleRowsChange={rememberVisibleRows} workingState={workingState} onWorkingStateChange={onWorkingStateChange} />
     </div>
     {selected && <LazyLicenseDetail key={selected.id} license={selected} onBack={backToInventory} historyContext={historyContext} inventoryPage={selected.sourcePage ?? 1} onAliasSaved={(alias: string) => rememberAlias(selected.id, alias)} position={navigation.position} total={navigation.total} onPrevious={navigation.previous ? goPrevious : undefined} onNext={navigation.next ? goNext : undefined} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} performance={selectedPerformance} groups={selectedPerformance?.groups} masked={masked} evaluation={evaluationByLicense[selected.id]} onEvaluate={evaluateLicense} />}
   </div>;
