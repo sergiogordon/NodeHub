@@ -237,6 +237,11 @@ landed. No lease code, token, email, or wallet is stored. A live deployment
 without the `DB` binding uses a store that always fails, so execute returns
 `503 GROK_STALE_REVOKE_AUDIT_UNAVAILABLE`.
 
+A dispatch row is inserted only when the NodeHub agent's ledger
+(`agent_lease_attempts`, migration 0067) has no end in progress, unresolved, or
+made in the last 24 hours for that license. **Apply 0067 too:** without the table
+execute fails closed.
+
 **Apply 0063 before enabling execute.** If the table is missing, execute fails
 closed. The dry run also queries the License Pass tables, which already exist.
 

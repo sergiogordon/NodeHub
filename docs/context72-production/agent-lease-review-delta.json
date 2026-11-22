@@ -9,7 +9,8 @@
     "server/agent/routes.mjs",
     "server/agent/service.mjs",
     "server/audit-log.mjs",
-    "server/bff.mjs"
+    "server/bff.mjs",
+    "server/storage/d1-grok-stale-revoke-store.mjs"
   ],
   "addedRuntimeFiles": [
     "server/agent/lease-provider.mjs",
@@ -43,7 +44,7 @@
       },
       "server/agent/lease-store.mjs": {
         "before": null,
-        "after": "0de1328ba6be9fe8e4c1f84d5dca9e0ae6342ae5107964eacf65890674f01955"
+        "after": "34da62b484a2ec787039709c4998e6057424816eb1224a45e9af829a369438ae"
       },
       "server/agent/routes.mjs": {
         "before": "f720032cd7e1864763b4a1714c4819a73df0156b45424dc7dc33e94abdcf269c",
@@ -60,6 +61,10 @@
       "server/bff.mjs": {
         "before": "e2b23bf0e5ff85536efcfe01f34ff9313fbbd90f846e6b09dee2fb337612f787",
         "after": "929a211b404749f8fd841ed78f634961a578728cec218ce9d616527cb309b5dc"
+      },
+      "server/storage/d1-grok-stale-revoke-store.mjs": {
+        "before": "424458cd40e0567c6e13401991549839d4a3b6957538864b3f35fc6b61715098",
+        "after": "165a5255ed8826ce280dadb599332ea7ca847de247f342694ddb9d3b3f5474a0"
       }
     },
     "server/broadcast-community-production-api.mjs": {

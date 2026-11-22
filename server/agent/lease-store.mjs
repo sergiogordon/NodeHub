@@ -8,6 +8,8 @@ import { ProviderError } from "../provider-http.mjs";
 
 const unavailable = () => new ProviderError("AGENT_STORAGE_UNAVAILABLE", 503);
 const CHUNK = 40;
+/** An end this recent on the other path may be newer than the lease read that led here. */
+export const FRESH_END_MS = 24 * 3600_000;
 const chunks = (list, size = CHUNK) => Array.from({ length: Math.ceil(list.length / size) }, (_, index) => list.slice(index * size, index * size + size));
 
 const reviewView = row => row ? Object.freeze({
@@ -126,11 +128,21 @@ export function createAgentLeaseStore({ db, now = () => Date.now() } = {}) {
     async recentDispatched({ actionId, limit }) {
       return (await all(db.prepare("SELECT * FROM agent_lease_attempts WHERE action_id = ? AND state IN ('revoked', 'failed', 'unconfirmed') ORDER BY seq DESC LIMIT ?").bind(actionId, limit))).map(attemptView);
     },
-    /** 'conflict' means this license already has an unresolved attempt; nothing may be sent. */
+    /**
+     * 'conflict' means this license already has an unresolved or fresh end, here or
+     * on the Grok stale-revoke path; nothing may be sent. One statement decides it,
+     * and Grok's own claim (d1-grok-stale-revoke-store.mjs) checks this table the
+     * same way, so the two paths cannot both hold a license.
+     */
     async beginDispatch({ actionId, seq, lockId }) {
+      const at = now(), fresh = new Date(at - FRESH_END_MS).toISOString();
+      const grok = `SELECT 1 FROM grok_stale_revoke_attempts g JOIN agent_lease_attempts a ON a.account_id = g.tenant_id AND a.license_id = g.license_id
+        WHERE a.action_id = ? AND a.seq = ? AND (g.state IN ('dispatching', 'unconfirmed') OR g.state = 'revoked' AND g.updated_at > ?)`;
       try {
-        return await changed(db.prepare("UPDATE agent_lease_attempts SET state = 'dispatching', updated_at = ? WHERE action_id = ? AND seq = ? AND state = 'queued' AND EXISTS (SELECT 1 FROM agent_lease_batches b WHERE b.action_id = ? AND b.lock_id = ? AND b.lock_until > ? AND b.state = 'running')")
-          .bind(now(), actionId, seq, actionId, lockId, now())) === 1 ? "claimed" : "lost";
+        if (await changed(db.prepare(`UPDATE agent_lease_attempts SET state = 'dispatching', updated_at = ? WHERE action_id = ? AND seq = ? AND state = 'queued'
+          AND EXISTS (SELECT 1 FROM agent_lease_batches b WHERE b.action_id = ? AND b.lock_id = ? AND b.lock_until > ? AND b.state = 'running') AND NOT EXISTS (${grok})`)
+          .bind(at, actionId, seq, actionId, lockId, at, actionId, seq, fresh)) === 1) return "claimed";
+        return await db.prepare(grok).bind(actionId, seq, fresh).first() ? "conflict" : "lost";
       } catch (error) {
         if (/UNIQUE|constraint/i.test(`${error?.message ?? ""} ${error?.cause?.message ?? ""}`)) return "conflict";
         throw error;

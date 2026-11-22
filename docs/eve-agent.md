@@ -132,7 +132,9 @@ release a lease. Early Match claims are read from the program's own service, and
 - **Pause, stop, resume.** Calling `run_lease_revoke` again continues the same list on the same approval. The
   owner can **Stop** from the card at any time, including while the revoke switch is off. A stopped list cannot
   be restarted.
-- **Another path.** An end still unresolved from the Grok stale-lease revoke blocks the same license here.
+- **Another path.** The Grok stale-lease revoke and this one exclude each other: each claims a license in one SQL
+  statement that also checks the other's ledger for an end in progress, unresolved, or made in the last 24 hours.
+  The Grok path therefore needs 0067 applied; without it, its execute refuses (fails closed).
 - **What is stored.** Per review: the counts, and for each candidate its name, groups, check-in and lease times,
   the proof and a keyed lease reference. Never a lease code, a bearer or a wallet. Per list: each license's state
   and reason. Audit rows (`agent_lease_review`, `agent_lease_batch`, `agent_lease_revoke`) hold states and counts

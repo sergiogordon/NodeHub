@@ -4,6 +4,7 @@ import test from "node:test";
 import { createLeaseReview, REVIEW_FRESH_MS, revokePhrase, setDigest } from "./agent/lease-review.mjs";
 import { createAgentLeaseStore } from "./agent/lease-store.mjs";
 import { judge, provenHistory, reviewWindow, summarizeHistory } from "./agent/lease-rules.mjs";
+import { createD1GrokStaleRevokeStore } from "./storage/d1-grok-stale-revoke-store.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
@@ -504,4 +505,50 @@ test("a looser rule is named on the approval, with how many listed licenses chec
   const card = await h.service.batchCard(h.owners.alice, await h.prepare(h.owners.alice, loose.reviewId));
   assert.deepEqual([card.count, card.checkedInRecently], [2, 1]);
   assert.match(card.caution, /One of the two is enough/);
+});
+
+/** A Grok batch whose dispatch claim can be taken for one license. */
+async function grokPath(h, owner) {
+  const grok = createD1GrokStaleRevokeStore({ db: h.db }), at = () => iso(h.clock.ms);
+  let n = 0;
+  await grok.claimBatch({ tokenDigest: "b".repeat(64), tenantId: owner.accountId, setDigest: "c".repeat(64), licenseCount: 1, at: at() });
+  return { claim: (licenseId, state = "dispatching") => grok.recordAttempt({ attemptId: `grok-${n += 1}`, tokenDigest: "b".repeat(64), tenantId: owner.accountId, licenseId, leaseRef: `lr_${String(n).padStart(16, "0")}`, state, reason: null, at: at() }),
+    settle: state => grok.finishAttempt({ attemptId: `grok-${n}`, state, reason: null, at: at() }) };
+}
+
+test("the Grok path and the agent never both send an end for one license, whichever claims first", async t => {
+  // Grok claims, and even finishes, after the agent has rechecked and is about to send.
+  for (const settled of [null, "unconfirmed", "revoked"]) {
+    const h = await harness(t, { licenses: { a: {} } });
+    const done = await h.review(h.owners.alice);
+    const action = await h.prepare(h.owners.alice, done.reviewId);
+    const grok = await grokPath(h, h.owners.alice);
+    const result = await h.execute(h.owners.alice, action, { assertCurrent: async () => { if (await grok.claim("a") && settled) await grok.settle(settled); } });
+    assert.deepEqual([h.calls.end.length, result.counts.skipped, result.reasons[0].reason], [0, 1, "prior_attempt_unresolved"], String(settled));
+  }
+  // The agent holds or has just ended it: Grok cannot claim. Another owner's license is unaffected.
+  const h = await harness(t, { licenses: { a: {}, b: { checkinDays: 400 } } });
+  const done = await h.review(h.owners.alice);
+  const action = await h.prepare(h.owners.alice, done.reviewId, { licenseIds: ["a"] });
+  const grok = await grokPath(h, h.owners.alice);
+  let during;
+  h.hooks.end = async id => { during = await grok.claim(id); h.fleet.get(id).lease = null; };
+  await h.execute(h.owners.alice, action);
+  assert.equal(during, false, "while the agent is ending it");
+  assert.equal(await grok.claim("a"), false, "just after the agent ended it");
+  assert.equal(await grok.claim("a", "skipped"), true, "a row that sends nothing is always recorded");
+  assert.equal(await grok.claim("b"), true, "a license the agent never touched");
+  await h.db.prepare("UPDATE agent_lease_attempts SET state = 'unconfirmed'").run();
+  assert.equal(await grok.claim("a"), false, "an unconfirmed agent end stays blocked");
+  h.clock.ms += 30 * DAY;
+  assert.equal(await grok.claim("a"), false);
+  await h.db.prepare("UPDATE agent_lease_attempts SET state = 'revoked'").run();
+  assert.equal(await grok.claim("a"), true, "a lease made long after a finished end is a new one");
+});
+
+test("without the agent's ledger the Grok path cannot dispatch", async t => {
+  const h = await harness(t);
+  const grok = await grokPath(h, h.owners.alice);
+  await h.db.prepare("DROP TABLE agent_lease_attempts").run();
+  await assert.rejects(grok.claim("a"));
 });

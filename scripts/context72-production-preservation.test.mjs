@@ -94,7 +94,7 @@ assert.equal(queuedReplyTarget.productionDeploymentVerified,false);
 assert.equal(queuedReplyTarget.productionMigrationApplied,false);
 const agentLeaseReview=JSON.parse(readFileSync(new URL('../docs/context72-production/agent-lease-review-delta.json',import.meta.url)));
 assert.equal(agentLeaseReview.baselineSource,'10c910b174db4d8fe953b758a3544825e0fa9ca2');
-assert.deepEqual(agentLeaseReview.allowedPaths,['server/agent/config.mjs','server/agent/routes.mjs','server/agent/service.mjs','server/audit-log.mjs','server/bff.mjs']);
+assert.deepEqual(agentLeaseReview.allowedPaths,['server/agent/config.mjs','server/agent/routes.mjs','server/agent/service.mjs','server/audit-log.mjs','server/bff.mjs','server/storage/d1-grok-stale-revoke-store.mjs']);
 assert.deepEqual(agentLeaseReview.addedRuntimeFiles,['server/agent/lease-provider.mjs','server/agent/lease-review.mjs','server/agent/lease-rules.mjs','server/agent/lease-store.mjs']);
 assert.deepEqual(agentLeaseReview.addedMigrations.map(migration=>migration.path),['migrations/0067_agent_lease_review.sql']);
 for(const migration of agentLeaseReview.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
