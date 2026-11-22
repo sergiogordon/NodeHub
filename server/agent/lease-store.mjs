@@ -134,14 +134,18 @@ export function createAgentLeaseStore({ db, now = () => Date.now() } = {}) {
      * and Grok's own claim (d1-grok-stale-revoke-store.mjs) checks this table the
      * same way, so the two paths cannot both hold a license.
      */
-    async beginDispatch({ actionId, seq, lockId }) {
+    async beginDispatch({ actionId, seq, lockId, accountId, subjectId, sessionProof = null }) {
       const at = now(), fresh = new Date(at - FRESH_END_MS).toISOString();
       const grok = `SELECT 1 FROM grok_stale_revoke_attempts g JOIN agent_lease_attempts a ON a.account_id = g.tenant_id AND a.license_id = g.license_id
         WHERE a.action_id = ? AND a.seq = ? AND (g.state IN ('dispatching', 'unconfirmed') OR g.state = 'revoked' AND g.updated_at > ?)`;
+      // A sign-out on another instance is only visible here. Same fence as a message send.
+      const live = sessionProof === null ? "" : ` AND EXISTS (SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ? AND s.account_id = ? AND s.unetwork_subject = ?
+          AND s.expires_at > ? AND s.access_expires_at > ? AND a.status = 'active' AND a.unetwork_subject = ? AND a.wallet_address = lower(s.wallet_address))`;
+      const proof = sessionProof === null ? [] : [sessionProof.id, accountId, subjectId, at, at + 30_000, subjectId];
       try {
         if (await changed(db.prepare(`UPDATE agent_lease_attempts SET state = 'dispatching', updated_at = ? WHERE action_id = ? AND seq = ? AND state = 'queued'
-          AND EXISTS (SELECT 1 FROM agent_lease_batches b WHERE b.action_id = ? AND b.lock_id = ? AND b.lock_until > ? AND b.state = 'running') AND NOT EXISTS (${grok})`)
-          .bind(at, actionId, seq, actionId, lockId, at, actionId, seq, fresh)) === 1) return "claimed";
+          AND EXISTS (SELECT 1 FROM agent_lease_batches b WHERE b.action_id = ? AND b.lock_id = ? AND b.lock_until > ? AND b.state = 'running') AND NOT EXISTS (${grok})${live}`)
+          .bind(at, actionId, seq, actionId, lockId, at, actionId, seq, fresh, ...proof)) === 1) return "claimed";
         return await db.prepare(grok).bind(actionId, seq, fresh).first() ? "conflict" : "lost";
       } catch (error) {
         if (/UNIQUE|constraint/i.test(`${error?.message ?? ""} ${error?.cause?.message ?? ""}`)) return "conflict";

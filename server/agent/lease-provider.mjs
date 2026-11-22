@@ -14,11 +14,12 @@ async function surveyFrom(readRoute, principal) {
   return { groupsComplete: performance.body.data.metadataCoverage?.groups === "complete", performance: performance.body.data.rows, inventory: { rows: licenses, asOf: indexedAt ?? coverage?.indexedAt ?? null } };
 }
 
-export function createLeaseProvider({ readRoute, liveData, request, claimStatuses, claimAccountId, licensePassIds, writable }) {
+export function createLeaseProvider({ readRoute, liveData, request, claimStatuses, claimAccountId, licensePassIds, sessionProof, writable }) {
   // A lease that could not be read must never look like a lease that is gone.
   const strict = { requireJsonBody: true, requireStatus200: true };
   return Object.freeze({
     writable: () => writable === true,
+    sessionProof: ({ accountId, session }) => sessionProof(accountId, session),
     survey: principal => surveyFrom(readRoute, principal),
     async identities({ session }, options) {
       const rows = await liveData.readAuthenticatedSource(session, "licenses.ids", undefined, undefined, options);
@@ -38,7 +39,7 @@ export function createLeaseProvider({ readRoute, liveData, request, claimStatuse
     /** Early Match claims belong to one account's program. For any other account they are unknown, which holds. */
     claims: async ({ accountId }, licenseIds) => accountId === claimAccountId ? claimStatuses.read({ tenantId: accountId, licenseIds }) : new Map(),
     licensePassIds: async ({ accountId }, licenseIds) => licensePassIds({ tenantId: accountId, licenseIds }),
-    end: ({ session }, command, licenseId) => request(command.path, { method: command.method, accessToken: session.accessToken, timeoutMs: 8_000, captureRetryAfter: true, requireStatus200: true, body: { licenseId } }),
+    end: ({ session }, command, licenseId) => request(command.path, { method: command.method, accessToken: session.accessToken, timeoutMs: 8_000, captureRetryAfter: true, classifyClientError: true, requireStatus200: true, body: { licenseId } }),
     readback: ({ session }, licenseId) => liveData.readLicensePassLease(session, licenseId, { timeoutMs: 8_000, captureRetryAfter: true, requireJsonBody: true, requireLiteralNull: true }),
   });
 }
@@ -58,7 +59,7 @@ export function createFixtureLeaseProvider({ readRoute, now = () => Date.now() }
     };
   };
   return Object.freeze({
-    writable: () => true, survey,
+    writable: () => true, survey, sessionProof: () => null,
     identities: async principal => (await survey(principal)).performance.map(row => ({ id: row.licenseId, isLeased: row.leased })),
     async history(_principal, { licenseId, since, until }) {
       const rows = [];

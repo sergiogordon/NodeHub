@@ -16,6 +16,7 @@ const REASONS: Record<string, string> = {
   provider_refused: "uNetwork refused to end it",
   lease_still_present: "Still leased afterwards",
   readback_failed: "Couldn’t be checked afterwards",
+  outcome_unclear: "No clear answer from uNetwork",
   interrupted: "Interrupted while ending",
 };
 const ENDED: Partial<Record<AgentAction["state"], string>> = {

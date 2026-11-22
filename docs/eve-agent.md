@@ -118,8 +118,10 @@ release a lease. Early Match claims are read from the program's own service, and
 ### Safety
 
 - **One attempt.** Each lease gets one end call, ever, however many approved lists name it; the database enforces
-  it. The one exception is a rate limit (429) with the lease read back unchanged: that call was turned away, so
-  the license waits for its turn again.
+  it. A call turned away before it was tried (429 or 401, lease read back unchanged) waits for its turn again. A
+  timeout, a 5xx or a lost connection may still complete, so it stays `unconfirmed` and blocks every later end.
+- **Live session.** Right before each end the owner's session is checked in memory and, in the same statement that
+  claims the license, in the database, so signing out anywhere stops the next end.
 - **Read back.** After the call the lease is read again. It counts as ended only if that read returns no lease.
   A lease still there, or a read that failed, is `unconfirmed` and is never sent again.
 - **Rechecked live.** Immediately before each end the lease, license row, history, claim status, License Pass

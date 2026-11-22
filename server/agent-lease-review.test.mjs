@@ -44,6 +44,7 @@ async function harness(t, { licenses = {}, reach = 120, config = {} } = {}) {
   };
   const provider = {
     writable: () => hooks.writable !== false,
+    sessionProof: () => hooks.sessionProof ? hooks.sessionProof() : null,
     survey: async () => { calls.survey += 1; return {
       groupsComplete: hooks.groupsComplete !== false,
       performance: [...fleet].map(([licenseId, s]) => ({ licenseId, alias: `Node ${licenseId}`, leased: s.leased, bound: s.bound, flagged: false, groups: s.groups.map(name => ({ id: null, name, licenseCount: null })), uptime7d: s.uptime7d, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: s.earned30d, upsAllMicros: s.lifetime })),
@@ -271,7 +272,8 @@ test("anything that changed since the report is left alone", async t => {
 test("if the first end cannot be confirmed, nothing else is sent", async t => {
   for (const [name, setup, state] of [
     ["still there", h => { h.hooks.end = () => {}; }, "unconfirmed"],
-    ["refused", h => { h.hooks.end = () => { throw Object.assign(new Error("400"), { status: 400 }); }; }, "failed"],
+    ["refused", h => { h.hooks.end = () => { throw Object.assign(new Error("400"), { code: "PROVIDER_HTTP_400", status: 502 }); }; }, "failed"],
+    ["unclear", h => { h.hooks.end = () => { throw Object.assign(new Error("504"), { code: "PROVIDER_TIMEOUT", status: 504 }); }; }, "unconfirmed"],
     ["read-back lost", h => { h.hooks.readback = () => { throw new Error("offline"); }; }, "unconfirmed"],
   ]) {
     const h = await harness(t, { licenses: { a: {}, b: {}, c: {} } });
@@ -551,4 +553,52 @@ test("without the agent's ledger the Grok path cannot dispatch", async t => {
   const grok = await grokPath(h, h.owners.alice);
   await h.db.prepare("DROP TABLE agent_lease_attempts").run();
   await assert.rejects(grok.claim("a"));
+});
+
+test("an end whose answer is unclear stays unresolved, so no other list can send it again", async t => {
+  for (const code of ["PROVIDER_TIMEOUT", "PROVIDER_HTTP_504", "PROVIDER_HTTP_500", "PROVIDER_HTTP_409", "PROVIDER_HTTP_408", "PROVIDER_NETWORK_ERROR", "PROVIDER_UNEXPECTED_STATUS", undefined]) {
+    const h = await harness(t, { licenses: { a: {} } });
+    const done = await h.review(h.owners.alice);
+    const one = await h.prepare(h.owners.alice, done.reviewId), two = await h.prepare(h.owners.alice, done.reviewId);
+    h.hooks.end = () => { throw Object.assign(new Error("unclear"), { code, status: 502 }); };
+    const first = await h.execute(h.owners.alice, one);
+    assert.deepEqual([first.counts.unconfirmed, first.reasons[0].reason], [1, "outcome_unclear"], String(code));
+    h.hooks.end = null;
+    const second = await h.execute(h.owners.alice, two);
+    assert.deepEqual([second.counts.skipped, h.calls.end.length], [1, 1], String(code));
+    assert.equal(await (await grokPath(h, h.owners.alice)).claim("a"), false, "nor can the Grok path");
+  }
+});
+
+test("an end refused outright is a failure; one refused for a lost session waits", async t => {
+  const h = await harness(t, { licenses: { a: {} } });
+  const done = await h.review(h.owners.alice);
+  const action = await h.prepare(h.owners.alice, done.reviewId);
+  h.hooks.end = () => { throw Object.assign(new Error("401"), { code: "PROVIDER_HTTP_401", status: 401 }); };
+  const paused = await h.execute(h.owners.alice, action);
+  assert.deepEqual([paused.pause, paused.counts.queued, paused.done], ["session_unavailable", 1, false]);
+  h.hooks.end = null;
+  assert.equal((await h.execute(h.owners.alice, action)).counts.revoked, 1);
+});
+
+test("signing out during a step stops the next end, on this instance or another", async t => {
+  const h = await harness(t, { licenses: { a: { checkinDays: 300 }, b: { checkinDays: 200 } } });
+  const { accountId, subjectId } = h.owners.alice;
+  const wallet = (await h.db.prepare("SELECT wallet_address FROM accounts WHERE id = ?").bind(accountId).first()).wallet_address;
+  const columns = (await h.db.prepare("SELECT name, type, \"notnull\" AS required, dflt_value FROM pragma_table_info('sessions')").all()).results;
+  const known = { id: "s".repeat(43), account_id: accountId, unetwork_subject: subjectId, wallet_address: wallet, expires_at: h.clock.ms + DAY, access_expires_at: h.clock.ms + DAY };
+  const names = columns.filter(column => Object.hasOwn(known, column.name) || Number(column.required) && column.dflt_value === null).map(column => column.name);
+  const organization = (await h.db.prepare("SELECT id FROM organizations LIMIT 1").first())?.id ?? null;
+  const value = name => known[name] ?? (name === "organization_id" ? organization : columns.find(column => column.name === name).type === "INTEGER" ? h.clock.ms : name === "origin" ? "https://manage.unetworknodes.io" : "sealed");
+  await h.db.prepare("PRAGMA foreign_keys = OFF").run();
+  await h.db.prepare(`INSERT INTO sessions (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`).bind(...names.map(value)).run();
+  const done = await h.review(h.owners.alice);
+  const action = await h.prepare(h.owners.alice, done.reviewId);
+  h.hooks.sessionProof = () => ({ id: known.id });
+  h.hooks.end = async id => { h.fleet.get(id).lease = null; await h.db.prepare("DELETE FROM sessions").run(); };
+  const elsewhere = await h.service.runStep(h.owners.alice, action, { assertCurrent: async () => {} });
+  assert.deepEqual([h.calls.end, elsewhere.counts.revoked, elsewhere.counts.queued, elsewhere.done], [["a"], 1, 1, false], "signed out on another instance");
+  h.hooks.sessionProof = () => { throw Object.assign(new Error("out"), { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 }); };
+  const here = await h.service.runStep(h.owners.alice, action, { assertCurrent: async () => {} });
+  assert.deepEqual([h.calls.end.length, here.counts.queued, here.done], [1, 1, false], "signed out on this one");
 });

@@ -4863,6 +4863,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       claimStatuses: createCcvClaimStatusResolver({ env, fetchImpl: upstreamFetch, now, bulk: true, timeoutMs: 15_000 }),
       claimAccountId: grokBroadcastConfig.allowedTenantId,
       licensePassIds: createD1GrokStaleRevokeStore({ db: agentDatabase }).licensePassLicenseIds,
+      sessionProof: (accountId, session) => walletSessions.tenantSessionProof(accountId, session),
       writable: env.UNETWORK_LIVE_MUTATIONS === "1",
     }),
   }) : null;

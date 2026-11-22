@@ -34,6 +34,9 @@ const pauseMs = value => Math.min(PAUSE_MAX_MS, Math.max(1000, Number(value) || 
 const READ = Object.freeze({ captureRetryAfter: true, timeoutMs: READ_TIMEOUT_MS });
 const fail = (code, status = 400, field) => Object.assign(new ProviderError(code, status), field ? { field } : {});
 const sha256 = value => createHash("sha256").update(value).digest("hex");
+/** Answers that prove the end was turned away. Anything else may still complete. */
+const REFUSED = /^PROVIDER_HTTP_(400|403|404|422)$/;
+const signedOut = error => error?.code === "PROVIDER_HTTP_401";
 const limited = error => error?.status === 429 || error?.code === "PROVIDER_HTTP_429";
 const iso = ms => ms === null || ms === undefined ? null : new Date(ms).toISOString();
 export const setDigest = items => sha256(items.map(item => `${item.licenseId}:${item.leaseRef}`).join("\n"));
@@ -437,9 +440,14 @@ export function createLeaseReview({ config, store, provider, refKey, audit = () 
         continue;
       }
       await assertCurrent();
+      // The owner's session must still be live, in memory here and in the database in the claim itself.
+      let sessionProof;
+      try { sessionProof = provider.sessionProof(principal); }
+      catch (error) { if (error?.code === "PROVIDER_SESSION_UNAVAILABLE") return { retryAfterMs: 1500 }; throw error; }
       // The row lands before the provider is called. Without it, nothing is sent.
-      const claimed = await store.beginDispatch({ actionId, seq: item.seq, lockId });
-      if (claimed === "lost") return {};
+      const claimed = await store.beginDispatch({ actionId, seq: item.seq, lockId, sessionProof, ...scope });
+      // Stopped, taken over, or the session ended. The next step finds out which.
+      if (claimed === "lost") return { retryAfterMs: 1500 };
       if (claimed === "conflict") { await store.settleAttempt({ actionId, seq: item.seq, from: "queued", state: "skipped", reason: "prior_attempt_unresolved" }); continue; }
       lastEndAt = now();
       let sendError = null;
@@ -449,8 +457,11 @@ export function createLeaseReview({ config, store, provider, refKey, audit = () 
         const after = await provider.readback(principal, item.licenseId);
         if (after === null) state = "revoked";
         else if (sendError && leaseRefFor(refKey, principal.accountId, after?.leaseCode) === item.leaseRef) {
-          // Turned away for speed and the lease is untouched: this one was never tried. Anything else stays a failure.
-          state = limited(sendError) ? "queued" : "failed"; reason = limited(sendError) ? null : "provider_refused";
+          // Turned away before it was tried: it waits its turn. Refused outright: failed.
+          // A timeout, a 5xx or a lost connection may still end the lease later, so
+          // it stays unresolved and nothing sends a second end.
+          state = limited(sendError) || signedOut(sendError) ? "queued" : REFUSED.test(sendError.code ?? "") ? "failed" : "unconfirmed";
+          reason = state === "failed" ? "provider_refused" : state === "unconfirmed" ? "outcome_unclear" : null;
         }
         else { state = "unconfirmed"; reason = "lease_still_present"; }
       } catch { state = "unconfirmed"; reason = "readback_failed"; }
@@ -459,7 +470,7 @@ export function createLeaseReview({ config, store, provider, refKey, audit = () 
       const trip = await tripped(actionId);
       if (trip) return halt(trip);
       if (limited(sendError)) return { retryAfterMs: pauseMs(sendError.retryAfterMs), pause: "rate_limited" };
-      if (sendError?.status === 401) return { pause: "session_unavailable" };
+      if (signedOut(sendError)) return { pause: "session_unavailable" };
       if (!await running()) return {};
     }
     return {};
