@@ -1330,7 +1330,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-search-field { position: relative; min-width: 160px; max-width: 280px; flex: 1 1 180px; }
 .license-search-field .ui-field { width: 100%; min-height: 32px; height: 32px; padding-left: 30px; text-align: left; }
 .license-search-icon { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); color: var(--text-subtle); font-size: var(--type-heading); line-height: 1; pointer-events: none; }
-.license-sort-field { display: inline-flex; min-width: 200px; max-width: 240px; flex: 0 0 210px; flex-direction: column; gap: 5px; color: var(--text-subtle); font-size: var(--type-caption); font-weight: 600; }
+.license-sort-field { display: inline-flex; min-width: 200px; max-width: 240px; flex: 0 0 222px; flex-direction: column; gap: 5px; color: var(--text-subtle); font-size: var(--type-caption); font-weight: 600; }
 .license-filter-break { display: none; }
 .license-rail { container-type: inline-size; }
 @container (max-width: 1040px) {
@@ -1382,7 +1382,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
    takes the vertical and horizontal overflow, and `overscroll-behavior` keeps
    a wheel gesture inside the frame at its ends. */
 .license-table-wrap { max-height: min(calc(100dvh - 250px), 820px); overflow: auto; overscroll-behavior: contain; margin-top: 4px; border-bottom: 1px solid var(--border-soft); background: transparent; }
-.license-table-wrap.is-virtualized .license-row { min-height: 48px; height: 48px; }
+.license-table-wrap.is-virtualized .license-row { min-height: var(--license-row-height); height: var(--license-row-height); }
 .license-virtual-spacer { min-width: 900px; pointer-events: none; }
 .license-table-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .license-grid { display: grid; grid-template-columns: 40px minmax(240px, 1.6fr) 140px 128px 122px 132px 172px 84px; min-width: 1058px; align-items: stretch; }
@@ -1395,7 +1395,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-sort-button:hover { color: var(--text-strong); }
 /* Rows render lazily but keep their measured height, so five thousand of them
    stay scrollable without the scrollbar shifting on every paint. */
-.license-row { min-height: 48px; border-bottom: 1px solid var(--border-soft); background: transparent; content-visibility: auto; contain-intrinsic-size: 0 48px; transition: background-color 150ms ease; }
+.license-row { min-height: var(--license-row-height, 58px); border-bottom: 1px solid var(--border-soft); background: transparent; content-visibility: auto; contain-intrinsic-size: 0 var(--license-row-height, 58px); transition: background-color 150ms ease; }
 .license-row:last-child { border-bottom: 0; }
 .license-row:hover, .license-row.is-selected { background: var(--surface-hover); }
 .license-cell { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 6px 8px; font-size: var(--type-caption); }
@@ -1408,10 +1408,10 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-section-note.is-alert { border-left: 2px solid var(--warning); padding-left: 12px; color: var(--text-strong); }
 .license-select-cell { align-items: center; padding-left: 12px; padding-right: 2px; }
 .license-identity-cell { overflow: hidden; }
-.license-identity-button { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; }
+.license-identity-button { display: flex; min-width: 0; max-width: 100%; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; }
 .license-identity-button:hover .license-name { color: var(--accent-strong); }
 .license-name { overflow: hidden; max-width: 100%; color: var(--text-strong); font-size: var(--type-label); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.license-subline, .license-cell-note { overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--type-caption); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.license-subline, .license-cell-note { overflow: hidden; max-width: 100%; color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--type-caption); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .license-cell-note { font-family: var(--font-sans); font-size: var(--type-caption); }
 .license-cell > .status-badge { align-self: flex-start; }
 .license-number-cell { align-items: flex-start; }
@@ -1419,8 +1419,11 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-reward-line { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; min-width: 0; color: var(--text-subtle); font-size: var(--type-caption); line-height: 1.25; white-space: nowrap; }
 .license-reward-line > span { overflow: hidden; text-overflow: ellipsis; }
 .license-reward-line > strong { flex: 0 0 auto; color: var(--text-strong); font-family: var(--font-sans); font-size: var(--type-caption); font-variant-numeric: tabular-nums; font-weight: 500; }
-.license-reward-line.is-total { margin-top: 1px; border-top: 1px solid var(--border-soft); padding-top: 2px; color: var(--text-muted); font-weight: 650; }
-.license-reward-line.is-total > strong { font-weight: 700; }
+.license-reward-line.is-total { margin-top: 1px; border-top: 1px solid var(--border-soft); padding-top: 2px; }
+/* The emphasized line is the value the rows are ranked by. */
+.license-reward-line.is-ranked { color: var(--text-muted); font-weight: 650; }
+.license-reward-line.is-ranked > strong { font-weight: 700; }
+.license-reward-line:not(.is-ranked) > strong { color: var(--text-muted); }
 .license-number { color: var(--text-strong); font-family: var(--font-sans); font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
 .license-unavailable { color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--type-caption); }
 .license-last-seen { color: var(--text-muted); font-size: var(--type-caption); line-height: 1.35; }
@@ -2347,7 +2350,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
    supported destination (License Pass) and no longer shares focused actions. */
 .license-workbench-layout { grid-template-columns: minmax(0, 1fr); }
 .license-workbench-layout > .license-inspector { min-width: 0; }
-.license-grid { grid-template-columns: 40px minmax(220px, 1.7fr) minmax(150px, 1fr) 120px minmax(140px, 1fr) 150px 52px; min-width: 900px; }
+.license-grid { grid-template-columns: 40px minmax(220px, 1.7fr) minmax(150px, 1fr) 136px minmax(140px, 1fr) 150px 52px; min-width: 900px; }
 .license-row.is-focused { background: var(--accent-soft); box-shadow: none; }
 .license-row.is-focused .license-name { color: var(--accent-strong); }
 .license-identity-button[aria-pressed="true"] .license-name { color: var(--accent-strong); }

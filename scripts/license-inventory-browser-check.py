@@ -37,6 +37,7 @@ never a signed-in provider read.
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -255,6 +256,21 @@ def install_routes(page, state, scenario):
         )
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
+    # The 24H view sums allocation rows for the last full UTC day, so the stub
+    # answers that read with the same per-license amounts.
+    def handle_day_rewards(route):
+        stamp = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT12:00:00.000Z")
+        allocations = [
+            {"id": f"allocation-{index}", "taskKey": None, "licenseId": row["licenseId"], "createdAt": stamp, "amountMicros": str(row["ups24hMicros"]), "availableAt": None, "completedAt": stamp}
+            for index, row in enumerate(PERFORMANCE_ROWS)
+        ]
+        body = envelope(
+            "/api/rewards/task-allocations",
+            {"state": "ready", "source": "synthetic-fixture", "allocations": allocations, "page": 1, "pageCount": 1, "totalCount": len(allocations), "truncated": False, "nextPage": None},
+        )
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api/rewards/task-allocations*export=1*", handle_day_rewards)
     page.route("**/api/licenses/inventory*", handle_inventory)
     page.route("**/api/licenses/index*", handle_progress)
     page.route("**/api/statistics/fleet-performance*", handle_performance)
