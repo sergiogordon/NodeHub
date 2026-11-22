@@ -338,6 +338,39 @@ test("the vercel-functions production shape boots the real BFF: config assertion
   await assert.rejects(createVercelRuntimeFromEnv({ processEnv: { ...processEnv, TURSO_DATABASE_URL: "file:/tmp/x.db" }, queueClient: { send: async () => {} }, openDatabase: async () => db, log: () => {} }), /PRODUCTION_LIBSQL_URL_REQUIRED/);
 });
 
+// Production holds the rotated key alone. Each optional feature builds itself at
+// startup, so one that cannot read a key shape takes every route down with it.
+const KEY_SHAPES = {
+  "the rotated key alone, as in production": { NODEHUB_STORAGE_KEY_NEXT: "9c".repeat(32) },
+  "both keys, during a rotation": { NODEHUB_STORAGE_KEY: STORAGE_KEY, NODEHUB_STORAGE_KEY_NEXT: "9c".repeat(32) },
+  "one original key": { NODEHUB_STORAGE_KEY: STORAGE_KEY },
+};
+const TENANT = `acct_${"t".repeat(32)}`;
+const SWITCHES = {
+  NODEHUB_REVIEWED_MESSAGING: "1", NODEHUB_ACCOUNT_SETTINGS_ENABLED: "1", NODEHUB_PUBLIC_DEMO: "1", SUPPORT_ASSIST_SELF_SERVICE: "1", SUPPORT_KNOWLEDGE_TEXT_ONLY: "1",
+  NODEHUB_ULO_REPLY_AUTOMATION: "1", NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: TENANT, NODEHUB_GROK_BROADCASTS: "1", NODEHUB_GROK_BROADCAST_TENANT_ID: TENANT, NODEHUB_GROK_LEASE_EXTEND: "1",
+  NODEHUB_GROK_BOT_HMAC_SECRET: "g".repeat(48), CCV_NODEHUB_CLAIM_STATUS_SECRET: "h".repeat(48), UNETWORK_LIVE_MUTATIONS: "1",
+  NODEHUB_AGENT_ENABLED: "1", NODEHUB_AGENT_WRITES: "1", NODEHUB_AGENT_TENANT_IDS: TENANT, NODEHUB_AGENT_URL: "https://agent.nodehub.example",
+  NODEHUB_AGENT_OIDC_TEAM: "team-slug", NODEHUB_AGENT_OIDC_TEAM_ID: "team_abcdefgh1234", NODEHUB_AGENT_PROJECT_ID: "prj_abcdefgh1234", NODEHUB_AGENT_PROJECT_NAME: "agent",
+};
+const OPTIONAL = { "switched off": {}, "switched on": { NODEHUB_AGENT_LEASE_REVIEW: "1", NODEHUB_AGENT_LEASE_REVOKE: "1", NODEHUB_DRAFTS_GATEWAY_ENABLED: "1", NODEHUB_DRAFTS_GATEWAY_TENANT_IDS: TENANT, GROK_STALE_REVOKE_EXECUTE_ENABLED: "1" } };
+for (const [shape, keys] of Object.entries(KEY_SHAPES)) for (const [label, optional] of Object.entries(OPTIONAL)) {
+  test(`production's switches boot and answer with ${shape}, unreleased features ${label}`, async (t) => {
+    const db = await openLibsqlD1({ url: ":memory:" });
+    t.after(() => db.close());
+    await db.exec(readMigrationSql());
+    const origin = "https://manage.nodehub.example";
+    const runtime = await createVercelRuntimeFromEnv({
+      processEnv: { NODE_ENV: "production", BFF_MODE: "live", NODEHUB_DEPLOYMENT: "vercel-functions", UNETWORK_ALLOWED_ORIGINS: origin, TURSO_DATABASE_URL: "libsql://nodehub-example.turso.io", TURSO_AUTH_TOKEN: "synthetic-libsql-token", CRON_SECRET, ...keys, ...SWITCHES, ...optional },
+      queueClient: { send: async () => {} }, openDatabase: async () => db, log: () => {},
+    });
+    assert.notEqual(runtime.agentGateway, null);
+    for (const [path, status] of [["/api/health", 200], ["/api/account/status", 401], ["/api/agent/status", 200], [`/api/agent/lease-reviews/${"a".repeat(32)}`, 401]]) {
+      assert.equal((await runtime.fetch(new Request(origin + path, { headers: { origin } }))).status, status, path);
+    }
+  });
+}
+
 test("a real wallet sign-in through the Vercel runtime persists to libSQL and survives a fresh runtime", async (t) => {
   const db = await openLibsqlD1({ url: ":memory:" });
   t.after(() => db.close());

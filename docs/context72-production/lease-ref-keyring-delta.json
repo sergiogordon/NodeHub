@@ -1,0 +1,26 @@
+{
+  "baselineSource": "4e1fd573d3e6a2ebcc95b68f13a12fc8e7e83adf",
+  "purpose": "Lease references derive their key from either storage key shape. The rotation keyring production runs on no longer stops the API at startup.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/agent/lease-store.mjs",
+    "server/bff.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/agent/lease-store.mjs": {
+        "before": "b55bfcae2970e0c14514618cce2d2c43c53933a3209637d0223f1deb5549fc2b",
+        "after": "2d67a2abdaeef3e767f659f3f89e80308c8e59bf69e95c46c46301c5b6553772"
+      },
+      "server/bff.mjs": {
+        "before": "435a9158177fa2ab4d845fcbbabecc68c398290e7dd4393c33229663dbde7e03",
+        "after": "732b98b9fc2500f4e8f9915ec716d8f14fee6c486ab8ce442c1fa4152990df42"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {}
+  }
+}

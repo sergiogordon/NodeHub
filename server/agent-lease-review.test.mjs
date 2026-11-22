@@ -636,3 +636,14 @@ test("a session or owner that changed between the recheck and the end sends noth
   h.hooks.sessionProof = () => ({ id });
   assert.equal((await h.execute(h.owners.alice, action)).counts.revoked, 1);
 });
+
+test("a lease reference is the same before, during and after a storage key rotation", async () => {
+  const { leaseRefKey } = await import("./agent/lease-store.mjs");
+  const { createStorageKeyring } = await import("./storage/cloudflare-crypto.mjs");
+  const oldKey = "1a".repeat(32), newKey = "2b".repeat(32);
+  const alone = leaseRefKey(createStorageKeyring({ next: newKey })), rotating = leaseRefKey(createStorageKeyring({ current: oldKey, next: newKey }));
+  assert.deepEqual(alone, rotating);
+  assert.deepEqual(alone, leaseRefKey(newKey));
+  assert.notDeepEqual(alone, leaseRefKey(oldKey));
+  for (const bad of [undefined, null, {}, "", "short"]) assert.throws(() => leaseRefKey(bad), /STORAGE_KEY_INVALID/);
+});

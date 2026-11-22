@@ -13,7 +13,7 @@ import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage }
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
 import { createD1DashboardLayoutStore } from "./storage/d1-dashboard-layout-store.mjs";
-import { randomBytes, randomUUID, createHash, createHmac } from "node:crypto";
+import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
 import { authenticatedReadsFixture as authenticatedFixture, bridgeConfigFixture as bridgeFixture, kycCountriesFixture } from "./fixtures.mjs";
@@ -34,7 +34,7 @@ import { createAgentServiceVerifier } from "./agent/oidc.mjs";
 import { createAgentService } from "./agent/service.mjs";
 import { createFixtureLeaseProvider, createLeaseProvider, LEASE_SURVEY_PATHS } from "./agent/lease-provider.mjs";
 import { createLeaseReview } from "./agent/lease-review.mjs";
-import { createAgentLeaseStore } from "./agent/lease-store.mjs";
+import { createAgentLeaseStore, leaseRefKey } from "./agent/lease-store.mjs";
 import { AGENT_ROUTE_PREFIX, createFixtureAgentMessaging, createInternalReader, handleAgentRoute } from "./agent/routes.mjs";
 import { createD1AgentStore, createMemoryAgentStore } from "./agent/store.mjs";
 import { polishUloReplyDraft } from "./ulo-reply-style.mjs";
@@ -4864,7 +4864,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const agentLeases = agentDatabase && agentConfig.enabled ? createLeaseReview({
     config: agentConfig,
     store: createAgentLeaseStore({ db: agentDatabase }),
-    refKey: createHmac("sha256", requireStorageKey(env)).update("nodehub/agent/lease-ref/v1", "utf8").digest(),
+    refKey: leaseRefKey(requireStorageKey(env)),
     audit: (eventType, accountId, metadata) => auditLog.record({ eventType, accountId, metadata }),
     provider: agentDemoEnabled ? createFixtureLeaseProvider({ readRoute: readAgentRoute }) : createLeaseProvider({
       readRoute: readAgentRoute,
