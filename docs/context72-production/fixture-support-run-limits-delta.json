@@ -1,0 +1,20 @@
+{
+  "baselineSource": "8e7addccf1de62221acd8688bf2ea6af167406e6",
+  "purpose": "Synthetic fixture support runs use the fixed pilot limits instead of the plan-based limits, which need a billing tenant a fixture session does not have, and no longer read live license metrics with a synthetic token. Live runs keep both. A public demo visitor cannot create or read support runs unless SUPPORT_ASSIST_FIXTURE_RUNS is on.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "e8be81b7b5eb3b0f59a7f63d2f1cfc171da4780eabb2ce3b0abd8251e93a276a",
+        "after": "1b1cb835d3b741ff3982a18b2f1b6d6c42170a0c4a54049175d6be3c9b8cdb58"
+      }
+    }
+  }
+}

@@ -2222,7 +2222,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   };
   const fixtureSupportRuns = createSupportRuns({
     ...runDependencies,
-    brain: wrapBrainWithSupportReplyStyle(fixtureRunBrain, { loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics }),
+    // A fixture session has no billing tenant, so its runs use the fixed pilot
+    // limits, and it never reads live license metrics with its synthetic token.
+    // Live runs keep both.
+    maxDailyRunsForSession: null,
+    maxTenantRunsForSession: null,
+    brain: wrapBrainWithSupportReplyStyle(fixtureRunBrain),
     manualSendEnabled: false,
   });
   const liveMessageAssist = createMessageAssist({
@@ -3960,6 +3965,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (url.search) throw new ProviderError("SUPPORT_RUN_QUERY_INVALID", 400);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
         if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+        // Fixture runs land in the same support-run store as live ones, so an
+        // anonymous demo visitor gets none unless the operator opts in.
+        if (fixtureRequest && env.SUPPORT_ASSIST_FIXTURE_RUNS !== "1") throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
         if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         const session = fixtureRequest
           ? { ...fixtureSession, supportFixture: demoFixture }
