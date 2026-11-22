@@ -158,6 +158,9 @@ reviews an hour per account, and at most 20,000 licenses per review.
 | `NODEHUB_AGENT_LEASE_REVIEW` | `1` allows surveys, checks and reports. Reads only; nothing can be ended. Default off. |
 | `NODEHUB_AGENT_LEASE_REVOKE` | `1` allows preparing, approving and running a revoke. Default off. It also needs `NODEHUB_AGENT_WRITES=1` and `UNETWORK_LIVE_MUTATIONS=1`, and the review switch. |
 
+If the feature cannot be built at startup, it logs `agent_lease_review_unavailable` and stays off; the rest of NodeHub
+is unaffected. Turning a switch off mid-run pauses the list at its next step, and Stop keeps working.
+
 With any of these off the call is refused before a provider is read, and the panel shows no revoke controls.
 
 ### Release and rollback

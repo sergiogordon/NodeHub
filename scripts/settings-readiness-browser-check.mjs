@@ -47,7 +47,7 @@ const report = { evidence: "Local provider simulation through real wallet authen
 try {
   vite = await createViteServer({ configFile: false, cacheDir: `${out}/vite-cache`, plugins: [(await import("@vitejs/plugin-react")).default(), (await import("@tailwindcss/vite")).default()], server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": { target: `http://127.0.0.1:${bff.address().port}`, changeOrigin: false } } } });
   await vite.listen();
-  browser = await chromium.launch({ headless: true, channel: process.env.PW_CHANNEL ?? "chrome" });
+  browser = await chromium.launch({ headless: true, ...(process.env.PW_EXECUTABLE_PATH ? { executablePath: process.env.PW_EXECUTABLE_PATH } : { channel: process.env.PW_CHANNEL ?? "chrome" }) });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", colorScheme: "dark" });
   await context.addInitScript(address => { window.localStorage.setItem("nodehub-theme", "dark"); window.ethereum = { request: async ({ method }) => method === "eth_chainId" ? "0x1" : method === "eth_accounts" ? [address] : null }; }, account.address);
   const challengeResponse = await context.request.post(origin + "/api/auth/challenge", { headers: { origin }, data: { address: account.address, chainId: 1 } });
@@ -154,7 +154,7 @@ try {
       report.layouts.push({ theme, width, ...geometry });
     }
   }
-  await page.locator(".settings-workspace").screenshot({ path: `${out}/lease-preferences-review.png` });
+  await page.locator(".settings-workspace").filter({ has: page.getByText("Lease preferences", { exact: true }) }).screenshot({ path: `${out}/lease-preferences-review.png` });
   await page.goto(origin + "/");
   await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
   assert.equal(await page.locator(".landing-capture").count(), 0, "Real signed-in home never shows synthetic marketing captures");

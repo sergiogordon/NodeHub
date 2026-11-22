@@ -37,6 +37,8 @@ never a signed-in provider read.
 
 import json
 import os
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -255,6 +257,21 @@ def install_routes(page, state, scenario):
         )
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
+    # The 24H view sums allocation rows for the last full UTC day, so the stub
+    # answers that read with the same per-license amounts.
+    def handle_day_rewards(route):
+        stamp = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT12:00:00.000Z")
+        allocations = [
+            {"id": f"allocation-{index}", "taskKey": None, "licenseId": row["licenseId"], "createdAt": stamp, "amountMicros": str(row["ups24hMicros"]), "availableAt": None, "completedAt": stamp}
+            for index, row in enumerate(PERFORMANCE_ROWS)
+        ]
+        body = envelope(
+            "/api/rewards/task-allocations",
+            {"state": "ready", "source": "synthetic-fixture", "allocations": allocations, "page": 1, "pageCount": 1, "totalCount": len(allocations), "truncated": False, "nextPage": None},
+        )
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api/rewards/task-allocations*export=1*", handle_day_rewards)
     page.route("**/api/licenses/inventory*", handle_inventory)
     page.route("**/api/licenses/index*", handle_progress)
     page.route("**/api/statistics/fleet-performance*", handle_performance)
@@ -531,10 +548,10 @@ def verify_reward_share_views(page, width, report, state, errors):
     essential_cookies = page.get_by_role("button", name="Continue with essential cookies")
     if essential_cookies.count():
         essential_cookies.click()
-    load_scan = page.get_by_role("button", name="Load full fleet rewards")
-    refresh_scan = page.get_by_role("button", name="Refresh full fleet")
-    (refresh_scan if refresh_scan.count() else load_scan).click()
-    expect(page.get_by_text("Full fleet · received", exact=False)).to_be_visible(timeout=30000)
+    # The scan control is an icon button whose title states the received report.
+    refresh_scan = page.get_by_role("button", name="Refresh fleet scan", exact=True)
+    refresh_scan.click()
+    expect(refresh_scan).to_have_attribute("title", re.compile(r"^Full fleet · received "), timeout=30000)
     set_search(page, alias_for(0))
     expect(page.get_by_text("1 of 5,005 licenses shown", exact=False)).to_be_visible(timeout=10000)
     row = page.locator('[aria-label="License inventory table"] [role="row"][aria-rowindex="2"]')

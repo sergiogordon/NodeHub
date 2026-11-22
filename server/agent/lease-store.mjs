@@ -4,7 +4,9 @@
  * indistinguishable from a missing one. Writes are awaited directly: a revoke
  * is never sent before the row that records it has landed.
  */
+import { createHmac } from "node:crypto";
 import { ProviderError } from "../provider-http.mjs";
+import { isStorageKeyring, resolveStorageKey } from "../storage/cloudflare-crypto.mjs";
 
 const unavailable = () => new ProviderError("AGENT_STORAGE_UNAVAILABLE", 503);
 const CHUNK = 40;
@@ -18,6 +20,16 @@ const reviewView = row => row ? Object.freeze({
 }) : null;
 const itemView = row => Object.freeze({ licenseId: row.license_id, selected: Number(row.selected) === 1, verdict: row.verdict ?? null, leaseRef: row.lease_ref ?? null, evidence: JSON.parse(row.evidence) });
 const attemptView = row => Object.freeze({ seq: Number(row.seq), licenseId: row.license_id, leaseRef: row.lease_ref, state: row.state, reason: row.reason ?? null, updatedAt: Number(row.updated_at) });
+
+/**
+ * The key for `lease_ref`. A deployment holds either one storage key or a
+ * rotation keyring, and during a rotation everything new is bound to the new
+ * key. A reference therefore stays the same once that key is the only one.
+ */
+export function leaseRefKey(storageKey) {
+  const material = resolveStorageKey(storageKey);
+  return createHmac("sha256", isStorageKeyring(material) ? material.v2 : material).update("nodehub/agent/lease-ref/v1", "utf8").digest();
+}
 
 export function createAgentLeaseStore({ db, now = () => Date.now() } = {}) {
   if (!db?.prepare) throw unavailable();
