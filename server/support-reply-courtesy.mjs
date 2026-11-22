@@ -17,6 +17,8 @@ export const SUPPORT_COURTESY_PHRASES = Object.freeze([
   "I hear you", "I understand why this is frustrating",
   "Let me know if you have any questions", "Let me know if you have any other questions",
   "Let me know if you need anything else",
+  "I hope this helps", "I hope these steps help", "I'm sorry for the trouble",
+  "I understand how frustrating that can be",
   "Regards", "Best", "Kind regards",
 ]);
 const courtesy = new Set(SUPPORT_COURTESY_PHRASES.map(value => normalizeClaimText(value).toLowerCase()));

@@ -8,7 +8,7 @@ import { createInMemorySupportBrainStore } from "./support-brain.mjs";
 
 const TENANT = `acct_${"b".repeat(32)}`;
 const ON = { NODEHUB_DRAFTS_GATEWAY_ENABLED: "1", NODEHUB_DRAFTS_GATEWAY_TENANT_IDS: ` ${TENANT}, not-an-account ` };
-const HAIKU = "anthropic/claude-haiku-5.5";
+const HAIKU = "anthropic/claude-haiku-5.5", LUNA = "openai/gpt-6-luna";
 const packet = { latestMessage: { id: "m1", body: "Why are rewards low?" }, transcript: [{ id: "m1", role: "ulo", body: "Why are rewards low?" }], policies: [{ policyId: "low-rewards", version: "1", content: "No guaranteed rewards." }], evidence: [], examples: [], context: {}, classification: { intent: "rewards" } };
 const answer = { replyNeeded: true, intent: "low_rewards", issueSummary: "Low rewards", customerDraft: "Thanks for the update.", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [], claimSupport: [], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } };
 const completed = value => Response.json({ status: "completed", usage: { input_tokens: 900, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] });
@@ -17,7 +17,7 @@ const gateway = (model = HAIKU, token = async () => "oidc") => ({ model, token }
 test("configuration is off by default and accepts only listed accounts and known models", () => {
   assert.equal(gatewayDraftConfigFromEnv({}).enabled, false);
   const config = gatewayDraftConfigFromEnv(ON);
-  assert.equal(config.enabled, true); assert.equal(config.model, HAIKU); assert.deepEqual([...config.tenants], [TENANT]);
+  assert.equal(config.enabled, true); assert.equal(config.model, LUNA); assert.deepEqual([...config.tenants], [TENANT]);
   assert.equal(gatewayDraftConfigFromEnv({ ...ON, NODEHUB_DRAFTS_GATEWAY_MODEL: "constructor" }).enabled, false);
 });
 
@@ -27,7 +27,7 @@ test("listed accounts use the gateway and everyone else keeps their own settings
   const build = token => createDraftSettings({ config: gatewayDraftConfigFromEnv(ON), token, lunaSettings, assertOwner: session => { if (session.subjectId !== "owner") throw Object.assign(new Error("LUNA_OWNER_REQUIRED"), { code: "LUNA_OWNER_REQUIRED" }); } });
   const settings = build(async () => "oidc"), owner = { tenantId: TENANT, subjectId: "owner" };
   const runtime = await settings.runtime(owner);
-  assert.equal(runtime.revision, gatewayDraftRevision(HAIKU)); assert.equal(runtime.apiKey, null); assert.equal(runtime.gateway.model, HAIKU);
+  assert.equal(runtime.revision, gatewayDraftRevision(LUNA)); assert.equal(runtime.apiKey, null); assert.equal(runtime.gateway.model, LUNA);
   assert.equal(await settings.enabled(owner), true); assert.equal(calls.length, 0);
   await assert.rejects(settings.runtime(owner, "another-revision"), { code: "LUNA_SETTINGS_CHANGED" });
   const member = { tenantId: TENANT, subjectId: "member" };
@@ -38,7 +38,7 @@ test("listed accounts use the gateway and everyone else keeps their own settings
 });
 
 test("a gateway request asks for zero retention, reads a fresh token and never counts tokens or calls OpenAI", async () => {
-  for (const [model, { strictSchema }] of Object.entries(GATEWAY_DRAFT_MODELS)) {
+  for (const [model, { strictSchema, reasoning }] of Object.entries(GATEWAY_DRAFT_MODELS)) {
     const sent = []; let tokens = 0;
     const result = await createOpenAIResponsesProvider({ gateway: gateway(model, async () => `oidc-${++tokens}`), fetchImpl: async (url, options) => { sent.push({ url, options, body: JSON.parse(options.body) }); return completed(answer); } }).generate(packet);
     assert.equal(result.draft, "Thanks for the update.", result.errorCode); assert.equal(sent.length, 2);
@@ -46,6 +46,8 @@ test("a gateway request asks for zero retention, reads a fresh token and never c
       assert.equal(url, GATEWAY_RESPONSES_URL); assert.equal(options.redirect, "manual"); assert.equal(options.headers.authorization, `Bearer oidc-${index + 1}`);
       assert.equal(body.model, model); assert.equal(body.store, false); assert.equal(body.service_tier, undefined); assert.equal(body.tools, undefined);
       assert.deepEqual(body.providerOptions, { gateway: { zeroDataRetention: true, tags: ["nodehub-drafts"] } });
+      assert.deepEqual(body.reasoning, { effort: reasoning });
+      assert.equal(body.text.format.schema.properties.claimSupport.items.properties.sourceIds.minItems, 1);
       assert.equal(/"(pattern|maxItems)"/.test(JSON.stringify(body.text.format.schema)), strictSchema);
       assert.deepEqual(body.text.format.schema.properties.usedPolicyIds.items.enum, ["low-rewards"]);
     }
