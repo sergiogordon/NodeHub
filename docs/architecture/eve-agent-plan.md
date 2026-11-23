@@ -8,7 +8,7 @@ NodeHub UI on desktop or phone.
 
 ## The short version
 
-1. Run the agent as its **own Vercel project, `nodehub-agent`**, from this repository. Serve it at
+1. Run the agent as its **own Vercel project, `nodehub-agent`**, first from this repository (it has since moved to the private `nodehub-agent` repository). Serve it at
    `manage.unetworknodes.io/eve/v1/*` through a small authenticated gateway route in NodeHub.
 2. The agent never gets a cookie, uNetwork token, database token or storage key. It calls a
    **new, narrow `/api/agent/v1` API** on NodeHub, authenticated with Vercel OIDC. NodeHub keeps
