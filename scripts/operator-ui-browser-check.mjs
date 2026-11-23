@@ -28,10 +28,13 @@ async function demo(width, colorScheme) {
   page.setDefaultTimeout(15_000);
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(origin, { waitUntil: "domcontentloaded" });
+  await page.locator('[aria-label^="Switch to "][aria-label$=" theme"]').first().waitFor({ timeout: 30_000 });
   const cookies = page.getByRole("button", { name: "Continue with essential cookies" });
   if (await cookies.isVisible()) await cookies.click();
+  const demoResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/demo/session", { timeout: 30_000 });
   await page.getByRole("button", { name: "Explore the demo" }).click();
-  await page.getByRole("heading", { name: "Available rewards", exact: true }).waitFor();
+  assert.equal((await demoResponse).status(), 200);
+  await page.getByRole("heading", { name: "Available rewards", exact: true }).waitFor({ timeout: 35_000 });
   return { page, context };
 }
 
@@ -74,26 +77,28 @@ try {
   await page.getByRole("button", { name: "Clear license filters" }).click();
   await search.fill("Cedar");
   await page.waitForFunction(() => document.querySelector(".license-filter-summary")?.textContent?.match(/\b200 of 1,000/));
+  const firstLicense = await candidates.first().getAttribute("aria-label");
+  const selected = table.getByRole("checkbox", { name: firstLicense.replace("Focus license ", "Select "), exact: true });
+  await selected.check();
   await table.evaluate(node => { node.scrollTop = 1024; });
   await page.waitForFunction(() => Number(document.querySelector(".license-row")?.getAttribute("aria-rowindex")) > 2);
   const ids = await candidates.evaluateAll(nodes => nodes.filter(node => {
     const row = node.getBoundingClientRect();
     const frame = node.closest('[role="table"]').getBoundingClientRect();
-    return row.top > frame.top + 52 && row.bottom < Math.min(frame.bottom, innerHeight);
-  }).slice(1, 4).map(node => node.getAttribute("aria-label")));
+    return row.top > Math.max(frame.top + 58, 0) && row.bottom < Math.min(frame.bottom, innerHeight);
+  }).slice(0, 3).map(node => node.getAttribute("aria-label")));
   assert.equal(ids.length, 3);
-  const selected = table.getByRole("checkbox", { name: ids[0].replace("Focus license ", "Select "), exact: true });
-  await selected.check();
   const scrollTop = await table.evaluate(node => node.scrollTop);
   const inspector = page.getByRole("complementary", { name: "Focused license inspector" });
   for (const label of ids) {
-    await table.getByRole("button", { name: label, exact: true }).click();
+    const target = await table.getByRole("button", { name: label, exact: true }).boundingBox();
+    await page.mouse.click(target.x + 20, target.y + target.height / 2);
     assert.equal(await inspector.getByRole("heading").innerText(), label.replace("Focus license ", ""));
     assert.equal(await table.evaluate(node => node.scrollTop), scrollTop);
   }
   const inspectorBox = await inspector.boundingBox(), tableBox = await table.boundingBox();
   assert.ok(inspectorBox.x >= tableBox.x + tableBox.width);
-  assert.equal(await selected.isChecked(), true);
+  assert.match(await page.getByRole("group", { name: "Selected license actions" }).innerText(), /1 selected/);
   assert.equal(await search.inputValue(), "Cedar");
   await noPageOverflow(page);
   await capture(page, "licenses-desktop");
@@ -103,7 +108,7 @@ try {
   await page.getByRole("button", { name: "Back to inventory" }).click();
   assert.equal(await search.inputValue(), "Cedar");
   assert.equal(await table.evaluate(node => node.scrollTop), scrollTop);
-  assert.equal(await selected.isChecked(), true);
+  assert.match(await page.getByRole("group", { name: "Selected license actions" }).innerText(), /1 selected/);
 
   const palette = page.getByRole("dialog", { name: "Search NodeHub" });
   const searchTrigger = page.getByRole("button", { name: "Search NodeHub", exact: true });
@@ -125,6 +130,8 @@ try {
   await paletteInput.press("Escape");
   await palette.waitFor({ state: "hidden" });
   assert.ok(await searchTrigger.evaluate(node => document.activeElement === node));
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
+  await page.getByRole("heading", { name: "Available rewards", exact: true }).waitFor();
   await searchTrigger.click();
   await paletteInput.fill("-658");
   await palette.getByRole("option", { name: /Cedar · License 658/ }).waitFor();

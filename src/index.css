@@ -1432,6 +1432,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
    takes the vertical and horizontal overflow, and `overscroll-behavior` keeps
    a wheel gesture inside the frame at its ends. */
 .license-table-wrap { max-height: min(calc(100dvh - 250px), 820px); overflow: auto; overscroll-behavior: contain; margin-top: 4px; border-bottom: 1px solid var(--border-soft); background: transparent; }
+.license-table-wrap.is-virtualized { overflow-anchor: none; }
 .license-table-wrap.is-virtualized .license-row { min-height: var(--license-row-height); height: var(--license-row-height); }
 .license-virtual-spacer { min-width: 900px; pointer-events: none; }
 .license-table-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
