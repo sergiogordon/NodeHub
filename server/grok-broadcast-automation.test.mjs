@@ -271,6 +271,7 @@ function createMassTransport({ getRows, body = BODY, sendError = null, verify = 
     calls.push({ path, method: options?.method, body: options?.body });
     if (String(path).includes("messaging_send_message")) throw new Error("broadcast must not use 1:1 send");
     if (String(path).includes("messaging_conversations_list")) {
+      if (String(path).includes("&id=gt.")) return [];
       if (conversationError) throw conversationError;
       const verifying = phase === "verify";
       phase = "pre";

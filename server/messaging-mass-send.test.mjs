@@ -88,52 +88,66 @@ test("planning keeps a failed lease and an already delivered row out of the chun
   assert.deepEqual(planned.remaining.map(row => row.licenseId), ["lic-3"]);
 });
 
-test("a 3500-row conversations read above 1MB is accepted only by the mass read", async () => {
+test("PROVIDER_RESPONSE_TOO_LARGE on broadcast send: the conversations read is paged and asks only for the delivery columns", async () => {
   const rows = Array.from({ length: 3500 }, (_, index) => ({
     id: `conv-${String(index).padStart(4, "0")}`,
     licenseId: `lic-${String(index).padStart(4, "0")}`,
-    lastMessageBody: "m".repeat(400),
-    lastMessageAt: "2026-10-20T00:10:38.986Z",
+    licenseAlias: "a".repeat(200),
+    lastMessageBody: "m".repeat(2500),
+    lastMessageAt: "2026-11-23T23:41:56.459Z",
   }));
-  const payload = JSON.stringify(rows);
-  const bytes = Buffer.byteLength(payload);
-  assert.ok(bytes > 1024 * 1024, `expected a 3500-row body above 1MB, got ${bytes}`);
-  assert.ok(bytes < PROVIDER_RESPONSE_BYTE_CEILING, `expected the fixture under the ceiling, got ${bytes}`);
-  assert.equal(MASS_AUDIENCE_READ_MAX_BYTES, PROVIDER_RESPONSE_BYTE_CEILING);
+  assert.ok(Buffer.byteLength(JSON.stringify(rows)) > PROVIDER_RESPONSE_BYTE_CEILING, "the unpaged list must exceed the ceiling");
   const seen = [];
   const request = createProviderHttp({
     maxBytes: 1024 * 1024,
     fetchImpl: async (url, init) => {
-      seen.push({ url, timeout: init.signal });
-      return new Response(payload, { headers: { "content-type": "application/json" } });
+      const parsed = new URL(url);
+      seen.push({ search: parsed.search, timeout: init.signal, body: JSON.parse(init.body) });
+      const select = parsed.searchParams.get("select")?.split(",");
+      const after = parsed.searchParams.get("id")?.replace(/^gt\./, "") ?? null;
+      const limit = Number(parsed.searchParams.get("limit") ?? Infinity);
+      const page = rows.filter(row => after === null || row.id > after).slice(0, limit)
+        .map(row => select ? Object.fromEntries(select.map(key => [key, row[key]])) : row);
+      return new Response(JSON.stringify(page), { headers: { "content-type": "application/json" } });
     },
   });
   await assert.rejects(
-    () => request(MESSAGING_MASS_CONVERSATIONS_PATH, { method: "POST", body: { p_role: "uno" }, accessToken: "token" }),
+    () => request(MESSAGING_MASS_CONVERSATIONS_PATH, { method: "POST", body: { p_role: "uno" }, accessToken: "token", maxBytes: MASS_AUDIENCE_READ_MAX_BYTES }),
     { code: "PROVIDER_RESPONSE_TOO_LARGE" },
   );
+  seen.length = 0;
   const accepted = await readMassConversations(request, { accessToken: "token" });
   assert.equal(accepted.length, 3500);
-  assert.equal(accepted[3499].id, "conv-3499");
-  assert.equal(seen.length, 2);
+  assert.equal(new Set(accepted.map(row => row.id)).size, 3500);
+  assert.deepEqual(Object.keys(accepted[0]).sort(), ["id", "lastMessageAt", "lastMessageBody"]);
+  assert.equal(seen.length, 5);
+  assert.deepEqual(seen.map(call => call.search), [
+    "?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=1000",
+    "?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=1000&id=gt.conv-0999",
+    "?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=1000&id=gt.conv-1999",
+    "?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=1000&id=gt.conv-2999",
+    "?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=1000&id=gt.conv-3499",
+  ]);
+  assert.ok(seen.every(call => call.body.p_role === "uno"));
 });
 
 test("the mass conversations read asks for the ceiling and a longer timeout", async () => {
   const calls = [];
   await readMassConversations(async (path, options) => {
     calls.push({ path, options });
-    return [{ id: "conv-1", lastMessageBody: "hello" }];
+    return calls.length === 1 ? [{ id: "conv-1", lastMessageBody: "hello" }] : [];
   }, { accessToken: "token" });
-  assert.deepEqual(calls, [{
-    path: MESSAGING_MASS_CONVERSATIONS_PATH,
-    options: {
-      method: "POST",
-      accessToken: "token",
-      body: { p_role: "uno" },
-      timeoutMs: MASS_CONVERSATIONS_TIMEOUT_MS,
-      maxBytes: MASS_AUDIENCE_READ_MAX_BYTES,
-    },
-  }]);
+  const options = {
+    method: "POST",
+    accessToken: "token",
+    body: { p_role: "uno" },
+    timeoutMs: MASS_CONVERSATIONS_TIMEOUT_MS,
+    maxBytes: MASS_AUDIENCE_READ_MAX_BYTES,
+  };
+  assert.deepEqual(calls, [
+    { path: `${MESSAGING_MASS_CONVERSATIONS_PATH}?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=1000`, options },
+    { path: `${MESSAGING_MASS_CONVERSATIONS_PATH}?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=1000&id=gt.conv-1`, options },
+  ]);
   assert.equal(MASS_CONVERSATIONS_TIMEOUT_MS, 30_000);
 });
 
