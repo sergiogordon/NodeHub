@@ -76,10 +76,15 @@ export function classifyRecipientLease(recipient, byLicense) {
 
 // Pre-send exclusion compares the body only. Post-send verification also
 // requires the conversation's last message to land at or after dispatch.
+// Bodies keep their line breaks, so the comparison ignores whitespace layout in
+// case the provider stores \r\n or trims lines differently.
+const sameBodyText = value => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : null;
+
 export function deliveredConversationIds(conversations, body, sinceMs = null) {
   const ids = new Set();
+  const expected = sameBodyText(body);
   for (const row of conversations ?? []) {
-    if (typeof row?.id !== "string" || !row.id || row.lastMessageBody !== body) continue;
+    if (typeof row?.id !== "string" || !row.id || expected === null || sameBodyText(row.lastMessageBody) !== expected) continue;
     if (sinceMs !== null) {
       const at = Date.parse(row.lastMessageAt ?? "");
       if (!Number.isFinite(at) || at < sinceMs) continue;

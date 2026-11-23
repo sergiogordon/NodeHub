@@ -32,3 +32,11 @@ test("polish normalizes punctuation", () => {
   assert.doesNotMatch(polished, /[—;]/);
   assert.match(polished, /'/);
 });
+
+test("newlines collapsed in broadcast body: polish keeps paragraphs, line breaks and bullets", () => {
+  const body = "Hey team,  we've got news.\r\n\r\n\r\n\r\nHere's what's new:\n•  Faster payouts \n•\tNew dashboard\n\nThanks for keeping going!  ";
+  assert.equal(
+    polishGrokBroadcastBody(body),
+    "Hey team, we've got news.\n\nHere's what's new:\n• Faster payouts\n• New dashboard\n\nThanks for keeping going!",
+  );
+});
