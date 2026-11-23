@@ -1,133 +1,102 @@
 # NodeHub
 
-NodeHub is an operator dashboard for Unetwork node licenses. It shows an
-operator's rewards, licenses, nodes and messages in one place, and runs License
-Pass, an embeddable dispenser that hands website visitors a lease code for one
-of the operator's licenses. Data comes from the operator's own
-Unetwork account through an allowlisted server-side adapter.
+NodeHub is an operator dashboard for Unetwork node licenses. An operator signs in with a wallet signature and sees rewards, licenses, nodes and messages in one place. NodeHub also runs **License Pass**, an embeddable widget that hands a website visitor a lease code for one of the operator's licenses.
 
-The live UI never shows synthetic balances, earnings, licenses or activity. A
-connected wallet is not an authenticated session: the operator signs in with a
-wallet signature and NodeHub holds the resulting Unetwork session on the
-server. The public demo is the only place fixtures appear. It runs on
-repository fixtures and is labelled as demo data.
+Production: **https://manage.unetworknodes.io**. The landing page has an "Explore the demo" button that opens the dashboard on repository fixtures, with no wallet needed. Demo data is always labelled as demo data. The signed-in dashboard never shows synthetic balances, earnings or activity.
 
-Production: **https://manage.unetworknodes.io**. The landing page has an
-"Explore the demo" button (and an "Open the demo" button further down) that
-opens the dashboard on demo data with no wallet.
+## How it works
 
-## Architecture
+```
+Browser
+  │
+  ▼
+Next.js 16 on Vercel ──── app/        pages, layouts, API route files
+  │   proxy.ts                        per-request CSP nonce, API forwarding
+  │
+  ▼
+Backend-for-frontend ──── server/     one request handler for every /api/* call
+  │                                   (server/bff.mjs, hosted by server/vercel/)
+  ├──► Unetwork API                   the operator's data, read per request, never stored
+  └──► Turso (libSQL)                 NodeHub's own state: sessions, settings, audit log,
+                                      License Pass, messaging queues
+```
 
-Since the 2026-11-21 cutover, production is a Next.js 16 App Router app on
-Vercel that serves both the frontend and the API.
+- The browser never calls the Unetwork API. The server holds the operator's provider session and the browser only holds a NodeHub cookie.
+- The UI in `src/` is a React workspace. Next.js prerenders its frame and streams the first reads into the HTML, then the client takes over.
+- A Vercel Cron job (every 15 minutes) and a Vercel Queues consumer run the background automation: reward review, message triage, community replies and License Pass maintenance.
+- The NodeHub agent lives in its own private repository, `sergiogordon/nodehub-agent`, and deploys as the separate Vercel project `nodehub-agent`: a chat agent that can read an operator's account and, with the operator's approval, send replies or end inactive leases.
 
-- **Partial Prerendering.** `cacheComponents` is on in
-  [`next.config.ts`](next.config.ts), so each document route is a static shell
-  built at `next build` plus a per-request resume. See
-  [Phase 4 in the Next.js migration notes](docs/nextjs-migration.md).
-- **Per-request CSP nonce.** [`proxy.ts`](proxy.ts) gives every document a fresh
-  nonce; the constant inline scripts of a static shell are allowed by hash.
-  See [Partial Prerendering and the nonce](docs/nextjs-migration.md).
-- **Streamed server reads.** The workspace frame is prerendered, and the
-  visitor's own data on `/overview` and `/licenses` streams in behind it from
-  [`app/(workspace)/server-reads.tsx`](app/(workspace)/server-reads.tsx).
-- **API as Vercel Functions.** [`app/api/[...path]/route.ts`](app/api/%5B...path%5D/route.ts)
-  runs the same BFF the Worker ran, through `server/vercel/`. See
-  [Vercel Functions runtime](docs/vercel-runtime.md).
-- **Cron and queue.** A `*/15` Vercel Cron calls
-  [`/api/vercel/cron/automation`](app/api/vercel/cron/automation/route.ts); a
-  Vercel Queues consumer on topic `nodehub-automation` is
-  [`/api/vercel/queue/automation`](app/api/vercel/queue/automation/route.ts).
-  Both are configured in [`vercel.json`](vercel.json).
-- **Storage.** NodeHub's own state is in Turso (libSQL), behind a D1-compatible
-  adapter in [`server/storage/libsql-d1.mjs`](server/storage/libsql-d1.mjs).
-  Unetwork data is not stored; the BFF reads it from the provider per request.
-  The data move is recorded in the
-  [cutover record](docs/vercel-backend-migration.md).
-- **Web Analytics and Speed Insights.** Both are mounted in
-  [`app/layout.tsx`](app/layout.tsx).
+The [code tour](docs/walkthrough.md) walks through these pieces in reading order.
 
-A Vite build (`dist/`) and a Cloudflare Worker profile still exist. The same
-`src/` ran under the Worker, with D1, until the cutover. The Worker and D1 are
-now frozen and kept as the rollback; see
-[Cloudflare migration](docs/cloudflare-migration.md) and
-[legacy runtime profiles](docs/archive/legacy-runtime-profiles.md). The Vite build also feeds the
-client audits in `npm run verify`.
+## Repository layout
 
-## Run locally
+| Path | What is in it |
+| --- | --- |
+| `app/` | Next.js App Router: pages, the shared workspace layout, and the API route files that hand requests to `server/`. |
+| `src/` | The React workspace: components, client libraries, styles. Shared by the Next.js app and the Vite dev entry. |
+| `server/` | The backend: request handler, route registry, provider clients, storage adapters (`storage/`), runtime adapters (`runtime/`, `vercel/`), and the audit tools run by `npm run verify`. Tests sit next to the code they cover. |
+| `migrations/` | Numbered SQL migrations for NodeHub's database. Applied migrations are never edited. |
+| `scripts/` | Build, release, benchmark and browser-check scripts, plus their tests. |
+| `docs/` | Architecture, feature, security and operations documentation. Start at [docs/README.md](docs/README.md). |
+| `public/` | Static files: `robots.txt`, `sitemap.xml`, `llms.txt`, public docs, landing assets. |
+| `support/knowledge/` | Reviewed knowledge packs used by the support assistant. |
+| `deploy/`, `wrangler.jsonc`, `index.html`, `vite.config.ts` | The earlier Node and Cloudflare Workers profiles, kept as a frozen rollback. See [docs/architecture/cloudflare-migration.md](docs/architecture/cloudflare-migration.md). |
+| `proxy.ts`, `next.config.ts`, `vercel.json` | Next.js and Vercel configuration at the root, where those tools look for it. |
+
+## Run it locally
+
+Requires Node.js 24.
 
 ```bash
 npm install
 ```
 
-**Next.js app on demo data** (the production framework, with a fixture backend).
-The Next.js proxy forwards `/api` to a backend only while `NODEHUB_ORIGIN_URL`
-is set, so point it at the local fixture server:
+**Next.js app on demo data** (the production framework with a fixture backend). Run these in order, the first in its own terminal:
 
 ```bash
-UNETWORK_ALLOWED_ORIGINS=http://localhost:3100 npm run dev:bff:demo   # terminal 1, port 8787
-npm run build:next                                                     # terminal 2
+UNETWORK_ALLOWED_ORIGINS=http://localhost:3100 npm run dev:bff:demo
+```
+
+```bash
+npm run build:next
+```
+
+```bash
 TZ=UTC NODEHUB_ORIGIN_URL=http://127.0.0.1:8787 NODEHUB_ORIGIN_SECRET=local-dev-only npm run start:next -- -p 3100
 ```
 
-For hot reload, run `npm run dev:next` (it sets those two variables itself and
-serves on port 3000) and add `http://localhost:3000` to
-`UNETWORK_ALLOWED_ORIGINS`.
+Open http://localhost:3100. The local backend listens on port 8787; `NODEHUB_ORIGIN_URL` makes `proxy.ts` forward `/api` to it.
+
+For hot reload use `npm run dev:next` (port 3000, add `http://localhost:3000` to `UNETWORK_ALLOWED_ORIGINS`).
 
 **Vite app with a live Unetwork session** (two terminals):
 
 ```bash
 npm run dev:bff:live
+```
+
+```bash
 npm run dev
 ```
 
-Open **http://localhost:5173/** in a browser with a wallet extension, select
-**Sign in with wallet**, and approve the authentication signature. No spending
-or transfer approval is requested. `npm run dev:bff:local-auth` was a local
-signing smoke test only and is no longer the login flow. Provider-audience
-sign-in findings, including replay and lifecycle caveats, are in
-[docs/unetwork-api/provider-audience-login.md](docs/unetwork-api/provider-audience-login.md).
+Open http://localhost:5173 in a browser with a wallet extension and choose **Sign in with wallet**. The wallet only signs an authentication message; no spending or transfer is requested.
 
-**Gate:** `npm run verify` runs lint, both builds, the test suites, the contract
-and client audits, the secret scan, the bundle audit and the public canary.
-
-
-## Rollback profiles (frozen)
-
-Before the cutover, the same `src/` and BFF ran as a standalone Node process and
-as a Cloudflare Worker on D1. The Worker, its D1 database and the Node profile
-are kept as the rollback and are not deployed to. Their configuration, commands
-and the early API research notes are preserved in
-[legacy runtime profiles](docs/archive/legacy-runtime-profiles.md); the rollback
-order is in [Cloudflare migration](docs/cloudflare-migration.md) and the
-[cutover record](docs/vercel-backend-migration.md).
-
-## Verification
+## Quality gate
 
 ```bash
 npm run verify
 ```
 
-`verify` runs lint, the Vite and Next builds, the unit and integration tests, the
-API contract audit, the secret scan, the client and bundle audits and the public
-canary. Tests use synthetic provider responses; a green run does not prove live
-sign-in or provider behavior. Review automation (Open Code Review, nightly
-auto-fix) is described in [code review automation](docs/code-review.md).
+This runs lint, the Vite and Next.js builds, the unit and integration tests, an API contract audit, a secret scan, client and bundle audits, and a canary against the public site. Tests use synthetic provider responses, so a green run does not prove live sign-in or provider behaviour.
 
-## Performance measurement
+Individual checks: `npm run lint`, `npm run typecheck`, `npm test`.
 
-With the production bundle built and the local BFF and preview server running:
+## Deployment
 
-```bash
-npm run perf:benchmark
-```
-
-It repeats the initial demo-session reads five times and reports route timing
-distributions plus raw and gzip sizes for the initial JavaScript, lazy
-workspaces, all JavaScript and CSS. Set `NODEHUB_PERF_RUNS` or
-`NODEHUB_PERF_BASE_URL` to change the run.
+Pushes to `main` build a Vercel production deployment, but nothing goes live until that deployment is promoted. Cron, queue, the API and the pages all ship in the one Vercel project. How the runtime is wired is in [docs/architecture/vercel-runtime.md](docs/architecture/vercel-runtime.md); the cutover record and rollback order are in [docs/architecture/vercel-backend-migration.md](docs/architecture/vercel-backend-migration.md).
 
 ## Documentation
 
-[`docs/README.md`](docs/README.md) indexes the current documentation: runtime
-and release, security, product areas and the uNetwork API notes.
+- [Code tour](docs/walkthrough.md): where to start reading and what each part does.
+- [Documentation index](docs/README.md): architecture, features, security, operations, Unetwork API notes.
+- [AGENTS.md](AGENTS.md): working rules for coding agents on this repository.

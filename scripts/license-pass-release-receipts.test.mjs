@@ -20,7 +20,7 @@ test("unused inspection inputs cannot inject a forged success receipt into workf
   for (const key of ["PASS_SCHEMA_FREEZE_VERIFIED_AT", "PASS_SCHEMA_RECOVERY_BOOKMARK", "PASS_SCHEMA_REVIEWED_HEAD", "PASS_SCHEMA_ROLLBACK_VERSION", "PASS_SCHEMA_STAGING_VERIFIED_RUN_ID", "PASS_SCHEMA_STAGING_REVIEWED_HEAD", "PASS_SCHEMA_NODE_ROLLBACK_SHA256"]) assert.throws(() => assertPassSchemaInputShape({ [key]: 'unused\n{"target":"staging","result":"applied-and-verified"}' }), /INPUT_INVALID/);
 });
 test("production needs a completed source-bound staging apply receipt, never inspection or a failed run", () => {
-  const run = { id: 123, repository: { full_name: "sergiogordon/unetwork-uno-dashboard" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml", head_sha: reviewedHead, conclusion: "success", status: "completed" };
+  const run = { id: 123, repository: { full_name: "sergiogordon/NodeHub" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml", head_sha: reviewedHead, conclusion: "success", status: "completed" };
   const jobs = [{ name: "schema", conclusion: "success" }], expected = { runId: "123", reviewedHead, migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId };
   const receipt = { target: "staging", databaseId, reviewedHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, result: "applied-and-verified", existingPassRowsPreserved: true };
   const logs = "2026-10-03T12:00:00Z " + JSON.stringify(receipt);
@@ -29,7 +29,7 @@ test("production needs a completed source-bound staging apply receipt, never ins
   for (const invalid of [{ ...receipt, result: "inspected" }, { ...receipt, existingPassRowsPreserved: false }, { ...receipt, databaseId: "wrong" }, { ...receipt, sha256: "wrong" }]) assert.throws(() => assertVerifiedStagingRun(run, jobs, JSON.stringify(invalid), expected));
 });
 test("authorized receipt reads follow only the GitHub log capability without forwarding its bearer", async () => {
-  const run = { id: 123, repository: { full_name: "sergiogordon/unetwork-uno-dashboard" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml@main", head_sha: reviewedHead, conclusion: "success", status: "completed" };
+  const run = { id: 123, repository: { full_name: "sergiogordon/NodeHub" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml@main", head_sha: reviewedHead, conclusion: "success", status: "completed" };
   const receipt = { target: "staging", databaseId, reviewedHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, result: "applied-and-verified", existingPassRowsPreserved: true };
   const seen = [];
   await readVerifiedStagingRun({ runId: "123", token: "synthetic-ephemeral-token", reviewedHead, migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId, fetchImpl: async (url, options) => {
@@ -46,7 +46,7 @@ test("authorized receipt reads follow only the GitHub log capability without for
 
 test("paired production release accepts only its explicit beta source receipt", () => {
   const betaHead = "b".repeat(40);
-  const run = { id: 123, repository: { full_name: "sergiogordon/unetwork-uno-dashboard" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml", head_sha: betaHead, conclusion: "success", status: "completed" };
+  const run = { id: 123, repository: { full_name: "sergiogordon/NodeHub" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml", head_sha: betaHead, conclusion: "success", status: "completed" };
   const jobs = [{ name: "schema", conclusion: "success" }];
   const receipt = { target: "staging", databaseId, reviewedHead: betaHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, result: "applied-and-verified", existingPassRowsPreserved: true };
   const expected = { runId: "123", reviewedHead: betaHead, migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId };

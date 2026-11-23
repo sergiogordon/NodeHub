@@ -5,7 +5,7 @@
  * the conversation is theirs, rewrites the body to the few fields a chat needs,
  * and forwards it with this project's Vercel OIDC token and the resolved owner.
  * The cookie stops here. The agent trusts the owner headers only from this
- * project's production deployment (agents/nodehub/agent/lib/identity.ts).
+ * project's production deployment (agent/lib/identity.ts in the nodehub-agent repository).
  */
 import { AGENT_MESSAGE_MAX } from "./config.mjs";
 

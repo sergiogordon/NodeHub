@@ -1,3 +1,22 @@
+// The NodeHub agent: a chat assistant for the signed-in operator, built on the
+// eve agent framework and deployed as its own Vercel project, separate from
+// the main app (docs/architecture/eve-agent.md).
+//
+// How it stays contained
+//   - It has no shell, file, web or search access (`defaultTools: false`).
+//     The functions in ./tools are everything it can do.
+//   - Each tool is classified into an approval tier in ./lib/tiers.ts. A tool
+//     with no tier is denied, so a new tool starts closed.
+//   - Anything that sends a message or ends a lease is prepared first and then
+//     shown to the operator as an approval card; nothing happens until they
+//     approve (./lib/approval.ts).
+//   - It reaches NodeHub data through one authenticated helper, callNodeHub
+//     (./lib/nodehub.ts), which carries the signed-in operator's session.
+//   - A session ends when it passes a cost or token budget (`limits` below).
+//
+// The model is chosen per turn by asking NodeHub (`chosenModel` below), with a
+// fallback from a different provider. Requests go through Vercel AI Gateway
+// with zero data retention.
 import { defineAgent, defineDynamic } from "eve";
 import { callNodeHub, type SessionLike } from "./lib/nodehub.ts";
 import { tierOf } from "./lib/tiers.ts";

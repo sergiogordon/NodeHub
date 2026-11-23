@@ -10,7 +10,7 @@
  * adapter builds (foreign-key pragma first, BEGIN IMMEDIATE, guarded
  * statements, COMMIT, ROLLBACK on failure) and the result mapping; behaviour
  * against a real Turso database still has to be confirmed before cutover
- * (docs/vercel-runtime.md).
+ * (docs/architecture/vercel-runtime.md).
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";

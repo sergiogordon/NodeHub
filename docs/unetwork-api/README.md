@@ -34,5 +34,5 @@ public provider documentation. This is not a generic proxy design.
 Start with [provider-audience findings](provider-audience-login.md) for the
 current authentication evidence and remaining acceptance sequence. Historical
 captures remain in [auth.md](auth.md), [live connection status](live-connection-status.md),
-and [backend requirements](../backend-requirements.md).
+and [backend requirements](../architecture/backend-requirements.md).
 The raw sign-in trace must not be committed or pasted into this repository.

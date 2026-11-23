@@ -2,7 +2,7 @@
  * Vercel Function entry points for the NodeHub BFF.
  *
  * Three Web-standard handlers, each meant to be re-exported from one Next.js
- * route file (see docs/vercel-runtime.md, "Frontend wiring"):
+ * route file (see docs/architecture/vercel-runtime.md, "Frontend wiring"):
  *
  *   bff    every method on `/api/*` and `/widget.js`
  *   cron   GET from Vercel Cron, `Authorization: Bearer ${CRON_SECRET}`

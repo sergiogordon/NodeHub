@@ -39,7 +39,7 @@ export function assertFrozenWorkerVersion(version, { versionId, reviewedHead, da
     || !bindings.some(binding => binding.name === "DB" && binding.type === "d1" && binding.id === databaseId)) throw new Error("PASS_FROZEN_ROLLBACK_VERSION_REQUIRED");
 }
 export function assertVerifiedStagingRun(run, jobs, logs, { runId, reviewedHead, migration, migrationHash, databaseId }) {
-  if (run?.id !== Number(runId) || run?.repository?.full_name !== "sergiogordon/unetwork-uno-dashboard"
+  if (run?.id !== Number(runId) || run?.repository?.full_name !== "sergiogordon/NodeHub"
     || run?.event !== "workflow_dispatch" || typeof run?.path !== "string" || run.path.split("@")[0] !== ".github/workflows/license-pass-schema.yml"
     || run?.head_sha !== reviewedHead || run?.conclusion !== "success" || run?.status !== "completed"
     || !Array.isArray(jobs) || !jobs.some(job => job.name === "schema" && job.conclusion === "success")) throw new Error("PASS_SUCCESSFUL_STAGING_APPLY_RUN_REQUIRED");
@@ -62,7 +62,7 @@ async function boundedText(response) {
 }
 export async function readVerifiedStagingRun({ runId, token, reviewedHead, migration, migrationHash, databaseId, fetchImpl = globalThis.fetch }) {
   if (!/^[0-9a-f]{40}$/.test(reviewedHead ?? "") || !/^[1-9]\d{0,15}$/.test(runId ?? "") || typeof token !== "string" || !token) throw new Error("PASS_STAGING_APPLY_RUN_ACCESS_REQUIRED");
-  const base = "https://api.github.com/repos/sergiogordon/unetwork-uno-dashboard/actions";
+  const base = "https://api.github.com/repos/sergiogordon/NodeHub/actions";
   const options = { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, signal: AbortSignal.timeout(30000) };
   const json = async url => { try { return JSON.parse(await boundedText(await fetchImpl(url, options))); } catch { throw new Error("PASS_RELEASE_RECEIPT_READ_FAILED"); } };
   const run = await json(`${base}/runs/${runId}`), { jobs } = await json(`${base}/runs/${runId}/jobs?per_page=100`);

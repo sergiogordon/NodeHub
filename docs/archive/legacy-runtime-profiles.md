@@ -4,19 +4,19 @@
 > cutover to Vercel Functions and Turso. It describes the standalone Node (BFF)
 > profile, the Vite dev proxy and the Cloudflare Worker profile, which now
 > exist only as local tooling and as the frozen rollback. For how NodeHub runs
-> today, read the [README](../../README.md) and [Vercel runtime](../vercel-runtime.md).
+> today, read the [README](../../README.md) and [Vercel runtime](../architecture/vercel-runtime.md).
 
 ## Runtime boundaries
 
 For the new single-process hosted profile and current acceptance status, see
-[production release](../production-release.md). The loopback defaults below
+[production release](../operations/production-release.md). The loopback defaults below
 remain in place unless that explicitly configured profile is selected.
 
 The server now also has a multi-tenant SaaS foundation: verified wallet
 identities provision an account and organization binding, account reads and
 message-assist usage are entitlement-checked, and subscription events have a
 Stripe-compatible normalization/idempotency boundary. No public signup or live
-subscription billing is enabled. See [multi-tenant SaaS foundation](../multi-tenant-saas.md).
+subscription billing is enabled. See [multi-tenant SaaS foundation](../architecture/multi-tenant-saas.md).
 
 - Default `npm run dev:bff`: disabled account integration.
 - `BFF_MODE=public`: two schema-checked public reference reads only.
@@ -127,7 +127,7 @@ counters) and observed earning history are persisted in D1 as well, so the
 `cloudflare-workers` deployment shape is accepted: entitlements and usage no
 longer depend on an isolate staying alive. `server/storage/readiness.mjs` is the
 gate that decides this, and it flips back if an adapter is ever pulled off D1.
-The [migration record](../cloudflare-migration.md) lists what is verified, the
+The [migration record](../architecture/cloudflare-migration.md) lists what is verified, the
 staging acceptance results, and which phases remain.
 
 
@@ -136,7 +136,7 @@ staging acceptance results, and which phases remain.
 - [Current live connection status](../unetwork-api/live-connection-status.md)
 - [API evidence register](../unetwork-api/README.md)
 - [Authentication evidence](../unetwork-api/auth.md)
-- [Backend requirements](../backend-requirements.md)
+- [Backend requirements](../architecture/backend-requirements.md)
 
 The general research registry keeps unknown routes and mutations disabled.
 Alias editing now uses a separate, explicit live-mode command adapter in
