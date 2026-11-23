@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { navigateWorkspace, readWorkspaceHash, subscribeWorkspaceLocation, workspaceHref } from "./workspace-location.ts";
 
 export const OPERATOR_WINDOWS = ["24h", "7d", "30d", "all"] as const;
@@ -6,6 +6,9 @@ export type OperatorWindow = typeof OPERATOR_WINDOWS[number];
 
 export const OPERATOR_STATUSES = ["all", "reporting", "leased", "bound", "flagged", "transit"] as const;
 export type OperatorStatus = typeof OPERATOR_STATUSES[number];
+
+export const LICENSE_STATUS_FILTERS = ["reporting", "available", "unassigned", "leased", "bound", "flagged", "transit"] as const;
+export type LicenseStatusFilter = typeof LICENSE_STATUS_FILTERS[number];
 
 export type OperatorContext = {
   window: OperatorWindow;
@@ -43,6 +46,7 @@ const EXPLICIT_CONTEXT_KEYS: Record<string, readonly ContextKey[]> = {
 };
 const LICENSE_ID_PATTERN = /^[a-zA-Z0-9:_./-]{1,240}$/;
 const NODES_ROUTE = "#/nodes";
+const LICENSES_ROUTE = "#/licenses";
 const INSIGHTS_ROUTE = "#/insights";
 const TASKS_ROUTE = "#/tasks";
 const TRENDS_ROUTE = "#/trends";
@@ -79,6 +83,47 @@ function isStatus(value: string | null): value is OperatorStatus {
   return value != null && (OPERATOR_STATUSES as readonly string[]).includes(value);
 }
 
+function parseLicenseStatusFilters(value: string | null): LicenseStatusFilter[] | null {
+  if (value === null || value === "all") return [];
+  const tokens = value.split(",");
+  const filters = LICENSE_STATUS_FILTERS.filter(filter => tokens.includes(filter));
+  return filters.length === tokens.length ? filters : null;
+}
+
+function readLicenseStatusKey(hash = readWorkspaceHash()) {
+  const { route, query } = splitHash(hash);
+  if (route !== LICENSES_ROUTE) return "";
+  const params = new URLSearchParams(query);
+  if (params.getAll("status").length !== 1) return "";
+  return parseLicenseStatusFilters(params.get("status"))?.join(",") ?? "";
+}
+
+export function withLicenseStatusFilters(hash: string, filters: readonly LicenseStatusFilter[]) {
+  const { route, query } = splitHash(hash);
+  if (route !== LICENSES_ROUTE) return hash;
+  const params = new URLSearchParams(query);
+  const value = LICENSE_STATUS_FILTERS.filter(filter => filters.includes(filter)).join(",");
+  if (value) params.set("status", value);
+  else params.delete("status");
+  return params.size ? `${route}?${params}` : route;
+}
+
+export function useLicenseStatusFilters() {
+  const key = useSyncExternalStore(subscribeWorkspaceLocation, readLicenseStatusKey, () => "");
+  const filters = useMemo(() => parseLicenseStatusFilters(key || null) ?? [], [key]);
+  const update = (next: readonly LicenseStatusFilter[] | ((current: readonly LicenseStatusFilter[]) => readonly LicenseStatusFilter[])) => {
+    const current = readWorkspaceHash();
+    const selection = typeof next === "function" ? next(parseLicenseStatusFilters(readLicenseStatusKey(current) || null) ?? []) : next;
+    const route = withLicenseStatusFilters(current, selection);
+    if (route !== current) navigateWorkspace(route);
+  };
+  return { filters, update };
+}
+
+export function carryLicenseStatusFilters(href: string) {
+  return withLicenseStatusFilters(href, parseLicenseStatusFilters(readLicenseStatusKey() || null) ?? []);
+}
+
 function isSafeLicenseId(value: string | null) {
   return value != null && LICENSE_ID_PATTERN.test(value);
 }
@@ -94,7 +139,10 @@ export function isValidOperatorContextQuery(hash: string) {
   for (const key of params.keys()) if (!allowedKeys.has(key)) return false;
   for (const key of allowedKeys) if (params.getAll(key).length > 1) return false;
   if (params.has("window") && !isWindow(params.get("window"))) return false;
-  if (params.has("status") && !isStatus(params.get("status"))) return false;
+  if (params.has("status")) {
+    const status = params.get("status");
+    if (route === LICENSES_ROUTE ? parseLicenseStatusFilters(status) === null : !isStatus(status)) return false;
+  }
   if (params.has("license") && !isSafeLicenseId(params.get("license"))) return false;
   if (route === INSIGHTS_ROUTE) {
     if (params.has("view") && !INSIGHTS_VIEW_VALUES.has(params.get("view") ?? "")) return false;
@@ -236,6 +284,7 @@ export function operatorContextRoute(href: string, patch: OperatorContextPatch =
   for (const key of EXPLICIT_CONTEXT_KEYS[route] ?? []) if (explicitKeys?.has(key)) routeKeys.add(key);
   const built = buildOperatorHash(route, next, routeKeys);
   if (!query) return built;
+  if (route === LICENSES_ROUTE && patch.status === undefined) return withLicenseStatusFilters(built, parseLicenseStatusFilters(targetParams?.get("status") ?? null) ?? []);
   if (route === NODES_ROUTE) return appendNodesViewQuery(built, query);
   if (route === INSIGHTS_ROUTE) return appendInsightsViewQuery(built, query);
   if (route === TASKS_ROUTE) return appendTasksViewQuery(built, query);
@@ -281,7 +330,9 @@ export function updateOperatorContext(patch: OperatorContextPatch) {
   const routeKeys = new Set<ContextKey>(ROUTE_CONTEXT_KEYS[safeRoute] ?? []);
   for (const key of EXPLICIT_CONTEXT_KEYS[safeRoute] ?? []) if (explicitKeys?.has(key)) routeKeys.add(key);
   const built = buildOperatorHash(safeRoute, next, routeKeys);
-  const nextHash = route === NODES_ROUTE && query
+  const nextHash = route === LICENSES_ROUTE && patch.status === undefined
+    ? withLicenseStatusFilters(built, parseLicenseStatusFilters(explicitKeys?.get("status") ?? null) ?? [])
+    : route === NODES_ROUTE && query
     ? appendNodesViewQuery(built, query)
     : route === INSIGHTS_ROUTE && query
       ? appendInsightsViewQuery(built, query)

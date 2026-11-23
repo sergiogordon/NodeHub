@@ -48,7 +48,7 @@ import { DashboardShell } from "./components/dashboard-shell";
 import { navigateWorkspace } from "./lib/workspace-location";
 import type { HistoryContext } from "./components/license-history";
 import type { LicenseEvaluationState } from "./components/license-inspector";
-import { operatorContextHref, useOperatorContext } from "./lib/operator-context";
+import { carryLicenseStatusFilters, operatorContextHref, useOperatorContext } from "./lib/operator-context";
 import { sourceLabel } from "./lib/source-labels";
 import { downloadCsv } from "./lib/csv";
 import { chainIdLabel, chainRoute, formatWei, hasChainId, titleCaseStatus } from "./lib/display-format";
@@ -626,7 +626,7 @@ export function App() {
     } else if (href.startsWith("#/licenses")) {
       replaceLicenseViewState({ detailTab: null });
     }
-    navigateWorkspace(href);
+    navigateWorkspace(license ? carryLicenseStatusFilters(href) : href);
   }, [sessionKey]);
   const summary = useResource(authenticated, loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
   const pendingLicenseRewards = useResource(pendingRewardsReady, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });

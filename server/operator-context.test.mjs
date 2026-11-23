@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildOperatorHash, DEFAULT_OPERATOR_CONTEXT, isValidOperatorContextQuery, operatorContextHref, parseOperatorContext } from "../src/lib/operator-context.ts";
+import { buildOperatorHash, DEFAULT_OPERATOR_CONTEXT, isValidOperatorContextQuery, operatorContextHref, parseOperatorContext, withLicenseStatusFilters } from "../src/lib/operator-context.ts";
 
 test("operator context parses only allowlisted, bounded values", () => {
   assert.deepEqual(parseOperatorContext("#/nodes?window=7d&license=owned-license-1&status=bound"), { window: "7d", licenseId: "owned-license-1", status: "bound" });
@@ -47,4 +47,18 @@ test("Tasks route accepts only local query state and preserves it across link bu
   for (const hash of ["#/tasks?window=7d", "#/tasks?license=owned-license-1", "#/tasks?status=flagged", "#/tasks?family=cli_task", "#/tasks?unknown=1", "#/tasks?page=3&page=4"]) assert.equal(isValidOperatorContextQuery(hash), false);
   const context = { window: "7d", licenseId: "owned-license-1", status: "flagged" };
   assert.equal(operatorContextHref("#/tasks?q=cli_task&page=3", context), "#/tasks?q=cli_task&page=3");
+});
+
+
+test("licenses accepts a combination of existing statuses without widening other routes", () => {
+  for (const value of ["leased,bound", "unassigned,leased", "available,reporting", "flagged,transit", "all"]) {
+    assert.equal(isValidOperatorContextQuery(`#/licenses?status=${value}`), true);
+  }
+  for (const value of ["leased,leased", "all,bound", "leased,", "unknown,leased", "leased&status=bound"]) {
+    assert.equal(isValidOperatorContextQuery(`#/licenses?status=${value}`), false);
+  }
+  assert.equal(isValidOperatorContextQuery("#/nodes?status=leased,bound"), false);
+  assert.equal(withLicenseStatusFilters("#/licenses?license=owned-1", ["leased", "unassigned"]), "#/licenses?license=owned-1&status=unassigned%2Cleased");
+  assert.equal(withLicenseStatusFilters("#/licenses?license=owned-1&status=bound", []), "#/licenses?license=owned-1");
+  assert.equal(operatorContextHref("#/licenses?status=leased,bound", { licenseId: "owned-2" }), "#/licenses?status=leased%2Cbound");
 });

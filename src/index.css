@@ -1388,15 +1388,14 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-filter-bar .ui-select, .license-filter-bar .ui-field, .license-options-trigger { min-height: 44px; }
 }
 .license-sort-field .ui-select { width: 100%; min-height: 32px; height: 32px; min-width: 0; }
-.license-chip-scroll { position: relative; min-width: 0; }
-.license-chip-scroll::after { content: none; }
-.license-chip-scroll { border-bottom: 1px solid var(--border-soft); }
-.license-chip-row { display: flex; flex-wrap: nowrap; gap: 20px; padding: 0; overflow-x: auto; scrollbar-width: none; }
-.license-chip-row::-webkit-scrollbar { display: none; }
-.license-filter-chip { display: inline-flex; min-height: 36px; align-items: center; gap: 6px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-muted); padding: 0; font-size: var(--type-label); white-space: nowrap; transition: color 150ms ease, border-color 150ms ease; }
-.license-filter-chip:hover:not(:disabled) { color: var(--text-strong); }
+.license-chip-row { display: flex; flex-wrap: wrap; gap: 4px 6px; padding-block: 0 6px; border-bottom: 1px solid var(--border-soft); }
+.license-filter-chip { display: inline-flex; min-height: 34px; align-items: center; gap: 6px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); padding-inline: 8px; font-size: var(--type-label); white-space: nowrap; transition: color 150ms ease, background-color 150ms ease; }
+@container (max-width: 500px) {
+  .license-filter-chip { min-height: 44px; }
+}
+.license-filter-chip:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-strong); }
 .license-filter-chip:disabled { cursor: not-allowed; opacity: .55; }
-.license-filter-chip.is-active { border-bottom-color: var(--accent); background: transparent; color: var(--text-strong); font-weight: 600; }
+.license-filter-chip.is-active, .license-filter-chip.is-active:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
 .license-filter-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .license-chip-dot { display: inline-block; width: 7px; height: 7px; flex: 0 0 7px; border-radius: 999px; background: var(--text-subtle); }
 .license-filter-chip.is-active .license-chip-dot, .license-group-summary .license-chip-dot, .group-summary-card .license-chip-dot { background: var(--accent); }
@@ -2274,7 +2273,6 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 
 .license-rail { border-bottom: 0; padding-bottom: 0; }
 .license-rail .license-filter-bar { border-bottom: 0; padding-bottom: 12px; }
-.license-rail .license-chip-row { padding: 0; }
 .license-rail-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 42px; border-top: 1px solid var(--border-soft); padding: 8px 0; }
 .license-rail-secondary { color: var(--text-muted); }
 .license-rail-secondary > button { margin-left: auto; }
@@ -2398,7 +2396,6 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-workbench-layout.has-inspector .license-grid { grid-template-columns: 30px minmax(124px, 1.65fr) minmax(80px, 1fr) minmax(70px, .8fr) minmax(116px, 1fr) minmax(80px, .85fr) 34px; min-width: 534px; }
   .license-workbench-layout.has-inspector .license-virtual-spacer { min-width: 534px; }
   .license-workbench-layout.has-inspector .license-cell { padding-inline: 5px; }
-  .license-workbench-layout.has-inspector .license-chip-row { gap: 12px; }
   .license-workbench-layout.has-inspector .license-inspector-header,
   .license-workbench-layout.has-inspector .license-inspector .ui-panel-content { padding-inline: 16px; }
 }

@@ -1,7 +1,7 @@
 /* global document, innerHeight */
 // NODEHUB_TEST_URL points to a Vite or Next.js instance with the public demo available.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const origin = new URL(process.env.NODEHUB_TEST_URL ?? "http://localhost:5182").origin;
@@ -62,6 +62,57 @@ try {
   await page.getByRole("button", { name: "Clear license filters" }).waitFor();
   await candidates.first().waitFor();
   assert.match(await page.locator(".license-filter-summary").innerText(), /Flagged · \d+ of 1,000 licenses shown/);
+
+  const filters = page.getByRole("group", { name: "Filter licenses by status" });
+  const filter = name => filters.getByRole("button", { name });
+  const statusSummary = page.locator(".license-filter-summary");
+  const leased = filter(/^Leased/), bound = filter(/^Bound/), unassigned = filter(/^Unassigned/);
+  await filter(/^All returned/).click();
+  await leased.click();
+  await bound.click();
+  await statusSummary.getByText("Leased + Bound ·", { exact: true }).waitFor();
+  assert.match(await statusSummary.innerText(), /780 of 1,000 licenses shown/);
+  assert.equal(await leased.getAttribute("aria-pressed"), "true");
+  assert.equal(await bound.getAttribute("aria-pressed"), "true");
+  assert.match(decodeURIComponent(page.url()), /status=leased,bound/);
+  await page.reload();
+  await statusSummary.getByText("780 of 1,000 licenses shown", { exact: false }).waitFor();
+  assert.equal(await bound.getAttribute("aria-pressed"), "true");
+
+  await bound.press("Space");
+  await unassigned.press("Space");
+  await statusSummary.getByText("Unassigned + Leased ·", { exact: true }).waitFor();
+  assert.match(await statusSummary.innerText(), /1 of 1,000 licenses shown/);
+  assert.equal(await leased.getAttribute("aria-pressed"), "true");
+  assert.equal(await unassigned.getAttribute("aria-pressed"), "true");
+  const waitingForDevice = table.getByRole("row").filter({ hasText: "Unassigned · Leased" });
+  assert.equal(await waitingForDevice.count(), 1);
+  await capture(page, "leased-unassigned");
+  await optionsTrigger.click();
+  const csvDownload = page.waitForEvent("download");
+  await options.getByRole("button", { name: "Export CSV" }).click();
+  const csv = await csvDownload;
+  const csvRows = (await readFile(await csv.path(), "utf8")).trim().split(/\r?\n/);
+  assert.equal(csvRows.length, 2);
+  assert.match(csvRows[1], /^demo-license-138,/);
+  await page.keyboard.press("Escape");
+  await options.waitFor({ state: "hidden" });
+  await waitingForDevice.getByRole("button", { name: /^Focus license / }).click();
+  await page.getByRole("button", { name: "View rewards" }).click();
+  await page.getByRole("tab", { name: "Rewards & uptime", selected: true }).waitFor();
+  await page.getByRole("button", { name: "Back to inventory" }).click();
+  assert.match(await statusSummary.innerText(), /Unassigned \+ Leased · 1 of 1,000/);
+
+  await bound.click();
+  await page.getByText("No returned licenses match these filters.", { exact: true }).waitFor();
+  await filter(/^All returned/).click();
+  await filters.getByRole("button", { name: /^Unassigned/, pressed: false }).waitFor();
+  await unassigned.click();
+  await filter(/^In transit/).click();
+  await statusSummary.getByText("Unassigned + In transit ·", { exact: true }).waitFor();
+  assert.match(await statusSummary.innerText(), /6 of 1,000 licenses shown/);
+  await filter(/^All returned/).click();
+  await filter(/^Flagged/).click();
 
   await optionsTrigger.click();
   await options.getByRole("button", { name: "30D", exact: true }).click();
@@ -145,6 +196,11 @@ try {
   for (const width of [375, 768, 1440]) {
     const { page: responsivePage, context: responsive } = await demo(width, "light");
     await responsivePage.getByRole("region", { name: "Needs attention now" }).getByRole("link").first().click();
+    const responsiveFilters = responsivePage.getByRole("group", { name: "Filter licenses by status" });
+    await responsiveFilters.getByRole("button", { name: /^Leased/ }).click();
+    await responsivePage.locator(".license-filter-summary").getByText("Leased + Flagged ·", { exact: true }).waitFor();
+    assert.equal(await responsiveFilters.getByRole("button", { name: /^Flagged/ }).getAttribute("aria-pressed"), "true");
+    await noPageOverflow(responsivePage);
     const opener = responsivePage.getByRole("button", { name: /^Focus license / }).first();
     await opener.click();
     if (width >= 1100) {
@@ -166,7 +222,7 @@ try {
     await responsive.close();
   }
   assert.deepEqual(errors, []);
-  console.log("Verified Overview, desktop and mobile license preview, table options, and global search at 375, 768, 1280, and 1440px.");
+  console.log("Verified Overview, desktop and mobile license preview, combined license status filters, table options, and global search at 375, 768, 1280, and 1440px.");
 } finally {
   await browser.close();
 }
