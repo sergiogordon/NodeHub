@@ -94,7 +94,7 @@ try {
   const csv = await csvDownload;
   const csvRows = (await readFile(await csv.path(), "utf8")).trim().split(/\r?\n/);
   assert.equal(csvRows.length, 2);
-  assert.match(csvRows[1], /^demo-license-138,/);
+  assert.match(csvRows[1], /^"demo-license-138",/);
   await page.keyboard.press("Escape");
   await options.waitFor({ state: "hidden" });
   await waitingForDevice.getByRole("button", { name: /^Focus license / }).click();
