@@ -20,10 +20,14 @@ const csv = await compile("export * from './src/lib/csv';", "ts");
 const analytics = await compile("export * from './src/lib/license-analytics';", "ts");
 const series = await compile("export * from './src/lib/earning-license-series';", "ts");
 const labels = await compile("export * from './src/lib/source-labels';", "ts");
-const attention = await compile("export { AttentionCenter, buildAttentionItems } from './src/components/attention-center';", "tsx", ["react", "react/jsx-runtime"]);
+const attention = await compile("export { AttentionCenter, buildAttentionItems, useAttentionState } from './src/components/attention-center';", "tsx", ["react", "react/jsx-runtime"]);
 
 const historyRow = (date, amountMicros, uptime = 0.5, allocationCount = 1) => ({ date, amountMicros, uptime, allocationCount });
 const summary = { pendingMicros: null, bridge: { transitAssetCount: null } };
+
+function AttentionHarness(inputs) {
+  return createElement(attention.AttentionCenter, { state: attention.useAttentionState(inputs) });
+}
 
 test("csv export neutralizes formula strings, whitespace evasion, and invisible prefixes", () => {
   assert.equal(csv.csvField("=HYPERLINK(\"https://evil.example\")"), "\"'=HYPERLINK(\"\"https://evil.example\"\")\"");
@@ -56,7 +60,7 @@ test("every CSV exporter routes through the shared helper", () => {
 });
 
 test("attention center keeps summary items visible while fleet statistics load", () => {
-  const loading = renderToStaticMarkup(createElement(attention.AttentionCenter, {
+  const loading = renderToStaticMarkup(createElement(AttentionHarness, {
     summary: { pendingMicros: "5000", bridge: { transitAssetCount: 2 } },
     summaryMissing: ["licenses.list"],
     summaryMissingLabels: ["License inventory"],
@@ -71,7 +75,7 @@ test("attention center keeps summary items visible while fleet statistics load",
 });
 
 test("attention center withholds All clear until reward-review status also settles", () => {
-  const clear = renderToStaticMarkup(createElement(attention.AttentionCenter, {
+  const clear = renderToStaticMarkup(createElement(AttentionHarness, {
     summary,
     summaryMissing: [],
     statistics: { licensePerformance: [] },
