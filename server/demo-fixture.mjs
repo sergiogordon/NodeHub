@@ -59,9 +59,7 @@ function licenseAlias(index) {
 function makeLicense(index, nowDay) {
   const id = licenseId(index);
   const leased = index < LEASED_COUNT;
-  // Two flagged records swap assignment so the demo can show an open lease
-  // awaiting a device while keeping the fleet totals and pass-ready stock stable.
-  const bound = index === 781 || (index < BOUND_COUNT && index !== 137);
+  const bound = index < BOUND_COUNT;
   const flagged = index % 137 === 0 || index === 781;
   const inTransit = index >= 900 && index < 906;
   const online = !flagged && !inTransit && index % 53 !== 0;

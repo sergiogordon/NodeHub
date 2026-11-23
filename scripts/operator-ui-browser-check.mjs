@@ -40,12 +40,34 @@ async function demo(width, colorScheme, configurePage) {
   return { page, context };
 }
 
+async function fetchFixture(route, url = route.request().url()) {
+  const headers = { ...route.request().headers(), ...(trustedToken ? { "x-vercel-trusted-oidc-idp-token": trustedToken } : {}) };
+  const response = await route.fetch({ url, headers });
+  assert.equal(response.status(), 200);
+  return { response, body: await response.json() };
+}
+
+async function addUnassignedLeaseFixture(page) {
+  // Swap assignment between two flagged rows to keep the fleet totals stable.
+  const assignments = new Map([["demo-license-138", false], ["demo-license-782", true]]);
+  await page.route(url => ["/api/licenses/inventory", "/api/statistics/fleet-performance"].includes(url.pathname), async route => {
+    const { response, body } = await fetchFixture(route);
+    for (const row of body.data.licenses ?? []) {
+      if (assignments.has(row.id)) row.isBound = assignments.get(row.id);
+    }
+    for (const row of body.data.rows ?? []) {
+      if (assignments.has(row.licenseId)) row.bound = assignments.get(row.licenseId);
+    }
+    await route.fulfill({ response, json: body });
+  });
+}
+
 async function noPageOverflow(page) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
 }
 
 try {
-  const { page, context } = await demo(1280, "dark");
+  const { page, context } = await demo(1280, "dark", addUnassignedLeaseFixture);
   const attention = page.getByRole("region", { name: "Needs attention now" });
   const flagged = attention.getByRole("link", { name: /flagged licenses returned/ });
   await flagged.waitFor();
@@ -229,10 +251,7 @@ try {
     await stalePage.route(url => url.pathname === "/api/licenses/inventory", async route => {
       const full = new URL(route.request().url());
       full.search = "";
-      const headers = { ...route.request().headers(), ...(trustedToken ? { "x-vercel-trusted-oidc-idp-token": trustedToken } : {}) };
-      const response = await route.fetch({ url: full.toString(), headers });
-      assert.equal(response.status(), 200);
-      const body = await response.json();
+      const { response, body } = await fetchFixture(route, full.toString());
       const data = body.data;
       const licenses = data.licenses.filter(row => row.id !== "demo-license-658");
       const indexedAt = new Date(Date.parse(data.indexedAt) - 86_400_000).toISOString();

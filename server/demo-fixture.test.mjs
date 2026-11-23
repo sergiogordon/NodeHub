@@ -42,7 +42,6 @@ test("the demo fixture has a useful fleet, reward history, and multiple conversa
   assert.equal(fixture.licenses.list.length, 1000);
   assert.equal(fixture.licenses.list.filter(row => row.isLeased).length, 781);
   assert.equal(fixture.licenses.list.filter(row => row.isBound).length, 781);
-  assert.equal(fixture.licenses.list.filter(row => row.isLeased && row.isBound === false).length, 1);
   assert.equal(fixture.rewards.dailyStatistics.length, 180);
   assert.equal(fixture.rewards.allocations.length, 23450);
   assert.equal(fixture.statistics.licenseDaily.length, 180);
