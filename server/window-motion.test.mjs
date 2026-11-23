@@ -19,17 +19,6 @@ test("without a visible origin, or before layout, it settles in place", () => {
   assert.equal(collapsedTransform({ ...box, width: 0 }, box), "translateY(8px) scale(0.96)");
 });
 
-test("the license card is a centered modal dialog, not a corner drawer", () => {
-  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-  const card = readFileSync(new URL("../src/components/license-inspector.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(css + card, /license-inspector-drawer/);
-  const rule = /\.license-inspector\[open\] \{[^}]*\}/.exec(css)?.[0] ?? "";
-  assert.match(rule, /inset: 0;/);
-  assert.match(rule, /margin: auto;/);
-  assert.match(card, /<dialog ref=\{panel\}/);
-  assert.match(card, /useWindowMotion\(panel/);
-});
-
 test("motion is skipped on request and never holds up closing", () => {
   const source = readFileSync(new URL("../src/lib/window-motion.ts", import.meta.url), "utf8");
   assert.match(source, /prefers-reduced-motion: reduce/);

@@ -74,26 +74,55 @@ function itemBadge(kind: AttentionKind) {
   return <Badge variant={kind === "urgent" ? "warning" : kind === "review" ? "info" : "muted"}>{kind === "urgent" ? "Needs review" : kind === "review" ? "Inspect" : "Monitor"}</Badge>;
 }
 
-export function AttentionCenter({ onRetry, ...inputs }: AttentionInputs & { onRetry?: () => Promise<void> }) {
+export type AttentionState = {
+  items: AttentionItem[];
+  pending: boolean;
+  checkingRewardReview: boolean;
+  refreshNotice: string | null;
+};
+
+export function useAttentionState(inputs: AttentionInputs, revision = 0): AttentionState {
   const [rewardReview, setRewardReview] = useState<{ state: "loading" | "ready" | "unavailable"; data: RewardReviewSummary | null }>({ state: "loading", data: null });
   useEffect(() => {
     if (inputs.demo) { setRewardReview({ state: "ready", data: null }); return; }
     const controller = new AbortController();
-    void getRewardReviewSummary(undefined, controller.signal).then(data => setRewardReview({ state: "ready", data })).catch(() => {
+    void getRewardReviewSummary(undefined, controller.signal).then(data => {
+      if (!controller.signal.aborted) setRewardReview({ state: "ready", data });
+    }).catch(() => {
       if (!controller.signal.aborted) setRewardReview({ state: "unavailable", data: null });
     });
     return () => controller.abort();
-  }, [inputs.demo]);
-  const items = buildAttentionItems({ ...inputs, rewardReview });
-  const pending = inputs.statisticsLoading && !inputs.statistics;
-  const refreshNotice = inputs.statisticsRefreshError ?? (inputs.statisticsError && inputs.statistics ? "Fleet performance could not be refreshed. Showing the last successful snapshot." : null);
+  }, [inputs.demo, revision]);
+  return {
+    items: buildAttentionItems({ ...inputs, rewardReview }),
+    pending: Boolean(inputs.statisticsLoading && !inputs.statistics),
+    checkingRewardReview: rewardReview.state === "loading",
+    refreshNotice: inputs.statisticsRefreshError ?? (inputs.statisticsError && inputs.statistics ? "Fleet performance could not be refreshed. Showing the last successful snapshot." : null),
+  };
+}
+
+export function AttentionSummary({ items, onRetry }: { items: AttentionItem[]; onRetry?: () => Promise<void> }) {
+  const actions = items.filter(item => item.kind !== "info" && (item.href || onRetry));
+  if (!actions.length) return null;
+  return <section className="attention-summary" aria-label="Needs attention now">
+    <h2><AlertTriangle size={16} aria-hidden="true" />Needs attention</h2>
+    <ul>{actions.map(item => <li key={item.id}>
+      {item.href
+        ? <a href={item.href} title={item.detail}>{item.title}<ArrowRight size={14} aria-hidden="true" /></a>
+        : <button type="button" onClick={() => void onRetry?.().catch(() => {})} title={item.detail}>{item.action}<ArrowRight size={14} aria-hidden="true" /></button>}
+    </li>)}</ul>
+  </section>;
+}
+
+export function AttentionCenter({ state, onRetry }: { state: AttentionState; onRetry?: () => Promise<void> }) {
+  const { items, pending, refreshNotice, checkingRewardReview } = state;
   return <Card className="attention-center" role="region" aria-label="Operator attention center">
     <CardHeader className="attention-center-header"><div><div className="attention-center-title"><CardTitle>Needs attention</CardTitle>{items.length > 0 ? <span className="attention-count">{items.length}</span> : null}</div></div></CardHeader>
     <CardContent>
       {/* Summary-derived items stay visible while the statistics read is pending. */}
       {pending ? <div className="attention-empty" role="status"><div className="attention-empty-icon"><Database size={16} aria-hidden="true" /></div><div><strong>Checking current fleet signals</strong><p>NodeHub is reading the returned performance page. No fleet-wide health conclusion is shown until it responds.</p></div></div> : null}
       {refreshNotice ? <p role="status" className="attention-refresh-notice">{refreshNotice}</p> : null}
-      {items.length > 0 ? <div className="attention-list">{items.map(item => <div key={item.id} className={`attention-row attention-row-${item.kind}`}><span className="attention-row-icon">{itemIcon(item.kind)}</span><div className="attention-row-copy"><div className="attention-row-heading"><strong>{item.title}</strong>{itemBadge(item.kind)}</div><p>{item.detail}</p></div>{item.href ? <a className="attention-action" href={item.href}>{item.action}<ArrowRight size={14} aria-hidden="true" /></a> : <Button className="attention-action-button" variant="outline" size="sm" onClick={() => void onRetry?.()} disabled={!onRetry}>{item.action}<ArrowRight size={14} aria-hidden="true" /></Button>}</div>)}</div> : pending || rewardReview.state === "loading" ? <p className="attention-empty" role="status">Checking current account and reward-review status…</p> : <div className="attention-empty attention-empty-clear" role="status"><div className="attention-empty-icon"><CheckCircle2 size={16} aria-hidden="true" /></div><div><strong>All clear</strong><p>No issues reported in the current account reads.</p></div></div>}
+      {items.length > 0 ? <div className="attention-list">{items.map(item => <div key={item.id} className={`attention-row attention-row-${item.kind}`}><span className="attention-row-icon">{itemIcon(item.kind)}</span><div className="attention-row-copy"><div className="attention-row-heading"><strong>{item.title}</strong>{itemBadge(item.kind)}</div><p>{item.detail}</p></div>{item.href ? <a className="attention-action" href={item.href}>{item.action}<ArrowRight size={14} aria-hidden="true" /></a> : <Button className="attention-action-button" variant="outline" size="sm" onClick={() => void onRetry?.().catch(() => {})} disabled={!onRetry}>{item.action}<ArrowRight size={14} aria-hidden="true" /></Button>}</div>)}</div> : pending || checkingRewardReview ? <p className="attention-empty" role="status">Checking current account and reward-review status…</p> : <div className="attention-empty attention-empty-clear" role="status"><div className="attention-empty-icon"><CheckCircle2 size={16} aria-hidden="true" /></div><div><strong>All clear</strong><p>No issues reported in the current account reads.</p></div></div>}
     </CardContent>
   </Card>;
 }

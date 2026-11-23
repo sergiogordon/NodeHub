@@ -548,16 +548,21 @@ def verify_reward_share_views(page, width, report, state, errors):
     essential_cookies = page.get_by_role("button", name="Continue with essential cookies")
     if essential_cookies.count():
         essential_cookies.click()
-    # The scan control is an icon button whose title states the received report.
-    refresh_scan = page.get_by_role("button", name="Refresh fleet scan", exact=True)
+    options = page.get_by_role("button", name="Table options")
+    options.click()
+    menu = page.get_by_role("dialog", name="License table options")
+    refresh_scan = menu.get_by_role("button", name="Refresh fleet scan", exact=True)
     refresh_scan.click()
     expect(refresh_scan).to_have_attribute("title", re.compile(r"^Full fleet · received "), timeout=30000)
+    page.keyboard.press("Escape")
+    expect(options).to_be_focused()
     set_search(page, alias_for(0))
     expect(page.get_by_text("1 of 5,005 licenses shown", exact=False)).to_be_visible(timeout=10000)
     row = page.locator('[aria-label="License inventory table"] [role="row"][aria-rowindex="2"]')
     reward_cell = row.locator('[role="cell"]').nth(4)
     reward_cell.scroll_into_view_if_needed()
-    view = page.get_by_role("group", name="Reward earnings view")
+    options.click()
+    view = menu.get_by_role("group", name="Reward earnings view")
 
     view.get_by_role("button", name="UNO", exact=True).click()
     expect(reward_cell).to_contain_text("$10.00")
@@ -584,7 +589,7 @@ def verify_reward_share_views(page, width, report, state, errors):
     expect(reward_cell).to_contain_text("$10.00")
     expect(reward_cell).to_contain_text("$15.00")
     expect(reward_cell).to_contain_text("$25.00")
-    window = page.get_by_role("group", name="Reward window")
+    window = menu.get_by_role("group", name="Reward window")
     for label, amounts in (
         ("7D", ("$70.00", "$105.00", "$175.00")),
         ("30D", ("$300.00", "$450.00", "$750.00")),
@@ -603,6 +608,7 @@ def verify_reward_share_views(page, width, report, state, errors):
     for amount in ("$10.00", "$15.00", "$25.00"):
         expect(reward_cell).to_contain_text(amount)
     both_cell = reward_cell.inner_text()
+    page.keyboard.press("Escape")
     layout = snapshot_layout(page)
     check_layout("reward-views", width, report, layout, layout["overflowPx"] <= 1)
     page.screenshot(path=str(OUT / f"reward-views-{width}.png"), full_page=True)

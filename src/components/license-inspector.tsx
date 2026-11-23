@@ -1,14 +1,14 @@
 import { ArrowRight, ArrowUpRight, Check, Clipboard, X } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle } from "@ui-sdk/react/drawer";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
 import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, licenseDisplayName, maskIdentifier } from "../lib/license-display";
 import { formatUptime } from "../lib/uptime-format";
-import { useWindowMotion } from "../lib/window-motion";
 import { Button } from "./ui/button";
-import { CardContent, CardHeader, CardTitle } from "./ui/card";
+import { CardContent, CardHeader } from "./ui/card";
 
 type License = NonNullable<LicensesOverview["licenses"]>[number];
 type Performance = StatisticsOverview["licensePerformance"][number];
@@ -33,20 +33,53 @@ export type LicenseEvaluationState = {
   detail?: string | null;
 };
 
-export function LicenseInspector({ license, performance, masked = false, identity = "anonymous", onOpen, onViewRewards, onClose }: {
+const DESKTOP_INSPECTOR = "(min-width: 1100px)";
+function subscribeToInspectorBreakpoint(change: () => void) {
+  const query = window.matchMedia(DESKTOP_INSPECTOR);
+  query.addEventListener("change", change);
+  return () => query.removeEventListener("change", change);
+}
+const desktopInspector = () => window.matchMedia(DESKTOP_INSPECTOR).matches;
+const serverInspector = () => false;
+type InspectorProps = {
+  id: string;
   license: License;
   performance?: Performance;
   masked?: boolean;
   identity?: string;
+  focusTarget: () => HTMLElement | null;
   onOpen: () => void;
   onViewRewards: () => void;
   onClose: () => void;
-}) {
+};
+
+export function LicenseInspector({ id, focusTarget, onClose, ...details }: InspectorProps) {
+  const docked = useSyncExternalStore(subscribeToInspectorBreakpoint, desktopInspector, serverInspector);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const licenseId = details.license.id;
+  useLayoutEffect(() => {
+    if (docked) heading.current?.focus({ preventScroll: true });
+  }, [docked, licenseId]);
+
+  if (docked) return <aside id={id} className="ui-panel license-inspector license-inspector-docked" aria-label="Focused license inspector" onKeyDown={event => {
+    if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); onClose(); }
+  }}>
+    <LicenseInspectorDetails key={licenseId} {...details} heading={heading} onClose={onClose} />
+  </aside>;
+
+  return <Drawer open side="bottom" onOpenChange={open => { if (!open) onClose(); }}>
+    <DrawerBackdrop className="nodehub-overlay" />
+    <DrawerContent id={id} className="ui-panel license-inspector license-inspector-sheet" initialFocus="content" finalFocus={focusTarget}>
+      <LicenseInspectorDetails key={licenseId} {...details} />
+    </DrawerContent>
+  </Drawer>;
+}
+
+function LicenseInspectorDetails({ license, performance, masked = false, identity = "anonymous", heading, onOpen, onViewRewards, onClose }: Omit<InspectorProps, "id" | "focusTarget" | "onClose"> & { heading?: RefObject<HTMLHeadingElement | null>; onClose?: () => void }) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const panel = useRef<HTMLDialogElement>(null);
-  const pressedOutside = useRef(false);
-  const titleId = useId();
+  const copyTimer = useRef<number | undefined>(undefined);
+  const label = licenseDisplayName(license.alias, license.id);
   const currentStage = stage(license, performance);
   const maskedId = maskIdentifier(license.id, masked || license.id.length > 20, 8, 6);
   const uptime = performance?.uptime7d ?? license.uptime;
@@ -63,7 +96,7 @@ export function LicenseInspector({ license, performance, masked = false, identit
   // Relative labels age on their own instead of waiting for the next reload.
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); window.clearTimeout(copyTimer.current); };
   }, []);
 
   const copyId = async () => {
@@ -71,32 +104,21 @@ export function LicenseInspector({ license, performance, masked = false, identit
     try {
       await navigator.clipboard.writeText(license.id);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
     } catch {
       setCopied(false);
     }
   };
 
-  // It grows out of the license's own row and returns to it. A row that has
-  // scrolled out of the virtual list is gone, and the card settles in place.
-  useWindowMotion(panel, () => document.querySelector(".license-row.is-focused .license-identity-button"));
-  useLayoutEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
-
-  // A press that both starts and ends on the backdrop dismisses; selecting text
-  // and letting go outside does not.
-  const outside = (event: PointerEvent<HTMLDialogElement>) => {
-    if (event.target !== panel.current) return false;
-    const box = panel.current.getBoundingClientRect();
-    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
-  };
-
-  return <dialog ref={panel} tabIndex={-1} className="ui-panel license-inspector" aria-label="Focused license inspector" aria-describedby={titleId} onCancel={event => { event.preventDefault(); onClose(); }} onClose={() => { if (!panel.current?.open) onClose(); }} onPointerDown={event => { pressedOutside.current = outside(event); }} onPointerUp={event => { if (pressedOutside.current && outside(event)) onClose(); pressedOutside.current = false; }}>
+  const closeButton = <Button variant="ghost" size="icon" aria-label="Close license details"><X size={16} aria-hidden="true" /></Button>;
+  return <>
     <CardHeader className="license-inspector-header">
       <div className="min-w-0">
-        <CardTitle id={titleId} className="truncate">{licenseDisplayName(license.alias, license.id)}</CardTitle>
+        {heading ? <h2 ref={heading} tabIndex={-1} className="ui-panel-title license-inspector-title" title={label}>{label}</h2> : <DrawerTitle className="license-inspector-title">{label}</DrawerTitle>}
         <p className="license-inspector-id" title={maskedId}>{maskedId}</p>
       </div>
-      <div className="flex items-center gap-2"><Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button></div>
+      {onClose ? <Button variant="ghost" size="icon" aria-label="Close license details" onClick={onClose}><X size={16} aria-hidden="true" /></Button> : <DrawerClose render={closeButton} />}
     </CardHeader>
     <CardContent>
       <dl className="license-inspector-facts">
@@ -119,5 +141,5 @@ export function LicenseInspector({ license, performance, masked = false, identit
       </div>
       <p className="license-inspector-note">{freshnessNote}</p>
     </CardContent>
-  </dialog>;
+  </>;
 }

@@ -20,6 +20,7 @@ test("route strings map to paths and back", () => {
 
 test("license view keys stay out of the route string", () => {
   assert.equal(pathToWorkspaceHash("/licenses", "?license=owned-1&license_q=alpha&license_sort=uptime"), "#/licenses?license=owned-1");
+  assert.equal(pathToWorkspaceHash("/licenses", "?status=leased%2Cbound&license_tab=history"), "#/licenses?status=leased%2Cbound");
 });
 
 test("a foreign document query keeps the section and drops the query", () => {

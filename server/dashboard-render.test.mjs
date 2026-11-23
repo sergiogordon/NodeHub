@@ -437,14 +437,14 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(readFileSync(new URL("../src/components/license-alias-editor.tsx", import.meta.url), "utf8"), /Live save unavailable/);
   const inventory = render("LicenseInventory", inventoryProps({ licenses: [license] }));
   assert.match(inventory, /Open license My device/);
-  assert.match(inventory, /Rewards · 24H/);
-  assert.match(inventory, /aria-pressed="true">24H<\/button>/);
+  assert.match(inventory, />Rewards<small[^>]*>24H · UNO<\/small>/);
+  assert.match(inventory, /Table options/);
   assert.match(inventory, /role="table"/);
   // The default table is the reduced seven-column set: select, identity,
   // status, uptime/health, rewards, lease end, and open.
   assert.equal((inventory.match(/role="columnheader"/g) ?? []).length, 7);
   assert.equal((inventory.match(/role="cell"/g) ?? []).length, 7);
-  for (const header of [">License<", ">Status<", ">Uptime / health<", ">Lease end<"]) assert.ok(inventory.includes(header), header);
+  for (const header of [">License<", ">Status<", ">Uptime<", ">Lease end<"]) assert.ok(inventory.includes(header), header);
   // Device metadata, the split, pending allocations, and provider identifiers
   // left the row for the full license workspace. The empty inspector and
   // unsupported action controls are gone from the default surface.
@@ -452,12 +452,6 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.doesNotMatch(inventory, /Focused license inspector/);
   assert.match(inventory, /name="license-search"/);
   assert.doesNotMatch(inventory, /Add to pool/);
-  assert.match(inventory, /Inventory data freshness/);
-  const waitingForScan = render("LicenseInventory", inventoryProps({ licenses: [license], scan: { resource: null, data: null, requested: false, refresh() {}, cancel() {} } }));
-  assert.match(waitingForScan, /Fleet scan/);
-  assert.match(waitingForScan, /Full fleet rewards/);
-  assert.match(waitingForScan, /Complete 24H, 7D, and 30D per-license report/);
-  assert.match(waitingForScan, /The read-only scan runs alongside the catalog/);
   const unaliased = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }] }));
   assert.match(unaliased, /0x01…cdef/);
   assert.doesNotMatch(unaliased, /Unnamed License/);
@@ -469,10 +463,8 @@ test("license workspace separates concise operational facts from technical IDs a
   const scan = { data: report, requested: true, refresh() {}, cancel() {}, resource: { identity: "test-account:0:fleet-performance", data: report, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] } };
   const reported = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }], scan }));
   assert.match(reported, /\$1\.00/);
-  assert.match(reported, /Fleet scan · /);
-  assert.match(reported, /Full fleet · received Sep 23, 2026, 5:30 AM UTC/);
   const selected30d = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }], scan, workingState: { query: "", sortBy: "alias", selectedIds: [], rewardWindow: "30d" } }));
-  assert.match(selected30d, /Rewards · 30D/);
+  assert.match(selected30d, />Rewards<small[^>]*>30D · UNO<\/small>/);
   assert.match(selected30d, /\$30\.00/);
   const rewardReport = {
     source: "upstream", totalLicenses: 2, coverage: "complete",
@@ -541,9 +533,6 @@ test("the complete license inventory renders every snapshot row and takes stage 
   assert.match(ready, /50\.00%/);
   assert.match(ready, /Check-in [^<]*<\/span><\/div>/);
   assert.doesNotMatch(ready, /Check-in [^<]*· snapshot/);
-  assert.match(ready, /Inventory data freshness/);
-  assert.match(ready, /Snapshot captured/);
-  assert.match(ready, /Live overlay Live refresh/);
   const seeded = render("LicenseInventory", inventoryProps({
     data: {
       licenses: rows,
@@ -556,7 +545,6 @@ test("the complete license inventory renders every snapshot row and takes stage 
     refreshing: true,
   }));
   assert.match(seeded, /License IDs remain visible while detailed health data finishes/);
-  assert.match(seeded, /license IDs are loaded while detailed health and device metadata finishes indexing/);
   assert.ok((seeded.match(/disabled=""/g) ?? []).length >= 7);
   const building = render("LicenseInventory", inventoryProps({ licenses: rows, phase: "building", refreshing: true, progress: { indexedCount: 40, providerTotal: 5005 } }));
   assert.match(building, /aria-busy="true"/);
@@ -568,11 +556,9 @@ test("the complete license inventory renders every snapshot row and takes stage 
   // visible, so nothing on the page claims the account is whole.
   assert.match(building, /Indexing 40 of 5,005 licenses… The loaded records remain visible while it finishes\./);
   assert.doesNotMatch(building, /complete snapshot remains visible/);
-  assert.match(building, /license-table-footer"><span>12 of 12 licenses shown so far<\/span>/);
+  assert.match(building, /license-filter-summary"><span role="status">12 of 12 licenses shown so far<\/span>/);
   assert.match(building, /All returned<span class="license-chip-count">—<\/span>/);
   assert.match(building, /stat-rail-label">Total inventory<\/p><p class="stat-rail-value break-all tabular-nums">—<\/p>/);
-  assert.match(building, /Snapshot still loading/);
-  assert.doesNotMatch(building, /complete account catalog and check-ins are reused until rebuild/);
   assert.doesNotMatch(building, /Search all 12 licenses/);
   // A failed rebuild behind a complete snapshot keeps the snapshot; only a read
   // that left nothing behind it may say the inventory is unavailable.
@@ -1097,8 +1083,8 @@ test("every account page renders its populated read projection", () => {
     providerTotal: 3,
     indexedAt: today + "T12:00:00.000Z",
   }));
-  assert.match(licenses, /Test inventory/); assert.doesNotMatch(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
-  assert.match(licenses, /Export/); assert.match(licenses, /Inventory data freshness/); assert.match(licenses, /Snapshot captured/); assert.doesNotMatch(licenses, /Prepare distribution/); assert.doesNotMatch(licenses, /Refresh full fleet/);
+  assert.match(licenses, /Test inventory/); assert.doesNotMatch(licenses, /Test group/); assert.match(licenses, /Search by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
+  assert.match(licenses, /Table options/); assert.match(licenses, /3 of 3 licenses shown/); assert.doesNotMatch(licenses, /Prepare distribution/); assert.doesNotMatch(licenses, /Refresh full fleet/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
   assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/); assert.match(bridge, /Read-only\. NodeHub shows bridge requests and networks/);
   assert.doesNotMatch(bridge, /not supported in NodeHub yet/);

@@ -194,3 +194,17 @@
   .dashboard-dialog-footer { flex-wrap: wrap; }
   .dashboard-dialog-footer > div { width: 100%; justify-content: flex-end; }
 }
+
+
+.attention-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; border: 1px solid var(--border); border-inline-start: 3px solid var(--warning); border-radius: var(--radius); background: var(--surface); padding: 6px 14px; }
+.attention-summary h2 { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-strong); font-size: var(--type-label); font-weight: 650; }
+.attention-summary h2 svg { color: var(--warning); }
+.attention-summary ul { display: flex; flex: 1 1 18rem; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 0; padding: 0; list-style: none; }
+.attention-summary li { min-width: 0; }
+.attention-summary :is(a, button) { display: inline-flex; min-height: 36px; align-items: center; gap: 7px; color: var(--text-strong); font-size: var(--type-label); text-align: start; }
+.attention-summary :is(a, button):hover { color: var(--accent-strong); }
+.attention-summary :is(a, button) svg { flex: none; color: var(--accent-strong); }
+@media (max-width: 767px) {
+  .attention-summary { padding-top: 10px; }
+  .attention-summary :is(a, button) { min-height: 44px; }
+}

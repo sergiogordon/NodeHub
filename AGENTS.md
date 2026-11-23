@@ -18,6 +18,7 @@ For customer-facing frontend work:
 
 ## Vercel agent skills
 
+- For UI SDK components, follow the `ui-sdk` skill when available and read `node_modules/@ui-sdk/react/docs/llms.txt` and the installed component docs.
 Use the installed Vercel skills when the task matches their scope:
 
 - `vercel-react-best-practices` (`react-best-practices`) for React/Vite bundle, data-fetching, render, and re-render performance work. Read the specific rule files that apply before refactoring.
