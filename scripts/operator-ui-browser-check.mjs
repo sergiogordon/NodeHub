@@ -1,3 +1,4 @@
+/* global document, innerHeight */
 // NODEHUB_TEST_URL points to a Vite or Next.js instance with the public demo available.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -98,7 +99,7 @@ try {
   }
   const inspectorBox = await inspector.boundingBox(), tableBox = await table.boundingBox();
   assert.ok(inspectorBox.x >= tableBox.x + tableBox.width);
-  assert.match(await page.getByRole("group", { name: "Selected license actions" }).innerText(), /1 selected/);
+  assert.match(await page.locator(".license-bulk-summary").innerText(), /1 selected/);
   assert.equal(await search.inputValue(), "Cedar");
   await noPageOverflow(page);
   await capture(page, "licenses-desktop");
@@ -108,7 +109,7 @@ try {
   await page.getByRole("button", { name: "Back to inventory" }).click();
   assert.equal(await search.inputValue(), "Cedar");
   assert.equal(await table.evaluate(node => node.scrollTop), scrollTop);
-  assert.match(await page.getByRole("group", { name: "Selected license actions" }).innerText(), /1 selected/);
+  assert.match(await page.locator(".license-bulk-summary").innerText(), /1 selected/);
 
   const palette = page.getByRole("dialog", { name: "Search NodeHub" });
   const searchTrigger = page.getByRole("button", { name: "Search NodeHub", exact: true });
