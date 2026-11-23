@@ -8,12 +8,11 @@ import type { FleetScanResource } from "../lib/fleet-scan-resource";
 import type { Resource } from "../lib/resource-state";
 import { formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
-import { sourceLabel } from "../lib/source-labels";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
 import { ChartSkeleton } from "./ui/chart";
 import { MetricStrip } from "./metric-strip";
-import { AttentionCenter } from "./attention-center";
+import { AttentionCenter, type AttentionState } from "./attention-center";
 import { Trend } from "./earnings-trend";
 import { LicensePerformanceChart } from "./license-performance-chart";
 import { EarningPerLicenseMetric } from "./earning-per-license-metric";
@@ -24,6 +23,7 @@ export type DashboardData = {
   statistics?: StatisticsOverview; statisticsMissing?: string[]; statisticsLoading?: boolean;
   statisticsError?: string | null; statisticsRefreshError?: string | null;
   dataUpdatedAt?: string | null; statisticsUpdatedAt?: string | null; onRetry?: () => Promise<void>;
+  attention?: AttentionState;
   fleet?: FleetScanResource; inventory?: Resource<LicenseInventorySnapshot> | null;
 };
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -101,7 +101,7 @@ function AverageEarningMetric({ widget, context, onRangeChange }: { widget: Dash
 export function DashboardWidgetView({ widget, context, history, onRangeChange }: { widget: DashboardWidget; context: DashboardData; history?: Resource<LicenseHistoryData>; onRangeChange?: (range: string) => void }) {
   const def = widgetDefinition(widget.type);
   if (!def) return <Unavailable title={widget.title}>This widget requires a newer version of NodeHub. Its saved configuration is preserved.</Unavailable>;
-  if (widget.type === "attention") return <AttentionCenter summary={context.data} summaryMissing={context.missing} summaryMissingLabels={context.missing.map(sourceLabel)} statistics={context.statistics} statisticsMissing={context.statisticsMissing ?? []} statisticsMissingLabels={(context.statisticsMissing ?? []).map(sourceLabel)} statisticsLoading={context.statisticsLoading} statisticsError={context.statisticsError} statisticsRefreshError={context.statisticsRefreshError} demo={context.demo} onRetry={context.onRetry} />;
+  if (widget.type === "attention") return context.attention ? <AttentionCenter state={context.attention} onRetry={context.onRetry} /> : null;
   if (widget.type === "network-health") return <NetworkHealth title={widget.title} context={context} />;
   if (widget.type === "fleet-summary") return <MetricStrip label={widget.title} items={[
     { label: "Fleet licenses", value: count(context.data.licenseSummary?.totalLicensesCount), details: ["Licenses on this account"] },

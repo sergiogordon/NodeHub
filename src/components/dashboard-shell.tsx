@@ -46,10 +46,11 @@ type ShellProps = {
   demoMode: boolean;
   theme?: Theme;
   onToggleTheme?: () => void;
+  search?: ReactNode;
   children: ReactNode;
 };
 
-export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, theme, onToggleTheme, communityAvailable = false, children }: ShellProps) {
+export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, theme, onToggleTheme, communityAvailable = false, search, children }: ShellProps) {
   const { context } = useOperatorContext();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -130,6 +131,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
       <div className="min-w-0 flex-1">
         <header className="topbar flex min-h-16 items-center justify-between gap-3 border-b px-5 md:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu aria-hidden="true" /></Button>
+          {search}
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
             {theme && onToggleTheme ? <ThemeToggle theme={theme} onToggle={onToggleTheme} /> : <ThemeToggle />}
             {demoMode

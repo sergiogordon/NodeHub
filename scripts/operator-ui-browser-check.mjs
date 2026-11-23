@@ -1,0 +1,164 @@
+// NODEHUB_TEST_URL points to a Vite or Next.js instance with the public demo available.
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { chromium } from "playwright";
+
+const origin = new URL(process.env.NODEHUB_TEST_URL ?? "http://localhost:5182").origin;
+const screenshotDir = process.env.NODEHUB_TEST_SCREENSHOTS;
+const trustedToken = process.env.NODEHUB_TEST_VERCEL_AUTH === "1" && new URL(origin).hostname.endsWith(".vercel.app")
+  ? process.env.VERCEL_OIDC_TOKEN
+  : null;
+const browser = await chromium.launch();
+const errors = [];
+
+async function capture(page, name) {
+  if (!screenshotDir) return;
+  await mkdir(screenshotDir, { recursive: true });
+  await page.screenshot({ path: `${screenshotDir}/${name}.png`, animations: "disabled" });
+}
+
+async function demo(width, colorScheme) {
+  const context = await browser.newContext({ viewport: { width, height: 850 }, colorScheme, reducedMotion: "reduce" });
+  if (trustedToken) {
+    await context.route(`${origin}/**`, route => route.continue({
+      headers: { ...route.request().headers(), "x-vercel-trusted-oidc-idp-token": trustedToken },
+    }));
+  }
+  const page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  const cookies = page.getByRole("button", { name: "Continue with essential cookies" });
+  if (await cookies.isVisible()) await cookies.click();
+  await page.getByRole("button", { name: "Explore the demo" }).click();
+  await page.getByRole("heading", { name: "Available rewards", exact: true }).waitFor();
+  return { page, context };
+}
+
+async function noPageOverflow(page) {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+}
+
+try {
+  const { page, context } = await demo(1280, "dark");
+  const attention = page.getByRole("region", { name: "Needs attention now" });
+  const flagged = attention.getByRole("link", { name: /flagged licenses returned/ });
+  await flagged.waitFor();
+  assert.equal(await attention.getByText("Pending rewards are waiting").count(), 0);
+  assert.equal(await page.getByRole("region", { name: "Operator attention center" }).getByText("Pending rewards are waiting").count(), 1);
+  assert.ok((await attention.boundingBox()).y < (await page.getByRole("button", { name: "Edit dashboard" }).boundingBox()).y);
+  await capture(page, "overview-desktop");
+  await flagged.click();
+
+  const table = page.getByRole("table", { name: "License inventory table" });
+  const search = page.getByRole("searchbox", { name: "Search all licenses by alias, ID, node, or device" });
+  const optionsTrigger = page.getByRole("button", { name: "Table options" });
+  const options = page.getByRole("dialog", { name: "License table options" });
+  const candidates = table.getByRole("button", { name: /^Focus license / });
+  await page.getByRole("button", { name: "Clear license filters" }).waitFor();
+  await candidates.first().waitFor();
+  assert.match(await page.locator(".license-filter-summary").innerText(), /Flagged · \d+ of 1,000 licenses shown/);
+
+  await optionsTrigger.click();
+  await options.getByRole("button", { name: "30D", exact: true }).click();
+  await options.getByRole("button", { name: "Both", exact: true }).click();
+  await options.getByRole("checkbox", { name: "Mask license IDs" }).check();
+  await options.locator("summary").click();
+  await options.getByText(/Snapshot captured/).waitFor();
+  await options.getByRole("button", { name: "Export CSV" }).waitFor();
+  await page.keyboard.press("Escape");
+  await options.waitFor({ state: "hidden" });
+  assert.ok(await optionsTrigger.evaluate(node => document.activeElement === node));
+  assert.equal(await table.locator(".license-column-caption").innerText(), "30D · Both");
+
+  await page.getByRole("button", { name: "Clear license filters" }).click();
+  await search.fill("Cedar");
+  await page.waitForFunction(() => document.querySelector(".license-filter-summary")?.textContent?.match(/\b200 of 1,000/));
+  await table.evaluate(node => { node.scrollTop = 1024; });
+  await page.waitForFunction(() => Number(document.querySelector(".license-row")?.getAttribute("aria-rowindex")) > 2);
+  const ids = await candidates.evaluateAll(nodes => nodes.filter(node => {
+    const row = node.getBoundingClientRect();
+    const frame = node.closest('[role="table"]').getBoundingClientRect();
+    return row.top > frame.top + 52 && row.bottom < Math.min(frame.bottom, innerHeight);
+  }).slice(1, 4).map(node => node.getAttribute("aria-label")));
+  assert.equal(ids.length, 3);
+  const selected = table.getByRole("checkbox", { name: ids[0].replace("Focus license ", "Select "), exact: true });
+  await selected.check();
+  const scrollTop = await table.evaluate(node => node.scrollTop);
+  const inspector = page.getByRole("complementary", { name: "Focused license inspector" });
+  for (const label of ids) {
+    await table.getByRole("button", { name: label, exact: true }).click();
+    assert.equal(await inspector.getByRole("heading").innerText(), label.replace("Focus license ", ""));
+    assert.equal(await table.evaluate(node => node.scrollTop), scrollTop);
+  }
+  const inspectorBox = await inspector.boundingBox(), tableBox = await table.boundingBox();
+  assert.ok(inspectorBox.x >= tableBox.x + tableBox.width);
+  assert.equal(await selected.isChecked(), true);
+  assert.equal(await search.inputValue(), "Cedar");
+  await noPageOverflow(page);
+  await capture(page, "licenses-desktop");
+  await inspector.getByRole("button", { name: "View rewards" }).click();
+  await page.getByRole("tab", { name: "Rewards & uptime", selected: true }).waitFor();
+  await page.getByRole("heading", { name: ids.at(-1).replace("Focus license ", ""), exact: true }).waitFor();
+  await page.getByRole("button", { name: "Back to inventory" }).click();
+  assert.equal(await search.inputValue(), "Cedar");
+  assert.equal(await table.evaluate(node => node.scrollTop), scrollTop);
+  assert.equal(await selected.isChecked(), true);
+
+  const palette = page.getByRole("dialog", { name: "Search NodeHub" });
+  const searchTrigger = page.getByRole("button", { name: "Search NodeHub", exact: true });
+  await page.keyboard.press("ControlOrMeta+k");
+  const paletteInput = palette.getByRole("combobox", { name: "Search licenses and pages" });
+  await paletteInput.waitFor();
+  assert.ok(await paletteInput.evaluate(node => document.activeElement === node));
+  await paletteInput.fill("Flagged");
+  await palette.getByRole("option", { name: "Flagged licenses", exact: true }).waitFor();
+  await paletteInput.press("Enter");
+  await palette.waitFor({ state: "hidden" });
+  assert.equal(await search.inputValue(), "");
+  assert.match(await page.locator(".license-filter-summary").innerText(), /Flagged · \d+ of 1,000/);
+
+  await searchTrigger.click();
+  await paletteInput.fill("-658");
+  await palette.getByRole("option", { name: /Cedar · License 658/ }).waitFor();
+  await capture(page, "search-desktop");
+  await paletteInput.press("Escape");
+  await palette.waitFor({ state: "hidden" });
+  assert.ok(await searchTrigger.evaluate(node => document.activeElement === node));
+  await searchTrigger.click();
+  await paletteInput.fill("-658");
+  await palette.getByRole("option", { name: /Cedar · License 658/ }).waitFor();
+  await paletteInput.press("Enter");
+  await page.getByRole("heading", { name: "Cedar · License 658", exact: true }).waitFor();
+  assert.match(page.url(), /[?&]license=lr_[a-z0-9]+/);
+  assert.doesNotMatch(page.url(), /demo-license-658/);
+  await context.close();
+
+  for (const width of [375, 768, 1440]) {
+    const { page: responsivePage, context: responsive } = await demo(width, "light");
+    await responsivePage.getByRole("region", { name: "Needs attention now" }).getByRole("link").first().click();
+    const opener = responsivePage.getByRole("button", { name: /^Focus license / }).first();
+    await opener.click();
+    if (width >= 1100) {
+      const dock = responsivePage.getByRole("complementary", { name: "Focused license inspector" });
+      await dock.getByRole("heading").waitFor();
+      await responsivePage.keyboard.press("Escape");
+      await dock.waitFor({ state: "hidden" });
+    } else {
+      const sheet = responsivePage.getByRole("dialog").filter({ has: responsivePage.getByRole("button", { name: "Close license details" }) });
+      await sheet.waitFor();
+      const box = await sheet.boundingBox();
+      assert.ok(Math.abs(box.y + box.height - 850) <= 1, `Bottom sheet is at the viewport edge at ${width}px`);
+      await capture(responsivePage, `license-sheet-${width}`);
+      await sheet.getByRole("button", { name: "Close license details" }).click();
+      await sheet.waitFor({ state: "hidden" });
+    }
+    assert.ok(await opener.evaluate(node => document.activeElement === node));
+    await noPageOverflow(responsivePage);
+    await responsive.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log("Verified Overview, desktop and mobile license preview, table options, and global search at 375, 768, 1280, and 1440px.");
+} finally {
+  await browser.close();
+}

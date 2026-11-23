@@ -7,6 +7,8 @@ import { useLicenseInventorySnapshot } from "../lib/license-directory-search";
 import { historyKey, useDashboardHistory } from "../lib/dashboard-history";
 import { observationLabel } from "../lib/dashboard-metrics";
 import { DashboardWidgetView, type DashboardData } from "./dashboard-widgets";
+import { AttentionSummary, useAttentionState } from "./attention-center";
+import { sourceLabel } from "../lib/source-labels";
 import { DashboardDialog } from "./dashboard-dialog";
 import { Button } from "./ui/button";
 import { RewardValuationNote } from "./reward-valuation-note";
@@ -29,7 +31,19 @@ export function Overview(props: OverviewProps) {
   const needsInventory = identity !== "signed-out" && (editor !== null || dashboard.widgets.some(widget => widgetDefinition(widget.type)?.dependencies.includes("inventory")));
   const inventory = useLicenseInventorySnapshot({ identity, enabled: needsInventory, onUnauthorized });
   const history = useDashboardHistory(dashboard.widgets, scopeKey, revision, onUnauthorized);
-  const context: DashboardData = { ...props, inventory: inventory.resource };
+  const attention = useAttentionState({
+    summary: props.data,
+    summaryMissing: props.missing,
+    summaryMissingLabels: props.missing.map(sourceLabel),
+    statistics: props.statistics,
+    statisticsMissing: props.statisticsMissing,
+    statisticsMissingLabels: props.statisticsMissing?.map(sourceLabel),
+    statisticsLoading: props.statisticsLoading,
+    statisticsError: props.statisticsError,
+    statisticsRefreshError: props.statisticsRefreshError,
+    demo: props.demo,
+  });
+  const context: DashboardData = { ...props, inventory: inventory.resource, attention };
   const state = layouts?.state;
   const canEdit = Boolean(layouts && state?.loaded && state.status !== "conflict" && !(state.status === "error" && !state.dirty));
   const editConfig = (next: DashboardLayout) => {
@@ -136,6 +150,7 @@ export function Overview(props: OverviewProps) {
     return () => document.removeEventListener("pointerdown", pointerDown);
   }, []);
   return <div className="overview-stack dashboard-builder">
+    <AttentionSummary items={attention.items} onRetry={props.onRetry} />
     {layouts && <div className="dashboard-toolbar">
       <div className="dashboard-toolbar-selection"><label><span className="sr-only">Dashboard</span><select className="ui-select" value={dashboard.id} onChange={event => { layouts.select(event.target.value); setEditing(false); }}>{layouts.state.config.dashboards.map(d => <option key={d.id} value={d.id}>{d.name}{d.id === layouts.state.config.defaultDashboardId ? " · Default" : ""}</option>)}</select></label>
       <details className="dashboard-manage" ref={manageMenu} onKeyDown={event => { if (event.key === "Escape" && manageMenu.current?.open) { event.preventDefault(); closeManageMenu(); } }}><summary aria-label="Manage dashboards">•••</summary><div>

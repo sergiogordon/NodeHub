@@ -1,3 +1,4 @@
+@layer ui-sdk;
 @import "tailwindcss";
 @import "./fonts.css";
 @import "./components/overview-dashboard.css";
@@ -444,6 +445,49 @@ body:has(.app-shell) {
   border-color: var(--border);
   background: color-mix(in srgb, var(--app-bg) 82%, transparent);
   backdrop-filter: blur(16px);
+}
+.nodehub-overlay { position: fixed; inset: 0; z-index: 70; border: 0; background: var(--window-backdrop); }
+.nodehub-overlay[data-hidden] { display: none; }
+[data-slot="drawer-viewport"]:has(.license-inspector-sheet) { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
+.license-inspector-sheet { pointer-events: auto; }
+.nodehub-popover, .workspace-search-dialog {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--window-radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--window-shadow);
+  overscroll-behavior: contain;
+}
+.license-options { width: min(22rem, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; padding: 14px; }
+.license-options-rewards, .license-options-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.license-options-rewards > div { display: grid; gap: 5px; color: var(--text-muted); font-size: var(--type-caption); font-weight: 600; }
+.license-options .license-window-tabs button { min-height: 34px; padding-inline: 9px; }
+.license-options .license-mask { margin-block: 8px; }
+.license-options-freshness { margin-top: 12px; border-top: 1px solid var(--border-soft); color: var(--text-muted); font-size: var(--type-caption); }
+.license-options-freshness summary { padding-block: 10px 4px; cursor: pointer; color: var(--text-strong); }
+.license-options-freshness p { margin-top: 7px; }
+.workspace-search-trigger { justify-content: start; min-width: 12rem; margin-inline-start: 0; color: var(--text-muted); }
+.workspace-search-shortcut { margin-inline-start: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1px 5px; color: var(--text-subtle); font-size: var(--type-caption); }
+.workspace-search-dialog { position: fixed; z-index: 71; inset: min(14dvh, 7rem) 0 auto; width: min(36rem, calc(100% - 24px)); margin-inline: auto; overflow: hidden; outline: none; }
+.workspace-search-field { display: flex; min-height: 56px; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); padding-inline: 14px 8px; color: var(--text-muted); }
+.workspace-search-field > input { min-width: 0; flex: 1; padding-block: 12px; outline: none; background: transparent; color: var(--text-strong); font-size: 16px; }
+.workspace-search-field:focus-within { border-bottom-color: var(--focus); }
+.workspace-search-results { max-height: min(54dvh, 23rem); overflow-y: auto; padding: 6px; }
+.workspace-search-results:empty { display: none; }
+.workspace-search-group { display: block; padding: 8px 10px 4px; color: var(--text-subtle); font-size: var(--type-caption); font-weight: 600; }
+.workspace-search-result { display: flex; min-height: 42px; align-items: center; gap: 10px; border-radius: var(--radius-sm); padding: 6px 10px; color: var(--text-strong); font-size: var(--type-label); cursor: pointer; }
+.workspace-search-result > svg, .workspace-search-result > small { flex: 0 0 auto; color: var(--text-subtle); }
+.workspace-search-result > small { margin-inline-start: auto; font-family: var(--font-mono); }
+.workspace-search-result[data-highlighted], .workspace-search-result:hover { background: var(--accent-soft); color: var(--accent-strong); }
+.workspace-search-status { padding: 12px 16px; color: var(--text-muted); font-size: var(--type-label); }
+@media (max-width: 767px) {
+  .workspace-search-trigger { min-width: 0; }
+  .workspace-search-shortcut { display: none; }
+  .license-options .license-window-tabs button { min-height: 40px; }
+}
+@media (max-width: 420px) {
+  .topbar .workspace-search-trigger { min-width: 44px; justify-content: center; padding-inline: 0; }
+  .workspace-search-trigger > span { display: none; }
 }
 .topbar-signout-label { display: inline; }
 .topbar-wallet { color: var(--text-subtle); font-size: var(--type-caption); font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
@@ -1280,17 +1324,29 @@ body:has(.mobile-navigation[open]) { overflow: hidden; }
 main:has([aria-label="Account summary"]) .loading-line { display: none; }
 
 /* Dense operator workspaces: keep the controls close to the data they affect. */
-.license-ops-panel { overflow: hidden; }
-.license-workbench-layout { display: block; }
-/* The license card is a centered modal window at every breakpoint. */
+.license-ops-panel { min-width: 0; overflow: hidden; }
+.license-workbench-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px; }
 .license-inspector {
-  --inspector-width: 28rem;
-  --inspector-gap: 1rem;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
 }
-.license-inspector[open] { position: fixed; inset: 0; width: min(var(--inspector-width), calc(100vw - 2 * var(--inspector-gap))); max-width: none; height: fit-content; max-height: calc(100dvh - 2 * var(--inspector-gap)); margin: auto; padding: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border-strong); border-radius: var(--window-radius); background: var(--surface); color: var(--text); box-shadow: var(--window-shadow); }
-/* Focus rests on the window itself so nothing inside is preselected; its controls keep their own rings. */
-.license-inspector:focus-visible { outline: none; }
-.license-inspector::backdrop { background: var(--window-backdrop); }
+.license-inspector-docked { position: sticky; top: 16px; max-height: calc(100dvh - 32px); border-radius: var(--radius); }
+.license-inspector-sheet {
+  position: relative;
+  width: min(100%, 34rem);
+  max-height: 88dvh;
+  margin-inline: auto;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-radius: var(--window-radius) var(--window-radius) 0 0;
+  box-shadow: var(--window-shadow);
+  outline: none;
+}
+.license-inspector-title { margin: 0; color: var(--text-strong); font-size: 1rem; font-weight: 650; overflow-wrap: anywhere; }
+.license-inspector-title:focus { outline: none; }
 .license-inspector-header { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .license-inspector-kicker { color: var(--text-subtle); font-family: var(--font-sans); font-size: var(--type-caption); }
 .license-inspector-id { margin-top: 6px; overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: var(--type-caption); text-overflow: ellipsis; white-space: nowrap; }
@@ -1313,29 +1369,23 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-ops-header { display: flex; flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 8px; padding-bottom: 0; }
 .license-header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .license-filter-count { display: inline-flex; min-width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: var(--type-caption); }
-.license-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 4px; min-width: 0; overflow: visible; }
-.license-filter-bar { gap: 8px 10px; padding-bottom: 12px; }
-.license-filter-bar .ui-select, .license-filter-bar .ui-field { min-height: 32px; height: 32px; }
-.license-filter-bar .license-window-tabs { height: 32px; align-items: stretch; background: transparent; padding: 1px; }
-.license-filter-bar .license-window-tabs button { min-width: 36px; min-height: 28px; }
-.license-filter-bar .license-window-tabs button[aria-pressed="true"] { background: var(--surface-hover); box-shadow: none; }
-.license-filter-bar .license-search-field { min-width: 140px; max-width: 280px; flex-basis: 150px; }
-.license-filter-bar .license-mask, .license-filter-bar .license-fleet-status { height: 32px; }
-.license-filter-bar .tasks-info { display: inline-grid; width: 32px; height: 32px; place-items: center; }
-.license-filter-bar > [data-slot="button"] { flex: 0 0 auto; width: auto; min-width: max-content; height: 32px; min-height: 32px; padding-inline: 10px; }
-.license-mask { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--type-caption); white-space: nowrap; }
-.license-fleet-status { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; color: var(--text-subtle); font-size: var(--type-caption); white-space: nowrap; }
-.license-ops-content { padding-top: 4px; padding-bottom: 8px; }
-.license-table-footer { padding: 6px 2px 0; color: var(--text-subtle); font-size: var(--type-caption); }
-.license-search-field { position: relative; min-width: 160px; max-width: 280px; flex: 1 1 180px; }
-.license-search-field .ui-field { width: 100%; min-height: 32px; height: 32px; padding-left: 30px; text-align: left; }
-.license-search-icon { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); color: var(--text-subtle); font-size: var(--type-heading); line-height: 1; pointer-events: none; }
-.license-sort-field { display: inline-flex; min-width: 200px; max-width: 240px; flex: 0 0 222px; flex-direction: column; gap: 5px; color: var(--text-subtle); font-size: var(--type-caption); font-weight: 600; }
-.license-filter-break { display: none; }
+.license-filter-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, 13rem) auto; align-items: center; gap: 8px; }
+.license-filter-bar .ui-select, .license-filter-bar .ui-field { min-height: 36px; }
+.license-ops-content { padding-top: 12px; padding-bottom: 8px; }
+.license-search-field { position: relative; min-width: 0; }
+.license-search-field .ui-field { width: 100%; padding-inline-start: 34px; text-align: start; }
+.license-search-icon { position: absolute; inset-inline-start: 11px; top: 50%; transform: translateY(-50%); color: var(--text-subtle); pointer-events: none; }
+.license-sort-field { display: inline-flex; min-width: 0; flex-direction: column; gap: 5px; color: var(--text-subtle); font-size: var(--type-caption); font-weight: 600; }
+.license-options-trigger { white-space: nowrap; }
+.license-mask { display: flex; align-items: center; gap: 8px; min-height: 36px; color: var(--text-muted); font-size: var(--type-label); }
+.license-mask input { accent-color: var(--accent); }
 .license-rail { container-type: inline-size; }
-@container (max-width: 1040px) {
-  .license-filter-break { display: block; flex-basis: 100%; width: 100%; height: 0; }
-  .license-search-field { min-width: 180px; max-width: none; }
+.license-filter-summary { display: flex; min-height: 34px; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-muted); font-size: var(--type-caption); }
+.license-filter-summary .ui-button { min-height: 32px; }
+@container (max-width: 500px) {
+  .license-filter-bar { grid-template-columns: minmax(0, 1fr) auto; }
+  .license-search-field { grid-column: 1 / -1; }
+  .license-filter-bar .ui-select, .license-filter-bar .ui-field, .license-options-trigger { min-height: 44px; }
 }
 .license-sort-field .ui-select { width: 100%; min-height: 32px; height: 32px; min-width: 0; }
 .license-chip-scroll { position: relative; min-width: 0; }
@@ -1389,6 +1439,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-table-head { position: sticky; top: 0; z-index: 1; min-height: 38px; align-items: center; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--text-subtle); font-size: var(--type-caption); font-weight: 600; }
 .license-sort-button { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; min-height: 28px; margin: -4px 0; color: inherit; letter-spacing: inherit; text-align: left; text-transform: inherit; }
 .license-sort-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.license-column-caption { display: block; color: var(--text-muted); font-size: var(--type-caption); font-weight: 500; }
 .license-sort-button svg { flex: 0 0 auto; opacity: .55; }
 .license-sort-button.is-active { color: var(--text-strong); }
 .license-sort-button.is-active svg { opacity: 1; color: var(--accent-strong); }
@@ -2219,8 +2270,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
    existing license rules above.
    --------------------------------------------------------------------------- */
 
-/* Compact rail: search and sort on the first line, status chips under it, and
-   the reward window on one secondary line. */
+
 .license-rail { border-bottom: 0; padding-bottom: 0; }
 .license-rail .license-filter-bar { border-bottom: 0; padding-bottom: 12px; }
 .license-rail .license-chip-row { padding: 0; }
@@ -2236,13 +2286,9 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
    and both controls stay put once a verdict flips the icon to a spinner. */
 .license-row-action { flex-direction: row; gap: 2px; }
 .license-grid { grid-template-columns: 40px minmax(240px, 1.6fr) 140px 128px 122px 132px 172px 84px; min-width: 1058px; }
-.license-workbench-layout { grid-template-columns: minmax(0, 1fr) minmax(320px, .28fr); }
 .license-view-label { color: var(--text-subtle); font-size: var(--type-caption); font-weight: 600; }
 .license-advanced-filters .ui-select { min-height: 32px; min-width: 148px; }
 
-@media (max-width: 2047px) {
-  .license-workbench-layout { grid-template-columns: minmax(0, 1fr); }
-}
 
 /* Lease Evaluation only answers for a leased, bound license. Its verdict sits
    under the status badge on the row that owns it. */
@@ -2345,15 +2391,20 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .activity-caret { grid-column: 4; grid-row: 1 / span 2; }
 }
 
-/* PR #8 inventory simplification: the list is the primary work surface, while
-   the inspector only joins it when a license is focused. Bulk selection has one
-   supported destination (License Pass) and no longer shares focused actions. */
-.license-workbench-layout { grid-template-columns: minmax(0, 1fr); }
-.license-workbench-layout > .license-inspector { min-width: 0; }
 .license-grid { grid-template-columns: 40px minmax(220px, 1.7fr) minmax(150px, 1fr) 136px minmax(140px, 1fr) 150px 52px; min-width: 900px; }
+@media (min-width: 1100px) {
+  .license-workbench-layout.has-inspector { grid-template-columns: minmax(0, 1fr) clamp(17rem, 24vw, 22rem); }
+  .license-workbench-layout.has-inspector .license-grid { grid-template-columns: 30px minmax(124px, 1.65fr) minmax(80px, 1fr) minmax(70px, .8fr) minmax(116px, 1fr) minmax(80px, .85fr) 34px; min-width: 534px; }
+  .license-workbench-layout.has-inspector .license-virtual-spacer { min-width: 534px; }
+  .license-workbench-layout.has-inspector .license-cell { padding-inline: 5px; }
+  .license-workbench-layout.has-inspector .license-chip-row { gap: 12px; }
+  .license-workbench-layout.has-inspector .license-inspector-header,
+  .license-workbench-layout.has-inspector .license-inspector .ui-panel-content { padding-inline: 16px; }
+}
+
 .license-row.is-focused { background: var(--accent-soft); box-shadow: none; }
 .license-row.is-focused .license-name { color: var(--accent-strong); }
-.license-identity-button[aria-pressed="true"] .license-name { color: var(--accent-strong); }
+.license-identity-button[aria-expanded="true"] .license-name { color: var(--accent-strong); }
 .license-table-head .license-select-cell { padding-left: 12px; }
 .license-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-block: 12px; border-block: 1px solid var(--border-soft); padding: 8px 0; }
 .license-bulk-summary, .license-bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -2375,7 +2426,6 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-bulk-bar { align-items: stretch; flex-direction: column; }
   .license-bulk-actions { width: 100%; }
   .license-bulk-actions .ui-button { flex: 1 1 auto; }
-  .license-inspector { --inspector-gap: .75rem; }
   .license-inspector-actions .ui-button:first-child { flex-basis: 100%; }
 }
 
