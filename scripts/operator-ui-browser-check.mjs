@@ -18,7 +18,7 @@ async function capture(page, name) {
   await page.screenshot({ path: `${screenshotDir}/${name}.png`, animations: "disabled" });
 }
 
-async function demo(width, colorScheme) {
+async function demo(width, colorScheme, configurePage) {
   const context = await browser.newContext({ viewport: { width, height: 850 }, colorScheme, reducedMotion: "reduce" });
   if (trustedToken) {
     await context.route(`${origin}/**`, route => route.continue({
@@ -28,6 +28,7 @@ async function demo(width, colorScheme) {
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
   page.on("pageerror", error => errors.push(error.message));
+  await configurePage?.(page);
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   await page.locator('[aria-label^="Switch to "][aria-label$=" theme"]').first().waitFor({ timeout: 30_000 });
   const cookies = page.getByRole("button", { name: "Continue with essential cookies" });
@@ -103,8 +104,11 @@ try {
   await page.getByRole("button", { name: "Back to inventory" }).click();
   assert.match(await statusSummary.innerText(), /Unassigned \+ Leased · 1 of 1,000/);
 
+  await waitingForDevice.getByRole("button", { name: /^Focus license / }).click();
+  await page.getByRole("complementary", { name: "Focused license inspector" }).waitFor();
   await bound.click();
   await page.getByText("No returned licenses match these filters.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("complementary", { name: "Focused license inspector" }).count(), 0);
   await filter(/^All returned/).click();
   await filters.getByRole("button", { name: /^Unassigned/, pressed: false }).waitFor();
   await unassigned.click();
@@ -221,6 +225,38 @@ try {
     await noPageOverflow(responsivePage);
     await responsive.close();
   }
+  const stale = await demo(1280, "light", async stalePage => {
+    await stalePage.route(url => url.pathname === "/api/licenses/inventory", async route => {
+      const full = new URL(route.request().url());
+      full.search = "";
+      const headers = { ...route.request().headers(), ...(trustedToken ? { "x-vercel-trusted-oidc-idp-token": trustedToken } : {}) };
+      const response = await route.fetch({ url: full.toString(), headers });
+      assert.equal(response.status(), 200);
+      const body = await response.json();
+      const data = body.data;
+      const licenses = data.licenses.filter(row => row.id !== "demo-license-658");
+      const indexedAt = new Date(Date.parse(data.indexedAt) - 86_400_000).toISOString();
+      body.data = {
+        ...data,
+        licenses,
+        indexedAt,
+        providerTotal: licenses.length,
+        counts: { ...data.counts, all: licenses.length },
+        coverage: { ...data.coverage, indexedAt, indexedCount: licenses.length, providerTotal: licenses.length },
+      };
+      await route.fulfill({ response, json: body });
+    });
+  });
+  await stale.page.getByRole("link", { name: "Licenses", exact: true }).click();
+  await stale.page.getByText("999 of 999 licenses shown", { exact: true }).waitFor();
+  await stale.page.getByRole("button", { name: "Search NodeHub", exact: true }).click();
+  const staleSearch = stale.page.getByRole("combobox", { name: "Search licenses and pages" });
+  await staleSearch.fill("-658");
+  await stale.page.getByRole("option", { name: /Cedar · License 658/ }).waitFor();
+  await staleSearch.press("Enter");
+  await stale.page.getByRole("heading", { name: "Cedar · License 658", exact: true }).waitFor();
+  await stale.context.close();
+
   assert.deepEqual(errors, []);
   console.log("Verified Overview, desktop and mobile license preview, combined license status filters, table options, and global search at 375, 768, 1280, and 1440px.");
 } finally {

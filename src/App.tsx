@@ -48,6 +48,7 @@ import { DashboardShell } from "./components/dashboard-shell";
 import { navigateWorkspace } from "./lib/workspace-location";
 import type { HistoryContext } from "./components/license-history";
 import type { LicenseEvaluationState } from "./components/license-inspector";
+import type { LicenseSearchMatch } from "./components/workspace-search";
 import { carryLicenseStatusFilters, operatorContextHref, useOperatorContext } from "./lib/operator-context";
 import { sourceLabel } from "./lib/source-labels";
 import { downloadCsv } from "./lib/csv";
@@ -260,7 +261,7 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
     </section>
   </>;
 }
-function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan: fleetScan, scanDisabled = false, pendingRewards, pendingRewardsUnavailable, historyContext, initialSelectedIds = [], onPrepareDistribution, workingState, onWorkingStateChange, searchLicense }: { snapshot: Resource<LicenseInventorySnapshot> | null; snapshotStatus: LicenseInventoryStatus; onRefreshInventory: () => void; scan?: FleetScanResource; scanDisabled?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; initialSelectedIds?: string[]; onPrepareDistribution?: (licenseIds: string[]) => void; workingState?: import("./components/license-inventory").LicenseInventoryWorkingState; onWorkingStateChange?: (patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => void; searchLicense?: LicenseRecord }) {
+function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan: fleetScan, scanDisabled = false, pendingRewards, pendingRewardsUnavailable, historyContext, initialSelectedIds = [], onPrepareDistribution, workingState, onWorkingStateChange, searchMatch }: { snapshot: Resource<LicenseInventorySnapshot> | null; snapshotStatus: LicenseInventoryStatus; onRefreshInventory: () => void; scan?: FleetScanResource; scanDisabled?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; initialSelectedIds?: string[]; onPrepareDistribution?: (licenseIds: string[]) => void; workingState?: import("./components/license-inventory").LicenseInventoryWorkingState; onWorkingStateChange?: (patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => void; searchMatch?: LicenseSearchMatch }) {
   const { context, updateContext } = useOperatorContext();
   const routeIdentity = historyContext?.identity ?? "anonymous";
   const routeLicenseId = resolveLicenseRouteRef(routeIdentity, context.licenseId);
@@ -298,7 +299,10 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan: fleetSca
     scan.refresh();
   }, [historyContext?.identity, historyContext?.revision, scan, scanDisabled, snapshot?.data, snapshot?.partial, snapshotStatus.phase, snapshotStatus.refreshing]);
   const inventory = useMemo(() => rows?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row), [rows, verifiedAliases]);
-  const searchFallback = searchLicense?.id === selectedLicense && snapshotStatus.phase !== "ready" ? searchLicense : undefined;
+  // A just-returned account search can be newer than the inventory cache.
+  const inventoryIndexedAt = snapshotStatus.phase === "ready" && snapshot?.data?.delivery !== "prefix" ? snapshot?.data?.indexedAt : null;
+  const searchFallback = searchMatch?.license.id === selectedLicense && (!inventoryIndexedAt || Date.parse(inventoryIndexedAt) < Date.parse(searchMatch.indexedAt))
+    ? searchMatch.license : undefined;
   const selected = selectedRecord?.id === selectedLicense ? selectedRecord : inventory?.find(row => row.id === selectedLicense) ?? searchFallback;
   const performance = scan?.data?.rows ?? [];
   const performanceByLicense = useMemo(() => new Map(performance.filter(row => row.licenseId).map(row => [row.licenseId!, row])), [performance]);
@@ -541,6 +545,7 @@ export function App() {
   // re-login of the same wallet starts empty instead of resurrecting the
   // previous session's selection. It intentionally does not survive a reload.
   const sessionKey = `${session.authenticated ? (session.demo ? "demo" : "live") : "out"}:${identity}:${session.chainId ?? ""}`;
+  const [searchSelection, setSearchSelection] = useState<{ sessionKey: string; revision: number; match: LicenseSearchMatch } | null>(null);
   const [handoffState, setHandoffState] = useState<DistributionHandoff>(() => ({ identity, sessionKey, licenseIds: [] }));
   const [licenseWorkingState, setLicenseWorkingState] = useState<import("./components/license-inventory").LicenseInventoryWorkingState>(() => {
     const view = parseLicenseViewState();
@@ -578,6 +583,7 @@ export function App() {
     if (previousSessionKey.current !== sessionKey) {
       clearMessageInboxCache();
       clearResourceCache(previousSessionKey.current);
+      setSearchSelection(null);
       previousSessionKey.current = sessionKey;
     }
   }, [sessionKey]);
@@ -617,17 +623,17 @@ export function App() {
       return next;
     });
   }, []);
-  const [searchSelection, setSearchSelection] = useState<{ sessionKey: string; license: LicenseRecord } | null>(null);
-  const navigateFromSearch = useCallback((href: string, license?: LicenseRecord) => {
-    setSearchSelection(license ? { sessionKey, license } : null);
+  const navigateFromSearch = useCallback((href: string, match?: LicenseSearchMatch) => {
+    if (document.querySelector("[data-unsaved-changes]") && !window.confirm("You have unsaved changes on this page. Leave and discard them?")) return;
+    setSearchSelection(match ? { sessionKey, revision, match } : null);
     if (href === "#/licenses?status=flagged") {
       setLicenseWorkingState(current => ({ ...current, query: "" }));
       replaceLicenseViewState({ query: "", detailTab: null });
     } else if (href.startsWith("#/licenses")) {
       replaceLicenseViewState({ detailTab: null });
     }
-    navigateWorkspace(license ? carryLicenseStatusFilters(href) : href);
-  }, [sessionKey]);
+    navigateWorkspace(match ? carryLicenseStatusFilters(href) : href);
+  }, [revision, sessionKey]);
   const summary = useResource(authenticated, loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
   const pendingLicenseRewards = useResource(pendingRewardsReady, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });
   // One account-scoped scan is shared by Licenses, Nodes, Insights, and Trends.
@@ -742,7 +748,7 @@ export function App() {
       {active === "Account" ? <LazyAccountPlanSummary session={session} /> : active === "Billing" ? <LazyBillingWorkspace key={sessionKey} session={session} onUnauthorized={expireSession} /> : ["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary} onRetry={refresh} loadingFallback={active === "Overview" ? <OverviewLoading /> : undefined}>{(data, missing) => active === "Overview" ? <LazyOverview key={sessionKey} layouts={layouts} identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} fleet={fleet} data={data} missing={missing} demo={session.demo === true} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} statisticsError={nodes.error} statisticsRefreshError={nodes.refreshError} dataUpdatedAt={summary.updatedAt} statisticsUpdatedAt={nodes.updatedAt} onRetry={refresh} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
-      </> : active === "Licenses" ? <Licenses searchLicense={searchSelection?.sessionKey === sessionKey ? searchSelection.license : undefined} snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(licensesActive, inventory.resource)} onRefreshInventory={inventory.refresh} scan={fleet} scanDisabled={false} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution} workingState={licenseWorkingState} onWorkingStateChange={updateLicenseWorkingState} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
+      </> : active === "Licenses" ? <Licenses searchMatch={searchSelection?.sessionKey === sessionKey && searchSelection.revision === revision ? searchSelection.match : undefined} snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(licensesActive, inventory.resource)} onRefreshInventory={inventory.refresh} scan={fleet} scanDisabled={false} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution} workingState={licenseWorkingState} onWorkingStateChange={updateLicenseWorkingState} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
       : active === "Nodes" ? <Nodes scan={fleet} historyContext={{ identity, revision, onUnauthorized: expireSession }} /> : active === "Trends" ? <>
         <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <Surface value={nodes} onRetry={refresh}>{(statisticsData) => <LazyTrends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} scan={fleet} earningCounts={earningCounts} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
       </> : active === "Insights" && insightsState.view === "network" ? <LazyNetworkIncentivesDetail statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} />

@@ -8,6 +8,8 @@ import { licenseDirectoryStatus } from "../lib/license-directory-status";
 import type { LicenseRecord } from "../lib/bff-client";
 import { Button } from "./ui/button";
 
+export type LicenseSearchMatch = { license: LicenseRecord; indexedAt: string };
+
 const flaggedView = { name: "Flagged licenses", href: "#/licenses?status=flagged" };
 
 export default function WorkspaceSearch({ identity, revision, communityAvailable, onUnauthorized, onNavigate }: {
@@ -15,7 +17,7 @@ export default function WorkspaceSearch({ identity, revision, communityAvailable
   revision: number;
   communityAvailable: boolean;
   onUnauthorized: () => void;
-  onNavigate: (href: string, license?: LicenseRecord) => void;
+  onNavigate: (href: string, match?: LicenseSearchMatch) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -26,7 +28,8 @@ export default function WorkspaceSearch({ identity, revision, communityAvailable
   const status = licenseDirectoryStatus(searchEnabled, results);
   const waiting = searchEnabled && (!results || results.loading || status.phase === "building");
   const unavailable = status.phase === "unavailable";
-  const licenses = results?.data?.licenses ?? [];
+  const indexedAt = results?.data?.coverage.indexedAt;
+  const licenses = indexedAt ? results?.data?.licenses ?? [] : [];
   const pages = [flaggedView, ...DASHBOARD_PAGES.filter(page => communityAvailable || page.name !== "Community Manager")]
     .filter(page => page.name.toLowerCase().includes(term.toLowerCase()));
 
@@ -34,9 +37,9 @@ export default function WorkspaceSearch({ identity, revision, communityAvailable
     setOpen(next);
     if (!next) setQuery("");
   };
-  const go = (href: string, license?: LicenseRecord) => {
+  const go = (href: string, match?: LicenseSearchMatch) => {
     changeOpen(false);
-    onNavigate(href, license);
+    onNavigate(href, match);
   };
 
   return <Dialog open={open} onOpenChange={changeOpen}>
@@ -65,8 +68,9 @@ export default function WorkspaceSearch({ identity, revision, communityAvailable
             {licenses.map(license => {
               const shortId = `…${license.id.slice(-4)}`;
               return <CommandItem key={license.id} value={`license:${license.id}`} className="workspace-search-result" onSelect={() => {
+                if (!indexedAt) return;
                 const params = new URLSearchParams({ license: createLicenseRouteRef(identity, license.id) });
-                go(`#/licenses?${params}`, license);
+                go(`#/licenses?${params}`, { license, indexedAt });
               }}>
                 <FileKey2 size={16} aria-hidden="true" />
                 <span>{license.alias?.trim() || `License ${shortId}`}</span>

@@ -42,7 +42,7 @@ export function Overview(props: OverviewProps) {
     statisticsError: props.statisticsError,
     statisticsRefreshError: props.statisticsRefreshError,
     demo: props.demo,
-  });
+  }, revision);
   const context: DashboardData = { ...props, inventory: inventory.resource, attention };
   const state = layouts?.state;
   const canEdit = Boolean(layouts && state?.loaded && state.status !== "conflict" && !(state.status === "error" && !state.dirty));

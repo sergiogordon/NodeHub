@@ -485,7 +485,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     const searchValues = [row.alias, row.id, row.deviceName, row.nodeId, row.flagReason].map(normalize);
     return !normalizedQuery || searchValues.some(value => value.includes(normalizedQuery));
   }).sort((a, b) => compareLicenses(a, b, sortBy, sortDirection, performanceByLicense, rewardWindow, rewardShareView)), [detailsPending, inventory, normalizedQuery, performanceByLicense, rewardShareView, rewardWindow, sortBy, sortDirection, statusFilters]);
-  const focusedLicense = focusedLicenseId ? inventoryById.get(focusedLicenseId) : undefined;
+  const focusedLicense = focusedLicenseId ? visibleInventory.find(row => row.id === focusedLicenseId) : undefined;
   const focusedPerformance = focusedLicense ? performanceByLicense.get(focusedLicense.id) : undefined;
   const hasFilters = Boolean(query.trim()) || statusFilters.length > 0;
   const visibleSelectedCount = visibleInventory.reduce((total, row) => total + Number(selectedIds.has(row.id)), 0);
@@ -527,8 +527,8 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     });
   }, [inventoryIds]);
   useEffect(() => {
-    if (focusedLicenseId && !inventoryIds.has(focusedLicenseId)) setFocusedLicenseId(null);
-  }, [focusedLicenseId, inventoryIds]);
+    if (focusedLicenseId && !focusedLicense) setFocusedLicenseId(null);
+  }, [focusedLicense, focusedLicenseId]);
   // Coming back from License Pass restores the rows this account handed off, and
   // an account switch or a rebuilt catalog re-seeds instead of leaking the old
   // selection forward. Manual picks survive until the handoff or catalog moves.
