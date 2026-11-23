@@ -141,6 +141,14 @@ assert.deepEqual(fixtureSupportRunLimits.addedMigrations,[]);
 assert.equal(fixtureSupportRunLimits.productionPackageSeal,false);
 assert.equal(fixtureSupportRunLimits.productionDeploymentVerified,false);
 assert.equal(fixtureSupportRunLimits.productionMigrationApplied,false);
+const grokBroadcastLineBreaks=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-broadcast-line-breaks-delta.json',import.meta.url)));
+assert.equal(grokBroadcastLineBreaks.baselineSource,'b631e85de6268665faab93290bee26cd1947f334');
+assert.deepEqual(grokBroadcastLineBreaks.allowedPaths,['server/grok-broadcast-style.mjs','server/messaging-mass-send.mjs']);
+assert.deepEqual(grokBroadcastLineBreaks.addedRuntimeFiles,[]);
+assert.deepEqual(grokBroadcastLineBreaks.addedMigrations,[]);
+assert.equal(grokBroadcastLineBreaks.productionPackageSeal,false);
+assert.equal(grokBroadcastLineBreaks.productionDeploymentVerified,false);
+assert.equal(grokBroadcastLineBreaks.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -190,7 +198,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1021,7 +1029,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const beforeFixtureSupportRunLimits=revertGraph({...candidate},fixtureSupportRunLimits.graphs[entry]);
+  const beforeGrokBroadcastLineBreaks=revertGraph({...candidate},grokBroadcastLineBreaks.graphs[entry]);
+  const beforeFixtureSupportRunLimits=revertGraph({...beforeGrokBroadcastLineBreaks},fixtureSupportRunLimits.graphs[entry]);
   const beforeReplyChecks=revertGraph({...beforeFixtureSupportRunLimits},replyChecks.graphs[entry]);
   const beforeLeaseReviewStepLimit=revertGraph({...beforeReplyChecks},leaseReviewStepLimit.graphs[entry]);
   const beforeLeaseRefKeyring=revertGraph({...beforeLeaseReviewStepLimit},leaseRefKeyring.graphs[entry]);
@@ -1124,7 +1133,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(fixtureSupportRunLimits.graphs[entry]??{})) {
    assert.ok(fixtureSupportRunLimits.allowedPaths.includes(path),'the fixture run limits stay within the BFF');
    assert.equal(expected[path]??null,change.before,'the fixture run limits start from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'the fixture run limits bind exact candidate bytes');
+   assert.equal(beforeGrokBroadcastLineBreaks[path]??null,change.after,'the fixture run limits bind exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokBroadcastLineBreaks.graphs[entry]??{})) {
+   assert.ok(grokBroadcastLineBreaks.allowedPaths.includes(path),'the broadcast line breaks stay within the broadcast style and mass send');
+   assert.equal(expected[path]??null,change.before,'the broadcast line breaks start from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'the broadcast line breaks bind exact candidate bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);

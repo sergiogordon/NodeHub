@@ -1,0 +1,25 @@
+{
+  "baselineSource": "b631e85de6268665faab93290bee26cd1947f334",
+  "purpose": "Grok broadcast bodies keep their line breaks. polishGrokBroadcastBody keeps paragraph breaks, single line breaks and bullet lines, and only tidies spacing inside a line. Delivery matching ignores whitespace layout so a provider that stores CRLF or trims lines does not leave delivered rows unconfirmed. No route, schema or flag changes.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/grok-broadcast-style.mjs",
+    "server/messaging-mass-send.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/grok-broadcast-style.mjs": {
+        "before": "9f1548c08d9a846cf6bc9de016ff92f1e98482ab9dc8b3f8c0b74ee09a1d079d",
+        "after": "8f15d46fede3043d03842ba96f0ca3bd68c0e623eca7b200f01ab12bc9218b6a"
+      },
+      "server/messaging-mass-send.mjs": {
+        "before": "ef6109856156b104dc21752dfa6bf45b8a2279b8f7734a3920e424be193596a3",
+        "after": "a68204ef60d7094d91d086203492200376837ebe9ce19979ac8ade1f3cbe4bea"
+      }
+    }
+  }
+}

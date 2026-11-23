@@ -35,12 +35,19 @@ export function lintGrokBroadcastBody(text) {
   return { ok: issues.length === 0, issues, warnings };
 }
 
+// Line breaks are part of the message: paragraphs (\n\n), single breaks and
+// bullet lines starting with "•" reach ULOs as written. Only spacing inside a
+// line is tidied, and three or more blank lines become one.
 export function polishGrokBroadcastBody(text) {
   if (typeof text !== "string") return "";
   return text
-    .trim()
+    .replace(/\r\n?/g, "\n")
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\u2014/g, ", ")
     .replace(/;+/g, ". ")
-    .replace(/\s+/g, " ");
+    .split("\n")
+    .map(line => line.replace(/[^\S\n]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
