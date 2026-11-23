@@ -142,7 +142,7 @@ and could not be inspected.
 - The `Messaging schema` workflow has only two runs, `37140323934` and `37140325819`, both `operation=inspect`. There is **no `apply` run**, so `0019_messaging_outbox.sql` is not in staging or production D1.
 - PR #53 (which adds the flag to both environments) is draft and unmerged.
 
-This is the documented, intentional gate in `docs/reviewed-messaging.md`
+This is the documented, intentional gate in `docs/features/messages/reviewed-messaging.md`
 (steps 3–5), not a defect.
 
 ### Ordering hazard to avoid
@@ -186,7 +186,7 @@ Also address these handoff test failures with this work:
 
 ### B. Send (operator rollout, no code change required)
 
-Follow `docs/reviewed-messaging.md` in this order. Each step needs the
+Follow `docs/features/messages/reviewed-messaging.md` in this order. Each step needs the
 operator's explicit approval, as the handoff requires.
 
 1. Run the `Messaging schema` workflow with `operation=apply` on the exact `main` SHA, staging first, then verify with `operation=inspect`. Repeat for production.

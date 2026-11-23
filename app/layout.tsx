@@ -16,7 +16,7 @@ export const viewport = siteViewport;
  * keeps each page a static shell plus a per-request resume, and the resume is
  * where Next.js emits its inline RSC payload scripts, stamped with the
  * request's CSP nonce. Without a hole a page would be fully static and its
- * inline scripts would carry no nonce at all. See docs/nextjs-migration.md
+ * inline scripts would carry no nonce at all. See docs/architecture/nextjs-migration.md
  * ("Partial Prerendering and the nonce").
  */
 async function RequestTime() {

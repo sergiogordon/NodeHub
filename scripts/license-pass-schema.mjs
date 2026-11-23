@@ -87,7 +87,7 @@ function assertPreserved(q, before) {
   }
 }
 function assertImported(q) {
-  const checks = readFileSync(new URL("../docs/license-pass-schema-postflight.sql", import.meta.url), "utf8")
+  const checks = readFileSync(new URL("../docs/release-migrations/license-pass-schema-postflight.sql", import.meta.url), "utf8")
     .match(/SELECT COUNT\(\*\) AS (?:imported_definition_mismatches|pool_membership_mismatches|reservation_snapshot_mismatches)[\s\S]*?;/g);
   if (checks?.length !== 3) throw new Error("PASS_IMPORTED_DATA_MISMATCH");
   for (const sql of checks) assertZeroCounts(q(sql));
@@ -131,7 +131,7 @@ async function operate(targetName, operation, config) {
   if (q("SELECT name FROM sqlite_master WHERE name LIKE 'license_pass_definitions%'").length
     || q("PRAGMA table_info(license_pass_pool)").some(row => row.name === "widget_id")
     || q("PRAGMA table_info(license_pass_reservations)").some(row => row.name === "terms_json")) throw new Error("PASS_SCHEMA_COLLISION");
-  const preflight = readFileSync(new URL("../docs/license-pass-schema-preflight.sql", import.meta.url), "utf8").match(/SELECT COUNT\(\*\) AS (?:invalid_legacy_terms|unmatched_pool_rows|unmatched_reservations|duplicate_token_groups)[\s\S]*?;/g);
+  const preflight = readFileSync(new URL("../docs/release-migrations/license-pass-schema-preflight.sql", import.meta.url), "utf8").match(/SELECT COUNT\(\*\) AS (?:invalid_legacy_terms|unmatched_pool_rows|unmatched_reservations|duplicate_token_groups)[\s\S]*?;/g);
   if (preflight?.length !== 4) throw new Error("PASS_LEGACY_DATA_INVALID");
   for (const sql of preflight) assertZeroCounts(q(sql));
   if (q("SELECT COUNT(*) AS n FROM license_pass_jobs WHERE status = 'queued'")[0]?.n !== 0

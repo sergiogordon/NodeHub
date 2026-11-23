@@ -2,7 +2,7 @@
  * Route handlers for `/api/*` and `/widget.js`. Re-export from a Next.js
  * catch-all route file; that file must declare its own segment config
  * (`runtime = "nodejs"`, `dynamic = "force-dynamic"`, `maxDuration`), because
- * Next.js reads it statically from the route file. See docs/vercel-runtime.md.
+ * Next.js reads it statically from the route file. See docs/architecture/vercel-runtime.md.
  */
 import { entryPoints } from "./entry.mjs";
 

@@ -3,9 +3,9 @@
 // Two jobs, decided by path:
 //   1. /api/* and /widget.js: while NODEHUB_ORIGIN_URL is set they are forwarded
 //      to the NodeHub Worker origin with the two headers the Worker uses to
-//      trust the request (docs/vercel-front-door.md). Once it is unset (the
+//      trust the request (docs/architecture/vercel-front-door.md). Once it is unset (the
 //      backend cutover), they pass through to the Next.js route handlers that
-//      run the same BFF on Vercel Functions (docs/vercel-runtime.md).
+//      run the same BFF on Vercel Functions (docs/architecture/vercel-runtime.md).
 //   2. Every document gets a fresh CSP nonce. Next.js reads it from the request's
 //      Content-Security-Policy header and stamps it on its inline bootstrap
 //      scripts. `x-nonce` is also passed on (overwriting any client value)

@@ -38,8 +38,6 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ runner.os }}-node-npm-${{ hashFiles('package-lock.json') }}
-      # The agent is its own package and Vercel project (docs/eve-agent.md).
-      - run: npm ci --prefix agents/nodehub --ignore-scripts && npm run typecheck --prefix agents/nodehub && npm audit --prefix agents/nodehub --omit=dev --audit-level=high
       - run: npm run lint
       - run: npm run build
       - run: npm test

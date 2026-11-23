@@ -28,3 +28,5 @@ alibaba-findings.md
 /artifacts/
 scripts/__pycache__/
 .data/
+# Local Claude Code state and agent worktrees.
+.claude/

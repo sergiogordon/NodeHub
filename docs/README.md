@@ -1,51 +1,50 @@
 # NodeHub documentation
 
-Start with the root [README](../README.md) for what NodeHub is and how to run it. This index points at the documents that describe how it works today. Anything older lives in [archive](archive/).
+Start with the [root README](../README.md) for what NodeHub is and how to run it, then the [code tour](walkthrough.md) for a guided read of the source.
 
-## Runtime and architecture
+## Architecture
 
-- [Vercel runtime](vercel-runtime.md): how the Next.js app, API Functions, cron and queue consumer run on Vercel and Turso.
-- [NodeHub agent](eve-agent.md): the eve agent, its isolation rules, inactive-license reviews and revokes, configuration and release. The original [plan](eve-agent-plan.md) has the later phases.
-- [Reply drafting on AI Gateway](drafts-on-gateway.md): which accounts use it, its limits and release.
-- [Vercel front door](vercel-front-door.md): how the hostname reaches Vercel and why the Worker origin sits behind its own host.
-- [Vercel backend migration](vercel-backend-migration.md): the cutover plan and its record.
-- [Cloudflare migration](cloudflare-migration.md): the frozen Worker and D1 rollback, and the hostname cutover order.
-- [Next.js migration](nextjs-migration.md): how the Vite client moved behind App Router.
-- [Multi-tenant SaaS notes](multi-tenant-saas.md)
-- [Storage re-keying](storage-rekey.md)
+[`architecture/`](architecture/) describes how the system is built and how it got here.
 
-## Release and operations
+- [Vercel runtime](architecture/vercel-runtime.md): the Next.js app, API Functions, cron and queue consumer on Vercel and Turso.
+- [Vercel front door](architecture/vercel-front-door.md): how the hostname reaches Vercel and why the frozen Worker origin sits behind its own host.
+- [Next.js migration](architecture/nextjs-migration.md): how the Vite client moved behind the App Router, including Partial Prerendering and the CSP nonce.
+- [Vercel backend migration](architecture/vercel-backend-migration.md): the plan and the cutover record.
+- [Cloudflare migration](architecture/cloudflare-migration.md): the frozen Worker and D1 rollback and the hostname cutover order.
+- [Multi-tenant foundation](architecture/multi-tenant-saas.md) and [storage re-keying](architecture/storage-rekey.md).
+- [NodeHub agent](architecture/eve-agent.md) and its [original plan](architecture/eve-agent-plan.md); [reply drafting on AI Gateway](architecture/drafts-on-gateway.md).
+- [Backend requirements](architecture/backend-requirements.md), [Unetwork API map](architecture/unetwork-api-map.md) and [API gap analysis](architecture/api-gap-analysis.md).
 
-- [Production release](production-release.md)
-- [Nightly auto-fix lane](nightly-autofix.md)
-- [Code review automation](code-review.md)
-- [Operations runbooks](operations/)
-- [Release migrations](release-migrations/)
+## Features
+
+[`features/`](features/) has one folder per product area. Each holds the design notes, rollout plans and review records for that area.
+
+- [`license-pass/`](features/license-pass/): the embeddable dispenser, wallet inventory, bulk create and revoke, reissue, rollout controls.
+- [`messages/`](features/messages/): reviewed single-thread messaging, drafting, triage coverage.
+- [`luna-support/`](features/luna-support/): the support assistant, its knowledge packs and releases.
+- [`community-manager/`](features/community-manager/): community broadcasts and delivery recovery.
+- [`stale-leases/`](features/stale-leases/): stale-lease reports and the approved revoke flow.
+- [`rewards/`](features/rewards/): daily earning licenses, reward review, the operator console audit.
+- [`billing-and-settings/`](features/billing-and-settings/): tiers and Stripe billing, settings, sign-in loading.
 
 ## Security
 
-- [OWASP Top 10 (2025) audit](security/owasp-top-10-2025-audit.md)
-- [License Pass security review](license-pass-security-review.md)
-- [Remember this device](remember-device.md)
-- [Sign-in timeout recovery](sign-in-timeout-recovery.md)
+[`security/`](security/): the [OWASP Top 10 (2025) audit](security/owasp-top-10-2025-audit.md), the [License Pass security review](security/license-pass-security-review.md), [remember this device](security/remember-device.md) and [sign-in timeout recovery](security/sign-in-timeout-recovery.md).
 
-## Product areas
+## Operations
 
-- **License Pass:** [validation](license-pass-validation.md), [wallet schema](license-pass-wallet-schema.md), [rollout controls](license-pass-rollout-controls.md), [admin tools](license-pass-admin-tools.md), [operator revoke API](operator-revoke-api.md), [operator reissue](operator-reissue.md).
-- **Messages:** [reviewed messaging](reviewed-messaging.md), [two-click messaging](nodehub-two-click-messaging.md), [triage coverage](message-triage-coverage.md).
-- **Support assistant (Luna):** [integration](luna-support-integration.md), [knowledge](luna-support-knowledge.md), [self-service](luna-self-service.md), [release readiness](luna-release-readiness.md).
-- **Community manager:** [ULO community manager](ulo-community-manager.md).
-- **Billing:** [readiness plan](stripe-billing-readiness-plan.md), [readiness QA](stripe-billing-readiness-qa.md).
-- **Settings and sign-in:** [settings readiness](settings-readiness.md), [sign-in preloading](sign-in-preloading.md).
+[`operations/`](operations/): [production release status](operations/production-release.md), the [nightly auto-fix lane](operations/nightly-autofix.md), [code review automation](operations/code-review.md), the [automation HMAC rotation](operations/grok-hmac-rotation.md) and other runbooks. SQL for coordinated schema releases is in [`release-migrations/`](release-migrations/).
 
-## uNetwork API
+## Unetwork API
 
-- [API map](unetwork-api-map.md) and the [contract notes](unetwork-api/README.md).
+[Contract notes](unetwork-api/README.md): authentication, license management, messaging, and what each route returns.
 
 ## Performance
 
-- [License index](performance/license-index.md) and [License Pass latency](performance/license-pass-latency.md).
+[License index](performance/license-index.md) and [License Pass latency](performance/license-pass-latency.md).
 
-## Archive
+## Other folders
 
-[archive](archive/) holds the pre-cutover [runtime profiles](archive/legacy-runtime-profiles.md), per-PR review notes, screenshot evidence and early design concepts. They are kept for history and are not maintained.
+- [`context72-production/`](context72-production/): per-change release records that a preservation test (`scripts/context72-production-preservation.test.mjs`) reads, so they stay where they are.
+- [`investigations/`](investigations/): root-cause write-ups.
+- [`archive/`](archive/): the pre-cutover runtime profiles, per-PR review notes, screenshot evidence and early design concepts. Kept for history and not maintained.

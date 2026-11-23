@@ -16,7 +16,7 @@
   // `MAX_LICENSES` of 10,000 (400 pages plus two membership reads) with
   // headroom; without it the counts have to come from several invocations
   // instead of one. See "The fleet scan cannot finish on one invocation" in
-  // docs/cloudflare-migration.md.
+  // docs/architecture/cloudflare-migration.md.
   "workers_dev": true,
   "preview_urls": true,
   "observability": {
@@ -74,7 +74,7 @@
     // deployment is *named*, and therefore refused by name
     // (`PRODUCTION_TENANT_STORE_NOT_DURABLE`) until the tenant and
     // earning-history stores are durable in D1. See
-    // `server/storage/readiness.mjs` and `docs/cloudflare-migration.md`.
+    // `server/storage/readiness.mjs` and `docs/architecture/cloudflare-migration.md`.
     "staging": {
       "name": "nodehub-staging",
       // The staging Worker is reached at its own subdomain of the zone that

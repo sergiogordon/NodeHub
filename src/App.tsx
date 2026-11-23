@@ -1,3 +1,26 @@
+/**
+ * The client-side workspace: sign-in, the dashboard shell, and every
+ * workspace page (Overview, Licenses, Nodes, Rewards, Messages, Insights,
+ * Billing, Settings and so on).
+ *
+ * How it is mounted
+ *   The Next.js app renders a prerendered frame first and loads this module
+ *   afterwards (app/(workspace)/workspace-app.tsx). It stays mounted while
+ *   the route segment changes, so session state and caches survive moving
+ *   between pages. The Vite entry (src/main.tsx) mounts the same component
+ *   for local development without Next.js.
+ *
+ * Where its data comes from
+ *   Every read goes through src/lib/bff-client.ts to `/api/*`. The browser
+ *   never talks to the uNetwork provider directly; the server holds the
+ *   provider session. Entry reads for Overview and Licenses can arrive
+ *   already streamed in the HTML (app/(workspace)/server-reads.tsx and
+ *   src/lib/session-read-cache.ts) so the first paint does not wait on a
+ *   second round trip.
+ *
+ * Secondary workspaces are loaded lazily and warmed after sign-in, so the
+ * first dashboard chunk stays small.
+ */
 import { setSessionReadScope, clearSessionReads, warmWorkspaceReads } from "./lib/session-read-cache";
 import { warmTasks } from "./lib/task-resources";
 import { useDashboardLayouts } from "./lib/dashboard-layouts";

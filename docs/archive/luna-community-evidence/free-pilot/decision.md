@@ -73,6 +73,6 @@ Official boundaries: [Workers CPU and other limits](https://developers.cloudflar
 - [Checked summary](summary.json): all three repeated case statistics, source blobs, runtime/harness SHA-256 and controls.
 - [Final complete-workflow report](current-final.json), [main control](main-control.json), [new empty-knowledge control](current-empty-control.json): full measured cases, frame coverage and function samples. The final report adds post-retention recovery checks after all timing cases.
 - Repeated raw reports and offline harness remain in the cloud workspace under `artifacts/ccv-free-pilot/`; their paths/digests are retained in the summary. Those local paths are not downloadable GitHub files. No application/profiling script was changed in the docs publication.
-- [Mac cutover handoff](../../../luna-community-free-pilot-release.md) and [reviewed source/migration inventory](release-inventory.json).
+- [Mac cutover handoff](../../../features/community-manager/luna-community-free-pilot-release.md) and [reviewed source/migration inventory](release-inventory.json).
 
 Measurements and security review bind application commit `3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47`; the accompanying docs-only release child does not re-label them as a new runtime measurement. Use the exact release head/tree announced in PR #62, not an old PR60 archive.
