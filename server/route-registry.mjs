@@ -108,6 +108,8 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   "/api/licenses/groups/membership": Object.freeze({ method: "POST", readOnly: false, scope: "account", humanApprovalRequired: true, writeAccepted: false }),
   "/api/automation/ulo-reply/pending": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
   "/api/automation/ulo-reply/resolve": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
+  "/api/automation/ulo-reply/queue": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
+  "/api/automation/ulo-reply/reopen": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: false }),
   "/api/automation/ulo-reply/compose": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: true }),
   "/api/automation/ulo-reply/decide": Object.freeze({ method: "POST", readOnly: false, scope: "grok_hmac", humanApprovalRequired: true }),
   "/api/automation/grok-broadcast/audience": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),

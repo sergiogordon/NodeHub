@@ -63,6 +63,11 @@ function memoryStore() {
       Object.assign(row, patch);
       return row;
     },
+    async reopenSuperseded({ tenantId, queueId }) {
+      const row = queue.get(key(tenantId, queueId));
+      if (row?.state === "skipped" && row.rejectReason === "superseded_by_outbound") Object.assign(row, { state: "pending", rejectReason: null });
+      return row ?? null;
+    },
     _queue: queue,
   };
 }
@@ -893,4 +898,39 @@ test("grok hmac verification", () => {
   assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody: "{}", now: () => NOW }), { code: "ULO_REPLY_GROK_AUTH_INVALID" });
   assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW + 300_000 }), { code: "ULO_REPLY_GROK_AUTH_EXPIRED" });
   assert.throws(() => verifyGrokBotRequest({ secret, timestampHeader: String(timestamp), signatureHeader: signature, method: "POST", path: "/api/automation/ulo-reply/decide", rawBody, now: () => NOW + 300_001 }), { code: "ULO_REPLY_GROK_AUTH_EXPIRED" });
+});
+
+test("broadcast closes drafts: a Grok broadcast after the inbound neither supersedes a pending draft nor answers the thread", async () => {
+  const broadcast = "Hey everyone, happy Monday!\n\n• App 1.3 is out\n\nThanks for keeping going!";
+  const messages = [
+    { id: "msg-in-1", senderUserId: "ulo-1", body: "Help?", sentAt: new Date(NOW - 60_000).toISOString() },
+    // The provider may echo the broadcast with different line breaks.
+    { id: "msg-bc-1", senderUserId: "subject-1", body: broadcast.replace(/\n+/g, " "), sentAt: new Date(NOW).toISOString() },
+  ];
+  const liveData = { readMessagingConversation: async () => ({ conversation: { id: "conv-1", leaseId: "lease-1", unoUserId: "subject-1", uloUserId: "ulo-1" }, messages }) };
+  const h = harness({ deps: { liveData, listBroadcastBodies: async () => [broadcast] } });
+  const queueId = "b".repeat(43);
+  await h.store.insertQueue({ tenantId: TENANT, queueId, conversationId: "conv-1", licenseId: "lic-1", leaseId: "lease-1", page: 1, inboundMessageId: "msg-in-0", inboundPreview: "Earlier?", draftBody: "Draft reply", draftSummary: null, rejectReason: null, queueOrigin: "poll", sendIdempotencyKey: "idem-b" });
+  h.store._queue.get(`${TENANT}:${queueId}`).inboundMessageId = "msg-in-1";
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal((await h.store.getQueue({ tenantId: TENANT, queueId })).state, "pending");
+  assert.ok(!h.audits.some(event => event.metadata?.reason === "already_answered" || event.metadata?.reason === "superseded_by_outbound"));
+  assert.equal(result.skipped, 1); // the same inbound is already queued, so it is a duplicate, not answered
+  const sent = await h.service.decide({ tenantId: TENANT, queueId, decision: "approve", hmacAuthorized: true });
+  assert.equal(sent.state, "sent");
+});
+
+test("reopen cannot resurrect a rejected or sent ULO reply: only superseded_by_outbound returns to pending, once", async () => {
+  const h = harness();
+  const ids = { superseded: "s".repeat(43), rejected: "r".repeat(43) };
+  for (const [name, queueId] of Object.entries(ids)) {
+    await h.store.insertQueue({ tenantId: TENANT, queueId, conversationId: `conv-${name}`, licenseId: "lic-1", leaseId: "lease-1", page: 1, inboundMessageId: `in-${name}`, inboundPreview: "Help?", draftBody: "Draft", draftSummary: null, rejectReason: null, queueOrigin: "poll", sendIdempotencyKey: `idem-${name}` });
+  }
+  await h.store.updateQueue({ tenantId: TENANT, queueId: ids.superseded, patch: { state: "skipped", rejectReason: "superseded_by_outbound" } });
+  await h.store.updateQueue({ tenantId: TENANT, queueId: ids.rejected, patch: { state: "rejected", rejectReason: "operator_rejected" } });
+  assert.deepEqual(await h.service.reopenSupersededPublic({ tenantId: TENANT, queueId: ids.superseded }), { queueId: ids.superseded, state: "pending", reopened: true });
+  assert.deepEqual(await h.service.reopenSupersededPublic({ tenantId: TENANT, queueId: ids.superseded }), { queueId: ids.superseded, state: "pending", reopened: false });
+  await assert.rejects(() => h.service.reopenSupersededPublic({ tenantId: TENANT, queueId: ids.rejected }), { code: "ULO_REPLY_QUEUE_NOT_REOPENABLE" });
+  assert.deepEqual(await h.service.queueStatusPublic({ tenantId: TENANT, queueId: ids.rejected }), { queueId: ids.rejected, state: "rejected", reason: "operator_rejected", updatedAt: new Date(NOW).toISOString() });
+  assert.equal(h.audits.filter(event => event.eventType === "ulo_reply_queue_reopened").length, 1);
 });

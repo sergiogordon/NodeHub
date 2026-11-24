@@ -115,6 +115,17 @@ export function createD1UloReplyStore({ db, now = Date.now } = {}) {
       return queueOf(await first("SELECT * FROM ulo_reply_queue WHERE tenant_id = ? AND queue_id = ?", tenantId, queueId));
     },
 
+    // Only a row skipped as superseded_by_outbound may return to pending.
+    async reopenSuperseded({ tenantId, queueId }) {
+      if (!QUEUE_ID.test(queueId ?? "")) throw invalid();
+      await run(
+        `UPDATE ulo_reply_queue SET state = 'pending', reject_reason = NULL, updated_at = ?
+         WHERE tenant_id = ? AND queue_id = ? AND state = 'skipped' AND reject_reason = 'superseded_by_outbound'`,
+        stamp(now), tenantId, queueId,
+      );
+      return this.getQueue({ tenantId, queueId });
+    },
+
     async updateQueue({ tenantId, queueId, patch }) {
       const allowed = {
         state: "state",

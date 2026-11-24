@@ -109,6 +109,8 @@ import {
   ULO_REPLY_COMPOSE_ROUTE,
   ULO_REPLY_DECIDE_ROUTE,
   ULO_REPLY_PENDING_ROUTE,
+  ULO_REPLY_QUEUE_ROUTE,
+  ULO_REPLY_REOPEN_ROUTE,
   ULO_REPLY_RESOLVE_ROUTE,
   ULO_REPLY_ROUTES,
   uloReplyGlobalConfig,
@@ -2396,6 +2398,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       authorizeAccount,
       auditLog,
       config: uloReplyConfig,
+      // A Grok broadcast is an operator message in every conversation but not a reply.
+      listBroadcastBodies: typeof grokBroadcastStore?.listRecentBroadcastBodies === "function"
+        ? ({ tenantId }) => grokBroadcastStore.listRecentBroadcastBodies({ tenantId })
+        : null,
     })
     : null;
   const grokBroadcastConfig = grokBroadcastGlobalConfig(env);
@@ -3121,6 +3127,50 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           });
           const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
           const data = await uloReplyAutomation.listPendingPublic({ tenantId });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+          return;
+        }
+        if (url.pathname === ULO_REPLY_QUEUE_ROUTE) {
+          if (req.method !== "GET") {
+            json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+            return;
+          }
+          if (url.searchParams.size !== 2 || url.searchParams.getAll("tenantId").length !== 1 || url.searchParams.getAll("queueId").length !== 1) throw new ProviderError("ULO_REPLY_REQUEST_INVALID", 400);
+          await verifyAndClaimGrokRequest({
+            secret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "GET",
+            path: signPath,
+            rawBody: "",
+          });
+          const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
+          const data = await uloReplyAutomation.queueStatusPublic({ tenantId, queueId: url.searchParams.get("queueId") });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+          return;
+        }
+        if (url.pathname === ULO_REPLY_REOPEN_ROUTE) {
+          if (req.method !== "POST") {
+            json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+            return;
+          }
+          if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+          const rawBody = await readRawBody(req, ULO_REPLY_MAX_BODY_BYTES);
+          await verifyAndClaimGrokRequest({
+            secret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "POST",
+            path: signPath,
+            rawBody,
+          });
+          let body;
+          try { body = JSON.parse(rawBody); }
+          catch { throw new ProviderError("ULO_REPLY_BODY_INVALID", 400); }
+          if (!body || typeof body !== "object" || Array.isArray(body)
+            || Object.keys(body).some(key => !["tenantId", "queueId"].includes(key))) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+          const tenantId = assertGrokTenantId(body.tenantId);
+          const data = await uloReplyAutomation.reopenSupersededPublic({ tenantId, queueId: body.queueId });
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }

@@ -339,6 +339,16 @@ export function createD1GrokBroadcastStore({ db, now = Date.now } = {}) {
       return draftOf(await first("SELECT * FROM grok_broadcast_drafts WHERE tenant_id = ? AND draft_id = ?", tenantId, draftId));
     },
 
+    // Bodies of the newest broadcasts that may have reached a conversation.
+    async listRecentBroadcastBodies({ tenantId, limit = 20 }) {
+      const cap = Math.max(1, Math.min(50, Number.isInteger(limit) ? limit : 20));
+      return (await all(
+        `SELECT body FROM grok_broadcast_drafts WHERE tenant_id = ? AND state <> 'pending'
+         ORDER BY created_at DESC LIMIT ?`,
+        tenantId, cap,
+      )).map(row => row.body).filter(body => typeof body === "string" && body);
+    },
+
     async getDraft({ tenantId, draftId }) {
       return draftOf(await first("SELECT * FROM grok_broadcast_drafts WHERE tenant_id = ? AND draft_id = ?", tenantId, draftId));
     },
