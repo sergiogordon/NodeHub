@@ -157,6 +157,14 @@ assert.deepEqual(grokBroadcastConversationPaging.addedMigrations,[]);
 assert.equal(grokBroadcastConversationPaging.productionPackageSeal,false);
 assert.equal(grokBroadcastConversationPaging.productionDeploymentVerified,false);
 assert.equal(grokBroadcastConversationPaging.productionMigrationApplied,false);
+const uloReplyBroadcastNotAReply=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-broadcast-not-a-reply-delta.json',import.meta.url)));
+assert.equal(uloReplyBroadcastNotAReply.baselineSource,'b166b37419fb957736aa5c1734abacdeaaff409c');
+assert.deepEqual(uloReplyBroadcastNotAReply.allowedPaths,['server/bff.mjs','server/route-registry.mjs','server/storage/d1-grok-broadcast-store.mjs','server/storage/d1-ulo-reply-store.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-thread.mjs']);
+assert.deepEqual(uloReplyBroadcastNotAReply.addedRuntimeFiles,[]);
+assert.deepEqual(uloReplyBroadcastNotAReply.addedMigrations,[]);
+assert.equal(uloReplyBroadcastNotAReply.productionPackageSeal,false);
+assert.equal(uloReplyBroadcastNotAReply.productionDeploymentVerified,false);
+assert.equal(uloReplyBroadcastNotAReply.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -206,7 +214,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1037,7 +1045,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const beforeGrokBroadcastConversationPaging=revertGraph({...candidate},grokBroadcastConversationPaging.graphs[entry]);
+  const beforeUloReplyBroadcastNotAReply=revertGraph({...candidate},uloReplyBroadcastNotAReply.graphs[entry]);
+  const beforeGrokBroadcastConversationPaging=revertGraph({...beforeUloReplyBroadcastNotAReply},grokBroadcastConversationPaging.graphs[entry]);
   const beforeGrokBroadcastLineBreaks=revertGraph({...beforeGrokBroadcastConversationPaging},grokBroadcastLineBreaks.graphs[entry]);
   const beforeFixtureSupportRunLimits=revertGraph({...beforeGrokBroadcastLineBreaks},fixtureSupportRunLimits.graphs[entry]);
   const beforeReplyChecks=revertGraph({...beforeFixtureSupportRunLimits},replyChecks.graphs[entry]);
@@ -1154,7 +1163,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokBroadcastConversationPaging.graphs[entry]??{})) {
    assert.ok(grokBroadcastConversationPaging.allowedPaths.includes(path),'the conversation paging stays within mass send');
    assert.equal(expected[path]??null,change.before,'the conversation paging starts from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'the conversation paging binds exact candidate bytes');
+   assert.equal(beforeUloReplyBroadcastNotAReply[path]??null,change.after,'the conversation paging binds exact candidate bytes');
+   expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(uloReplyBroadcastNotAReply.graphs[entry]??{})) {
+   assert.ok(uloReplyBroadcastNotAReply.allowedPaths.includes(path),'the broadcast-is-not-a-reply fix stays within ULO reply and its routes');
+   assert.equal(expected[path]??null,change.before,'the broadcast-is-not-a-reply fix starts from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'the broadcast-is-not-a-reply fix binds exact candidate bytes');
    expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);

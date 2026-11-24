@@ -1,0 +1,63 @@
+{
+  "baselineSource": "b166b37419fb957736aa5c1734abacdeaaff409c",
+  "purpose": "A Grok broadcast is an operator message in every conversation, but it is not a reply. ULO reply reconciliation, the poll thread state and the send-time answered check now ignore operator messages whose body matches a recent Grok broadcast (whitespace layout ignored), so a broadcast no longer closes pending drafts as superseded_by_outbound or skips threads as already_answered. Adds a signed GET for one queue row (state, reason, updatedAt) and a signed reopen that returns only a superseded_by_outbound row to pending, audit-logged and idempotent.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/route-registry.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs",
+    "server/storage/d1-ulo-reply-store.mjs",
+    "server/ulo-reply-automation.mjs",
+    "server/ulo-reply-thread.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "1b1cb835d3b741ff3982a18b2f1b6d6c42170a0c4a54049175d6be3c9b8cdb58",
+        "after": "478bdb419f4d636ff5fd8ef8d83c06a0f5f8909130283701e8d03e989d904248"
+      },
+      "server/route-registry.mjs": {
+        "before": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50",
+        "after": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "27e79102ba45051b02570ca1901677eaed2b372d8fe2dc71f38d353fd4257c24",
+        "after": "60309dbf758a52f4aac2fdc6b24aa77a745bdadb187b4a3f42b76d62a47ba408"
+      },
+      "server/storage/d1-ulo-reply-store.mjs": {
+        "before": "dce21172159d21e0d65b14a180264a8d0077d5a4f72f47071a7e7fa6716722c9",
+        "after": "a7c08da4ca53c8045f144d2f62b6c91d47aa9b66aa1dc9a39d530196541505a6"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "5be2c36169f66b4e1ec8fcfbe6d758b677712bc557e3fcde5943451de2c63df9",
+        "after": "dc2997e02478542ae6fa8e40dc4eab2dd1f435ad2bc6b2f12b883b2c94487b58"
+      },
+      "server/ulo-reply-thread.mjs": {
+        "before": "5c6f9cbad3e7d551b63dd59282f7a737993cfe9d1aae90418396b7318e6b502d",
+        "after": "5d091c757c5d33286f580a8ac66959b53ce1274f7739d31a934e37385f5d38f2"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50",
+        "after": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50",
+        "after": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "8bb21e8c461efa01647766d9cb4a2021bb81ecf9bac86cca74eec77aa6362d50",
+        "after": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146"
+      }
+    }
+  }
+}
