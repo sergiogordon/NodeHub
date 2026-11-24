@@ -1,0 +1,20 @@
+{
+  "baselineSource": "93b3b840213b13513124b7056d7b20185037cbef",
+  "purpose": "The broadcast send reads the uno conversation list in keyset pages of 1000 and asks only for id, lastMessageAt and lastMessageBody. The unpaged full-column list passed the 8MB transport ceiling once the audience grew, so every send failed with PROVIDER_RESPONSE_TOO_LARGE before posting a chunk. The ceiling is unchanged.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/messaging-mass-send.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/messaging-mass-send.mjs": {
+        "before": "a68204ef60d7094d91d086203492200376837ebe9ce19979ac8ade1f3cbe4bea",
+        "after": "21121b85c88b500bb97dade8fc9149ff76934fc6f4a4a1847c8e3aad04670612"
+      }
+    }
+  }
+}

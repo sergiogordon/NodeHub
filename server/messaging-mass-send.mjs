@@ -128,18 +128,44 @@ export async function postMassMessage({ request, session, leaseIds, body }) {
   return assertMassSendResponse(response);
 }
 
+// The unpaged uno conversation list returns every column for every
+// conversation. Once the audience's last message is a long broadcast, that
+// body passes the transport ceiling and the send fails before any chunk is
+// posted. Read only the three columns the delivery check uses, in keyset pages
+// (the same paging the account message counts use).
+export const MASS_CONVERSATIONS_PAGE_SIZE = 1000;
+export const MASS_CONVERSATIONS_MAX_PAGES = 25;
+const MASS_CONVERSATION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
 export async function readMassConversations(request, session) {
-  const rows = await request(MESSAGING_MASS_CONVERSATIONS_PATH, {
-    method: "POST",
-    accessToken: session.accessToken,
-    body: { p_role: "uno" },
-    timeoutMs: MASS_CONVERSATIONS_TIMEOUT_MS,
-    maxBytes: MASS_AUDIENCE_READ_MAX_BYTES,
-  });
-  try {
-    assertMessagingConversations(rows);
-  } catch {
-    throw new ProviderError("MESSAGING_MASS_CONVERSATIONS_INVALID", 502);
+  const rows = [];
+  let afterId = null;
+  for (let page = 0; page < MASS_CONVERSATIONS_MAX_PAGES; page++) {
+    const path = `${MESSAGING_MASS_CONVERSATIONS_PATH}?select=id,lastMessageAt,lastMessageBody&order=id.asc&limit=${MASS_CONVERSATIONS_PAGE_SIZE}`
+      + (afterId ? `&id=gt.${afterId}` : "");
+    const batch = await request(path, {
+      method: "POST",
+      accessToken: session.accessToken,
+      body: { p_role: "uno" },
+      timeoutMs: MASS_CONVERSATIONS_TIMEOUT_MS,
+      maxBytes: MASS_AUDIENCE_READ_MAX_BYTES,
+    });
+    try {
+      assertMessagingConversations(batch);
+    } catch {
+      throw new ProviderError("MESSAGING_MASS_CONVERSATIONS_INVALID", 502);
+    }
+    if (batch.length > MASS_CONVERSATIONS_PAGE_SIZE) throw new ProviderError("MESSAGING_MASS_CONVERSATIONS_PAGINATION_UNSUPPORTED", 502);
+    if (!batch.length) return rows;
+    // Every row must be past the previous page, so each page makes progress.
+    const pageAfter = afterId;
+    for (const row of batch) {
+      if (typeof row.id !== "string" || !MASS_CONVERSATION_ID.test(row.id) || (pageAfter !== null && row.id <= pageAfter)) {
+        throw new ProviderError("MESSAGING_MASS_CONVERSATIONS_INVALID", 502);
+      }
+      rows.push(row);
+      if (afterId === null || row.id > afterId) afterId = row.id;
+    }
   }
-  return rows;
+  throw new ProviderError("MESSAGING_MASS_CONVERSATIONS_CAPACITY", 503);
 }

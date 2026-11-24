@@ -448,6 +448,7 @@ test("the live BFF resolves the audience from the account and confirms it with o
       }]);
     }
     if (parsed.pathname.endsWith("messaging_conversations_list")) {
+      if (parsed.searchParams.get("id")?.startsWith("gt.")) return Response.json([]);
       assert.equal(body.p_role, "uno");
       return Response.json([
         { id: "conv-a", licenseId: "license-a", lastMessageBody: massPosted ? "Planned maintenance." : "older", lastMessageAt: new Date().toISOString() },
@@ -573,6 +574,7 @@ test("dashboard confirm sends one mass chunk and never a per-recipient 1:1 messa
       calls.push({ path, body: options.body });
       if (String(path).includes("messaging_send_message")) throw new Error("broadcast must not use 1:1 send");
       if (String(path).includes("messaging_conversations_list")) {
+        if (String(path).includes("&id=gt.")) return [];
         return rows.map((row) => ({
           id: row.conversationId,
           licenseId: row.licenseId,
@@ -631,6 +633,7 @@ test("dashboard confirm treats a verification read failure as unconfirmed and do
     request: async (path, options) => {
       calls.push({ path, body: options.body });
       if (String(path).includes("messaging_conversations_list")) {
+        if (String(path).includes("&id=gt.")) return [];
         if (sendsSinceRead > 0) {
           sendsSinceRead = 0;
           throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE", 502);
@@ -713,6 +716,7 @@ test("dashboard confirm counts a conversation that already has the body and omit
     request: async (path, options) => {
       calls.push({ path, body: options.body });
       if (String(path).includes("messaging_conversations_list")) {
+        if (String(path).includes("&id=gt.")) return [];
         return rows.map((row) => ({
           id: row.conversationId,
           licenseId: row.licenseId,
