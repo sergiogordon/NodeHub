@@ -127,3 +127,45 @@ test("independent D1 preference writers preserve a concurrent broadcast pause", 
     }
   } finally { db.close(); }
 });
+
+async function wp1WorkFixture() {
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  await insertAccount(db, TENANT, "a");
+  await insertAccount(db, OTHER, "b");
+  const store = createD1RewardReviewStore({ db, now: () => NOW });
+  for (const suffix of ["old", "live", "poison"]) {
+    const runId = `run-wp1-${suffix}`;
+    const tenantId = suffix === "live" ? OTHER : TENANT;
+    await store.createRun({ tenantId, runId, kind: "reward_review", scheduleKey: `manual:wp1:${suffix}`, reportingDate: "2026-09-22", uptimeThresholdBasisPoints: 9000, rewardThresholdMicros: "10000", state: "queued", startedBy: "test", startedAt: AT, updatedAt: AT });
+    await store.createWork({ tenantId, runId, kind: "reward_review", workId: `work-wp1-${suffix}`, availableAt: AT, createdAt: AT });
+  }
+  await db.prepare("UPDATE automation_work_items SET state='running', claim_token='old', claim_expires_at=? WHERE work_id='work-wp1-old'").bind(new Date(NOW - 1).toISOString()).run();
+  await db.prepare("UPDATE automation_work_items SET state='running', claim_token='live', claim_expires_at=? WHERE work_id='work-wp1-live'").bind(new Date(NOW + 60000).toISOString()).run();
+  return { db, store };
+}
+
+test("sweep re-drives expired claims without touching live claims (bug: a stuck running row is never re-driven, or a live claim is clobbered)", async () => {
+  const { db, store } = await wp1WorkFixture();
+  try {
+    await store.sweepExpiredClaims({ now: NOW });
+    assert.equal((await store.getWork({ workId: "work-wp1-old" })).state, "retry");
+    assert.equal((await store.getWork({ workId: "work-wp1-old" })).failureCode, "CLAIM_EXPIRED");
+    assert.equal((await store.getWork({ workId: "work-wp1-live" })).claimToken, "live");
+  } finally { db.close(); }
+});
+
+test("dead-letter marking fences claims and terminates repeated poison work (bug: poison reward work re-driven forever)", async () => {
+  const { db, store } = await wp1WorkFixture();
+  try {
+    await store.markDeadLettered({ workId: "work-wp1-live", now: NOW });
+    assert.equal((await store.getWork({ workId: "work-wp1-live" })).state, "running");
+    await store.markDeadLettered({ workId: "work-wp1-old", now: NOW });
+    const retry = await store.getWork({ workId: "work-wp1-old" });
+    assert.equal(retry.failureCode, "DEAD_LETTERED");
+    assert.equal(retry.availableAt, new Date(NOW + 3600000).toISOString());
+    await db.prepare("UPDATE automation_work_items SET attempts=27 WHERE work_id='work-wp1-poison'").run();
+    await store.markDeadLettered({ workId: "work-wp1-poison", now: NOW });
+    assert.equal((await store.getWork({ workId: "work-wp1-poison" })).state, "failed");
+  } finally { db.close(); }
+});

@@ -1,0 +1,94 @@
+{
+  "baselineSource": "0770230040640d401c54b74e84a6c6d031c0e51d",
+  "purpose": "Harden queue delivery, run budgets, and scheduled recovery.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass.mjs",
+    "server/live-data.mjs",
+    "server/provider-http.mjs",
+    "server/reward-review-service.mjs",
+    "server/reward-review-store.mjs",
+    "server/runtime/cloudflare-runtime.mjs",
+    "server/storage/d1-license-pass-store.mjs",
+    "server/storage/d1-reward-review-store.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "478bdb419f4d636ff5fd8ef8d83c06a0f5f8909130283701e8d03e989d904248",
+        "after": "261bada7793aa9963032ee6e03fcabf0f85bd7a0b0be2f54b154d5a0b0bc9d8e"
+      },
+      "server/license-pass.mjs": {
+        "before": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf",
+        "after": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7"
+      },
+      "server/live-data.mjs": {
+        "before": "5932ab11120b746bddf060c95b6caa833d2b3f4135307d53e6c18313bf22c7d3",
+        "after": "24657ea2110241bd789de8e0f6f9fda713c54a93367eca07e2eb2c84d151df24"
+      },
+      "server/provider-http.mjs": {
+        "before": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79",
+        "after": "4f451c153ca131cc1a717fe99973a66380a8a8c818f64987cae91804bfaac4cf"
+      },
+      "server/reward-review-service.mjs": {
+        "before": "f8265f6427a55717b9ed55e3a10b47583de94c29763940b313d820de35913be3",
+        "after": "b15fe1a637a3854972263bdc1cc83bccee0dd86412188cb5738ce2b5c5a5c0b8"
+      },
+      "server/reward-review-store.mjs": {
+        "before": "147ffbf632588c19badc1c9c015fd01d4623d44722ca7e95b1568e4f3749b7ef",
+        "after": "778569abc4421601294015c2b7a36453b00ed1605a6b450e2c9c53584322da6f"
+      },
+      "server/runtime/cloudflare-runtime.mjs": {
+        "before": "ce70993dcdf1022e50847b27f7674024ecfc70721d2e5f249b7b3591dc7b302f",
+        "after": "d0168f7437fe2d80999df0e4e2ddaa6a97d712faf53535d08d8058e152daabbb"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "6915c91fa976b0ab1d6fb444bdc17a943723e71033a1b453c78bd61c0e6fff0b",
+        "after": "6de185379265e000cfafd3b95f4239439cdf45c397051fb69c93d343e999c070"
+      },
+      "server/storage/d1-reward-review-store.mjs": {
+        "before": "e6570d4d9e1bb036285b5fa3536bf9cd4b76cbc77cfed4f78a0961157412766e",
+        "after": "caf5416f5b032492753483cb297e49f742c627e0de4ea6fa4a0b95c01885c13f"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf",
+        "after": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7"
+      },
+      "server/live-data.mjs": {
+        "before": "5932ab11120b746bddf060c95b6caa833d2b3f4135307d53e6c18313bf22c7d3",
+        "after": "24657ea2110241bd789de8e0f6f9fda713c54a93367eca07e2eb2c84d151df24"
+      },
+      "server/provider-http.mjs": {
+        "before": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79",
+        "after": "4f451c153ca131cc1a717fe99973a66380a8a8c818f64987cae91804bfaac4cf"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf",
+        "after": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7"
+      },
+      "server/provider-http.mjs": {
+        "before": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79",
+        "after": "4f451c153ca131cc1a717fe99973a66380a8a8c818f64987cae91804bfaac4cf"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "3db48c1ebe8c162c0782e252de5bd318202f94ebb42a1437b235f7581ffbb4bf",
+        "after": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7"
+      },
+      "server/provider-http.mjs": {
+        "before": "ab54bda6e21b4fb1168d7e6c0faa1e1ca837baeca0bf3a1bdcc9745b89785a79",
+        "after": "4f451c153ca131cc1a717fe99973a66380a8a8c818f64987cae91804bfaac4cf"
+      }
+    }
+  }
+}

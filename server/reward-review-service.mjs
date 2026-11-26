@@ -139,6 +139,7 @@ export function createRewardReviewService({
   }
 
   async function drainDueWork({ minimumAgeMs = 0 } = {}) {
+    await store.sweepExpiredClaims?.({ now: now() });
     const due = await store.listDueWork({ now: now(), limit: 100 });
     const eligible = due.filter(item => new Date(item.createdAt).getTime() <= new Date(now()).getTime() - minimumAgeMs);
     for (const item of eligible) {
@@ -256,11 +257,15 @@ export function createRewardReviewService({
     return { state, sourceRunId: completed.run.runId };
   }
 
-  async function processRewardBatch(work, session, settings) {
+  async function processRewardBatch(work, session, settings, { deadlineAt, signal } = {}) {
     const reportingDate = work.reportingDate ?? (await store.getRun({ tenantId: work.tenantId, runId: work.runId }))?.reportingDate;
     if (!reportingDate) throw new ProviderError("REWARD_REVIEW_DATE_INVALID", 500);
     const dates = rewardReviewDateWindow(reportingDate);
-    const membership = await readLicenseIdentities(session);
+    if (signal?.aborted || (Number.isFinite(deadlineAt) && deadlineAt - now() < 60000)) {
+      await store.updateWork({ workId: work.workId, claimToken: work.claimToken, patch: { state: "retry", availableAt: at(), failureCode: null } });
+      return { state: "retry", delaySeconds: 60 };
+    }
+    const membership = await readLicenseIdentities(session, { signal, deadlineAt });
     await store.seedRunLicenses({ tenantId: work.tenantId, runId: work.runId, licenses: membership, updatedAt: now() });
     let counts = await store.countRunLicenses({ tenantId: work.tenantId, runId: work.runId });
     await store.updateRun({ tenantId: work.tenantId, runId: work.runId, patch: { totalLicenses: counts.total } });
@@ -277,15 +282,17 @@ export function createRewardReviewService({
     let reconnectError = null;
     let rateError = null;
     const outcomes = await mapLimit(pending, MAX_PROVIDER_CONCURRENCY, async license => {
+      if (Number.isFinite(deadlineAt) && deadlineAt - now() < 60000) return { license, state: "deadline" };
       const currentMember = memberById.get(license.licenseId);
       if (!currentMember) return { license, state: "not_evaluated", reason: "LICENSE_OWNERSHIP_CHANGED", entries: [] };
       try {
         const history = await readLicenseDailyHistory(session, {
           licenseId: license.licenseId,
           startDate: dates[0], endDate: dates.at(-1), verifiedMembership: membership,
-        });
+        }, { signal, deadlineAt });
         return { license, state: "complete", alias: currentMember.alias ?? license.alias, history };
       } catch (error) {
+        if (signal?.aborted || (Number.isFinite(deadlineAt) && deadlineAt - now() < 60000)) return { license, state: "deadline" };
         if (isReconnectError(error)) { reconnectError ??= error; return { license, state: "reconnect", error }; }
         if (isRateLimited(error)) { rateError ??= error; return { license, state: "rate_limited", error }; }
         return { license, state: "not_evaluated", reason: providerCode(error, "PROVIDER_DAILY_READ_FAILED"), entries: [] };
@@ -295,7 +302,7 @@ export function createRewardReviewService({
     if (reconnectError) return pauseForReconnect(work, reconnectError);
 
     for (const outcome of outcomes) {
-      if (outcome.state === "rate_limited" || outcome.state === "reconnect") continue;
+      if (outcome.state === "rate_limited" || outcome.state === "reconnect" || outcome.state === "deadline") continue;
       const existingCase = await store.getOpenCaseByLicense({ tenantId: work.tenantId, licenseId: outcome.license.licenseId });
       if (outcome.state === "not_evaluated") {
         if (existingCase) for (const reporting of dates) await store.addEvidence({
@@ -354,8 +361,10 @@ export function createRewardReviewService({
     if (rateError) return retryAfterRateLimit(work, rateError);
     const after = await store.countRunLicenses({ tenantId: work.tenantId, runId: work.runId });
     if (after.pending > 0) {
-      await store.updateWork({ workId: work.workId, claimToken: work.claimToken, patch: { state: "queued", availableAt: at(), failureCode: null } });
-      return { state: "rescheduled" };
+      await persistMessageScan();
+      const noProgress = outcomes.every(outcome => outcome.state === "deadline");
+      await store.updateWork({ workId: work.workId, claimToken: work.claimToken, patch: { state: noProgress ? "retry" : "queued", availableAt: at(), failureCode: null } });
+      return noProgress ? { state: "retry", delaySeconds: 60 } : { state: "rescheduled" };
     }
     const finalState = after.notEvaluated > 0 || after.notEvaluatedCount > 0 ? "partial" : "completed";
     await finishRunForWork(work, { state: finalState });
@@ -398,7 +407,7 @@ export function createRewardReviewService({
     return [draft];
   }
 
-  async function processWork(workId) {
+  async function processWork(workId, options = {}) {
     const found = await store.getWork({ workId });
     if (!found) return { state: "missing" };
     if (["completed", "partial", "failed", "paused"].includes(found.state)) return { state: found.state };
@@ -424,8 +433,12 @@ export function createRewardReviewService({
         uptimeThresholdBasisPoints: run.uptimeThresholdBasisPoints ?? configured.uptimeThresholdBasisPoints,
         rewardThresholdMicros: run.rewardThresholdMicros ?? configured.rewardThresholdMicros,
       };
-      return await processRewardBatch(work, session, settings);
+      return await processRewardBatch(work, session, settings, options);
     } catch (error) {
+      if (options.signal?.aborted) {
+        await store.updateWork({ workId, claimToken, patch: { state: "retry", availableAt: at(), failureCode: null } });
+        return { state: "retry", delaySeconds: 60 };
+      }
       if (isReconnectError(error)) return pauseForReconnect(work, error);
       if (isRateLimited(error)) return retryAfterRateLimit(work, error);
       if (work.kind === "message_triage" && providerCode(error) === "MESSAGE_SCAN_ALREADY_RUNNING") return retryAfterMessageConflict(work, error);

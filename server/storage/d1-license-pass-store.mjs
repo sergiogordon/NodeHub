@@ -1796,6 +1796,11 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return rows[0] ?? null;
   }
 
+  async function handoffReadyLeaseJob({ jobId, generation, nowAt } = {}) {
+    const at = stamp(nowAt);
+    return changesOf(await db.prepare("UPDATE license_pass_ready_jobs SET lease_until=?, updated_at=? WHERE job_id=? AND generation=? AND state='queued'").bind(Date.parse(at), at, assertPattern(jobId, ENTRY_ID), integer(generation, 1, Number.MAX_SAFE_INTEGER)).run()) === 1;
+  }
+
   let overlapSchema = false;
   async function overlapSchemaAvailable() {
     if (!overlapSchema) {
@@ -3725,6 +3730,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     readReadyLeaseJob,
     claimReadyLeaseJob,
     completeReadyLeaseJob,
+    handoffReadyLeaseJob,
     // This writes encrypted stock only. Provider generation is not reachable.
     importReadyLease: input => putReadyLease({ ...input, existingCode: true }),
     countReadyLeases,

@@ -1411,13 +1411,43 @@ export async function runGrokBroadcastThenInventory({
     console.error(JSON.stringify({ event: "grok_broadcast_schedule_failed", code }));
     grokBroadcast = { error: code };
   }
-  const licensePassInventory = typeof licensePass?.scheduledWalletInventoryRefresh === "function"
-    ? await licensePass.scheduledWalletInventoryRefresh()
-    : null;
-  const earlyMatchInventory = typeof earlyMatch?.scheduledRefresh === "function"
-    ? await earlyMatch.scheduledRefresh()
-    : null;
+  const step = async (name, fn) => {
+    try { return await fn(); } catch (error) {
+      const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
+      console.error(JSON.stringify({ event: "automation_cron_step_failed", step: name, code }));
+      return null;
+    }
+  };
+  const licensePassInventory = await step("scheduledWalletInventoryRefresh", () => licensePass?.scheduledWalletInventoryRefresh?.() ?? null);
+  const earlyMatchInventory = await step("earlyMatch", () => earlyMatch?.scheduledRefresh?.() ?? null);
   return { grokBroadcast, licensePassInventory, earlyMatchInventory };
+}
+
+export async function runAutomationScheduledSteps({ walletSessions, rewardAutomation, communityPlanner, licensePass, uloReplyAutomation, grokBroadcastAutomation, earlyMatch, scheduledTime = Date.now(), quarantineEnabled = false }) {
+  // Proactive provider refresh through the same per-session D1 lease used
+  // by interactive traffic. Keeps access tokens warm without racing.
+  const step = async (name, fn, fallback = null) => {
+    try { return await fn(); } catch (error) {
+      const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
+      console.error(JSON.stringify({ event: "automation_cron_step_failed", step: name, code }));
+      return fallback;
+    }
+  };
+  const providerRefresh = await step("sessionRefresh", () => walletSessions.refreshSessionsNearingExpiry?.() ?? { considered: 0, refreshed: 0, reconnect: 0, failed: 0 });
+  const result = await step("dispatchDueWorkFromCron", () => rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: scheduledTime }), {});
+  await step("communityPlanner", () => communityPlanner.scheduled());
+  let quarantineReconcile = null;
+  if (quarantineEnabled) {
+    quarantineReconcile = await step("quarantine", () => licensePass.scheduledQuarantineReconcile(), { error: "LICENSE_PASS_QUARANTINE_UNAVAILABLE" });
+  }
+  const uloReply = await step("uloReply", () => uloReplyAutomation?.dispatchScheduledPoll({ scheduledTime: scheduledTime }) ?? null);
+  const isolated = await runGrokBroadcastThenInventory({
+    grokBroadcastAutomation,
+    licensePass,
+    earlyMatch,
+    scheduledTime: scheduledTime,
+  });
+  return { ...result, uloReply, ...isolated, providerRefresh, ...(quarantineReconcile ? { quarantineReconcile } : {}) };
 }
 
 export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, gatewayToken = null, stripeFetch = globalThis.fetch, bufferedResponse = false, now = Date.now } = {}) {
@@ -5033,37 +5063,24 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   durableBffRequestHandler.automation = Object.freeze({
     async scheduled(controller = {}) {
-      await knowledgeStore?.purgeExpired();
-      await guideStore?.purgeExpired();
+      for (const [step, purge] of [["knowledgePurge", () => knowledgeStore?.purgeExpired()], ["guidePurge", () => guideStore?.purgeExpired()]]) {
+        try { await purge(); } catch (error) {
+          const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
+          console.error(JSON.stringify({ event: "automation_cron_step_failed", step, code }));
+        }
+      }
       await storage.hydrate();
       try {
-        // Proactive provider refresh through the same per-session D1 lease used
-        // by interactive traffic. Keeps access tokens warm without racing.
-        const providerRefresh = typeof walletSessions.refreshSessionsNearingExpiry === "function"
-          ? await walletSessions.refreshSessionsNearingExpiry()
-          : { considered: 0, refreshed: 0, reconnect: 0, failed: 0 };
-        const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });
-        await communityPlanner.scheduled();
-        let quarantineReconcile = null;
-        if (env.NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE === "1") {
-          try { quarantineReconcile = await licensePass.scheduledQuarantineReconcile(); }
-          catch { console.error(JSON.stringify({ event: "license_pass_quarantine_schedule_failed" })); quarantineReconcile = { error: "LICENSE_PASS_QUARANTINE_UNAVAILABLE" }; }
-        }
-        const uloReply = uloReplyAutomation
-          ? await uloReplyAutomation.dispatchScheduledPoll({ scheduledTime: controller.scheduledTime ?? Date.now() })
-          : null;
-        const isolated = await runGrokBroadcastThenInventory({
-          grokBroadcastAutomation,
-          licensePass,
-          earlyMatch,
-          scheduledTime: controller.scheduledTime ?? Date.now(),
-        });
-        return { ...result, uloReply, ...isolated, providerRefresh, ...(quarantineReconcile ? { quarantineReconcile } : {}) };
+        return await runAutomationScheduledSteps({ walletSessions, rewardAutomation, communityPlanner, licensePass, uloReplyAutomation, grokBroadcastAutomation, earlyMatch, scheduledTime: controller.scheduledTime ?? Date.now(), quarantineEnabled: env.NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE === "1" });
       }
       finally { await flushStorage(); }
     },
-    async process(workId) {
-      if (workId.startsWith('work-license-pass-ready-')) return licensePass.processReadyLeaseJob(workId);
+    async markDeadLettered(workId) {
+      await storage.hydrate();
+      try { await rewardReviewStore.markDeadLettered?.({ workId }); } finally { await flushStorage(); }
+    },
+    async process(workId, options = {}) {
+      if (workId.startsWith('work-license-pass-ready-')) return licensePass.processReadyLeaseJob(workId, options);
       await storage.hydrate();
       try {
         if (workId.startsWith('work-community-delivery-')) return await communityDelivery.process(workId);
@@ -5073,7 +5090,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           await messageScanStore.recoverStaleScheduledRun?.({ tenantId: work.tenantId });
           await messageScanStore.refreshActiveTenant?.({ tenantId: work.tenantId });
         }
-        return await rewardAutomation.processWork(workId);
+        return await rewardAutomation.processWork(workId, options);
       }
       finally { await flushStorage(); }
     },

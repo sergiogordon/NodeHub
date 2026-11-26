@@ -72,7 +72,7 @@ export function buildVercelConfig() {
     buildCommand: "npm run build:vercel",
     crons: [{ ...AUTOMATION_CRON }],
     functions: {
-      [AUTOMATION_QUEUE_ROUTE]: { experimentalTriggers: [{ type: "queue/v2beta", topic: AUTOMATION_TOPIC }] },
+      [AUTOMATION_QUEUE_ROUTE]: { experimentalTriggers: [{ type: "queue/v2beta", topic: AUTOMATION_TOPIC, maxDeliveries: 12 }] },
     },
   };
 }

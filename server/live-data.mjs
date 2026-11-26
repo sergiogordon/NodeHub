@@ -183,7 +183,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       ? requestOptions.maxBytes
       : contract.maxBytes;
     let data = await request(path, {
-      method: contract.method, bridge: route.origin === "bridge",
+      method: contract.method, readOnly: true, signal: requestOptions.signal, deadlineAt: requestOptions.deadlineAt, bridge: route.origin === "bridge",
       accessToken: route.origin === "api" ? session.accessToken : undefined,
       body: built?.body === undefined ? undefined : JSON.parse(built.body),
       ...(timeoutMs ? { timeoutMs } : {}),
@@ -962,8 +962,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
   // the complete license identity list (the only source that carries the
   // bound/leased flags), and the per-license messaging eligibility record. The
   // selection policy lives in the broadcast adapter; these stay reads.
-  async function readLicenseIdentities(session) {
-    const identities = await readSource("licenses.ids", session);
+  async function readLicenseIdentities(session, requestOptions) {
+    const identities = await readSource("licenses.ids", session, undefined, undefined, requestOptions);
     return identities.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased }));
   }
 
@@ -1026,14 +1026,14 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return projectLicensePassTarget(assertOwnedLicenseRow(session, licenseId, rows), null);
   }
 
-  async function readSelectedLicensePassTarget(session, licenseId) {
-    const rows = await readSource("licenses.list", session, undefined, { licenseId });
+  async function readSelectedLicensePassTarget(session, licenseId, requestOptions) {
+    const rows = await readSource("licenses.list", session, undefined, { licenseId }, requestOptions);
     const row = assertOwnedLicenseRow(session, licenseId, rows);
     if (pointRowReportsEligibility(row)) {
       const reported = row.inTransit === true || row.inTransit === false ? row : { ...row, inTransit: false };
       return projectLicensePassTarget(reported, null);
     }
-    const identities = await readSource("licenses.ids", session);
+    const identities = await readSource("licenses.ids", session, undefined, undefined, requestOptions);
     const identity = identities.find(candidate => candidate.id === licenseId);
     if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
     return projectLicensePassTarget(row, identity);
@@ -1168,7 +1168,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
-  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false, includeWalletSettings = true, onRead = null, pointOnly = false } = {}) {
+  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null, includeGroups = false, includeWalletSettings = true, onRead = null, pointOnly = false, signal, deadlineAt } = {}) {
     const sessionWallet = normalizedWalletAddress(session?.walletAddress);
     if (!sessionWallet || sessionWallet !== normalizedWalletAddress(ownerWalletAddress)) throw new ProviderError("LICENSE_PASS_OWNER_REQUIRED", 403);
     // Group payloads include every member license. Fetch them only when this
@@ -1192,8 +1192,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       }
     };
     const [target, groups, walletSettings] = await Promise.all([
-      readTimed("target", pointOnly ? readLicensePassBulkTarget(session, licenseId) : readSelectedLicensePassTarget(session, licenseId)),
-      needsGroups ? readTimed("groups", readSource("licenses.groups", session)) : Promise.resolve([]),
+      readTimed("target", pointOnly ? readLicensePassBulkTarget(session, licenseId, { signal, deadlineAt }) : readSelectedLicensePassTarget(session, licenseId, { signal, deadlineAt })),
+      needsGroups ? readTimed("groups", readSource("licenses.groups", session, undefined, undefined, { signal, deadlineAt })) : Promise.resolve([]),
       includeWalletSettings === false ? Promise.resolve(null) : readTimed("wallet", readWalletSettings(session)),
       // The session refresh does not need the license row. Running it beside
       // the eligibility read keeps that round trip inside the same wait.

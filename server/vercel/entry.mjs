@@ -24,6 +24,12 @@ import { HSTS_MAX_AGE, INTERNAL_ERROR_BODY } from "../runtime/node-runtime.mjs";
 /** Vercel Queues lease. The queue Function's `maxDuration` must be at least this. */
 export const QUEUE_VISIBILITY_TIMEOUT_SECONDS = 300;
 
+export function queueRunBudgetMs(value) {
+  if (typeof value !== "string" || !/^\d+$/.test(value.trim())) return 240000;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? Math.max(30000, Math.min(270000, number)) : 240000;
+}
+
 function configurationFailure() {
   return new Response(INTERNAL_ERROR_BODY, {
     status: 500,
@@ -66,7 +72,10 @@ export function createVercelEntryPoints({
   }
 
   const queue = queueClient.handleCallback(
-    async (payload, metadata) => (await runtime()).consume(payload, metadata),
+    async (payload, metadata) => {
+      const deadlineAt = Date.now() + queueRunBudgetMs(processEnv.NODEHUB_QUEUE_RUN_BUDGET_MS);
+      return (await runtime()).consume(payload, metadata, { deadlineAt });
+    },
     { retry: automationQueueRetryDirective, visibilityTimeoutSeconds: QUEUE_VISIBILITY_TIMEOUT_SECONDS },
   );
 

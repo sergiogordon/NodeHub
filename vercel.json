@@ -13,7 +13,8 @@
       "experimentalTriggers": [
         {
           "type": "queue/v2beta",
-          "topic": "nodehub-automation"
+          "topic": "nodehub-automation",
+          "maxDeliveries": 12
         }
       ]
     }

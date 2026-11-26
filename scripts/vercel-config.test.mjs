@@ -56,7 +56,7 @@ test("security headers are not applied to proxied API paths", () => {
 test("exactly the automation cron and queue trigger, no redirects and no catch-all rewrite", () => {
   assert.deepEqual(vercel.crons, [{ path: "/api/vercel/cron/automation", schedule: "*/15 * * * *" }]);
   assert.deepEqual(Object.keys(vercel.functions), ["app/api/vercel/queue/automation/route.ts"]);
-  assert.deepEqual(vercel.functions["app/api/vercel/queue/automation/route.ts"].experimentalTriggers, [{ type: "queue/v2beta", topic: "nodehub-automation" }]);
+  assert.deepEqual(vercel.functions["app/api/vercel/queue/automation/route.ts"].experimentalTriggers, [{ type: "queue/v2beta", topic: "nodehub-automation", maxDeliveries: 12 }]);
   assert.ok(existsSync(join(root, "app/api/vercel/queue/automation/route.ts")));
   assert.ok(existsSync(join(root, "app/api/vercel/cron/automation/route.ts")));
   assert.equal(vercel.redirects, undefined);
@@ -94,4 +94,10 @@ const nextStatic = join(root, ".next", "static");
 test("the Next.js build ships no browser source maps", { skip: !existsSync(nextStatic) && ".next not built; run npm run build:next" }, () => {
   const walk = (dir) => readdirSync(dir).flatMap((n) => (statSync(join(dir, n)).isDirectory() ? walk(join(dir, n)) : [join(dir, n)]));
   assert.deepEqual(walk(nextStatic).filter((f) => f.endsWith(".map")), []);
+});
+
+test("queue config has a delivery cap in both sources (bug: no platform backstop when consume never runs)", () => {
+  const route = "app/api/vercel/queue/automation/route.ts";
+  assert.equal(vercel.functions[route].experimentalTriggers[0].maxDeliveries, 12);
+  assert.equal(buildVercelConfig().functions[route].experimentalTriggers[0].maxDeliveries, 12);
 });

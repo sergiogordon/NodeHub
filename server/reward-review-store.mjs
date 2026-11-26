@@ -144,6 +144,15 @@ export function createRewardReviewStore({ now = Date.now } = {}) {
       if (record.state !== "running") { record.claimToken = null; record.claimExpiresAt = null; }
       return safeCopy(record);
     },
+    async sweepExpiredClaims({ now: current = now() } = {}) {
+      const stamp = iso(current);
+      for (const record of work.values()) if (record.state === "running" && record.claimExpiresAt && record.claimExpiresAt <= stamp) Object.assign(record, { state: "retry", claimToken: null, claimExpiresAt: null, failureCode: record.failureCode ?? "CLAIM_EXPIRED", updatedAt: stamp });
+    },
+    async markDeadLettered({ workId, now: current = now() } = {}) {
+      const record = work.get(workId), stamp = iso(current);
+      if (!record || !( ["queued", "retry"].includes(record.state) || (record.state === "running" && record.claimExpiresAt && record.claimExpiresAt <= stamp))) return;
+      Object.assign(record, { state: record.attempts >= 27 ? "failed" : "retry", failureCode: "DEAD_LETTERED", availableAt: iso(new Date(stamp).getTime() + 3600000), claimToken: null, claimExpiresAt: null, updatedAt: stamp });
+    },
     async listDueWork({ now: current = now(), limit = 100 } = {}) {
       const stamp = iso(current);
       return [...work.values()].filter(row => ["queued", "retry"].includes(row.state) && row.availableAt <= stamp)
