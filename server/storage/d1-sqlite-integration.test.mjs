@@ -149,7 +149,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
       "agent_settings",
       "agent_usage",
       "agent_usage_reports", "ai_run_reservations", "audit_events", "auth_challenges", "auth_login_attempts", "auth_session_activity", "automation_hmac_replays", "automation_preferences", "automation_runs",
-      "automation_work_items", "billing_events", "community_delivery_reservations", "community_jobs", "community_model_reservations", "community_records",
+      "automation_work_items", "billing_events", "cm_autonomy_settings", "cm_briefs", "cm_campaign_recipients", "cm_campaigns", "cm_drafts", "cm_tickets", "cm_ulo_notes", "cm_webhooks", "community_delivery_reservations", "community_jobs", "community_model_reservations", "community_records",
       "dashboard_layouts", "early_match_audience_rows", "early_match_license_rows", "early_match_snapshots", "earning_history", "fleet_scan_jobs", "grok_broadcast_audience_cache", "grok_broadcast_audience_members", "grok_broadcast_audience_scans", "grok_broadcast_drafts", "grok_broadcast_recipients",
       "grok_bulk_stale_report_items", "grok_bulk_stale_report_runs", "grok_lease_extend_requests", "grok_stale_revoke_attempts", "grok_stale_revoke_batches", "integration_tokens", "lease_extension_actions", "license_index_build_leases",
       "license_index_records",

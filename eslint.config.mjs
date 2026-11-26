@@ -29,7 +29,7 @@ export default [
     },
   },
   {
-    files: ["src/**/*.{ts,tsx}", "app/**/*.{ts,tsx}", "proxy.ts", "next.config.ts"],
+    files: ["src/**/*.{ts,tsx}", "app/**/*.{ts,tsx}", "workflows/**/*.ts", "proxy.ts", "next.config.ts"],
     languageOptions: { parser: tseslint.parser, globals: globals.browser, parserOptions: { ecmaFeatures: { jsx: true } } },
     // TypeScript's strict compiler handles names and types. These rules catch
     // control-flow and syntax mistakes without duplicating compiler diagnostics.

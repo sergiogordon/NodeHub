@@ -51,6 +51,7 @@ test("security headers are not applied to proxied API paths", () => {
   assert.ok(re.test("/privacy"));
   assert.ok(!re.test("/api/health"));
   assert.ok(!re.test("/widget.js"));
+  assert.ok(!re.test("/.well-known/workflow/v1/flow"));
 });
 
 test("exactly the automation cron and queue trigger, no redirects and no catch-all rewrite", () => {

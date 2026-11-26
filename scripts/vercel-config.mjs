@@ -39,10 +39,10 @@ export const ROOT_ASSETS = Object.freeze({
 // app/not-found.tsx with status 404.
 export const ENTRY_PATHS = Object.freeze(["/", "/privacy", "/terms"]);
 
-/** `headers()` for next.config.ts. /api/* and /widget.js get the Worker's own headers. */
+/** `headers()` for next.config.ts. /api/*, /widget.js, and /.well-known/workflow/* get their own headers. */
 export function nextHeaders() {
   return [
-    { source: "/((?!api/|widget\\.js).*)", headers: SECURITY_HEADERS.map((x) => ({ ...x })) },
+    { source: "/((?!api/|widget\\.js|\\.well-known/workflow/).*)", headers: SECURITY_HEADERS.map((x) => ({ ...x })) },
     // public/assets holds versioned file names (e.g. overview-light-v5.webp).
     { source: "/assets/:path*", headers: [h("cache-control", "public, max-age=31536000, immutable")] },
     ...Object.entries(ROOT_ASSETS).map(([source, { type, cache }]) => ({

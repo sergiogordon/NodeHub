@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { withWorkflow } from "workflow/next";
 import { nextHeaders, nextRewrites } from "./scripts/vercel-config.mjs";
 
 // The Vite build (dist/) stays the Worker and Node profiles' static bundle and
@@ -20,4 +21,4 @@ const nextConfig: NextConfig = {
   rewrites: async () => nextRewrites(),
 };
 
-export default nextConfig;
+export default withWorkflow(nextConfig);
