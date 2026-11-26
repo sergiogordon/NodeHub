@@ -173,6 +173,14 @@ assert.deepEqual(wp1QueueHardening.addedMigrations,[]);
 assert.equal(wp1QueueHardening.productionPackageSeal,false);
 assert.equal(wp1QueueHardening.productionDeploymentVerified,false);
 assert.equal(wp1QueueHardening.productionMigrationApplied,false);
+const earlyMatchWriteChurn=JSON.parse(readFileSync(new URL('../docs/context72-production/early-match-inventory-write-churn-delta.json',import.meta.url)));
+assert.equal(earlyMatchWriteChurn.baselineSource,'56932dc954d4bf18ab299232b3c32b39e92a3c2c');
+assert.deepEqual(earlyMatchWriteChurn.allowedPaths,['server/early-match-verify.mjs','server/storage/d1-early-match-inventory-store.mjs']);
+assert.deepEqual(earlyMatchWriteChurn.addedRuntimeFiles,[]);
+assert.deepEqual(earlyMatchWriteChurn.addedMigrations,[]);
+assert.equal(earlyMatchWriteChurn.productionPackageSeal,false);
+assert.equal(earlyMatchWriteChurn.productionDeploymentVerified,false);
+assert.equal(earlyMatchWriteChurn.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -222,7 +230,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),earlyMatchWriteChurn.graphs[entry]),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1053,7 +1061,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const beforeWp1QueueHardening=revertGraph({...candidate},wp1QueueHardening.graphs[entry]);
+  const beforeEarlyMatchWriteChurn=revertGraph({...candidate},earlyMatchWriteChurn.graphs[entry]);
+  const beforeWp1QueueHardening=revertGraph({...beforeEarlyMatchWriteChurn},wp1QueueHardening.graphs[entry]);
   const beforeUloReplyBroadcastNotAReply=revertGraph({...beforeWp1QueueHardening},uloReplyBroadcastNotAReply.graphs[entry]);
   const beforeGrokBroadcastConversationPaging=revertGraph({...beforeUloReplyBroadcastNotAReply},grokBroadcastConversationPaging.graphs[entry]);
   const beforeGrokBroadcastLineBreaks=revertGraph({...beforeGrokBroadcastConversationPaging},grokBroadcastLineBreaks.graphs[entry]);
@@ -1184,7 +1193,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(wp1QueueHardening.graphs[entry]??{})) {
    assert.ok(wp1QueueHardening.allowedPaths.includes(path),'queue hardening stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'queue hardening starts from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'queue hardening binds exact candidate bytes');
+   assert.equal(beforeEarlyMatchWriteChurn[path]??null,change.after,'queue hardening binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(earlyMatchWriteChurn.graphs[entry]??{})) {
+   assert.ok(earlyMatchWriteChurn.allowedPaths.includes(path),'the early-match write churn fix stays within the inventory snapshot');
+   assert.equal(expected[path]??null,change.before,'the early-match write churn fix starts from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'the early-match write churn fix binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);
