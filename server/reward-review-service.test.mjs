@@ -384,3 +384,28 @@ test("concurrent unrelated preferences cannot undo a saved broadcast pause", asy
     assert.equal(saved.messageTriageEnabled, true);
   }
 });
+
+test("deadline checkpoints completed licenses and retries without progress (bug: a reschedule with zero progress)", async () => {
+  const clock = { value: START };
+  const ids = Array.from({ length: 6 }, (_, i) => ({ id: `deadline_${i}`, alias: null }));
+  let persisted = 0;
+  const seen = [];
+  const fixture = makeService({ ids, clock, queue: true, persistMessageScan: async () => { persisted++; }, history: async range => {
+    seen.push(range.licenseId);
+    clock.value = START + 200000;
+    return dateHistory()(range);
+  } });
+  await enableRewardReview(fixture.service);
+  const run = await fixture.service.manualRun({ tenantId: TENANT, kind: "reward_review", subjectId: "subject-1" });
+  const workId = fixture.queued[0].workId;
+  assert.equal((await fixture.service.processWork(workId, { deadlineAt: START + 240000 })).state, "rescheduled");
+  const checkpoint = await fixture.store.countRunLicenses({ tenantId: TENANT, runId: run.runId });
+  assert.ok(checkpoint.completed > 0 && checkpoint.pending > 0);
+  assert.ok(persisted > 0);
+  const before = seen.length;
+  assert.equal((await fixture.service.processWork(workId, { deadlineAt: clock.value + 10000 })).state, "retry");
+  assert.equal(seen.length, before);
+  clock.value = START;
+  await fixture.service.processWork(workId, { deadlineAt: START + 240000 });
+  assert.equal(new Set(seen).size, seen.length);
+});

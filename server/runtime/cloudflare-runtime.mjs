@@ -221,6 +221,7 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
     return api.automation.scheduled(controller);
   }
 
+  // Vercel adds a pre-dispatch cap, deduplication, and a run deadline; this frozen consumer retains its existing behavior.
   async function queue(batch) {
     if (typeof api.automation?.process !== "function") throw new Error("AUTOMATION_QUEUE_HANDLER_UNAVAILABLE");
     for (const message of batch.messages ?? []) {

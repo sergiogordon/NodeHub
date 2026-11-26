@@ -31,3 +31,17 @@ test("a broadcast claim error still refreshes License Pass inventory", async () 
   assert.deepEqual(result.licensePassInventory, { refreshed: true });
   assert.deepEqual(result.earlyMatchInventory, { refreshed: true });
 });
+
+test("a failed earlier cron step does not skip inventory pickup (bug: a failing cron step skips ready-lease pickup)", async () => {
+  const { runAutomationScheduledSteps } = await import("./bff.mjs");
+  let inventoryCalls = 0;
+  const result = await runAutomationScheduledSteps({
+    walletSessions: { refreshSessionsNearingExpiry: async () => { throw Object.assign(new Error("failed"), { code: "REFRESH_FAILED" }); } },
+    rewardAutomation: { dispatchDueWorkFromCron: async () => { throw new Error("failed"); } },
+    communityPlanner: { scheduled: async () => { throw new Error("failed"); } },
+    licensePass: { scheduledWalletInventoryRefresh: async () => { inventoryCalls++; return { refreshed: 1 }; } },
+    scheduledTime: 1,
+  });
+  assert.equal(inventoryCalls, 1);
+  assert.deepEqual(result.licensePassInventory, { refreshed: 1 });
+});

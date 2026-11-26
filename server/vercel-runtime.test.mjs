@@ -147,8 +147,7 @@ test("queue: invalid messages are acknowledged and logged, never processed", asy
     await runtime.consume(payload, { deliveryCount: 1 });
   }
   assert.equal(processed, 0);
-  assert.equal(logs.length, 6);
-  assert.ok(logs.every((line) => line.event === "automation_queue_message_invalid"));
+  assert.equal(logs.filter((line) => line.event === "automation_queue_message_invalid").length, 6);
 });
 
 test("queue: each process() outcome maps to the Worker consumer's disposition", async () => {
@@ -183,17 +182,17 @@ test("queue: a reschedule is a delayed send of the next work id, then an acknowl
   const bad = runtimeWith({ api: stubApi({ process: async () => ({ state: "rescheduled", workId: "../x" }) }) });
   await assert.rejects(bad.runtime.consume({ workId: "work-abcdefgh-1234" }), (error) => error.delaySeconds === 60);
   assert.deepEqual(bad.queue.sent, []);
-  assert.deepEqual(bad.logs, [{ event: "automation_queue_process_failed", code: "AUTOMATION_QUEUE_PROCESS_FAILED" }]);
+  assert.deepEqual(bad.logs.filter(x => x.event === "automation_queue_process_failed"), [{ event: "automation_queue_process_failed", code: "AUTOMATION_QUEUE_PROCESS_FAILED" }]);
 });
 
 test("queue: a provider reconnect requirement pauses (acknowledges); any other throw retries in 60 s", async () => {
   const reconnect = runtimeWith({ api: stubApi({ process: async () => { throw Object.assign(new Error("x"), { code: "PROVIDER_SESSION_RECONNECT_REQUIRED" }); } }) });
   await reconnect.runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 1 });
-  assert.deepEqual(reconnect.logs, [{ event: "automation_queue_paused_reconnect", code: "PROVIDER_SESSION_RECONNECT_REQUIRED" }]);
+  assert.deepEqual(reconnect.logs.filter(x => x.event === "automation_queue_paused_reconnect"), [{ event: "automation_queue_paused_reconnect", code: "PROVIDER_SESSION_RECONNECT_REQUIRED" }]);
 
   const failing = runtimeWith({ api: stubApi({ process: async () => { throw Object.assign(new Error("x"), { code: "not a safe code!" }); } }) });
   await assert.rejects(failing.runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 1 }), (error) => error.delaySeconds === 60);
-  assert.deepEqual(failing.logs, [{ event: "automation_queue_process_failed", code: "AUTOMATION_QUEUE_PROCESS_FAILED" }]);
+  assert.deepEqual(failing.logs.filter(x => x.event === "automation_queue_process_failed"), [{ event: "automation_queue_process_failed", code: "AUTOMATION_QUEUE_PROCESS_FAILED" }]);
 });
 
 test("queue: after max_retries (8) the message is dead-lettered and acknowledged, as Cloudflare's DLQ does", async () => {
@@ -208,13 +207,13 @@ test("queue: after max_retries (8) the message is dead-lettered and acknowledged
     payload: { workId: "work-abcdefgh-1234", deliveryCount: MAX_DELIVERIES, failedAt: "2026-11-20T12:00:00.000Z" },
     options: { retentionSeconds: 604800 },
   }]);
-  assert.deepEqual(logs, [{ event: "automation_queue_dead_lettered", topic: `${DEFAULT_AUTOMATION_TOPIC}-failed` }]);
+  assert.deepEqual(logs.filter(x => x.event === "automation_queue_dead_lettered"), [{ event: "automation_queue_dead_lettered", topic: `${DEFAULT_AUTOMATION_TOPIC}-failed` }]);
   // A failing dead-letter write still acknowledges; the log is the record.
   const broken = fakeQueue();
   const brokenBinding = { ...broken.binding, deadLetter: async () => { throw Object.assign(new Error("down"), { code: "VQS_DOWN" }); } };
   const second = runtimeWith({ api: stubApi({ process: async () => ({ state: "failed" }) }), queue: { ...broken, binding: brokenBinding } });
   await second.runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 12 });
-  assert.deepEqual(second.logs, [{ event: "automation_queue_dead_letter_failed", code: "VQS_DOWN" }]);
+  assert.deepEqual(second.logs.filter(x => x.event === "automation_queue_dead_letter_failed"), [{ event: "automation_queue_dead_letter_failed", deliveryCount: 12, code: "VQS_DOWN" }]);
 });
 
 test("queue: the retry directive honours our delay and backs off 60 s on anything else", () => {
@@ -432,4 +431,45 @@ test("a lease review that cannot be built is left off and logged, and every othe
   }
   assert.deepEqual(logged.filter(line => line.includes("agent_lease")), ['{"event":"agent_lease_review_unavailable","code":"ERR_INVALID_ARG_TYPE"}']);
   assert.doesNotMatch(logged.join("\n"), /private detail/);
+});
+
+test("delivery 10 bypasses processing (bug: post-process cap skipped when the run is killed)", async () => {
+  let calls = 0;
+  const { runtime, queue } = runtimeWith({ api: stubApi({ process: async () => { calls++; return { state: "done" }; } }) });
+  await runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 10 });
+  assert.equal(calls, 0);
+  assert.equal(queue.deadLetters.length, 1);
+});
+
+test("DLQ failure retries delivery 10 and acknowledges later deliveries (bug: poison message loops or is lost at the platform cap)", async () => {
+  const broken = fakeQueue();
+  const queue = { ...broken, binding: { ...broken.binding, deadLetter: async () => { throw new Error("down"); } } };
+  const { runtime, logs } = runtimeWith({ queue });
+  await assert.rejects(runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 10 }), error => error.delaySeconds === 300);
+  await runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 11 });
+  assert.ok(logs.some(x => x.event === "automation_queue_dead_letter_failed" && x.deliveryCount === 11));
+});
+
+test("dead-letter redelivery reuses its key (bug: duplicate dead-letter records)", async () => {
+  const { runtime, queue } = runtimeWith();
+  for (let i = 0; i < 2; i++) await runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 10, messageId: "message-1" });
+  assert.deepEqual(queue.deadLetters.map(x => x.options.idempotencyKey), ["dlq:message-1", "dlq:message-1"]);
+});
+
+test("continuation redelivery reuses its key (bug: chain fork after a lost ack)", async () => {
+  const { runtime, queue } = runtimeWith({ api: stubApi({ process: async () => ({ state: "rescheduled" }) }) });
+  for (let i = 0; i < 2; i++) await runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 1, messageId: "message-1" });
+  assert.deepEqual(queue.sent.map(x => x.options.idempotencyKey), ["cont:message-1", "cont:message-1"]);
+});
+
+test("missing count is recorded (bug: silent cap bypass)", async () => {
+  const { runtime, logs } = runtimeWith();
+  await runtime.consume({ workId: "work-abcdefgh-1234" });
+  assert.ok(logs.some(x => x.event === "automation_queue_delivery_count_missing"));
+});
+
+test("opaque continuation IDs are hashed (bug: an opaque message ID crashes the continuation send)", async () => {
+  const { runtime, queue } = runtimeWith({ api: stubApi({ process: async () => ({ state: "rescheduled" }) }) });
+  for (const messageId of ["a".repeat(257), "odd/id"]) await runtime.consume({ workId: "work-abcdefgh-1234" }, { deliveryCount: 1, messageId });
+  assert.ok(queue.sent.every(x => /^cont:[a-f0-9]{64}$/.test(x.options.idempotencyKey)));
 });

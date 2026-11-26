@@ -249,6 +249,15 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
       await run(`UPDATE automation_work_items SET ${sets.join(", ")} WHERE work_id = ? AND claim_token = ?`, ...params);
       return this.getWork({ workId });
     },
+    async sweepExpiredClaims({ now: current = now() } = {}) {
+      const at = stamp(current);
+      await run("UPDATE automation_work_items SET state='retry', claim_token=NULL, claim_expires_at=NULL, failure_code=COALESCE(failure_code,'CLAIM_EXPIRED'), updated_at=? WHERE state='running' AND claim_expires_at IS NOT NULL AND claim_expires_at<=?", at, at);
+    },
+    async markDeadLettered({ workId, now: current = now() } = {}) {
+      const at = stamp(current);
+      const later = new Date(Date.parse(at) + 3600000).toISOString();
+      await run("UPDATE automation_work_items SET state=CASE WHEN attempts>=27 THEN 'failed' ELSE 'retry' END, failure_code='DEAD_LETTERED', available_at=?, claim_token=NULL, claim_expires_at=NULL, updated_at=? WHERE work_id=? AND (state IN ('queued','retry') OR (state='running' AND claim_expires_at<=?))", later, at, workId, at);
+    },
     async listDueWork({ now: current = now(), limit = 100 } = {}) { return (await all("SELECT * FROM automation_work_items WHERE state IN ('queued', 'retry') AND available_at <= ? ORDER BY available_at LIMIT ?", stamp(current), Math.max(1, Math.min(500, limit)))).map(workOf); },
     async listWorkForTenant({ tenantId, limit = 100 } = {}) { return (await all("SELECT * FROM automation_work_items WHERE tenant_id = ? AND state IN ('queued', 'retry', 'running', 'paused') ORDER BY created_at LIMIT ?", tenantId, Math.max(1, Math.min(500, limit)))).map(workOf); },
     async resumeWork({ tenantId, workId, availableAt = now() } = {}) {

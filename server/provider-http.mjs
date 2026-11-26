@@ -75,7 +75,7 @@ function failProvider(path, code, status, upstreamStatus) {
 }
 
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
-  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false, captureRetryAfter = false, classifyClientError = false } = {}) {
+  return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {}, timeoutMs: callTimeoutMs, maxBytes: callMaxBytes, requireJsonBody = false, requireStatus200 = false, captureRetryAfter = false, classifyClientError = false, signal, deadlineAt, readOnly = false } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
@@ -89,6 +89,11 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
     if (accessToken) headers.authorization = `Bearer ${accessToken}`;
     if (body !== undefined) headers["content-type"] = "application/json";
     try {
+      const callTimeout = callTimeoutMs ?? timeoutMs;
+      const remaining = Number.isFinite(deadlineAt) ? Math.max(0, deadlineAt - Date.now()) : callTimeout;
+      const readSignal = signal && (readOnly || method.toUpperCase() === "GET")
+        ? AbortSignal.any([AbortSignal.timeout(Math.max(0, Math.min(callTimeout, remaining))), signal])
+        : AbortSignal.timeout(callTimeout);
       const response = await fetchImpl(`${bridge ? UNETWORK_BRIDGE : UNETWORK_API}${path}`, {
         method, headers, body: body === undefined ? undefined : JSON.stringify(body),
         // `redirect: "error"` is the direct way to say "a provider redirect is
@@ -96,7 +101,7 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
         // with the publishable key attached". workerd refuses that value
         // outright, so the same rule is enforced explicitly below, matching
         // `server/bundle-audit.mjs`.
-        redirect: "manual", signal: AbortSignal.timeout(callTimeoutMs ?? timeoutMs),
+        redirect: "manual", signal: readSignal,
       });
 
       if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) failProvider(path, "PROVIDER_REDIRECT_BLOCKED", 502);

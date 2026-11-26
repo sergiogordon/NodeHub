@@ -165,6 +165,14 @@ assert.deepEqual(uloReplyBroadcastNotAReply.addedMigrations,[]);
 assert.equal(uloReplyBroadcastNotAReply.productionPackageSeal,false);
 assert.equal(uloReplyBroadcastNotAReply.productionDeploymentVerified,false);
 assert.equal(uloReplyBroadcastNotAReply.productionMigrationApplied,false);
+const wp1QueueHardening=JSON.parse(readFileSync(new URL('../docs/context72-production/wp1-queue-hardening-delta.json',import.meta.url)));
+assert.equal(wp1QueueHardening.baselineSource,'0770230040640d401c54b74e84a6c6d031c0e51d');
+assert.deepEqual(wp1QueueHardening.allowedPaths,['server/bff.mjs','server/license-pass.mjs','server/live-data.mjs','server/provider-http.mjs','server/reward-review-service.mjs','server/reward-review-store.mjs','server/runtime/cloudflare-runtime.mjs','server/storage/d1-license-pass-store.mjs','server/storage/d1-reward-review-store.mjs']);
+assert.deepEqual(wp1QueueHardening.addedRuntimeFiles,[]);
+assert.deepEqual(wp1QueueHardening.addedMigrations,[]);
+assert.equal(wp1QueueHardening.productionPackageSeal,false);
+assert.equal(wp1QueueHardening.productionDeploymentVerified,false);
+assert.equal(wp1QueueHardening.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -214,7 +222,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1045,7 +1053,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const beforeUloReplyBroadcastNotAReply=revertGraph({...candidate},uloReplyBroadcastNotAReply.graphs[entry]);
+  const beforeWp1QueueHardening=revertGraph({...candidate},wp1QueueHardening.graphs[entry]);
+  const beforeUloReplyBroadcastNotAReply=revertGraph({...beforeWp1QueueHardening},uloReplyBroadcastNotAReply.graphs[entry]);
   const beforeGrokBroadcastConversationPaging=revertGraph({...beforeUloReplyBroadcastNotAReply},grokBroadcastConversationPaging.graphs[entry]);
   const beforeGrokBroadcastLineBreaks=revertGraph({...beforeGrokBroadcastConversationPaging},grokBroadcastLineBreaks.graphs[entry]);
   const beforeFixtureSupportRunLimits=revertGraph({...beforeGrokBroadcastLineBreaks},fixtureSupportRunLimits.graphs[entry]);
@@ -1169,8 +1178,14 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(uloReplyBroadcastNotAReply.graphs[entry]??{})) {
    assert.ok(uloReplyBroadcastNotAReply.allowedPaths.includes(path),'the broadcast-is-not-a-reply fix stays within ULO reply and its routes');
    assert.equal(expected[path]??null,change.before,'the broadcast-is-not-a-reply fix starts from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'the broadcast-is-not-a-reply fix binds exact candidate bytes');
+   assert.equal(beforeWp1QueueHardening[path]??null,change.after,'the broadcast-is-not-a-reply fix binds exact candidate bytes');
    expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(wp1QueueHardening.graphs[entry]??{})) {
+   assert.ok(wp1QueueHardening.allowedPaths.includes(path),'queue hardening stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'queue hardening starts from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'queue hardening binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);
  });

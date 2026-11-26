@@ -668,3 +668,57 @@ fixture("a same-tenant non-owner cannot issue, promote or drop overlap credentia
   }
   assert.equal((await h.feature.ownerList({ tenantId: h.tenantId })).data.widget.hasSecondaryToken, true);
 });
+
+test('idle generation 360 hands off and cron claims once (bug: an unbounded chain pinned to an old build)', async t => {
+  t.mock.method(console, 'log', () => {});
+  const h = d1ReadyHarness({ licenseCount: 1 });
+  t.after(h.close);
+  const pass = await configure(h, 1);
+  await stock(h, pass, 1);
+  const at = new Date(h.now()).toISOString();
+  await h.store.signalReadyLeaseJob({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, jobId: 'lpf-hop-test', nowAt: at });
+  await h.db.prepare("UPDATE license_pass_ready_jobs SET generation=359").run();
+  assert.equal((await h.feature.processReadyLeaseJob('work-license-pass-ready-lpf-hop-test-359')).state, 'done');
+  const row = await h.db.prepare('SELECT generation,lease_until FROM license_pass_ready_jobs').first();
+  assert.equal(row.generation, 360);
+  assert.ok(row.lease_until <= h.now());
+  const first = await h.store.signalReadyLeaseJob({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, jobId: 'lpf-hop-other', nowAt: at });
+  const second = await h.store.signalReadyLeaseJob({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, jobId: 'lpf-hop-other', nowAt: at });
+  assert.equal(first.generation, 361);
+  assert.equal(second, null);
+});
+
+test('handoff requires opt-in and an idle hop (bug: a chain stalls because cron never re-signals it)', async t => {
+  t.mock.method(console, 'log', () => {});
+  for (const filling of [false, true]) {
+    const h = d1ReadyHarness({ licenseCount: 3 });
+    try {
+      assert.equal(typeof h.store.handoffReadyLeaseJob, 'function');
+      const pass = await configure(h, filling ? 3 : 1);
+      if (!filling) {
+        await stock(h, pass, 1);
+        await h.db.prepare('UPDATE license_pass_definitions SET explicit_opt_in=0 WHERE widget_id=?').bind(pass.widget.widgetId).run();
+      }
+      const at = new Date(h.now()).toISOString();
+      await h.store.signalReadyLeaseJob({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, jobId: 'lpf-no-handoff', nowAt: at });
+      await h.db.prepare('UPDATE license_pass_ready_jobs SET generation=359').run();
+      const result = await h.feature.processReadyLeaseJob('work-license-pass-ready-lpf-no-handoff-359');
+      assert.equal(result.state, 'rescheduled');
+      assert.equal(result.delaySeconds, filling ? 0 : 60);
+      assert.ok((await h.db.prepare('SELECT lease_until FROM license_pass_ready_jobs').first()).lease_until > h.now());
+    } finally { h.close(); }
+  }
+});
+
+test('deadline permits in-flight issuance and blocks the next candidate (bug: a 300s kill mid-issuance)', async t => {
+  t.mock.method(console, 'log', () => {});
+  let h;
+  const faults = { request: async path => { if (path.endsWith('/licenses_create_license_lease')) h.advance(150000); } };
+  h = d1ReadyHarness({ licenseCount: 3, faults });
+  t.after(h.close);
+  const pass = await configure(h, 3);
+  const deadlineAt = h.now() + 240000;
+  const result = await h.feature.replenishReadyLeases({ maxCreates: 2, tenantId: h.tenantId, widgetId: pass.widget.widgetId, deadlineAt });
+  assert.equal(result.created, 1);
+  assert.equal(h.metrics.createAttempts, 1);
+});

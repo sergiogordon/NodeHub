@@ -26,6 +26,7 @@
  * Nothing here runs unless a Vercel route imports it; the Node and Worker
  * profiles never load this module.
  */
+import { createHash } from "node:crypto";
 import { configFromEnv, createBffRequestHandler } from "../bff.mjs";
 import { openLibsqlD1 } from "../storage/libsql-d1.mjs";
 import { isApplicationRequestPath } from "./application-paths.mjs";
@@ -88,13 +89,13 @@ export function createVercelQueueProducer({ send, topic = DEFAULT_AUTOMATION_TOP
   if (!TOPIC.test(topic)) throw new Error("VERCEL_QUEUE_TOPIC_INVALID");
   return Object.freeze({
     topic,
-    async send(message, { delaySeconds } = {}) {
+    async send(message, { delaySeconds, idempotencyKey } = {}) {
       // Every producer in the application sends `{ workId }`; anything else is
       // a bug that must not become a poison message.
       if (!message || typeof message !== "object" || typeof message.workId !== "string" || !WORK_ID.test(message.workId)) throw new Error("AUTOMATION_QUEUE_MESSAGE_INVALID");
       if (delaySeconds !== undefined && (!Number.isSafeInteger(delaySeconds) || delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) throw new Error("AUTOMATION_QUEUE_DELAY_INVALID");
-      const options = delaySeconds ? { delaySeconds } : undefined;
-      await send(topic, { workId: message.workId }, options);
+      const options = { ...(delaySeconds ? { delaySeconds } : {}), ...(idempotencyKey ? { idempotencyKey } : {}) };
+      await send(topic, { workId: message.workId }, Object.keys(options).length ? options : undefined);
     },
   });
 }
@@ -203,57 +204,73 @@ export function createVercelRuntime({ env, requestHandler, upstreamFetch, gatewa
     }
   }
 
-  async function deadLetter(workId, deliveryCount) {
+  function key(prefix, id) {
+    if (typeof id !== "string" || !id) return undefined;
+    const value = prefix + id;
+    return value.length <= 256 && /^[A-Za-z0-9:_.-]+$/.test(value) ? value : prefix + createHash("sha256").update(id).digest("hex");
+  }
+
+  async function deadLetter(workId, deliveryCount, metadata) {
+    if (!workId.startsWith("work-license-pass-ready-") && !workId.startsWith("work-community-")) {
+      try { await api.automation?.markDeadLettered?.(workId); }
+      catch (error) { log(JSON.stringify({ event: "automation_queue_source_mark_failed", code: codeOf(error, "SOURCE_MARK_FAILED") })); }
+    }
     try {
-      await env.AUTOMATION_QUEUE.deadLetter?.(deadLetterTopic, { workId, deliveryCount, failedAt: new Date(now()).toISOString() }, { retentionSeconds: DEAD_LETTER_RETENTION_SECONDS });
+      if (typeof env.AUTOMATION_QUEUE.deadLetter !== "function") throw new Error("DLQ_UNAVAILABLE");
+      const idempotencyKey = key("dlq:", metadata.messageId);
+      await env.AUTOMATION_QUEUE.deadLetter(deadLetterTopic, { workId, deliveryCount, failedAt: new Date(now()).toISOString() }, { retentionSeconds: DEAD_LETTER_RETENTION_SECONDS, ...(idempotencyKey ? { idempotencyKey } : {}) });
       log(JSON.stringify({ event: "automation_queue_dead_lettered", topic: deadLetterTopic }));
+      return true;
     } catch (error) {
-      // The message is acknowledged either way, as Cloudflare drops it once
-      // the DLQ write is attempted; the log is the remaining record.
-      log(JSON.stringify({ event: "automation_queue_dead_letter_failed", code: codeOf(error, "AUTOMATION_DEAD_LETTER_FAILED") }));
+      log(JSON.stringify({ event: "automation_queue_dead_letter_failed", deliveryCount, code: codeOf(error, "AUTOMATION_DEAD_LETTER_FAILED") }));
+      return false;
     }
   }
 
-  /**
-   * One message. Returns to acknowledge; throws `AutomationQueueRetry` to be
-   * redelivered after its delay. Mirrors `cloudflare-runtime.mjs` `queue()`.
-   */
-  async function consume(payload, metadata = {}) {
-    if (typeof api.automation?.process !== "function") throw new Error("AUTOMATION_QUEUE_HANDLER_UNAVAILABLE");
+  async function consume(payload, metadata = {}, { deadlineAt } = {}) {
+    const started = now();
     const workId = payload?.workId;
-    if (typeof workId !== "string" || !WORK_ID.test(workId)) {
-      log(JSON.stringify({ event: "automation_queue_message_invalid" }));
-      return;
-    }
-    let retryAfter;
+    const deliveryCount = Number.isSafeInteger(metadata.deliveryCount) ? metadata.deliveryCount : 1;
+    if (!Number.isSafeInteger(metadata.deliveryCount)) log(JSON.stringify({ event: "automation_queue_delivery_count_missing" }));
+    const valid = typeof workId === "string" && WORK_ID.test(workId);
+    const kind = !valid ? "unknown" : workId.startsWith("work-license-pass-ready-") ? "license_pass_ready" : workId.startsWith("work-community-delivery-") ? "community_delivery" : workId.startsWith("work-community-") ? "community" : "reward_or_triage";
+    const corr = valid ? createHash("sha256").update(workId).digest("hex").slice(0, 12) : null;
+    const facts = { kind, corr, deliveryCount, ...(env.VERCEL_DEPLOYMENT_ID ? { deploymentId: env.VERCEL_DEPLOYMENT_ID } : {}) };
+    log(JSON.stringify({ event: "automation_queue_start", ...facts }));
+    let outcome = "done";
     try {
-      const result = await api.automation.process(workId);
-      if (result.state === "retry") retryAfter = boundedDelay(result.delaySeconds, { min: 1, max: 3600, fallback: 60 });
-      else if (result.state === "rescheduled") {
-        const nextId = typeof result.workId === "string" ? result.workId : workId;
-        if (!WORK_ID.test(nextId)) throw new Error("AUTOMATION_QUEUE_MESSAGE_INVALID");
-        const delay = Number.isSafeInteger(result.delaySeconds) ? Math.max(0, Math.min(3600, result.delaySeconds)) : 0;
-        await env.AUTOMATION_QUEUE.send({ workId: nextId }, { delaySeconds: delay });
-        return;
-      } else if (result.state === "busy") retryAfter = 30;
-      else if (result.state === "failed") retryAfter = 3600;
-      else return;
-    } catch (error) {
-      const code = codeOf(error, "AUTOMATION_QUEUE_PROCESS_FAILED");
-      // A hard provider reconnect requirement must not retry-loop the queue.
-      if (code === "PROVIDER_SESSION_RECONNECT_REQUIRED") {
-        log(JSON.stringify({ event: "automation_queue_paused_reconnect", code }));
+      if (!valid) { outcome = "invalid"; log(JSON.stringify({ event: "automation_queue_message_invalid" })); return; }
+      if (typeof api.automation?.process !== "function") throw new Error("AUTOMATION_QUEUE_HANDLER_UNAVAILABLE");
+      if (deliveryCount > MAX_DELIVERIES) {
+        const published = await deadLetter(workId, deliveryCount, metadata);
+        outcome = published ? "dead_lettered" : "dead_letter_failed";
+        if (!published && deliveryCount === MAX_DELIVERIES + 1) throw new AutomationQueueRetry(300);
         return;
       }
-      log(JSON.stringify({ event: "automation_queue_process_failed", code }));
-      retryAfter = 60;
-    }
-    const deliveryCount = Number.isSafeInteger(metadata.deliveryCount) ? metadata.deliveryCount : 1;
-    if (deliveryCount >= MAX_DELIVERIES) {
-      await deadLetter(workId, deliveryCount);
-      return;
-    }
-    throw new AutomationQueueRetry(retryAfter);
+      let retryAfter;
+      try {
+        const signal = Number.isFinite(deadlineAt) ? AbortSignal.timeout(Math.max(0, deadlineAt - now())) : undefined;
+        const result = await api.automation.process(workId, { deadlineAt, signal });
+        if (result.state === "retry") retryAfter = boundedDelay(result.delaySeconds, { min: 1, max: 3600, fallback: 60 });
+        else if (result.state === "rescheduled") {
+          const nextId = typeof result.workId === "string" ? result.workId : workId;
+          if (!WORK_ID.test(nextId)) throw new Error("AUTOMATION_QUEUE_MESSAGE_INVALID");
+          const delay = Number.isSafeInteger(result.delaySeconds) ? Math.max(0, Math.min(3600, result.delaySeconds)) : 0;
+          const idempotencyKey = key("cont:", metadata.messageId);
+          await env.AUTOMATION_QUEUE.send({ workId: nextId }, { delaySeconds: delay, ...(idempotencyKey ? { idempotencyKey } : {}) });
+          outcome = "rescheduled"; return;
+        } else if (result.state === "busy") retryAfter = 30;
+        else if (result.state === "failed") retryAfter = 3600;
+        else { outcome = result.state ?? "done"; return; }
+      } catch (error) {
+        const code = codeOf(error, "AUTOMATION_QUEUE_PROCESS_FAILED");
+        if (code === "PROVIDER_SESSION_RECONNECT_REQUIRED") { log(JSON.stringify({ event: "automation_queue_paused_reconnect", code })); outcome = "paused"; return; }
+        log(JSON.stringify({ event: "automation_queue_process_failed", code }));
+        retryAfter = 60;
+      }
+      if (deliveryCount >= MAX_DELIVERIES) { await deadLetter(workId, deliveryCount, metadata); outcome = "dead_lettered"; return; }
+      outcome = "retry"; throw new AutomationQueueRetry(retryAfter);
+    } finally { log(JSON.stringify({ event: "automation_queue_outcome", ...facts, outcome, ms: Math.max(0, now() - started) })); }
   }
 
   return Object.freeze({ config, host, fetch, cron, consume, agentGateway: api.agentGateway ?? null });
