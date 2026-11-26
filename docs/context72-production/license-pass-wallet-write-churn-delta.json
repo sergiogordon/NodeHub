@@ -1,0 +1,20 @@
+{
+ "baselineSource": "2230ffc",
+ "purpose": "Stop the scheduled License Pass wallet refresh from rewriting every fact and pool row: an unchanged wallet keeps its ready snapshot and only advances refreshed_at, and a changed wallet rewrites only the pool rows whose values change.",
+ "productionPackageSeal": false,
+ "productionDeploymentVerified": false,
+ "productionMigrationApplied": false,
+ "allowedPaths": [
+  "server/storage/d1-license-pass-store.mjs"
+ ],
+ "addedRuntimeFiles": [],
+ "addedMigrations": [],
+ "graphs": {
+  "server/cloudflare-worker.mjs": {
+   "server/storage/d1-license-pass-store.mjs": {
+    "before": "6de185379265e000cfafd3b95f4239439cdf45c397051fb69c93d343e999c070",
+    "after": "0e3a67d2a1e80b916fca20206b4b3a30ea2f1eaa124039478c93155584895ae4"
+   }
+  }
+ }
+}
