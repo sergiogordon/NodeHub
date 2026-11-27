@@ -1400,12 +1400,10 @@ export async function runGrokBroadcastThenInventory({
   licensePass = null,
   earlyMatch = null,
   scheduledTime = Date.now(),
-  outOfTime = () => false,
-  onSkip = () => {},
 } = {}) {
   let grokBroadcast;
   try {
-    if (outOfTime()) { onSkip("grokBroadcast"); grokBroadcast = null; } else grokBroadcast = grokBroadcastAutomation
+    grokBroadcast = grokBroadcastAutomation
       ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime })
       : null;
   } catch (error) {
@@ -1414,7 +1412,6 @@ export async function runGrokBroadcastThenInventory({
     grokBroadcast = { error: code };
   }
   const step = async (name, fn) => {
-    if (outOfTime()) { onSkip(name); return null; }
     try { return await fn(); } catch (error) {
       const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
       console.error(JSON.stringify({ event: "automation_cron_step_failed", step: name, code }));
@@ -1427,43 +1424,59 @@ export async function runGrokBroadcastThenInventory({
 }
 
 // The cron route may run for 300 s. Steps cannot be cut off mid-way, so once this
-// much of the run has passed no further step starts: the step in flight and the
-// final storage flush still fit, and the skipped steps run on the next tick
-// instead of the whole run being killed at the limit.
+// much of the run has passed no further budgeted step starts: the step in flight
+// and the final storage flush still fit, instead of the whole run being killed
+// at the limit.
 export const AUTOMATION_CRON_STEP_BUDGET_MS = 180_000;
+export const AUTOMATION_CRON_SLOT_MS = 15 * 60 * 1000;
 
 export async function runAutomationScheduledSteps({ walletSessions, rewardAutomation, communityPlanner, licensePass, uloReplyAutomation, grokBroadcastAutomation, earlyMatch, scheduledTime = Date.now(), quarantineEnabled = false, now = Date.now, startedAt = now(), budgetMs = AUTOMATION_CRON_STEP_BUDGET_MS }) {
   const skipped = [];
   const outOfTime = () => now() - startedAt >= budgetMs;
-  const onSkip = name => { skipped.push(name); };
-  // Proactive provider refresh through the same per-session D1 lease used
-  // by interactive traffic. Keeps access tokens warm without racing.
-  const step = async (name, fn, fallback = null) => {
-    if (outOfTime()) { onSkip(name); return fallback; }
+  const run = async (name, fn, fallback = null) => {
     try { return await fn(); } catch (error) {
       const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
       console.error(JSON.stringify({ event: "automation_cron_step_failed", step: name, code }));
       return fallback;
     }
   };
+  const step = async (name, fn, fallback = null) => {
+    if (outOfTime()) { skipped.push(name); return fallback; }
+    return run(name, fn, fallback);
+  };
+  // Proactive provider refresh through the same per-session D1 lease used
+  // by interactive traffic. Keeps access tokens warm without racing.
   const providerRefresh = await step("sessionRefresh", () => walletSessions.refreshSessionsNearingExpiry?.() ?? { considered: 0, refreshed: 0, reconnect: 0, failed: 0 });
   const result = await step("dispatchDueWorkFromCron", () => rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: scheduledTime }), {});
-  await step("communityPlanner", () => communityPlanner.scheduled());
-  let quarantineReconcile = null;
-  if (quarantineEnabled) {
-    quarantineReconcile = await step("quarantine", () => licensePass.scheduledQuarantineReconcile(), { error: "LICENSE_PASS_QUARANTINE_UNAVAILABLE" });
-  }
-  const uloReply = await step("uloReply", () => uloReplyAutomation?.dispatchScheduledPoll({ scheduledTime: scheduledTime }) ?? null);
-  const isolated = await runGrokBroadcastThenInventory({
-    grokBroadcastAutomation,
-    licensePass,
-    earlyMatch,
-    scheduledTime: scheduledTime,
-    outOfTime,
-    onSkip,
-  });
+  // Restarting ready-lease chains (after their 360-hop handoff or a lost
+  // delivery) is a few cheap writes and must not wait behind the budget.
+  const readyLeasePickup = await run("readyLeasePickup", () => licensePass?.signalReadyLeaseChains?.() ?? null);
+  // The later steps rotate with the 15-minute slot, so a step that is slow on
+  // every tick cannot leave the same steps skipped on every tick.
+  const out = { uloReply: null, grokBroadcast: null, licensePassInventory: null, earlyMatchInventory: null, quarantineReconcile: null };
+  const units = [
+    ["communityPlanner", async () => { await step("communityPlanner", () => communityPlanner.scheduled()); }],
+    ...(quarantineEnabled ? [["quarantine", async () => { out.quarantineReconcile = await step("quarantine", () => licensePass.scheduledQuarantineReconcile(), { error: "LICENSE_PASS_QUARANTINE_UNAVAILABLE" }); }]] : []),
+    ["uloReply", async () => { out.uloReply = await step("uloReply", () => uloReplyAutomation?.dispatchScheduledPoll({ scheduledTime: scheduledTime }) ?? null); }],
+    ["grokBroadcast", async () => {
+      if (outOfTime()) { skipped.push("grokBroadcast"); return; }
+      try {
+        out.grokBroadcast = grokBroadcastAutomation ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime }) : null;
+      } catch (error) {
+        const code = typeof error?.code === "string" && error.code ? error.code : "GROK_BROADCAST_SCHEDULE_FAILED";
+        console.error(JSON.stringify({ event: "grok_broadcast_schedule_failed", code }));
+        out.grokBroadcast = { error: code };
+      }
+    }],
+    ["scheduledWalletInventoryRefresh", async () => { out.licensePassInventory = await step("scheduledWalletInventoryRefresh", () => licensePass?.scheduledWalletInventoryRefresh?.() ?? null); }],
+    ["earlyMatch", async () => { out.earlyMatchInventory = await step("earlyMatch", () => earlyMatch?.scheduledRefresh?.() ?? null); }],
+  ];
+  const slot = Number.isFinite(scheduledTime) ? Math.floor(scheduledTime / AUTOMATION_CRON_SLOT_MS) : 0;
+  const offset = ((slot % units.length) + units.length) % units.length;
+  for (let index = 0; index < units.length; index += 1) await units[(offset + index) % units.length][1]();
   if (skipped.length) console.error(JSON.stringify({ event: "automation_cron_steps_skipped", reason: "TIME_BUDGET", steps: skipped, elapsedMs: Math.max(0, now() - startedAt) }));
-  return { ...result, uloReply, ...isolated, providerRefresh, ...(quarantineReconcile ? { quarantineReconcile } : {}), ...(skipped.length ? { skippedSteps: skipped } : {}) };
+  const { quarantineReconcile, ...rest } = out;
+  return { ...result, ...rest, providerRefresh, ...(readyLeasePickup ? { readyLeasePickup } : {}), ...(quarantineReconcile ? { quarantineReconcile } : {}), ...(skipped.length ? { skippedSteps: skipped } : {}) };
 }
 
 export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, gatewayToken = null, stripeFetch = globalThis.fetch, bufferedResponse = false, now = Date.now } = {}) {

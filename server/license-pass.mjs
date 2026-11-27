@@ -4933,6 +4933,24 @@ export function createLicensePass({
       } finally { await store.releaseQuarantineSweep({ owner }); }
     },
 
+    // Runs first on every cron tick, outside the step budget, so a ready-lease chain
+    // that handed off at its 360th hop (or lost a queue delivery) is picked up again
+    // even when the budgeted steps run out of time. signalReadyLeaseJob only revives
+    // idle or expired-lease jobs, so a live chain is left alone.
+    async signalReadyLeaseChains() {
+      if (!scalableModeEnabled() || !readyPoolEnabled() || typeof sendReadyQueue !== 'function' || typeof store.listOpenScalableWidgetDefinitions !== "function") return { signalled: 0, skipped: true };
+      const open = await store.listOpenScalableWidgetDefinitions();
+      let signalled = 0;
+      for (const { tenantId, widgetId } of open) {
+        try {
+          const config = await currentConfig(tenantId, widgetId);
+          if (!config || config.tenantId !== tenantId || config.scalableMode !== true || config.explicitOptIn !== true || config.state !== "open") continue;
+          if (await signalReadyRefill(tenantId, widgetId)) signalled += 1;
+        } catch { /* one broken tenant must not block the pickup */ }
+      }
+      return { signalled, skipped: false };
+    },
+
     async scheduledWalletInventoryRefresh() {
       // The 2026-10-17 incident checks read the whole incident widget pool twice and the
       // owner's full license list from the provider. They settled long ago, so they now

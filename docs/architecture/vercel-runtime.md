@@ -80,8 +80,11 @@ No cron-polled fallback was needed.
 
 The route may run for 300 s, but no cron step starts once 180 s of the run have passed
 (`AUTOMATION_CRON_STEP_BUDGET_MS` in `server/bff.mjs`). The step in flight finishes, the storage
-flush still runs, and the skipped steps are logged once as `automation_cron_steps_skipped` and
-run on the next tick. A run that throws, a message dead-lettered after its last retry, and a
+flush still runs, and the skipped steps are logged once as `automation_cron_steps_skipped`.
+The steps after reward dispatch (community planner, quarantine, ULO reply, Grok broadcast,
+License Pass inventory, early match) rotate with the 15-minute slot, so one slow step cannot
+leave the same steps skipped on every tick. Ready-lease chain pickup
+(`signalReadyLeaseChains`) runs before them and outside the budget on every tick. A run that throws, a message dead-lettered after its last retry, and a
 dead-letter publish that fails each log one `nodehub_automation_alert` line (deduplicated per
 kind and code for an hour per instance), which a Vercel log alert can match. With
 `NODEHUB_AUTOMATION_ALERT_WEBHOOK_URL` set the same body is also POSTed there
