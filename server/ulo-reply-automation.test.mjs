@@ -934,3 +934,110 @@ test("reopen cannot resurrect a rejected or sent ULO reply: only superseded_by_o
   assert.deepEqual(await h.service.queueStatusPublic({ tenantId: TENANT, queueId: ids.rejected }), { queueId: ids.rejected, state: "rejected", reason: "operator_rejected", updatedAt: new Date(NOW).toISOString() });
   assert.equal(h.audits.filter(event => event.eventType === "ulo_reply_queue_reopened").length, 1);
 });
+
+function manyThreadsHarness(count, prepareDraft, extraDeps = {}) {
+  const ids = Array.from({ length: count }, (_, index) => `conv-${String(index).padStart(2, "0")}`);
+  return harness({
+    deps: {
+      liveData: {
+        readUnreadMessagingConversationPage: async () => ({
+          candidates: ids.map((id, index) => ({ conversationId: id, licenseId: `lic-${id}`, unreadCount: 1, latestActivityAt: new Date(NOW - index * 1000).toISOString() })),
+        }),
+        readOwnedMessagingTarget: async (_session, { licenseId }) => ({
+          licenseId, leaseId: `lease-${licenseId}`, conversationId: licenseId.slice(4), eligibility: { isEligible: true },
+        }),
+        readMessagingConversation: async (_session, target) => ({
+          conversation: { id: target.conversationId, leaseId: target.leaseId, unoUserId: "subject-1", uloUserId: "ulo-1" },
+          messages: [{ id: `msg-${target.conversationId}`, senderUserId: "ulo-1", body: "Help?", sentAt: new Date(NOW).toISOString() }],
+        }),
+      },
+      prepareDraft,
+      ...extraDeps,
+    },
+  });
+}
+
+test("threads already drafted no longer use up the poll limit (bug: eight seen unread threads hid every newer one)", async () => {
+  const processed = [];
+  const h = manyThreadsHarness(ULO_REPLY_POLL_PROCESS_LIMIT + 2, async ({ threadId }) => {
+    processed.push(threadId);
+    return { draft: `Reply for ${threadId}`, summary: "summary", decision: { route: "ready" }, state: "ready" };
+  });
+  for (let index = 0; index < ULO_REPLY_POLL_PROCESS_LIMIT; index += 1) {
+    const id = `conv-${String(index).padStart(2, "0")}`;
+    await h.store.markSeen({ tenantId: TENANT, conversationId: id, inboundMessageId: `msg-${id}` });
+  }
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal(result.drafted, 2);
+  assert.deepEqual(processed, [`conv-${String(ULO_REPLY_POLL_PROCESS_LIMIT).padStart(2, "0")}`, `conv-${String(ULO_REPLY_POLL_PROCESS_LIMIT + 1).padStart(2, "0")}`]);
+});
+
+test("the poll still sends at most the limit of threads to the AI", async () => {
+  let calls = 0;
+  const h = manyThreadsHarness(ULO_REPLY_POLL_PROCESS_LIMIT + 5, async () => { calls += 1; return { draft: "x", summary: "s", decision: { route: "ready" }, state: "ready" }; });
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal(calls, ULO_REPLY_POLL_PROCESS_LIMIT);
+  assert.equal(result.drafted, ULO_REPLY_POLL_PROCESS_LIMIT);
+});
+
+test("one thread's failed draft skips that thread and the poll carries on (bug: one AI error ended the whole poll)", async () => {
+  const h = manyThreadsHarness(3, async ({ threadId }) => {
+    if (threadId === "conv-00") throw Object.assign(new Error("model said no"), { code: "AI_PROVIDER_FAILED" });
+    return { draft: `Reply for ${threadId}`, summary: "summary", decision: { route: "ready" }, state: "ready" };
+  });
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal(result.state, "ok");
+  assert.equal(result.drafted, 2);
+  assert.equal(result.skipped, 1);
+  assert.ok(h.audits.some(event => event.eventType === "ulo_reply_message_skipped" && event.metadata?.reason === "AI_PROVIDER_FAILED"));
+  // The failed thread was not marked seen, so the next poll tries it again.
+  assert.equal(await h.store.hasSeen({ tenantId: TENANT, conversationId: "conv-00", inboundMessageId: "msg-conv-00" }), false);
+});
+
+test("a spent AI allowance stops the tenant's poll without throwing", async () => {
+  let calls = 0;
+  const h = manyThreadsHarness(4, async () => { calls += 1; throw Object.assign(new Error("budget"), { code: "AI_RUN_PLATFORM_BUDGET_REACHED" }); });
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal(calls, 1);
+  assert.equal(result.state, "ok");
+  assert.equal(result.stopped, "AI_RUN_PLATFORM_BUDGET_REACHED");
+  assert.equal(result.drafted, 0);
+});
+
+test("a message whose AI receipt already exists is a duplicate skip and does not use up the limit", async () => {
+  const processed = [];
+  const h = manyThreadsHarness(ULO_REPLY_POLL_PROCESS_LIMIT + 1, async ({ threadId }) => {
+    processed.push(threadId);
+    if (threadId === "conv-00") throw Object.assign(new Error("again"), { code: "AI_RUN_ALREADY_RESERVED" });
+    return { draft: "x", summary: "s", decision: { route: "ready" }, state: "ready" };
+  });
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal(result.drafted, ULO_REPLY_POLL_PROCESS_LIMIT);
+  assert.equal(processed.length, ULO_REPLY_POLL_PROCESS_LIMIT + 1);
+  assert.ok(h.audits.some(event => event.eventType === "ulo_reply_message_skipped" && event.metadata?.reason === "duplicate" && event.metadata?.conversationId === "conv-00"));
+});
+
+test("one tenant's failing poll does not skip the tenants after it (bug: one tenant's outage stopped every ULO poll)", async t => {
+  const lines = [];
+  t.mock.method(console, "error", line => { lines.push(JSON.parse(line)); });
+  const OTHER = "acct_" + "b".repeat(32);
+  const polledTenants = [];
+  const h = harness({
+    deps: {
+      listPollTenants: async () => [OTHER, TENANT],
+      requireTenantSession: async tenantId => ({ tenantId, subjectId: "subject-1", origin: "https://manage.unetworknodes.io", accessToken: "token" }),
+      liveData: {
+        readUnreadMessagingConversationPage: async session => {
+          polledTenants.push(session.tenantId);
+          if (session.tenantId === OTHER) throw Object.assign(new Error("down"), { code: "PROVIDER_HTTP_502" });
+          return { candidates: [] };
+        },
+      },
+    },
+  });
+  const result = await h.service.dispatchScheduledPoll({ scheduledTime: NOW });
+  assert.deepEqual(polledTenants, [OTHER, TENANT]);
+  assert.equal(result.polled, 1);
+  assert.equal(result.failed, 1);
+  assert.deepEqual(lines.filter(x => x.event === "ulo_reply_poll_tenant_failed"), [{ event: "ulo_reply_poll_tenant_failed", code: "PROVIDER_HTTP_502" }]);
+});

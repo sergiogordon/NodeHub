@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { verifyCCVAdmission } from './license-pass-admission.mjs';
-import { hashLicensePassToken } from './license-pass.mjs';
+import { hashLicensePassToken, LICENSE_PASS_READY_IDLE_DELAY_DEFAULT_SECONDS } from './license-pass.mjs';
 import { d1ReadyHarness, openWalletPass, SITE } from './test-fixtures/license-pass-burst.mjs';
 
 async function configure(h, limit = 50) {
@@ -704,8 +704,26 @@ test('handoff requires opt-in and an idle hop (bug: a chain stalls because cron 
       await h.db.prepare('UPDATE license_pass_ready_jobs SET generation=359').run();
       const result = await h.feature.processReadyLeaseJob('work-license-pass-ready-lpf-no-handoff-359');
       assert.equal(result.state, 'rescheduled');
-      assert.equal(result.delaySeconds, filling ? 0 : 60);
+      assert.equal(result.delaySeconds, filling ? 0 : LICENSE_PASS_READY_IDLE_DELAY_DEFAULT_SECONDS);
       assert.ok((await h.db.prepare('SELECT lease_until FROM license_pass_ready_jobs').first()).lease_until > h.now());
+    } finally { h.close(); }
+  }
+});
+
+test('a full pool with nothing to review waits longer between hops, and the env can restore one minute (bug: an idle chain woke every minute)', async t => {
+  t.mock.method(console, 'log', () => {});
+  for (const [envPatch, expected] of [[{}, LICENSE_PASS_READY_IDLE_DELAY_DEFAULT_SECONDS], [{ NODEHUB_LICENSE_PASS_READY_IDLE_DELAY_SECONDS: '60' }, 60], [{ NODEHUB_LICENSE_PASS_READY_IDLE_DELAY_SECONDS: '900' }, LICENSE_PASS_READY_IDLE_DELAY_DEFAULT_SECONDS]]) {
+    const h = d1ReadyHarness({ licenseCount: 3, envPatch });
+    try {
+      const pass = await configure(h, 1);
+      await stock(h, pass, 1);
+      const at = new Date(h.now()).toISOString();
+      const job = await h.store.signalReadyLeaseJob({ tenantId: h.tenantId, widgetId: pass.widget.widgetId, jobId: 'lpf-idle-hop', nowAt: at });
+      const result = await h.feature.processReadyLeaseJob(`work-license-pass-ready-lpf-idle-hop-${job.generation}`);
+      assert.equal(result.state, 'rescheduled');
+      assert.equal(result.created, 0);
+      assert.equal(result.delaySeconds, expected);
+      assert.ok(result.delaySeconds < 300, 'the wait stays inside the job lease so a hop is never doubled');
     } finally { h.close(); }
   }
 });

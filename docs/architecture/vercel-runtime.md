@@ -78,6 +78,15 @@ No cron-polled fallback was needed.
 `scheduledTime` floored to the 15-minute slot, like Cloudflare's controller, so schedule keys
 (`ulo-reply:<bucket>`, the 08:00/20:00 slots) stay stable when an invocation is late or retried.
 
+The route may run for 300 s, but no cron step starts once 180 s of the run have passed
+(`AUTOMATION_CRON_STEP_BUDGET_MS` in `server/bff.mjs`). The step in flight finishes, the storage
+flush still runs, and the skipped steps are logged once as `automation_cron_steps_skipped` and
+run on the next tick. A run that throws, a message dead-lettered after its last retry, and a
+dead-letter publish that fails each log one `nodehub_automation_alert` line (deduplicated per
+kind and code for an hour per instance), which a Vercel log alert can match. With
+`NODEHUB_AUTOMATION_ALERT_WEBHOOK_URL` set the same body is also POSTed there
+(`server/automation-alert.mjs`).
+
 ## Environment variables (Vercel project, Production)
 
 | Name | Required | Notes |
@@ -90,6 +99,10 @@ No cron-polled fallback was needed.
 | `NODEHUB_STORAGE_KEY_NEXT` | yes* | Sensitive. 64 hex. The Vercel host runs on the rotated key only. `NODEHUB_STORAGE_KEY` is also accepted by the config check; see "Storage key" below. |
 | `CRON_SECRET` | yes | Sensitive, at least 32 characters. Vercel Cron sends it as the bearer token. |
 | `NODEHUB_AUTOMATION_TOPIC` | no | Vercel Queues topic, default `nodehub-automation`. Must match the trigger topic. |
+| `NODEHUB_AUTOMATION_ALERT_WEBHOOK_URL` | no | HTTPS URL that receives `nodehub_automation_alert` bodies for cron failures and dead letters. Unset: log line only. |
+| `NODEHUB_AUTOMATION_ALERT_WEBHOOK_KEY` | no | Sensitive. Sent as `Authorization: Bearer <key>` to the alert webhook. |
+| `NODEHUB_LICENSE_PASS_INCIDENT_SWEEP` | no | `1` turns the 2026-10-17 incident reconcile and pool audit back on in the 15-minute cron. Off by default. |
+| `NODEHUB_LICENSE_PASS_READY_IDLE_DELAY_SECONDS` | no | Seconds an idle ready-lease chain (pool full, nothing to review or create) waits between hops, 60 to 240, default 180. `60` restores the old pace. |
 | everything in `wrangler.jsonc` `env.production.vars` and the Worker secrets | as today | Same names; drop `NODEHUB_DEPLOYMENT=cloudflare-workers` and `NODEHUB_ORIGIN_HOST`. |
 
 `assertProductionConfig` refuses the `vercel-functions` shape unless `DB` and

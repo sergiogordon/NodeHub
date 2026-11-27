@@ -1400,10 +1400,12 @@ export async function runGrokBroadcastThenInventory({
   licensePass = null,
   earlyMatch = null,
   scheduledTime = Date.now(),
+  outOfTime = () => false,
+  onSkip = () => {},
 } = {}) {
   let grokBroadcast;
   try {
-    grokBroadcast = grokBroadcastAutomation
+    if (outOfTime()) { onSkip("grokBroadcast"); grokBroadcast = null; } else grokBroadcast = grokBroadcastAutomation
       ? await grokBroadcastAutomation.dispatchScheduledWork({ scheduledTime })
       : null;
   } catch (error) {
@@ -1412,6 +1414,7 @@ export async function runGrokBroadcastThenInventory({
     grokBroadcast = { error: code };
   }
   const step = async (name, fn) => {
+    if (outOfTime()) { onSkip(name); return null; }
     try { return await fn(); } catch (error) {
       const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
       console.error(JSON.stringify({ event: "automation_cron_step_failed", step: name, code }));
@@ -1423,10 +1426,20 @@ export async function runGrokBroadcastThenInventory({
   return { grokBroadcast, licensePassInventory, earlyMatchInventory };
 }
 
-export async function runAutomationScheduledSteps({ walletSessions, rewardAutomation, communityPlanner, licensePass, uloReplyAutomation, grokBroadcastAutomation, earlyMatch, scheduledTime = Date.now(), quarantineEnabled = false }) {
+// The cron route may run for 300 s. Steps cannot be cut off mid-way, so once this
+// much of the run has passed no further step starts: the step in flight and the
+// final storage flush still fit, and the skipped steps run on the next tick
+// instead of the whole run being killed at the limit.
+export const AUTOMATION_CRON_STEP_BUDGET_MS = 180_000;
+
+export async function runAutomationScheduledSteps({ walletSessions, rewardAutomation, communityPlanner, licensePass, uloReplyAutomation, grokBroadcastAutomation, earlyMatch, scheduledTime = Date.now(), quarantineEnabled = false, now = Date.now, startedAt = now(), budgetMs = AUTOMATION_CRON_STEP_BUDGET_MS }) {
+  const skipped = [];
+  const outOfTime = () => now() - startedAt >= budgetMs;
+  const onSkip = name => { skipped.push(name); };
   // Proactive provider refresh through the same per-session D1 lease used
   // by interactive traffic. Keeps access tokens warm without racing.
   const step = async (name, fn, fallback = null) => {
+    if (outOfTime()) { onSkip(name); return fallback; }
     try { return await fn(); } catch (error) {
       const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
       console.error(JSON.stringify({ event: "automation_cron_step_failed", step: name, code }));
@@ -1446,8 +1459,11 @@ export async function runAutomationScheduledSteps({ walletSessions, rewardAutoma
     licensePass,
     earlyMatch,
     scheduledTime: scheduledTime,
+    outOfTime,
+    onSkip,
   });
-  return { ...result, uloReply, ...isolated, providerRefresh, ...(quarantineReconcile ? { quarantineReconcile } : {}) };
+  if (skipped.length) console.error(JSON.stringify({ event: "automation_cron_steps_skipped", reason: "TIME_BUDGET", steps: skipped, elapsedMs: Math.max(0, now() - startedAt) }));
+  return { ...result, uloReply, ...isolated, providerRefresh, ...(quarantineReconcile ? { quarantineReconcile } : {}), ...(skipped.length ? { skippedSteps: skipped } : {}) };
 }
 
 export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, gatewayToken = null, stripeFetch = globalThis.fetch, bufferedResponse = false, now = Date.now } = {}) {
@@ -5063,6 +5079,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   durableBffRequestHandler.automation = Object.freeze({
     async scheduled(controller = {}) {
+      const startedAt = Date.now();
       for (const [step, purge] of [["knowledgePurge", () => knowledgeStore?.purgeExpired()], ["guidePurge", () => guideStore?.purgeExpired()]]) {
         try { await purge(); } catch (error) {
           const code = /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED";
@@ -5071,7 +5088,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       }
       await storage.hydrate();
       try {
-        return await runAutomationScheduledSteps({ walletSessions, rewardAutomation, communityPlanner, licensePass, uloReplyAutomation, grokBroadcastAutomation, earlyMatch, scheduledTime: controller.scheduledTime ?? Date.now(), quarantineEnabled: env.NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE === "1" });
+        return await runAutomationScheduledSteps({ walletSessions, rewardAutomation, communityPlanner, licensePass, uloReplyAutomation, grokBroadcastAutomation, earlyMatch, scheduledTime: controller.scheduledTime ?? Date.now(), quarantineEnabled: env.NODEHUB_LICENSE_PASS_QUARANTINE_RECONCILE === "1", startedAt });
       }
       finally { await flushStorage(); }
     },

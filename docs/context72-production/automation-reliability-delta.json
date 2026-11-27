@@ -1,0 +1,48 @@
+{
+  "baselineSource": "56932dc954d4bf18ab299232b3c32b39e92a3c2c",
+  "purpose": "Stop the settled 2026-10-17 incident sweep running every cron tick, slow an idle ready-lease chain, give the cron a step time budget, alert on cron failures and dead letters, and keep one failed ULO draft or tenant from ending the poll.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass.mjs",
+    "server/ulo-reply-automation.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "261bada7793aa9963032ee6e03fcabf0f85bd7a0b0be2f54b154d5a0b0bc9d8e",
+        "after": "855180a8eb300c67a7f99eeb755d2c5046c426b15dfb64f30ce0774ce46707fa"
+      },
+      "server/license-pass.mjs": {
+        "before": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7",
+        "after": "4d065b566464bed8906544f1197199cfd3ad0a7bec3f5d96e2efc86014ee39b8"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "dc2997e02478542ae6fa8e40dc4eab2dd1f435ad2bc6b2f12b883b2c94487b58",
+        "after": "4cbb7d7e4c4161e39a1caa39fe136e13298ce339fab0976b3da096a3c5045ea8"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7",
+        "after": "4d065b566464bed8906544f1197199cfd3ad0a7bec3f5d96e2efc86014ee39b8"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7",
+        "after": "4d065b566464bed8906544f1197199cfd3ad0a7bec3f5d96e2efc86014ee39b8"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "355d22a374b294d08e29ee4ff579a219185d46254c772368372594e5e58cfcf7",
+        "after": "4d065b566464bed8906544f1197199cfd3ad0a7bec3f5d96e2efc86014ee39b8"
+      }
+    }
+  }
+}

@@ -843,7 +843,7 @@ test("the scheduled incident reconcile settles only that ambiguous allocation", 
   const owner = {
     sessionLookup: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET, accessToken: "synthetic-provider-session" }),
     ownerResolver: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET }),
-    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_INCIDENT_SWEEP: "1" },
   };
   const issued = harness("memory", owner);
   const lines = [];
@@ -887,6 +887,22 @@ test("the scheduled incident reconcile settles only that ambiguous allocation", 
     assert.equal(logged.leasePresent, false);
     assert.equal(JSON.stringify(logged).includes("synthetic-0"), false);
   } finally { console.log = original; absent.close(); }
+
+  // Without NODEHUB_LICENSE_PASS_INCIDENT_SWEEP=1 the cron leaves the settled incident
+  // alone: no reconcile, no pool audit, and the allocation is untouched.
+  const off = harness("memory", { ...owner, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  console.log = (line) => lines.push(String(line));
+  try {
+    lines.length = 0;
+    await seed(off);
+    const at = new Date(START).toISOString();
+    off.leases.set("synthetic-0", { licenseId: "synthetic-0", leaseCode: "SYNTHETIC-INCIDENT-CODE", sharePercentage: 45, minUptimePercentage: 50, startAt: at, endAt: new Date(START + 86_400_000).toISOString() });
+    await off.feature.scheduledWalletInventoryRefresh();
+    assert.equal((await off.store.readAllocation(reservationId)).state, "ambiguous");
+    assert.equal((await off.store.readReservationById(reservationId)).state, "released");
+    assert.equal(lines.filter((line) => line.includes("license_pass_reconcile") || line.includes("license_pass_pool_audit")).length, 0);
+    assert.equal(creates(off).length, 0);
+  } finally { console.log = original; off.close(); }
 });
 
 test("incident reconcile records only a lease this request created", async () => {
@@ -915,7 +931,7 @@ test("incident reconcile records only a lease this request created", async () =>
   const owner = {
     sessionLookup: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET, accessToken: "synthetic-provider-session" }),
     ownerResolver: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET }),
-    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_INCIDENT_SWEEP: "1" },
   };
   const lines = [];
   const original = console.log;
@@ -1060,7 +1076,7 @@ test("a stored pre-existing lease code is purged and the claim can take another 
   const h = harness("memory", {
     sessionLookup: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET, accessToken: "synthetic-provider-session" }),
     ownerResolver: async (tenant) => ({ tenantId: tenant, subjectId: `owner-${tenant}`, walletAddress: OWNER_WALLET }),
-    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_INCIDENT_SWEEP: "1" },
   });
   const lines = [];
   const original = console.log;
