@@ -255,6 +255,70 @@ for (const kind of ["memory", "d1"]) test(`${kind}: wallet refresh refills newly
   } finally { h.close(); }
 });
 
+const walletRows = async (h, widgetId) => ({
+  snapshot: (await h.db.prepare("SELECT snapshot_id, state, refreshed_at FROM license_pass_inventory_snapshots WHERE tenant_id = ? AND widget_id = ?").bind(ACCOUNT, widgetId).first()),
+  facts: (await h.db.prepare("SELECT license_id, snapshot_id, updated_at FROM license_pass_wallet_pool_facts WHERE tenant_id = ? AND widget_id = ? ORDER BY license_id").bind(ACCOUNT, widgetId).all()).results,
+  pool: (await h.db.prepare("SELECT license_id, entry_id, state, updated_at FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? ORDER BY license_id").bind(ACCOUNT, widgetId).all()).results,
+});
+
+test("d1: an unchanged wallet refresh keeps its snapshot and rewrites no fact or pool row", async () => {
+  const h = harness("d1", { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h);
+    const before = await walletRows(h, p.widget.widgetId);
+    assert.equal(before.snapshot.state, "ready");
+    assert.equal(before.facts.length, 40);
+    h.advance(15 * 60_000);
+    await h.feature.scheduledWalletInventoryRefresh();
+    const after = await walletRows(h, p.widget.widgetId);
+    assert.equal(after.snapshot.snapshot_id, before.snapshot.snapshot_id, "the ready snapshot is kept");
+    assert.equal(after.snapshot.state, "ready");
+    assert.ok(after.snapshot.refreshed_at > before.snapshot.refreshed_at, "the check still counts as a fresh read");
+    assert.deepEqual(after.facts, before.facts, "no fact row is rewritten");
+    assert.deepEqual(after.pool, before.pool, "no pool row is rewritten");
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "after-unchanged-refresh");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-synthetic-/, "a visitor can still claim from the kept snapshot");
+  } finally { h.close(); }
+});
+
+test("d1: a changed wallet refresh moves to a new snapshot and rewrites only the pool rows that changed", async () => {
+  const h = harness("d1", { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h);
+    const before = await walletRows(h, p.widget.widgetId);
+    h.advance(15 * 60_000);
+    h.rows.get("synthetic-0").isLeased = true;
+    h.rows.set("synthetic-refill", { id: "synthetic-refill", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false });
+    await h.feature.scheduledWalletInventoryRefresh();
+    const after = await walletRows(h, p.widget.widgetId);
+    assert.notEqual(after.snapshot.snapshot_id, before.snapshot.snapshot_id);
+    assert.equal(after.snapshot.state, "ready");
+    const was = new Map(before.pool.map(row => [row.license_id, row]));
+    const changed = after.pool.filter(row => JSON.stringify(row) !== JSON.stringify(was.get(row.license_id))).map(row => row.license_id).sort();
+    assert.deepEqual(changed, ["synthetic-0", "synthetic-refill"], "only the retired and the added row are written");
+    assert.equal(after.pool.find(row => row.license_id === "synthetic-0").state, "disabled");
+    assert.equal(after.pool.find(row => row.license_id === "synthetic-refill").state, "available");
+    assert.equal(after.facts.filter(row => row.snapshot_id === after.snapshot.snapshot_id).length, 40);
+  } finally { h.close(); }
+});
+
+test("d1: a wallet refresh is not skipped while a listed row is held by a reservation", async () => {
+  const h = harness("d1", { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h);
+    const before = await walletRows(h, p.widget.widgetId);
+    h.db.exec(`UPDATE license_pass_pool SET state = 'reserved', reservation_id = 'lpr_${"1".repeat(32)}', reserved_until = '2099-01-01T00:00:00.000Z' WHERE tenant_id = '${ACCOUNT}' AND license_id = 'synthetic-3'`);
+    h.advance(15 * 60_000);
+    await h.feature.scheduledWalletInventoryRefresh();
+    const after = await walletRows(h, p.widget.widgetId);
+    assert.notEqual(after.snapshot.snapshot_id, before.snapshot.snapshot_id, "the full sync runs");
+    const held = after.facts.find(row => row.license_id === "synthetic-3");
+    assert.equal(held.snapshot_id, before.snapshot.snapshot_id, "the held row stays off the new snapshot, as before");
+    assert.equal(after.pool.find(row => row.license_id === "synthetic-3").state, "reserved");
+    assert.equal(after.facts.filter(row => row.snapshot_id === after.snapshot.snapshot_id).length, 39);
+  } finally { h.close(); }
+});
+
 for (const kind of ["memory", "d1"]) test(`${kind}: inventory above 10,000 candidates remains usable and refills around an issued lock`, async () => {
   const h = harness(kind, { licenseCount: 10_001, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
   try {

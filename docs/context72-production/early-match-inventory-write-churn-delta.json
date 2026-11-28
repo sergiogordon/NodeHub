@@ -1,0 +1,25 @@
+{
+ "baselineSource": "56932dc954d4bf18ab299232b3c32b39e92a3c2c",
+ "purpose": "Stop the early-match inventory refresh from rewriting every snapshot row: finishBuild writes only changed rows, and a refresh that completes in one tick updates the published generation in place.",
+ "productionPackageSeal": false,
+ "productionDeploymentVerified": false,
+ "productionMigrationApplied": false,
+ "allowedPaths": [
+  "server/early-match-verify.mjs",
+  "server/storage/d1-early-match-inventory-store.mjs"
+ ],
+ "addedRuntimeFiles": [],
+ "addedMigrations": [],
+ "graphs": {
+  "server/cloudflare-worker.mjs": {
+   "server/early-match-verify.mjs": {
+    "before": "dca4acbba8a527a22ccabeab5cf97d03dfd8727627c521bff41bf2e6c344e87c",
+    "after": "d951371b3a92b61610f7d91ea442f4fa412a9b436a2793cb7cac235f59712e14"
+   },
+   "server/storage/d1-early-match-inventory-store.mjs": {
+    "before": "5bc45d3c2b67d59bd3420124b7d74f9b095a70b75de5d5307e64deefea225bc6",
+    "after": "22f7702f5f37ab5525aa9a7820449340d14c50692bb467bc16586b6f37c8b80c"
+   }
+  }
+ }
+}

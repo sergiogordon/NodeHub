@@ -54,6 +54,54 @@ function projectAudience(row) {
   return { licenseId: license, leaseId: lease, uloUserId: user };
 }
 
+/** The values one license row binds, in column order after the key. */
+function licenseValues(projected) {
+  return [
+    projected.isLeased == null ? null : projected.isLeased ? 1 : 0,
+    projected.leaseUserId,
+    projected.leaseId,
+    shareText(projected.leaseSharePercentage),
+    projected.leaseFrom,
+    projected.leaseTo,
+  ];
+}
+
+function sameValues(left, right) {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) if (left[index] !== right[index]) return false;
+  return true;
+}
+
+/**
+ * Project and merge license rows the way `appendLicenses` merges them in D1: a
+ * later row for the same id only fills fields the earlier one left empty
+ * (`COALESCE(excluded.x, existing.x)`). The result has the shape
+ * `readGeneration` returns, so a caller can build a snapshot in memory without
+ * staging it in a new generation first.
+ */
+export function mergeLicenseRows(rows) {
+  const byId = new Map();
+  for (const row of rows ?? []) {
+    const next = projectLicense(row);
+    if (!next) continue;
+    const current = byId.get(next.id);
+    if (!current) {
+      byId.set(next.id, next);
+      continue;
+    }
+    byId.set(next.id, {
+      id: next.id,
+      leaseUserId: next.leaseUserId ?? current.leaseUserId,
+      leaseId: next.leaseId ?? current.leaseId,
+      isLeased: next.isLeased ?? current.isLeased,
+      leaseSharePercentage: shareText(next.leaseSharePercentage) != null ? next.leaseSharePercentage : current.leaseSharePercentage,
+      leaseFrom: next.leaseFrom ?? current.leaseFrom,
+      leaseTo: next.leaseTo ?? current.leaseTo,
+    });
+  }
+  return [...byId.values()];
+}
+
 function snapshotFrom(meta, licenses, audience) {
   if (!meta?.published_generation || !meta.published_at) return null;
   const identities = [];
@@ -81,6 +129,7 @@ export function createMemoryEarlyMatchInventoryStore() {
   const key = (tenantId, generation) => `${tenantId}:${generation}`;
   return Object.freeze({
     kind: "memory",
+    mergeLicenseRows,
     async hydrate() {},
     async flush() {},
     async progress(tenantId) {
@@ -233,6 +282,7 @@ export function createD1EarlyMatchInventoryStore({ db } = {}) {
   }
   return Object.freeze({
     kind: "d1",
+    mergeLicenseRows,
     pageSize: PAGE_SIZE,
     async hydrate() {},
     async flush() {},
@@ -325,21 +375,78 @@ export function createD1EarlyMatchInventoryStore({ db } = {}) {
     async finishBuild(tenantId, generation, { observedAt, licenses: rows, audience: audienceRows }) {
       assertTenant(tenantId);
       if (!Number.isSafeInteger(generation) || generation <= 0 || !Number.isSafeInteger(observedAt) || observedAt <= 0) throw invalid();
-      await run("DELETE FROM early_match_license_rows WHERE tenant_id = ? AND generation = ?", tenantId, generation);
-      await writeLicenses(tenantId, generation, rows);
-      await run("DELETE FROM early_match_audience_rows WHERE tenant_id = ? AND generation = ?", tenantId, generation);
-      const audienceChunk = [];
+      // The generation ends up holding exactly `rows` and `audienceRows`, as it
+      // did when this deleted the generation and wrote every row again. Only
+      // rows that differ from what is stored are written, so a rebuild whose
+      // licenses did not change costs reads, not writes: Turso bills row
+      // writes, and rewriting ~5k licenses and ~3k audience rows on every
+      // refresh was most of NodeHub's monthly write volume.
+      const statements = [];
+      const flush = async (force = false) => {
+        if (statements.length && (force || statements.length >= 50)) await db.batch(statements.splice(0, statements.length));
+      };
+
+      const storedLicenses = new Map();
+      const strayLicenseIds = [];
+      for (const row of await readPages("SELECT * FROM early_match_license_rows WHERE tenant_id = ? AND generation = ? ORDER BY license_id", tenantId, generation)) {
+        const projected = projectLicense(row);
+        if (projected) storedLicenses.set(projected.id, licenseValues(projected));
+        else strayLicenseIds.push(row.license_id);
+      }
+      const wantedLicenses = new Set();
+      for (const projected of mergeLicenseRows(rows)) {
+        wantedLicenses.add(projected.id);
+        const values = licenseValues(projected);
+        const stored = storedLicenses.get(projected.id);
+        if (stored && sameValues(stored, values)) continue;
+        statements.push(db.prepare(
+          `INSERT INTO early_match_license_rows
+            (tenant_id, generation, license_id, is_leased, lease_user_id, lease_id, lease_share, lease_from, lease_to)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (tenant_id, generation, license_id) DO UPDATE SET
+             is_leased = excluded.is_leased,
+             lease_user_id = excluded.lease_user_id,
+             lease_id = excluded.lease_id,
+             lease_share = excluded.lease_share,
+             lease_from = excluded.lease_from,
+             lease_to = excluded.lease_to`,
+        ).bind(tenantId, generation, projected.id, ...values));
+        await flush();
+      }
+      for (const id of [...storedLicenses.keys()].filter(id => !wantedLicenses.has(id)).concat(strayLicenseIds)) {
+        statements.push(db.prepare("DELETE FROM early_match_license_rows WHERE tenant_id = ? AND generation = ? AND license_id = ?").bind(tenantId, generation, id));
+        await flush();
+      }
+
+      const audienceKey = (license, lease) => JSON.stringify([license, lease]);
+      const storedAudience = new Map();
+      const strayAudience = [];
+      for (const row of await readPages("SELECT * FROM early_match_audience_rows WHERE tenant_id = ? AND generation = ? ORDER BY license_id, lease_id", tenantId, generation)) {
+        const projected = projectAudience(row);
+        if (projected) storedAudience.set(audienceKey(projected.licenseId, projected.leaseId), projected.uloUserId);
+        else strayAudience.push([row.license_id, row.lease_id]);
+      }
+      // A later row for the same license and lease wins, as the upsert did.
+      const wantedAudience = new Map();
       for (const row of audienceRows ?? []) {
         const projected = projectAudience(row);
-        if (!projected) continue;
-        audienceChunk.push(db.prepare(
+        if (projected) wantedAudience.set(audienceKey(projected.licenseId, projected.leaseId), projected);
+      }
+      for (const [entryKey, projected] of wantedAudience) {
+        if (storedAudience.get(entryKey) === projected.uloUserId) continue;
+        statements.push(db.prepare(
           `INSERT INTO early_match_audience_rows (tenant_id, generation, license_id, lease_id, ulo_user_id)
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (tenant_id, generation, license_id, lease_id) DO UPDATE SET ulo_user_id = excluded.ulo_user_id`,
         ).bind(tenantId, generation, projected.licenseId, projected.leaseId, projected.uloUserId));
-        if (audienceChunk.length === 50) await db.batch(audienceChunk.splice(0, audienceChunk.length));
+        await flush();
       }
-      if (audienceChunk.length) await db.batch(audienceChunk);
+      const removedAudience = [...storedAudience.keys()].filter(entryKey => !wantedAudience.has(entryKey)).map(entryKey => JSON.parse(entryKey));
+      for (const [license, lease] of removedAudience.concat(strayAudience)) {
+        statements.push(db.prepare("DELETE FROM early_match_audience_rows WHERE tenant_id = ? AND generation = ? AND license_id = ? AND lease_id = ?").bind(tenantId, generation, license, lease));
+        await flush();
+      }
+      await flush(true);
       const previous = await first("SELECT published_generation FROM early_match_snapshots WHERE tenant_id = ?", tenantId);
       await run(
         `UPDATE early_match_snapshots
