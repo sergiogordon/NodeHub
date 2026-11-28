@@ -133,11 +133,19 @@ test("cron: requires GET and the exact bearer secret, fails closed without one",
 
 test("cron: a failing schedule is a 500 with only the error code logged", async () => {
   const api = stubApi({ scheduled: async () => { throw Object.assign(new Error("database said: secret"), { code: "D1_UNAVAILABLE" }); } });
-  const { runtime, logs } = runtimeWith({ api });
+  const { runtime, logs } = runtimeWith({ api, now: () => Date.parse("2026-11-26T19:00:00.000Z") });
   const response = await runtime.cron(new Request(`${ORIGIN}/c`, { headers: { authorization: `Bearer ${CRON_SECRET}` } }));
   assert.equal(response.status, 500);
   assert.doesNotMatch(await response.text(), /secret/);
-  assert.deepEqual(logs, [{ event: "automation_cron_failed", code: "D1_UNAVAILABLE" }]);
+  // The failure also raises one alert line (no webhook is configured here).
+  assert.deepEqual(logs, [
+    { event: "automation_cron_failed", code: "D1_UNAVAILABLE" },
+    { event: "nodehub_automation_alert", kind: "cron_failed", code: "D1_UNAVAILABLE", created_at: "2026-11-26T19:00:00.000Z", suppressed_since_last: 0, source: "nodehub" },
+  ]);
+  // A second failure in the same hour is not a second alert.
+  await runtime.cron(new Request(`${ORIGIN}/c`, { headers: { authorization: `Bearer ${CRON_SECRET}` } }));
+  assert.equal(logs.filter(x => x.event === "nodehub_automation_alert").length, 1);
+  assert.doesNotMatch(JSON.stringify(logs), /secret/);
 });
 
 test("queue: invalid messages are acknowledged and logged, never processed", async () => {
@@ -208,6 +216,7 @@ test("queue: after max_retries (8) the message is dead-lettered and acknowledged
     options: { retentionSeconds: 604800 },
   }]);
   assert.deepEqual(logs.filter(x => x.event === "automation_queue_dead_lettered"), [{ event: "automation_queue_dead_lettered", topic: `${DEFAULT_AUTOMATION_TOPIC}-failed` }]);
+  assert.deepEqual(logs.filter(x => x.event === "nodehub_automation_alert").map(({ kind, code }) => ({ kind, code })), [{ kind: "queue_dead_lettered", code: "REWARD_OR_TRIAGE" }]);
   // A failing dead-letter write still acknowledges; the log is the record.
   const broken = fakeQueue();
   const brokenBinding = { ...broken.binding, deadLetter: async () => { throw Object.assign(new Error("down"), { code: "VQS_DOWN" }); } };

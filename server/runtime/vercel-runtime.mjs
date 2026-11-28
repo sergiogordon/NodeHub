@@ -27,6 +27,7 @@
  * profiles never load this module.
  */
 import { createHash } from "node:crypto";
+import { createAutomationAlert } from "../automation-alert.mjs";
 import { configFromEnv, createBffRequestHandler } from "../bff.mjs";
 import { openLibsqlD1 } from "../storage/libsql-d1.mjs";
 import { isApplicationRequestPath } from "./application-paths.mjs";
@@ -154,13 +155,16 @@ function requestForBff(request) {
  * Build the runtime from already-open bindings. `env` must already carry `DB`
  * and `AUTOMATION_QUEUE` (see `vercelBffEnv`).
  */
-export function createVercelRuntime({ env, requestHandler, upstreamFetch, gatewayToken = null, log = console.error, now = Date.now, waitUntil } = {}) {
+export function createVercelRuntime({ env, requestHandler, upstreamFetch, gatewayToken = null, log = console.error, now = Date.now, waitUntil, alert } = {}) {
   if (!env) throw new Error("VERCEL_ENV_REQUIRED");
   if (typeof env.AUTOMATION_QUEUE?.send !== "function") throw new Error("AUTOMATION_QUEUE_BINDING_REQUIRED");
   const config = configFromEnv(env);
   const api = requestHandler ?? createBffRequestHandler({ env, config, upstreamFetch, gatewayToken, bufferedResponse: true });
   const host = new URL(config.allowedOrigins[0]).host;
   const deadLetterTopic = `${env.AUTOMATION_QUEUE.topic ?? DEFAULT_AUTOMATION_TOPIC}-failed`;
+  // Failures nobody is watching (a cron run that threw, a message out of retries)
+  // also raise one deduplicated alert; see automation-alert.mjs.
+  const raiseAlert = alert ?? createAutomationAlert({ env, log, now });
 
   async function fetch(incoming, { waitUntil: lifetime = waitUntil } = {}) {
     let url;
@@ -199,7 +203,9 @@ export function createVercelRuntime({ env, requestHandler, upstreamFetch, gatewa
       await api.automation.scheduled({ scheduledTime, cron: "*/15 * * * *" });
       return new Response(JSON.stringify({ ok: true, scheduledTime }), { status: 200, headers: jsonHeaders() });
     } catch (error) {
-      log(JSON.stringify({ event: "automation_cron_failed", code: codeOf(error, "AUTOMATION_CRON_FAILED") }));
+      const code = codeOf(error, "AUTOMATION_CRON_FAILED");
+      log(JSON.stringify({ event: "automation_cron_failed", code }));
+      await raiseAlert({ kind: "cron_failed", code });
       return new Response(JSON.stringify({ error: { code: "AUTOMATION_CRON_FAILED" } }), { status: 500, headers: jsonHeaders() });
     }
   }
@@ -220,9 +226,12 @@ export function createVercelRuntime({ env, requestHandler, upstreamFetch, gatewa
       const idempotencyKey = key("dlq:", metadata.messageId);
       await env.AUTOMATION_QUEUE.deadLetter(deadLetterTopic, { workId, deliveryCount, failedAt: new Date(now()).toISOString() }, { retentionSeconds: DEAD_LETTER_RETENTION_SECONDS, ...(idempotencyKey ? { idempotencyKey } : {}) });
       log(JSON.stringify({ event: "automation_queue_dead_lettered", topic: deadLetterTopic }));
+      await raiseAlert({ kind: "queue_dead_lettered", code: workId.startsWith("work-license-pass-ready-") ? "LICENSE_PASS_READY" : workId.startsWith("work-community-") ? "COMMUNITY" : "REWARD_OR_TRIAGE" });
       return true;
     } catch (error) {
-      log(JSON.stringify({ event: "automation_queue_dead_letter_failed", deliveryCount, code: codeOf(error, "AUTOMATION_DEAD_LETTER_FAILED") }));
+      const code = codeOf(error, "AUTOMATION_DEAD_LETTER_FAILED");
+      log(JSON.stringify({ event: "automation_queue_dead_letter_failed", deliveryCount, code }));
+      await raiseAlert({ kind: "queue_dead_letter_failed", code });
       return false;
     }
   }

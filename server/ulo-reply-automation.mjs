@@ -29,6 +29,14 @@ const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
 
 const QUEUE_ID_BYTES = 32;
 export const ULO_REPLY_POLL_PROCESS_LIMIT = 8;
+// How many unread threads one poll may look at. Only threads sent to the AI for a
+// new draft count toward ULO_REPLY_POLL_PROCESS_LIMIT, so threads that were already
+// drafted and still sit unread no longer use up the limit and hide newer ones.
+export const ULO_REPLY_POLL_SCAN_LIMIT = 32;
+// The tenant's AI allowance is spent for now: the rest of the poll would only
+// fail the same way, so it stops and the next poll tries again.
+const ULO_REPLY_AI_STOP_CODES = new Set(["AI_RUN_MONTHLY_LIMIT_REACHED", "AI_RUN_PLATFORM_BUDGET_REACHED", "AI_RUN_ACCOUNT_SUSPENDED"]);
+const SAFE_CODE = /^[A-Z0-9_:-]{1,96}$/;
 
 export function uloReplyGlobalConfig(env = {}) {
   const allowedHmacTenantIds = typeof env.NODEHUB_ULO_REPLY_HMAC_TENANT_IDS === "string"
@@ -293,7 +301,10 @@ export function createUloReplyAutomation({
 
     let drafted = 0;
     let skipped = 0;
-    for (const candidate of (page.candidates ?? []).slice(0, ULO_REPLY_POLL_PROCESS_LIMIT)) {
+    let attempts = 0;
+    let stopReason = null;
+    for (const candidate of (page.candidates ?? []).slice(0, ULO_REPLY_POLL_SCAN_LIMIT)) {
+      if (attempts >= ULO_REPLY_POLL_PROCESS_LIMIT) break;
       if (!candidate.conversationId || !candidate.licenseId) { skipped += 1; continue; }
       let target;
       let conversation;
@@ -320,14 +331,31 @@ export function createUloReplyAutomation({
         audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate", conversationId: candidate.conversationId });
         continue;
       }
-      const prepared = await prepareDraft({
-        session,
-        target,
-        conversation,
-        threadId: candidate.conversationId,
-        unansweredMessageIds: thread.unansweredMessageIds,
-        aiRunIdempotencyKey: `ulo-${createHash("sha256").update(`${tenantId}\u0000${candidate.conversationId}\u0000${inbound.id}`).digest("hex")}`,
-      });
+      attempts += 1;
+      let prepared;
+      try {
+        prepared = await prepareDraft({
+          session,
+          target,
+          conversation,
+          threadId: candidate.conversationId,
+          unansweredMessageIds: thread.unansweredMessageIds,
+          aiRunIdempotencyKey: `ulo-${createHash("sha256").update(`${tenantId}\u0000${candidate.conversationId}\u0000${inbound.id}`).digest("hex")}`,
+        });
+      } catch (error) {
+        // One thread's failed draft must not end the poll for the others.
+        const code = SAFE_CODE.test(error?.code ?? "") ? error.code : "ULO_REPLY_DRAFT_FAILED";
+        skipped += 1;
+        if (code === "AI_RUN_ALREADY_RESERVED") {
+          // An earlier run already spent this message's AI receipt; it is not new work.
+          attempts -= 1;
+          audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate", conversationId: candidate.conversationId });
+          continue;
+        }
+        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: code, conversationId: candidate.conversationId });
+        if (ULO_REPLY_AI_STOP_CODES.has(code)) { stopReason = code; break; }
+        continue;
+      }
       const queuePayload = uloReplyQueuePayload(prepared);
       const inboundPreview = thread.inboundPreview;
       const queueId = randomBytes(QUEUE_ID_BYTES).toString("base64url");
@@ -358,8 +386,8 @@ export function createUloReplyAutomation({
       }
     }
 
-    audit(auditLog, "ulo_reply_poll_completed", tenantId, { state: "ok", quantity: drafted, reason: skipped ? "partial_skips" : null });
-    return { state: "ok", drafted, skipped };
+    audit(auditLog, "ulo_reply_poll_completed", tenantId, { state: "ok", quantity: drafted, reason: stopReason ?? (skipped ? "partial_skips" : null) });
+    return { state: "ok", drafted, skipped, ...(stopReason ? { stopped: stopReason } : {}) };
   }
 
   async function dispatchScheduledPoll({ scheduledTime = now() } = {}) {
@@ -367,11 +395,17 @@ export function createUloReplyAutomation({
     const slot = dueUloReplyPollSlot(scheduledTime);
     const tenants = await listPollTenants();
     let polled = 0;
+    let failed = 0;
     for (const tenantId of tenants.slice(0, 32)) {
-      await pollTenant(tenantId);
-      polled += 1;
+      // One tenant's failure (a provider outage, a database error) must not
+      // skip every tenant after it in this slot.
+      try { await pollTenant(tenantId); polled += 1; }
+      catch (error) {
+        failed += 1;
+        console.error(JSON.stringify({ event: "ulo_reply_poll_tenant_failed", code: SAFE_CODE.test(error?.code ?? "") ? error.code : "ULO_REPLY_POLL_FAILED" }));
+      }
     }
-    return { state: "dispatched", polled, slot };
+    return { state: "dispatched", polled, slot, ...(failed ? { failed } : {}) };
   }
 
   async function listPendingPublic({ tenantId }) {

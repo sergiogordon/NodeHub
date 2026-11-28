@@ -104,6 +104,8 @@ export const LICENSE_PASS_READY_LEASE_LIMIT_DEFAULT = 0;
 export const LICENSE_PASS_AUTOMATION_READY_LEASE_LIMIT_MAX = 50;
 /** Background creates stay inside this window so a refill cannot stampede the provider. */
 export const LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE = 4;
+export const LICENSE_PASS_READY_IDLE_DELAY_DEFAULT_SECONDS = 180;
+export const LICENSE_PASS_READY_IDLE_DELAY_MAX_SECONDS = 240;
 
 /**
  * The provider create body has no start timestamp. `startAt` on the lease
@@ -2678,6 +2680,14 @@ export function createLicensePass({
   }
 
   const existingCodesOnly = () => env.NODEHUB_LICENSE_PASS_EXISTING_CODES_ONLY === "1";
+  // Seconds an idle ready-lease chain waits between hops. It stays under the job's
+  // five-minute lease so a waiting hop is never doubled, and well inside the
+  // 20-minute freshness a claim needs. NODEHUB_LICENSE_PASS_READY_IDLE_DELAY_SECONDS=60
+  // restores the old one-minute pace.
+  const readyIdleDelaySeconds = () => {
+    const value = Number(env.NODEHUB_LICENSE_PASS_READY_IDLE_DELAY_SECONDS);
+    return Number.isInteger(value) && value >= 60 && value <= LICENSE_PASS_READY_IDLE_DELAY_MAX_SECONDS ? value : LICENSE_PASS_READY_IDLE_DELAY_DEFAULT_SECONDS;
+  };
   const verifiedStockAfter = () => new Date(now() - 20 * 60_000).toISOString();
   const readyWorkId = job => `work-license-pass-ready-${job.job_id ?? job.jobId}-${job.generation}`;
 
@@ -4779,9 +4789,14 @@ export function createLicensePass({
       if (!repeat) return { state: 'done' };
       const count = await store.countReadyLeases({ tenantId: job.tenantId, widgetId: job.widgetId, nowAt: stamp() });
       const recent = await store.countRecentReadyCreates(new Date(now() - 60_000).toISOString());
-      const delaySeconds = result.created > 0 && !result.blocked && !result.limited && count < config.readyLeaseLimit && recent < LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE ? 0 : 60;
+      // A run that found the pool full and had nothing to review or create waits
+      // longer before the next hop, instead of waking every minute to find the same.
+      // Requests and the 15-minute cron still signal the chain, and any run that
+      // reviews or creates something keeps the one-minute pace.
+      const idle = result.created === 0 && !result.blocked && !result.limited && (result.reviewed ?? 0) === 0 && count >= (config.readyLeaseLimit ?? 0);
+      const delaySeconds = result.created > 0 && !result.blocked && !result.limited && count < config.readyLeaseLimit && recent < LICENSE_PASS_READY_LEASE_MAX_CREATES_PER_MINUTE ? 0 : idle ? readyIdleDelaySeconds() : 60;
       // Use the exact 360-hop boundary; only opted-in widgets have cron pickup.
-      if (next.generation % 360 === 0 && delaySeconds === 60 && config.explicitOptIn === true && await store.handoffReadyLeaseJob?.({ jobId: job.jobId, generation: next.generation, nowAt: stamp() })) {
+      if (next.generation % 360 === 0 && delaySeconds >= 60 && config.explicitOptIn === true && await store.handoffReadyLeaseJob?.({ jobId: job.jobId, generation: next.generation, nowAt: stamp() })) {
         console.error(JSON.stringify({ event: 'license_pass_ready_chain_handoff', corr: (await hashLicensePassToken(workId)).slice(0, 12) }));
         return { state: 'done' };
       }
@@ -4918,9 +4933,33 @@ export function createLicensePass({
       } finally { await store.releaseQuarantineSweep({ owner }); }
     },
 
+    // Runs first on every cron tick, outside the step budget, so a ready-lease chain
+    // that handed off at its 360th hop (or lost a queue delivery) is picked up again
+    // even when the budgeted steps run out of time. signalReadyLeaseJob only revives
+    // idle or expired-lease jobs, so a live chain is left alone.
+    async signalReadyLeaseChains() {
+      if (!scalableModeEnabled() || !readyPoolEnabled() || typeof sendReadyQueue !== 'function' || typeof store.listOpenScalableWidgetDefinitions !== "function") return { signalled: 0, skipped: true };
+      const open = await store.listOpenScalableWidgetDefinitions();
+      let signalled = 0;
+      for (const { tenantId, widgetId } of open) {
+        try {
+          const config = await currentConfig(tenantId, widgetId);
+          if (!config || config.tenantId !== tenantId || config.scalableMode !== true || config.explicitOptIn !== true || config.state !== "open") continue;
+          if (await signalReadyRefill(tenantId, widgetId)) signalled += 1;
+        } catch { /* one broken tenant must not block the pickup */ }
+      }
+      return { signalled, skipped: false };
+    },
+
     async scheduledWalletInventoryRefresh() {
-      try { await reconcileIncidentAllocation(); } catch (error) { console.error(JSON.stringify({ event: "automation_cron_step_failed", step: "reconcileIncidentAllocation", code: /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED" })); }
-      try { await auditIncidentPool(); } catch { /* the pool recount must not block the inventory refresh */ }
+      // The 2026-10-17 incident checks read the whole incident widget pool twice and the
+      // owner's full license list from the provider. They settled long ago, so they now
+      // run only when NODEHUB_LICENSE_PASS_INCIDENT_SWEEP=1 (off by default), instead of
+      // on every 15-minute tick.
+      if (env.NODEHUB_LICENSE_PASS_INCIDENT_SWEEP === "1") {
+        try { await reconcileIncidentAllocation(); } catch (error) { console.error(JSON.stringify({ event: "automation_cron_step_failed", step: "reconcileIncidentAllocation", code: /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? "") ? error.code : "STEP_FAILED" })); }
+        try { await auditIncidentPool(); } catch { /* the pool recount must not block the inventory refresh */ }
+      }
       if (!scalableModeEnabled() || typeof store.listOpenScalableWidgetDefinitions !== "function") return { refreshed: 0, skipped: true };
       const open = await store.listOpenScalableWidgetDefinitions();
       let refreshed = 0;
