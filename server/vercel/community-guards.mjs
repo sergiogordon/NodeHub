@@ -34,6 +34,24 @@ export function communityKillSwitchActive(env = process.env) {
   return env?.NODEHUB_COMMUNITY_KILL_SWITCH === "1" || env?.NODEHUB_GROK_BROADCAST_KILL_SWITCH === "1";
 }
 
+/**
+ * Dispatch-time gate shared by EVERY Community Manager send path (one-to-one,
+ * broadcast chunk, adapted chunk). It runs on every call, so a retried step
+ * re-checks it. Mirrors the existing bff gates: the kill switches plus the
+ * live-messaging deployment opt-ins (UNETWORK_LIVE_MESSAGING and
+ * UNETWORK_LIVE_MUTATIONS must both be "1"). Fails closed.
+ * @returns {{ ok: true } | { ok: false, state: string, code: string }}
+ */
+export function communityDispatchGate(env = process.env) {
+  if (communityKillSwitchActive(env)) {
+    return { ok: false, state: "kill_switch", code: "COMMUNITY_KILL_SWITCH" };
+  }
+  if (env?.UNETWORK_LIVE_MESSAGING !== "1" || env?.UNETWORK_LIVE_MUTATIONS !== "1") {
+    return { ok: false, state: "live_messaging_disabled", code: "LIVE_MESSAGING_NOT_ACCEPTED" };
+  }
+  return { ok: true };
+}
+
 /* ── Webhook SSRF protection ────────────────────────────────────── */
 
 function ipv4Octets(ip) {

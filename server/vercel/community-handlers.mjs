@@ -1,6 +1,7 @@
 import { lintCommunityDraft } from "./community-ai.mjs";
 import { communityJson } from "./community-api-auth.mjs";
-import { communityKillSwitchActive } from "./community-guards.mjs";
+import { communityDispatchGate } from "./community-guards.mjs";
+import { resolveTenantRecipients } from "./community-send.mjs";
 import {
   createCampaign,
   getAutonomySettings,
@@ -64,9 +65,8 @@ export async function handleDraftDecision({
 
   let editedBody = null;
   if (action !== "reject") {
-    if (communityKillSwitchActive(env)) {
-      return communityJson({ error: { code: "COMMUNITY_KILL_SWITCH" } }, 503);
-    }
+    const gate = communityDispatchGate(env);
+    if (!gate.ok) return communityJson({ error: { code: gate.code } }, 503);
     if (action === "edit") {
       editedBody = typeof payload?.body === "string" ? payload.body.trim() : "";
       if (!editedBody) return communityJson({ error: { code: "DRAFT_BODY_REQUIRED" } }, 400);
@@ -128,6 +128,7 @@ export async function handleCampaignCreate({
   payload,
   startCampaign,
   env = process.env,
+  resolveRecipients = resolveTenantRecipients,
 }) {
   if (!tenantId) return communityJson({ error: { code: "TENANT_REQUIRED" } }, 403);
   const title = typeof payload?.title === "string" ? payload.title.trim() : "";
@@ -137,15 +138,41 @@ export async function handleCampaignCreate({
     return communityJson({ error: { code: "CAMPAIGN_FIELDS_REQUIRED" } }, 400);
   }
   const seen = new Set();
+  const requestedLeaseIds = [];
   const recipients = [];
   for (const r of Array.isArray(payload?.recipients) ? payload.recipients : []) {
     const leaseId = typeof r?.leaseId === "string" ? r.leaseId.trim() : "";
     if (!leaseId || seen.has(leaseId)) continue;
     seen.add(leaseId);
-    recipients.push({ ...r, leaseId });
+    requestedLeaseIds.push(leaseId);
   }
-  if (recipients.length > MAX_CAMPAIGN_RECIPIENTS) {
+  if (requestedLeaseIds.length > MAX_CAMPAIGN_RECIPIENTS) {
     return communityJson({ error: { code: "CAMPAIGN_TOO_MANY_RECIPIENTS" } }, 400);
+  }
+
+  // Client-supplied lease ids are never trusted: keep only leases the tenant's own
+  // session lists as messageable. Client-supplied bodies/aliases are discarded, so
+  // a caller cannot inject unreviewed copy; adapted copy is generated and linted
+  // server-side by the workflow.
+  let ignoredLeaseIds = [];
+  if (requestedLeaseIds.length > 0) {
+    let resolved;
+    try {
+      resolved = await resolveRecipients({ tenantId, leaseIds: requestedLeaseIds, env });
+    } catch (error) {
+      const status = Number.isInteger(error?.status) ? error.status : 503;
+      return communityJson({ error: { code: error?.code ?? "CAMPAIGN_RECIPIENTS_UNAVAILABLE" } }, status);
+    }
+    ignoredLeaseIds = resolved.rejected;
+    for (const row of resolved.allowed) {
+      recipients.push({ leaseId: row.leaseId, licenseAlias: row.alias ?? null });
+    }
+    if (recipients.length === 0) {
+      return communityJson(
+        { error: { code: "CAMPAIGN_NO_ELIGIBLE_RECIPIENTS" }, ignoredCount: ignoredLeaseIds.length },
+        422,
+      );
+    }
   }
 
   const settings = await getAutonomySettings(db, tenantId);
@@ -165,15 +192,22 @@ export async function handleCampaignCreate({
   const wantsStart = settings.broadcastsMode === "confirm" && payload?.confirm === true;
   if (!wantsStart) {
     return communityJson(
-      { campaign: created, started: false, requiresConfirmation: true, broadcastsMode: settings.broadcastsMode },
+      {
+        campaign: created,
+        started: false,
+        requiresConfirmation: true,
+        broadcastsMode: settings.broadcastsMode,
+        ignoredCount: ignoredLeaseIds.length,
+      },
       201,
     );
   }
-  if (communityKillSwitchActive(env)) {
-    return communityJson({ campaign: created, started: false, error: { code: "COMMUNITY_KILL_SWITCH" } }, 503);
+  const gate = communityDispatchGate(env);
+  if (!gate.ok) {
+    return communityJson({ campaign: created, started: false, error: { code: gate.code } }, 503);
   }
   const run = await launchCampaign({ db, tenantId, campaignId: created.campaignId, startCampaign });
-  return communityJson({ campaign: run.campaign, runId: run.runId, started: true }, 201);
+  return communityJson({ campaign: run.campaign, runId: run.runId, started: true, ignoredCount: ignoredLeaseIds.length }, 201);
 }
 
 async function launchCampaign({ db, tenantId, campaignId, startCampaign }) {
@@ -219,9 +253,8 @@ export async function handleCampaignControl({
   }
 
   // start / resume can cause sends: honor the kill switch and require explicit confirmation.
-  if (communityKillSwitchActive(env)) {
-    return communityJson({ error: { code: "COMMUNITY_KILL_SWITCH" } }, 503);
-  }
+  const gate = communityDispatchGate(env);
+  if (!gate.ok) return communityJson({ error: { code: gate.code } }, 503);
   if (action === "start") {
     if (existing.state !== "draft") return illegal();
     if (payload?.confirm !== true) {

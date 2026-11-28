@@ -13,3 +13,5 @@ export function assertSafeWebhookTarget(
   raw: unknown,
   options?: { lookupImpl?: (host: string, opts: object) => Promise<Array<{ address: string }>> },
 ): Promise<{ ok: boolean; url?: URL; reason?: string }>;
+
+export function communityDispatchGate(env?: NodeJS.ProcessEnv): { ok: true } | { ok: false; state: string; code: string };

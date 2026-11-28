@@ -20,6 +20,11 @@ export function handleCampaignCreate(options: {
   payload: Record<string, any> | null | undefined;
   startCampaign: StartCampaign;
   env?: Record<string, string | undefined>;
+  resolveRecipients?: (options: {
+    tenantId: string;
+    leaseIds: string[];
+    env?: Record<string, string | undefined>;
+  }) => Promise<{ allowed: { leaseId: string; alias?: string | null }[]; rejected: string[] }>;
 }): Promise<Response>;
 
 export function handleCampaignControl(options: {

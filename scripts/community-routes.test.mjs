@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, signGrokBotRequest } from "../server/ulo-reply-hmac.mjs";
+import { adaptedCopyFlags } from "../server/vercel/community-ai.mjs";
 import { requireGrokBotAutomation } from "../server/vercel/community-api-auth.mjs";
 import { deliverApprovedDraft } from "../server/vercel/community-deliver.mjs";
 import {
@@ -20,7 +21,7 @@ import {
   handleCampaignCreate,
   handleDraftDecision,
 } from "../server/vercel/community-handlers.mjs";
-import { sendBroadcastChunk, sendCommunityOneToOne } from "../server/vercel/community-send.mjs";
+import { communityDispatchGate, confirmBroadcastDelivery, resolveTenantRecipients, sendBroadcastChunk, sendCommunityOneToOne } from "../server/vercel/community-send.mjs";
 import {
   claimCampaignRecipients,
   createDraft,
@@ -38,6 +39,8 @@ import { dispatchCommunityWebhook } from "../server/vercel/community-webhook.mjs
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const T1 = "acct_1111111111111111111111111111aaaa";
 const T2 = "acct_2222222222222222222222222222bbbb";
+const LIVE = { UNETWORK_LIVE_MESSAGING: "1", UNETWORK_LIVE_MUTATIONS: "1" };
+const allowAll = async ({ leaseIds }) => ({ allowed: leaseIds.map((leaseId) => ({ leaseId, alias: null })), rejected: [] });
 const CLEAN_BODY = "Hey there, we've checked on your node and it's online now. You're all set on our end. Hang in there!";
 const DASHY_BODY = "Hey there, your node is fine — we checked it. You're all set on our end. Hang in there!";
 
@@ -104,7 +107,7 @@ test("reject resumes the hook with action=reject and never approves or sends", a
   try {
     const draftId = await pendingDraft(db);
     const hooks = [];
-    const res = await handleDraftDecision({
+    const res = await handleDraftDecision({ env: LIVE,
       tenantId: T1, db, draftId, payload: { decision: "reject" }, source: "operator_ui",
       resumeHook: async (token, payload) => hooks.push({ token, payload }),
     });
@@ -126,7 +129,7 @@ test("decide routes only act on pending drafts", async () => {
   try {
     for (const state of ["sent", "approved", "rejected", "failed", "superseded"]) {
       const draftId = await pendingDraft(db, { state });
-      const res = await json(await handleDraftDecision({
+      const res = await json(await handleDraftDecision({ env: LIVE,
         tenantId: T1, db, draftId, payload: { decision: "approve" }, source: "operator_ui",
         resumeHook: async () => assert.fail("hook must not be resumed"),
       }));
@@ -143,7 +146,7 @@ test("failed hook resume does not mark an approved/edited draft approved", async
   try {
     const draftId = await pendingDraft(db);
     for (const payload of [{ decision: "approve" }, { decision: "edit", body: CLEAN_BODY }]) {
-      const res = await json(await handleDraftDecision({
+      const res = await json(await handleDraftDecision({ env: LIVE,
         tenantId: T1, db, draftId, payload, source: "operator_ui",
         resumeHook: async () => { throw new Error("hook not found"); },
       }));
@@ -152,7 +155,7 @@ test("failed hook resume does not mark an approved/edited draft approved", async
       assert.equal((await getDraft(db, T1, draftId)).state, "pending");
     }
     // With no workflow alive a reject is safe and is recorded.
-    const rej = await handleDraftDecision({
+    const rej = await handleDraftDecision({ env: LIVE,
       tenantId: T1, db, draftId, payload: { decision: "reject" }, source: "operator_ui",
       resumeHook: async () => { throw new Error("hook not found"); },
     });
@@ -206,7 +209,7 @@ test("campaign create never starts in review mode and needs confirm in confirm m
     const payload = { title: "T", templateBody: CLEAN_BODY, recipients: [{ leaseId: "l1" }, { leaseId: "l1" }, { leaseId: "l2" }] };
 
     // default mode = review: even confirm:true does not start
-    let res = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { ...payload, confirm: true }, startCampaign, env: {} }));
+    let res = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { ...payload, confirm: true }, startCampaign, env: LIVE, resolveRecipients: allowAll }));
     assert.equal(res.status, 201);
     assert.equal(res.body.started, false);
     assert.equal(res.body.campaign.state, "draft");
@@ -215,10 +218,10 @@ test("campaign create never starts in review mode and needs confirm in confirm m
     const reviewCampaignId = res.body.campaign.campaignId;
 
     // review-mode campaign starts only via explicit control `start` + confirm
-    const ctl = (body, extra = {}) => handleCampaignControl({ tenantId: T1, db, campaignId: reviewCampaignId, payload: body, resumeHook: async () => {}, startCampaign, env: {}, ...extra });
+    const ctl = (body, extra = {}) => handleCampaignControl({ tenantId: T1, db, campaignId: reviewCampaignId, payload: body, resumeHook: async () => {}, startCampaign, env: LIVE, ...extra });
     assert.equal((await ctl({ action: "start" })).status, 400);
     assert.equal(started.length, 0);
-    assert.equal((await ctl({ action: "start", confirm: true }, { env: { NODEHUB_COMMUNITY_KILL_SWITCH: "1" } })).status, 503);
+    assert.equal((await ctl({ action: "start", confirm: true }, { env: { ...LIVE, NODEHUB_COMMUNITY_KILL_SWITCH: "1" } })).status, 503);
     assert.equal(started.length, 0);
     assert.equal((await ctl({ action: "start", confirm: true })).status, 200);
     assert.equal(started.length, 1);
@@ -227,9 +230,9 @@ test("campaign create never starts in review mode and needs confirm in confirm m
 
     // confirm mode: needs confirm:true
     await upsertAutonomySettings(db, T1, { broadcastsMode: "confirm" });
-    res = await json(await handleCampaignCreate({ tenantId: T1, db, payload, startCampaign, env: {} }));
+    res = await json(await handleCampaignCreate({ tenantId: T1, db, payload, startCampaign, env: LIVE, resolveRecipients: allowAll }));
     assert.equal(res.body.started, false);
-    res = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { ...payload, confirm: true }, startCampaign, env: {} }));
+    res = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { ...payload, confirm: true }, startCampaign, env: LIVE, resolveRecipients: allowAll }));
     assert.equal(res.body.started, true);
     assert.equal(started.length, 2);
   } finally {
@@ -241,9 +244,9 @@ test("campaign pause/resume transitions are validated and tenant scoped", async 
   const db = createDb();
   try {
     const startCampaign = async () => "run_x";
-    const created = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { title: "T", templateBody: CLEAN_BODY, recipients: [{ leaseId: "l1" }] }, startCampaign, env: {} }));
+    const created = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { title: "T", templateBody: CLEAN_BODY, recipients: [{ leaseId: "l1" }] }, startCampaign, env: LIVE, resolveRecipients: allowAll }));
     const campaignId = created.body.campaign.campaignId;
-    const call = (tenantId, action) => handleCampaignControl({ tenantId, db, campaignId, payload: { action }, resumeHook: async () => {}, startCampaign, env: {} });
+    const call = (tenantId, action) => handleCampaignControl({ tenantId, db, campaignId, payload: { action }, resumeHook: async () => {}, startCampaign, env: LIVE });
     assert.equal((await call(T1, "pause")).status, 409); // draft cannot be paused
     assert.equal((await call(T1, "resume")).status, 409); // draft cannot be resumed
     assert.equal((await call(T2, "pause")).status, 404); // other tenant
@@ -264,7 +267,7 @@ test("deliverApprovedDraft delivers once and ignores a second delivery of the sa
     const draftId = await pendingDraft(db);
     let sends = 0;
     const run = () => deliverApprovedDraft({
-      db, tenantId: T1, draftId, finalBody: CLEAN_BODY, targetState: "approved", decisionSource: "t", env: {},
+      db, tenantId: T1, draftId, finalBody: CLEAN_BODY, targetState: "approved", decisionSource: "t", env: LIVE,
       send: async () => { sends += 1; return { ok: true, messageId: "m1" }; },
     });
     assert.equal((await run()).status, "sent");
@@ -295,7 +298,7 @@ test("campaign recipients are claimed atomically so a retry cannot re-send", asy
   }
 });
 
-function fakeRuntime(db, { sentBodies }) {
+function fakeRuntime(db, { sentBodies, optedIn = true, massRows = [{ licenseId: "0xlic", leaseId: "lease_1", conversationId: "conv_1", uloUserId: "ulo_1" }], identities = [{ id: "0xlic", isBound: true, isLeased: true }] }) {
   const subjectId = "uno_1";
   const target = { licenseId: "0xlic", leaseId: "lease_1", conversationId: "conv_1", alias: null, eligibility: { isEligible: true, uloOptedIn: true, unoOptedIn: true } };
   const messages = [];
@@ -314,6 +317,9 @@ function fakeRuntime(db, { sentBodies }) {
     },
     sessions: {},
     liveData: {
+      readMessagingOptIn: async () => optedIn,
+      readMassMessageRecipients: async () => massRows,
+      readLicenseIdentities: async () => identities,
       readOwnedMessagingTarget: async () => target,
       readMessagingConversation: async () => conversation(),
     },
@@ -329,7 +335,7 @@ test("sendCommunityOneToOne: concurrent deliveries of one draft POST exactly onc
     const sentBodies = [];
     const rt = fakeRuntime(db, { sentBodies });
     const results = await Promise.all([1, 2, 3].map(() =>
-      sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, draftId, env: {}, runtime: rt }),
+      sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, draftId, env: LIVE, runtime: rt }),
     ));
     if (results.every((r) => r.state === "already_claimed_or_closed" || r.state === "unconfirmed" || r.ok)) {
       assert.equal(sentBodies.length, 1);
@@ -340,7 +346,7 @@ test("sendCommunityOneToOne: concurrent deliveries of one draft POST exactly onc
     }
     // a pending (unapproved) draft can never be sent
     const pending = await pendingDraft(db, { state: "pending" });
-    const blocked = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, draftId: pending, env: {}, runtime: rt });
+    const blocked = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, draftId: pending, env: LIVE, runtime: rt });
     assert.equal(blocked.state, "already_claimed_or_closed");
     assert.equal(sentBodies.length, 1);
   } finally {
@@ -414,12 +420,12 @@ test("drafts are tenant scoped: another tenant gets 404 and nothing is resumed",
   const db = createDb();
   try {
     const draftId = await pendingDraft(db);
-    const res = await json(await handleDraftDecision({
+    const res = await json(await handleDraftDecision({ env: LIVE,
       tenantId: T2, db, draftId, payload: { decision: "approve" }, source: "operator_ui",
       resumeHook: async () => assert.fail("must not resume"),
     }));
     assert.equal(res.status, 404);
-    assert.equal((await json(await handleDraftDecision({ tenantId: null, db, draftId, payload: { decision: "approve" }, source: "x", resumeHook: async () => {} }))).status, 403);
+    assert.equal((await json(await handleDraftDecision({ env: LIVE, tenantId: null, db, draftId, payload: { decision: "approve" }, source: "x", resumeHook: async () => {} }))).status, 403);
   } finally {
     db.close();
   }
@@ -453,27 +459,228 @@ test("GrokBot decisions lint the final body on approve and edit, and cannot over
     const resumeHook = async (token, payload) => hooks.push({ token, payload });
 
     // approve of a flagged ORIGINAL body is refused (previously skipped lint)
-    let res = await json(await handleDraftDecision({ tenantId: T1, db, draftId: flaggedId, payload: { decision: "approve" }, source: "grokbot", allowLintOverride: false, resumeHook }));
+    let res = await json(await handleDraftDecision({ env: LIVE, tenantId: T1, db, draftId: flaggedId, payload: { decision: "approve" }, source: "grokbot", allowLintOverride: false, resumeHook }));
     assert.equal(res.status, 422);
     assert.ok(res.body.error.flags.includes("forbidden_dash"));
     // allowFlags from the bot is ignored
-    res = await json(await handleDraftDecision({ tenantId: T1, db, draftId: flaggedId, payload: { decision: "approve", allowFlags: true }, source: "grokbot", allowLintOverride: false, resumeHook }));
+    res = await json(await handleDraftDecision({ env: LIVE, tenantId: T1, db, draftId: flaggedId, payload: { decision: "approve", allowFlags: true }, source: "grokbot", allowLintOverride: false, resumeHook }));
     assert.equal(res.status, 422);
     // an edit that is still flagged is refused too
-    res = await json(await handleDraftDecision({ tenantId: T1, db, draftId: flaggedId, payload: { decision: "edit", body: DASHY_BODY, allowFlags: true }, source: "grokbot", allowLintOverride: false, resumeHook }));
+    res = await json(await handleDraftDecision({ env: LIVE, tenantId: T1, db, draftId: flaggedId, payload: { decision: "edit", body: DASHY_BODY, allowFlags: true }, source: "grokbot", allowLintOverride: false, resumeHook }));
     assert.equal(res.status, 422);
     assert.equal(hooks.length, 0);
 
     // a clean edit passes
-    res = await json(await handleDraftDecision({ tenantId: T1, db, draftId: flaggedId, payload: { decision: "edit", body: CLEAN_BODY }, source: "grokbot", allowLintOverride: false, resumeHook }));
+    res = await json(await handleDraftDecision({ env: LIVE, tenantId: T1, db, draftId: flaggedId, payload: { decision: "edit", body: CLEAN_BODY }, source: "grokbot", allowLintOverride: false, resumeHook }));
     assert.equal(res.status, 200);
     assert.equal(hooks[0].payload.action, "edit");
     assert.equal(hooks[0].payload.decisionSource, "grokbot");
 
     // the operator UI may knowingly override flags
     const other = await pendingDraft(db, { body: DASHY_BODY });
-    res = await json(await handleDraftDecision({ tenantId: T1, db, draftId: other, payload: { decision: "approve", allowFlags: true }, source: "operator_ui", allowLintOverride: true, resumeHook }));
+    res = await json(await handleDraftDecision({ env: LIVE, tenantId: T1, db, draftId: other, payload: { decision: "approve", allowFlags: true }, source: "operator_ui", allowLintOverride: true, resumeHook }));
     assert.equal(res.status, 200);
+  } finally {
+    db.close();
+  }
+});
+
+/* ── Round 2 (Codex re-review of PR #231) ───────────────────────── */
+
+const OTHER_BODY = "Hey there, quick update from our team. Thanks for running a node with us!";
+
+function massRuntime(db, { optedIn = true, own = ["lease_a", "lease_b"], posts, conversations, postImpl = null } = {}) {
+  const massRows = own.map((id) => ({ licenseId: `0x${id}`, leaseId: id, conversationId: `conv_${id}`, uloUserId: `ulo_${id}` }));
+  const identities = own.map((id) => ({ id: `0x${id}`, isBound: true, isLeased: true }));
+  return {
+    db,
+    request: async (path, init) => {
+      if (path.includes("messaging_mass_message_send")) {
+        posts.push(init.body.leaseIds);
+        if (postImpl) return postImpl(init.body);
+        return { sentCount: init.body.leaseIds.length };
+      }
+      return path.includes("&id=gt.") ? [] : conversations(); // messaging_conversations_list (keyset pages)
+    },
+    sessions: {},
+    liveData: {
+      readMessagingOptIn: async () => optedIn,
+      readMassMessageRecipients: async () => massRows,
+      readLicenseIdentities: async () => identities,
+    },
+    requireTenantSession: async () => ({ subjectId: "uno_1", accessToken: "tok" }),
+    close() {},
+  };
+}
+
+test("delivery bypassed the live-messaging gate: every send path refuses without it", async () => {
+  const db = createDb();
+  try {
+    const sentBodies = [];
+    const rt = fakeRuntime(db, { sentBodies });
+    const one = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, env: {}, runtime: rt });
+    assert.equal(one.state, "live_messaging_disabled");
+    assert.equal(sentBodies.length, 0);
+    const posts = [];
+    const mass = massRuntime(db, { posts, conversations: () => [] });
+    const chunk = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: { UNETWORK_LIVE_MESSAGING: "1" }, runtime: mass });
+    assert.equal(chunk.gated, true);
+    assert.equal(posts.length, 0);
+    // approval of a draft is also gated before it is ever approved
+    const draftId = await pendingDraft(db);
+    const delivered = await deliverApprovedDraft({ db, tenantId: T1, draftId, finalBody: CLEAN_BODY, targetState: "approved", decisionSource: "t", env: {}, send: async () => assert.fail("must not send") });
+    assert.equal(delivered.status, "live_messaging_disabled");
+    // and the kill switch still wins when the live flags are on
+    assert.equal(communityDispatchGate({ ...LIVE, NODEHUB_GROK_BROADCAST_KILL_SWITCH: "1" }).state, "kill_switch");
+    assert.equal(communityDispatchGate(LIVE).ok, true);
+  } finally {
+    db.close();
+  }
+});
+
+test("delivery bypassed the messaging opt-in: one-to-one and broadcast refuse when not opted in", async () => {
+  const db = createDb();
+  try {
+    const sentBodies = [];
+    const rt = fakeRuntime(db, { sentBodies, optedIn: false });
+    await assert.rejects(
+      sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, env: LIVE, runtime: rt }),
+      (e) => e.code === "MY_OPT_IN_REQUIRED",
+    );
+    assert.equal(sentBodies.length, 0);
+    const posts = [];
+    const mass = massRuntime(db, { optedIn: false, posts, conversations: () => [] });
+    await assert.rejects(
+      sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: LIVE, runtime: mass }),
+      (e) => e.code === "MY_OPT_IN_REQUIRED",
+    );
+    assert.equal(posts.length, 0);
+    // the opt-in is re-read on every call (checked at dispatch time on each retry)
+    let optIn = true;
+    const flip = fakeRuntime(db, { sentBodies });
+    flip.liveData.readMessagingOptIn = async () => optIn;
+    const ok = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, env: LIVE, runtime: flip });
+    assert.equal(ok.ok, true);
+    optIn = false;
+    await assert.rejects(
+      sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: OTHER_BODY, env: LIVE, runtime: flip }),
+      (e) => e.code === "MY_OPT_IN_REQUIRED",
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("campaign accepted client-supplied leases outside the tenant: broadcast chunk posts only the tenant's own leases", async () => {
+  const db = createDb();
+  try {
+    const posts = [];
+    const mass = massRuntime(db, { posts, conversations: () => [] });
+    const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_FOREIGN"], body: OTHER_BODY, env: LIVE, runtime: mass });
+    assert.deepEqual(posts, [["lease_a"]]);
+    assert.deepEqual(res.ineligibleLeaseIds, ["lease_FOREIGN"]);
+    const none = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_FOREIGN"], body: OTHER_BODY, env: LIVE, runtime: mass });
+    assert.equal(none.code, "NO_ELIGIBLE_RECIPIENTS");
+    assert.equal(posts.length, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test("campaign accepted client-supplied leases outside the tenant: create ignores them and discards client bodies", async () => {
+  const db = createDb();
+  try {
+    const mass = massRuntime(db, { posts: [], conversations: () => [] });
+    const resolveRecipients = (o) => resolveTenantRecipients({ ...o, runtime: mass });
+    const payload = {
+      title: "T", templateBody: CLEAN_BODY, copyMode: "ai_adapted",
+      recipients: [{ leaseId: "lease_a", body: "INJECTED UNREVIEWED COPY" }, { leaseId: "lease_FOREIGN" }],
+    };
+    const res = await json(await handleCampaignCreate({ tenantId: T1, db, payload, startCampaign: async () => "r", env: LIVE, resolveRecipients }));
+    assert.equal(res.status, 201);
+    assert.equal(res.body.campaign.totalCount, 1);
+    assert.equal(res.body.ignoredCount, 1);
+    const rows = await listCampaignRecipients(db, T1, res.body.campaign.campaignId);
+    assert.deepEqual(rows.map((r) => r.leaseId), ["lease_a"]);
+    assert.equal(rows[0].body, null);
+
+    const onlyForeign = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { ...payload, recipients: [{ leaseId: "lease_FOREIGN" }] }, startCampaign: async () => "r", env: LIVE, resolveRecipients }));
+    assert.equal(onlyForeign.status, 422);
+    // fails closed when recipient truth cannot be read (not opted in)
+    const closed = massRuntime(db, { optedIn: false, posts: [], conversations: () => [] });
+    const refused = await json(await handleCampaignCreate({ tenantId: T1, db, payload, startCampaign: async () => "r", env: LIVE, resolveRecipients: (o) => resolveTenantRecipients({ ...o, runtime: closed }) }));
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.error.code, "MY_OPT_IN_REQUIRED");
+  } finally {
+    db.close();
+  }
+});
+
+test("ai_adapted copy was sent unreviewed: the adapted-copy lint gate flags unsafe bodies", () => {
+  assert.deepEqual(adaptedCopyFlags(OTHER_BODY), []);
+  assert.ok(adaptedCopyFlags(DASHY_BODY).includes("forbidden_dash"));
+  assert.ok(adaptedCopyFlags("").includes("empty_body"));
+  // the workflow runs this gate when copy is generated and again before every send
+  const src = readFileSync(path.resolve(__dirname, "../workflows/community/broadcast-campaign.ts"), "utf8");
+  assert.equal((src.match(/adaptedCopyFlags\(body\)/g) ?? []).length, 2);
+});
+
+test("reusable broadcast marked unverified deliveries as sent: only confirmed leases are reported delivered", async () => {
+  const db = createDb();
+  try {
+    const posts = [];
+    let sentAt = null;
+    // provider says 2 sent, but readback only shows lease_a's conversation
+    const conversations = () => sentAt ? [{ id: "conv_lease_a", lastMessageBody: OTHER_BODY, lastMessageAt: new Date(sentAt).toISOString() }] : [];
+    const mass = massRuntime(db, { posts, conversations, postImpl: (b) => { sentAt = Date.now(); return { sentCount: b.leaseIds.length }; } });
+    const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: mass });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.deliveredLeaseIds, ["lease_a"]);
+    assert.deepEqual(res.unconfirmedLeaseIds, ["lease_b"]);
+
+    // POST error with nothing verified: throws, and carries the unverified leases
+    const failing = massRuntime(db, { posts: [], conversations: () => [], postImpl: () => { throw Object.assign(new Error("boom"), { code: "PROVIDER_HTTP_500", status: 500 }); } });
+    await assert.rejects(
+      sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: failing }),
+      (e) => e.code === "PROVIDER_HTTP_500" && e.unconfirmedLeaseIds.length === 2,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("reusable broadcast re-POSTed without reconciling: already delivered conversations are not posted again", async () => {
+  const db = createDb();
+  try {
+    const posts = [];
+    const conversations = () => [{ id: "conv_lease_a", lastMessageBody: OTHER_BODY, lastMessageAt: new Date().toISOString() }];
+    const mass = massRuntime(db, { posts, conversations });
+    const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: mass });
+    assert.deepEqual(posts, [["lease_b"]]); // lease_a already has this message
+    assert.ok(res.deliveredLeaseIds.includes("lease_a"));
+    assert.deepEqual(res.unconfirmedLeaseIds, ["lease_b"]);
+
+    // read-only reconcile of a previously unconfirmed delivery never POSTs
+    const posts2 = [];
+    const rec = massRuntime(db, { posts: posts2, conversations });
+    const out = await confirmBroadcastDelivery({ tenantId: T1, items: [{ leaseId: "lease_a", body: OTHER_BODY }, { leaseId: "lease_b", body: OTHER_BODY }], runtime: rec });
+    assert.deepEqual(out.deliveredLeaseIds, ["lease_a"]);
+    assert.equal(posts2.length, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("adapted path used licenseId: recipient.leaseId: the workflow resolves the license from the tenant's recipient rows", async () => {
+  const db = createDb();
+  try {
+    const mass = massRuntime(db, { posts: [], conversations: () => [] });
+    const { allowed } = await resolveTenantRecipients({ tenantId: T1, leaseIds: ["lease_a"], runtime: mass });
+    assert.equal(allowed[0].licenseId, "0xlease_a");
+    assert.notEqual(allowed[0].licenseId, allowed[0].leaseId);
+    const src = readFileSync(path.resolve(__dirname, "../workflows/community/broadcast-campaign.ts"), "utf8");
+    assert.ok(!/licenseId:\s*recipient\.leaseId/.test(src));
+    assert.ok(/licenseId:\s*target\.licenseId/.test(src));
   } finally {
     db.close();
   }

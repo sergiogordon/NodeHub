@@ -81,6 +81,16 @@ const ANY_UPTIME_RE = /\buptime\b/i;
 const TELEGRAM_OR_MOD_RE = /\b(telegram|tg group|tg chat|mod said|moderator|insider uno)\b/i;
 
 /**
+ * Voice/lint gate for AI-adapted broadcast copy. Returns the lint flags (empty
+ * array = clean). Used when copy is generated and again immediately before send,
+ * so a body that was never linted never goes out.
+ */
+export function adaptedCopyFlags(body) {
+  const lint = lintCommunityDraft(body, { kind: "broadcast_item" });
+  return lint.ok ? [] : [...lint.flags];
+}
+
+/**
  * Deterministic linter enforcing all rules from support_ulo_SKILL.md.
  */
 export function lintCommunityDraft(body, context = {}) {

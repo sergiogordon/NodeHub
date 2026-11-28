@@ -6,13 +6,15 @@ import {
   getWritable,
   sleep,
 } from "workflow";
-import { draftCommunityMessage } from "../../server/vercel/community-ai.mjs";
+import { adaptedCopyFlags, draftCommunityMessage } from "../../server/vercel/community-ai.mjs";
 import {
+  confirmBroadcastDelivery,
   openCommunityDb,
+  resolveTenantRecipients,
   sendBroadcastChunk,
   sendCommunityOneToOne,
 } from "../../server/vercel/community-send.mjs";
-import { communityKillSwitchActive } from "../../server/vercel/community-guards.mjs";
+import { communityDispatchGate } from "../../server/vercel/community-guards.mjs";
 import {
   claimCampaignRecipients,
   getCampaign,
@@ -28,6 +30,7 @@ import {
 const AI_ADAPT_BATCH = 15;
 const REUSABLE_SEND_CHUNK = 50;
 const ADAPTED_SEND_CHUNK = 20;
+const UNCONFIRMED = "DELIVERY_UNCONFIRMED";
 
 export interface BroadcastProgressEvent {
   campaignId: string;
@@ -73,8 +76,9 @@ async function loadCampaignStep(
     if (campaign.state !== "running" && campaign.state !== "paused_reconnect") {
       throw new FatalError(`CAMPAIGN_NOT_RUNNABLE:${campaign.state}`);
     }
-    if (communityKillSwitchActive()) {
-      throw new FatalError("COMMUNITY_KILL_SWITCH");
+    const gate = communityDispatchGate();
+    if (!gate.ok) {
+      throw new FatalError(gate.code);
     }
     const updated = await updateCampaignState(db, tenantId, campaignId, {
       workflowRunId,
@@ -94,7 +98,7 @@ async function adaptRecipientsBatchStep(
   tenantId: string,
   campaign: CampaignRecord,
   batch: CampaignRecipientRecord[],
-): Promise<CampaignRecipientRecord[]> {
+): Promise<{ adapted: CampaignRecipientRecord[]; skipped: number }> {
   "use step";
   console.log("[broadcast-campaign] adaptRecipientsBatchStep", {
     tenantId,
@@ -105,31 +109,39 @@ async function adaptRecipientsBatchStep(
   try {
     const brief = await getLatestBrief(db, tenantId);
     const adapted: CampaignRecipientRecord[] = [];
+    let skipped = 0;
 
     for (const recipient of batch) {
-      if (recipient.body?.trim()) {
-        adapted.push(recipient);
+      let body = recipient.body?.trim() ?? "";
+      if (!body) {
+        const drafted = await draftCommunityMessage({
+          tenantId,
+          kind: "broadcast_item",
+          guidance: campaign.templateBody,
+          licenseContext: {
+            licenseAlias: recipient.licenseAlias,
+          },
+          brief,
+          isFirstReply: false,
+          isUptimeQuestion: false,
+          isWithdrawal: false,
+        });
+        body = drafted.body?.trim() ?? "";
+      }
+      // Unreviewed AI copy is never sent: anything the linter flags is skipped.
+      const flags = adaptedCopyFlags(body);
+      if (flags.length > 0) {
+        await updateCampaignRecipient(db, tenantId, campaign.campaignId, recipient.leaseId, {
+          state: "skipped",
+          error: `LINT_FLAGGED:${flags.join(",").slice(0, 150)}`,
+        });
+        skipped += 1;
         continue;
       }
-      const drafted = await draftCommunityMessage({
-        tenantId,
-        kind: "broadcast_item",
-        guidance: campaign.templateBody,
-        licenseContext: {
-          licenseAlias: recipient.licenseAlias,
-        },
-        brief,
-        isFirstReply: false,
-        isUptimeQuestion: false,
-        isWithdrawal: false,
-      });
-
-      await updateCampaignRecipient(db, tenantId, campaign.campaignId, recipient.leaseId, {
-        body: drafted.body,
-      });
-      adapted.push({ ...recipient, body: drafted.body });
+      await updateCampaignRecipient(db, tenantId, campaign.campaignId, recipient.leaseId, { body });
+      adapted.push({ ...recipient, body });
     }
-    return adapted;
+    return { adapted, skipped };
   } finally {
     db.close?.();
   }
@@ -138,7 +150,7 @@ async function adaptRecipientsBatchStep(
 /** Fresh pause / kill-switch check before every chunk; the workflow must stop sending when it says "stop". */
 async function campaignGateStep(tenantId: string, campaignId: string): Promise<"go" | "stop"> {
   "use step";
-  if (communityKillSwitchActive()) return "stop";
+  if (!communityDispatchGate().ok) return "stop";
   const db = await openCommunityDb();
   try {
     const campaign = await getCampaign(db, tenantId, campaignId);
@@ -161,11 +173,57 @@ async function emitProgressStep(event: BroadcastProgressEvent) {
   }
 }
 
+type ChunkResult = {
+  status: "ok" | "stopped" | "reconnect_required";
+  sentDelta: number;
+  failedDelta: number;
+  skippedDelta: number;
+};
+
+/**
+ * Reconcile recipients left `claimed` + DELIVERY_UNCONFIRMED by an earlier run
+ * BEFORE anything is re-posted. Read-only: confirmed ones become `sent`; the rest
+ * stay unconfirmed for operator review (they are never auto-released to pending).
+ */
+async function reconcileUnconfirmedStep(
+  tenantId: string,
+  campaign: CampaignRecord,
+): Promise<{ confirmed: number }> {
+  "use step";
+  const db = await openCommunityDb();
+  try {
+    const claimed = await listCampaignRecipients(db, tenantId, campaign.campaignId, {
+      state: "claimed",
+      limit: 2000,
+    });
+    const items = claimed
+      .filter((r) => r.error?.startsWith(UNCONFIRMED))
+      .map((r) => ({ leaseId: r.leaseId, body: campaign.copyMode === "ai_adapted" ? (r.body ?? "") : campaign.templateBody }))
+      .filter((i) => i.body);
+    if (items.length === 0) return { confirmed: 0 };
+    let delivered: string[] = [];
+    try {
+      ({ deliveredLeaseIds: delivered } = await confirmBroadcastDelivery({ tenantId, items }));
+    } catch {
+      return { confirmed: 0 }; // cannot read back: leave unconfirmed
+    }
+    for (const leaseId of delivered) {
+      await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
+        state: "sent",
+        error: null,
+      });
+    }
+    return { confirmed: delivered.length };
+  } finally {
+    db.close?.();
+  }
+}
+
 async function sendReusableChunkStep(
   tenantId: string,
   campaign: CampaignRecord,
   chunk: CampaignRecipientRecord[],
-) {
+): Promise<ChunkResult> {
   "use step";
   console.log("[broadcast-campaign] sendReusableChunkStep", {
     tenantId,
@@ -184,7 +242,7 @@ async function sendReusableChunkStep(
       chunk.map((r) => r.leaseId),
     );
     if (claimed.length === 0) {
-      return { status: "ok" as const, sentDelta: 0, failedDelta: 0 };
+      return { status: "ok", sentDelta: 0, failedDelta: 0, skippedDelta: 0 };
     }
 
     const result = await sendBroadcastChunk({
@@ -193,9 +251,10 @@ async function sendReusableChunkStep(
       body: campaign.templateBody,
     });
 
-    if (result.killSwitch) {
+    if (result.gated || result.killSwitch) {
+      // Kill switch / live-messaging gate closed at dispatch: nothing was posted.
       await releaseCampaignRecipients(db, tenantId, campaign.campaignId, claimed);
-      return { status: "stopped" as const, sentDelta: 0, failedDelta: 0 };
+      return { status: "stopped", sentDelta: 0, failedDelta: 0, skippedDelta: 0 };
     }
 
     if (result.rateLimited) {
@@ -206,13 +265,51 @@ async function sendReusableChunkStep(
       });
     }
 
-    for (const leaseId of claimed) {
+    // Leases that do not belong to the tenant are never messaged.
+    const ineligible = new Set(result.ineligibleLeaseIds ?? []);
+    for (const leaseId of ineligible) {
       await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
-        state: "sent",
-        error: null,
+        state: "skipped",
+        error: "NOT_TENANT_LEASE",
       });
     }
-    return { status: "ok" as const, sentDelta: claimed.length, failedDelta: 0 };
+    const rest = claimed.filter((id) => !ineligible.has(id));
+
+    if (result.optInRefused) {
+      // Provider refused before delivering anything.
+      for (const leaseId of rest) {
+        await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
+          state: "skipped",
+          error: result.code ?? "MESSAGING_NOT_OPTED_IN",
+        });
+      }
+      return { status: "ok", sentDelta: 0, failedDelta: 0, skippedDelta: ineligible.size + rest.length };
+    }
+
+    // Mark ONLY confirmed deliveries as sent. The rest stay `claimed` with an
+    // unconfirmed marker: not sent, not re-POSTed, reconciled by readback later.
+    const delivered = new Set(result.deliveredLeaseIds ?? []);
+    let unconfirmed = 0;
+    for (const leaseId of rest) {
+      if (delivered.has(leaseId)) {
+        await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
+          state: "sent",
+          error: null,
+        });
+      } else {
+        unconfirmed += 1;
+        await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
+          state: "claimed",
+          error: UNCONFIRMED,
+        });
+      }
+    }
+    return {
+      status: "ok",
+      sentDelta: rest.length - unconfirmed,
+      failedDelta: unconfirmed,
+      skippedDelta: ineligible.size,
+    };
   } catch (error) {
     if (error instanceof RetryableError) throw error;
     const code = (error as { code?: string })?.code ?? "SEND_FAILED";
@@ -221,17 +318,23 @@ async function sendReusableChunkStep(
       await updateCampaignState(db, tenantId, campaign.campaignId, {
         state: "paused_reconnect",
       });
-      return { status: "reconnect_required" as const, sentDelta: 0, failedDelta: 0 };
+      return { status: "reconnect_required", sentDelta: 0, failedDelta: 0, skippedDelta: 0 };
+    }
+    if (code === "MY_OPT_IN_REQUIRED") {
+      // Failed before any POST: nothing was sent, so release and pause the run.
+      await releaseCampaignRecipients(db, tenantId, campaign.campaignId, claimed);
+      return { status: "stopped", sentDelta: 0, failedDelta: 0, skippedDelta: 0 };
     }
     // The POST outcome is uncertain: keep recipients out of `pending` (never blind
-    // re-send) and surface them as failed for operator review.
+    // re-send). Unverified ones stay claimed+unconfirmed; the rest are failed.
+    const unverified = new Set((error as { unconfirmedLeaseIds?: string[] })?.unconfirmedLeaseIds ?? []);
     for (const leaseId of claimed) {
       await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
-        state: "failed",
-        error: code,
+        state: unverified.has(leaseId) ? "claimed" : "failed",
+        error: unverified.has(leaseId) ? `${UNCONFIRMED}:${code}`.slice(0, 120) : code,
       });
     }
-    return { status: "ok" as const, sentDelta: 0, failedDelta: claimed.length };
+    return { status: "ok", sentDelta: 0, failedDelta: claimed.length, skippedDelta: 0 };
   } finally {
     db.close?.();
   }
@@ -241,7 +344,7 @@ async function sendAdaptedChunkStep(
   tenantId: string,
   campaignId: string,
   chunk: CampaignRecipientRecord[],
-) {
+): Promise<ChunkResult> {
   "use step";
   console.log("[broadcast-campaign] sendAdaptedChunkStep", {
     tenantId,
@@ -251,14 +354,55 @@ async function sendAdaptedChunkStep(
   const db = await openCommunityDb();
   let sentDelta = 0;
   let failedDelta = 0;
+  let skippedDelta = 0;
 
   try {
+    // Server-side recipient truth, read fresh on every attempt: only the tenant's
+    // own messageable leases are sent to, and the licenseId comes from that read
+    // (a lease id is NOT a license id).
+    let resolved;
+    try {
+      resolved = await resolveTenantRecipients({ tenantId, leaseIds: chunk.map((r) => r.leaseId) });
+    } catch (error) {
+      const code = (error as { code?: string })?.code ?? "SEND_FAILED";
+      if (code === "PROVIDER_SESSION_RECONNECT_REQUIRED") {
+        await updateCampaignState(db, tenantId, campaignId, { state: "paused_reconnect" });
+        return { status: "reconnect_required", sentDelta, failedDelta, skippedDelta };
+      }
+      if (code === "MY_OPT_IN_REQUIRED") {
+        return { status: "stopped", sentDelta, failedDelta, skippedDelta };
+      }
+      throw error;
+    }
+    const byLease = new Map(resolved.allowed.map((r: { leaseId: string }) => [r.leaseId, r]));
+
     for (const recipient of chunk) {
+      const target = byLease.get(recipient.leaseId) as
+        | { licenseId: string; conversationId: string | null }
+        | undefined;
+      if (!target) {
+        skippedDelta += 1;
+        await updateCampaignRecipient(db, tenantId, campaignId, recipient.leaseId, {
+          state: "skipped",
+          error: "NOT_TENANT_LEASE",
+        });
+        continue;
+      }
       const body = recipient.body?.trim();
       if (!body) {
+        skippedDelta += 1;
         await updateCampaignRecipient(db, tenantId, campaignId, recipient.leaseId, {
           state: "skipped",
           error: "EMPTY_BODY",
+        });
+        continue;
+      }
+      const flags = adaptedCopyFlags(body);
+      if (flags.length > 0) {
+        skippedDelta += 1;
+        await updateCampaignRecipient(db, tenantId, campaignId, recipient.leaseId, {
+          state: "skipped",
+          error: `LINT_FLAGGED:${flags.join(",").slice(0, 150)}`,
         });
         continue;
       }
@@ -269,7 +413,8 @@ async function sendAdaptedChunkStep(
       try {
         const res = await sendCommunityOneToOne({
           tenantId,
-          licenseId: recipient.leaseId,
+          licenseId: target.licenseId,
+          conversationId: target.conversationId,
           body,
         });
         if (res.ok) {
@@ -280,9 +425,9 @@ async function sendAdaptedChunkStep(
             error: null,
           });
         } else {
-          if (res.state === "kill_switch") {
+          if (res.state === "kill_switch" || res.state === "live_messaging_disabled") {
             await releaseCampaignRecipients(db, tenantId, campaignId, [recipient.leaseId]);
-            return { status: "stopped" as const, sentDelta, failedDelta };
+            return { status: "stopped", sentDelta, failedDelta, skippedDelta };
           }
           if (res.status === 429) {
             // Rejected before delivery: release so the retry can send it.
@@ -292,9 +437,10 @@ async function sendAdaptedChunkStep(
             });
           }
           failedDelta += 1;
+          // `unconfirmed` stays claimed (not sent, not re-POSTed, reconciled later).
           await updateCampaignRecipient(db, tenantId, campaignId, recipient.leaseId, {
-            state: "failed",
-            error: res.state,
+            state: res.state === "unconfirmed" ? "claimed" : "failed",
+            error: res.state === "unconfirmed" ? UNCONFIRMED : res.state,
           });
         }
       } catch (error) {
@@ -305,7 +451,7 @@ async function sendAdaptedChunkStep(
           await updateCampaignState(db, tenantId, campaignId, {
             state: "paused_reconnect",
           });
-          return { status: "reconnect_required" as const, sentDelta, failedDelta };
+          return { status: "reconnect_required", sentDelta, failedDelta, skippedDelta };
         }
         failedDelta += 1;
         await updateCampaignRecipient(db, tenantId, campaignId, recipient.leaseId, {
@@ -315,7 +461,7 @@ async function sendAdaptedChunkStep(
       }
     }
 
-    return { status: "ok" as const, sentDelta, failedDelta };
+    return { status: "ok", sentDelta, failedDelta, skippedDelta };
   } finally {
     db.close?.();
   }
@@ -368,17 +514,23 @@ export async function broadcastCampaignWorkflow(tenantId: string, campaignId: st
   );
 
   let workingRecipients = recipients;
+  let skippedBase = 0;
   if (campaign.copyMode === "ai_adapted" && workingRecipients.length > 0) {
     const adapted: CampaignRecipientRecord[] = [];
+    let adaptSkipped = 0;
     for (const batch of chunkArray(workingRecipients, AI_ADAPT_BATCH)) {
       const result = await adaptRecipientsBatchStep(tenantId, campaign, batch);
-      adapted.push(...result);
+      adapted.push(...result.adapted);
+      adaptSkipped += result.skipped;
     }
     workingRecipients = adapted;
+    skippedBase = adaptSkipped;
   }
 
-  let sentCount = campaign.sentCount;
-  let skippedCount = campaign.skippedCount;
+  const reconciled = await reconcileUnconfirmedStep(tenantId, campaign);
+
+  let sentCount = campaign.sentCount + reconciled.confirmed;
+  let skippedCount = campaign.skippedCount + skippedBase;
   let failedCount = campaign.failedCount;
 
   const chunkSize =
@@ -402,6 +554,7 @@ export async function broadcastCampaignWorkflow(tenantId: string, campaignId: st
 
     sentCount += res.sentDelta;
     failedCount += res.failedDelta;
+    skippedCount += res.skippedDelta;
 
     if (res.status === "stopped") {
       await finalizeCampaignStep(tenantId, campaignId, "paused", {

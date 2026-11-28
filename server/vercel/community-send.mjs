@@ -1,5 +1,7 @@
 import { ProviderError, createProviderHttp } from "../provider-http.mjs";
-import { communityKillSwitchActive } from "./community-guards.mjs";
+import { communityDispatchGate } from "./community-guards.mjs";
+
+export { communityDispatchGate };
 import { openLibsqlD1 } from "../storage/libsql-d1.mjs";
 import { createD1TenantDirectory } from "../storage/d1-tenant-store.mjs";
 import { createD1WalletSessionStore } from "../storage/d1-session-store.mjs";
@@ -20,6 +22,8 @@ import {
   readMassConversations,
 } from "../messaging-mass-send.mjs";
 import { normalizeMessagingConversation } from "../schemas.mjs";
+import { boundLeasedLicenseIdSet, normalizeMassMessageRecipientRow } from "../messaging-mass-recipients.mjs";
+import { isMassOptInRefusal } from "../messaging-mass-send.mjs";
 
 const DEFAULT_ORIGINS = ["https://manage.unetwork.io"];
 
@@ -113,6 +117,61 @@ export async function openCommunityRuntime({
       }
     }
     throw error;
+  }
+}
+
+/**
+ * Server-side recipient truth for a tenant: bound + leased licenses that the
+ * provider lists as mass-message recipients, read fresh under the tenant's own
+ * session. Requires the account-level messaging opt-in (fails closed).
+ * @returns {Promise<Map<string, { leaseId: string, licenseId: string, conversationId: string|null, alias: string|null }>>}
+ */
+async function readTenantRecipientIndex(rt, session) {
+  const optedIn = await rt.liveData.readMessagingOptIn(session);
+  if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
+  const [rows, identities] = await Promise.all([
+    rt.liveData.readMassMessageRecipients(session),
+    rt.liveData.readLicenseIdentities(session),
+  ]);
+  if (!Array.isArray(identities) || !Array.isArray(rows)) {
+    throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 502);
+  }
+  const bound = boundLeasedLicenseIdSet(identities);
+  const byLease = new Map();
+  for (const row of rows) {
+    const n = normalizeMassMessageRecipientRow(row);
+    if (!n || !n.conversationId || !bound.has(n.licenseId) || byLease.has(n.leaseId)) continue;
+    byLease.set(n.leaseId, n);
+  }
+  return byLease;
+}
+
+/**
+ * Split client-supplied lease ids into those that belong to the tenant (and are
+ * messageable) and those that do not. Never trusts the caller's ids.
+ */
+export async function resolveTenantRecipients({
+  tenantId,
+  leaseIds = [],
+  env = process.env,
+  runtime = null,
+} = {}) {
+  if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
+  const ownsRuntime = !runtime;
+  const rt = runtime ?? (await openCommunityRuntime({ env }));
+  try {
+    const session = await rt.requireTenantSession(tenantId);
+    const index = await readTenantRecipientIndex(rt, session);
+    const allowed = [];
+    const rejected = [];
+    for (const leaseId of leaseIds) {
+      const row = index.get(leaseId);
+      if (row) allowed.push(row);
+      else rejected.push(leaseId);
+    }
+    return { allowed, rejected };
+  } finally {
+    if (ownsRuntime) rt.close();
   }
 }
 
@@ -313,9 +372,8 @@ export async function sendCommunityOneToOne({
   now = Date.now,
 } = {}) {
   if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
-  if (communityKillSwitchActive(env)) {
-    return { ok: false, state: "kill_switch" };
-  }
+  const gate = communityDispatchGate(env);
+  if (!gate.ok) return { ok: false, state: gate.state, code: gate.code };
   const normalizedBody = normalizeMessageBody(body);
   const ownsRuntime = !runtime;
   const rt = runtime ?? (await openCommunityRuntime({ env }));
@@ -327,6 +385,10 @@ export async function sendCommunityOneToOne({
       ...(conversationId ? { conversationId } : {}),
     });
     assertMessagingEligible(target);
+    // Account-level opt-in, read fresh at dispatch time on every retry.
+    if ((await rt.liveData.readMessagingOptIn(session)) !== true) {
+      throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
+    }
 
     if (!target.conversationId) {
       throw new ProviderError("MESSAGING_CONVERSATION_REQUIRED", 409);
@@ -469,6 +531,17 @@ export async function sendCommunityOneToOne({
 /**
  * Send a bulk broadcast chunk via Unetwork `messaging_mass_message_send`
  * with readback verification via `messaging_conversations_list`.
+ *
+ * Gates (checked on every call, so on every retry):
+ *   - kill switches + live-messaging opt-ins (`communityDispatchGate`)
+ *   - account messaging opt-in and per-lease tenant ownership: only leases the
+ *     tenant's own session lists as messageable are ever POSTed
+ *   - reconcile before re-POST: leases whose conversation already shows this
+ *     body are NOT posted again and are reported as `deliveredLeaseIds`
+ *
+ * The result reports delivery per lease. Only `deliveredLeaseIds` are confirmed;
+ * `unconfirmedLeaseIds` were posted but could not be verified, and callers must
+ * not mark them sent nor re-POST them blindly.
  */
 export async function sendBroadcastChunk({
   tenantId,
@@ -479,23 +552,41 @@ export async function sendBroadcastChunk({
   now = Date.now,
 } = {}) {
   if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
-  if (communityKillSwitchActive(env)) {
-    return { ok: false, killSwitch: true, code: "COMMUNITY_KILL_SWITCH" };
+  const gate = communityDispatchGate(env);
+  if (!gate.ok) {
+    return { ok: false, killSwitch: gate.state === "kill_switch", gated: true, state: gate.state, code: gate.code };
   }
   const normalizedBody = normalizeMessageBody(body);
   const ownsRuntime = !runtime;
   const rt = runtime ?? (await openCommunityRuntime({ env }));
   try {
     const session = await rt.requireTenantSession(tenantId);
+    const index = await readTenantRecipientIndex(rt, session);
+    const requested = [...new Set(Array.isArray(leaseIds) ? leaseIds : [])];
+    const owned = requested.filter((id) => index.has(id));
+    const ineligibleLeaseIds = requested.filter((id) => !index.has(id));
+    if (owned.length === 0) {
+      return { ok: false, code: "NO_ELIGIBLE_RECIPIENTS", ineligibleLeaseIds, deliveredLeaseIds: [], unconfirmedLeaseIds: [] };
+    }
+
+    // Reconcile first: never re-POST to a conversation that already has this body.
+    const sinceMs = now() - 24 * 60 * 60 * 1000;
+    const before = await readMassConversations(rt.request, session).catch(() => null);
+    const alreadyIds = before ? deliveredConversationIds(before, normalizedBody, sinceMs) : new Set();
+    const alreadyDelivered = owned.filter((id) => alreadyIds.has(index.get(id).conversationId));
+    const toPost = owned.filter((id) => !alreadyIds.has(index.get(id).conversationId));
+    if (toPost.length === 0) {
+      return { ok: true, sentCount: 0, deliveredLeaseIds: alreadyDelivered, unconfirmedLeaseIds: [], ineligibleLeaseIds, deliveredConversationIds: [] };
+    }
+
     const dispatchStartedAt = now();
     let sentCount = 0;
     let postError = null;
-
     try {
       const res = await postMassMessage({
         request: rt.request,
         session,
-        leaseIds,
+        leaseIds: toPost,
         body: normalizedBody,
       });
       sentCount = res.sentCount;
@@ -506,25 +597,74 @@ export async function sendBroadcastChunk({
           rateLimited: true,
           retryAfterMs: error?.retryAfterMs ?? 60_000,
           code: error?.code ?? "PROVIDER_HTTP_429",
+          ineligibleLeaseIds,
+          deliveredLeaseIds: alreadyDelivered,
+          unconfirmedLeaseIds: [],
         };
+      }
+      if (isMassOptInRefusal(error)) {
+        // Provider refused before delivering anything.
+        return { ok: false, optInRefused: true, code: error.code, ineligibleLeaseIds, deliveredLeaseIds: alreadyDelivered, unconfirmedLeaseIds: [] };
       }
       postError = error;
     }
 
-    const conversations = await readMassConversations(rt.request, session).catch(() => null);
-    const deliveredIds = conversations
-      ? deliveredConversationIds(conversations, normalizedBody, dispatchStartedAt - 10_000)
+    const after = await readMassConversations(rt.request, session).catch(() => null);
+    const deliveredIds = after
+      ? deliveredConversationIds(after, normalizedBody, dispatchStartedAt - 10_000)
       : new Set();
+    const confirmed = toPost.filter((id) => deliveredIds.has(index.get(id).conversationId));
+    const unconfirmed = toPost.filter((id) => !deliveredIds.has(index.get(id).conversationId));
 
-    if (postError && deliveredIds.size === 0) {
-      throw postError;
+    if (postError && confirmed.length === 0) {
+      // Uncertain outcome and nothing verified: surface for review, never "sent".
+      const err = postError;
+      err.unconfirmedLeaseIds = unconfirmed;
+      throw err;
     }
 
     return {
       ok: true,
       sentCount,
+      deliveredLeaseIds: [...alreadyDelivered, ...confirmed],
+      unconfirmedLeaseIds: unconfirmed,
+      ineligibleLeaseIds,
       deliveredConversationIds: [...deliveredIds],
     };
+  } finally {
+    if (ownsRuntime) rt.close();
+  }
+}
+
+/**
+ * Reconcile previously unconfirmed broadcast deliveries (read-only, never POSTs).
+ * `items` is `[{ leaseId, body }]`; returns the lease ids whose conversation now
+ * shows that exact body as the last message. Everything else stays unconfirmed.
+ */
+export async function confirmBroadcastDelivery({
+  tenantId,
+  items = [],
+  env = process.env,
+  runtime = null,
+  now = Date.now,
+} = {}) {
+  if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
+  if (items.length === 0) return { deliveredLeaseIds: [] };
+  const ownsRuntime = !runtime;
+  const rt = runtime ?? (await openCommunityRuntime({ env }));
+  try {
+    const session = await rt.requireTenantSession(tenantId);
+    const index = await readTenantRecipientIndex(rt, session);
+    const conversations = await readMassConversations(rt.request, session);
+    const sinceMs = now() - 7 * 24 * 60 * 60 * 1000;
+    const deliveredLeaseIds = [];
+    for (const item of items) {
+      const row = index.get(item.leaseId);
+      if (!row?.conversationId) continue;
+      const ids = deliveredConversationIds(conversations, normalizeMessageBody(item.body), sinceMs);
+      if (ids.has(row.conversationId)) deliveredLeaseIds.push(item.leaseId);
+    }
+    return { deliveredLeaseIds };
   } finally {
     if (ownsRuntime) rt.close();
   }

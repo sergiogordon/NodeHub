@@ -1,4 +1,4 @@
-import { communityKillSwitchActive } from "./community-guards.mjs";
+import { communityDispatchGate } from "./community-guards.mjs";
 import { transitionDraft } from "./community-store.mjs";
 
 const DECIDABLE = ["pending", "approved", "edited"];
@@ -28,12 +28,13 @@ export async function deliverApprovedDraft({
     throw new Error(`INVALID_DELIVERY_STATE:${targetState}`);
   }
 
-  if (communityKillSwitchActive(env)) {
+  const gate = communityDispatchGate(env);
+  if (!gate.ok) {
     await transitionDraft(db, tenantId, draftId, DECIDABLE, {
       state: "failed",
-      decisionSource: "kill_switch",
+      decisionSource: gate.state,
     });
-    return { status: "kill_switch" };
+    return { status: gate.state };
   }
 
   const approved = await transitionDraft(db, tenantId, draftId, DECIDABLE, {
@@ -62,7 +63,7 @@ export async function deliverApprovedDraft({
 
   await transitionDraft(db, tenantId, draftId, IN_FLIGHT, {
     state: sent.state === "thread_head_changed" ? "superseded" : "failed",
-    decisionSource: sent.state === "kill_switch" ? "kill_switch" : decisionSource,
+    decisionSource: sent.state === "kill_switch" || sent.state === "live_messaging_disabled" ? sent.state : decisionSource,
   });
   return { status: sent.state, sent };
 }

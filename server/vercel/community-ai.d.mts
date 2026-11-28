@@ -95,3 +95,5 @@ export function lintCommunityDraft(
   repeatedUrls: readonly string[];
   sergsCall: boolean;
 }>;
+
+export function adaptedCopyFlags(body: string): string[];
