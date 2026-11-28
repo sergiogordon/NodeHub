@@ -28,7 +28,7 @@ export async function deliverApprovedDraft({
     throw new Error(`INVALID_DELIVERY_STATE:${targetState}`);
   }
 
-  const gate = communityDispatchGate(env);
+  const gate = communityDispatchGate(env, { tenantId });
   if (!gate.ok) {
     await transitionDraft(db, tenantId, draftId, DECIDABLE, {
       state: "failed",

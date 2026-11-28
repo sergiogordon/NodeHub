@@ -230,6 +230,7 @@ export function listCampaignRecipients(
   options?: { state?: string | null; limit?: number },
 ): Promise<CmCampaignRecipient[]>;
 export function claimCampaignRecipients(db: any, tenantId: string, campaignId: string, leaseIds: string[]): Promise<string[]>;
+export function listOtherAttempts(db: any, tenantId: string, campaignId: string, leaseIds: string[]): Promise<{ overlappingLeaseIds: string[]; creditedMessageIds: string[] }>;
 export function releaseCampaignRecipients(db: any, tenantId: string, campaignId: string, leaseIds: string[]): Promise<void>;
 export function updateCampaignRecipient(
   db: any,

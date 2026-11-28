@@ -1,5 +1,8 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { communityReviewAccess } from "../broadcast-community-access.mjs";
+import { COMMUNITY_DELIVERY_ACCEPTED } from "../broadcast-community-delivery.mjs";
+import { communityProductionExecutor } from "../community-production-executor.mjs";
 
 /* ── Draft decisions ────────────────────────────────────────────── */
 
@@ -34,20 +37,73 @@ export function communityKillSwitchActive(env = process.env) {
   return env?.NODEHUB_COMMUNITY_KILL_SWITCH === "1" || env?.NODEHUB_GROK_BROADCAST_KILL_SWITCH === "1";
 }
 
+// Test-only override of the source-controlled release acceptance. Refuses to run
+// on Vercel or in production, so it can never open the gate for real traffic.
+let acceptedOverride = null;
+export function __setCommunityDeliveryAcceptedForTests(value) {
+  if (process.env.VERCEL || process.env.NODE_ENV === "production") {
+    throw new Error("COMMUNITY_ACCEPTANCE_OVERRIDE_FORBIDDEN");
+  }
+  acceptedOverride = value === null ? null : value === true;
+}
+
 /**
- * Dispatch-time gate shared by EVERY Community Manager send path (one-to-one,
- * broadcast chunk, adapted chunk). It runs on every call, so a retried step
- * re-checks it. Only the kill switches gate here; community sends are
- * deliberately NOT gated on UNETWORK_LIVE_MESSAGING / UNETWORK_LIVE_MUTATIONS
- * (Serg's decision). The messaging opt-in is re-read separately per send.
- * @returns {{ ok: true } | { ok: false, state: string, code: string }}
+ * Release acceptance + review-tenant controls, the same two controls the BFF
+ * enforces on its Community delivery path (server/broadcast-community-delivery.mjs
+ * and server/broadcast-community-access.mjs):
+ *   - delivery must be accepted: the source-controlled COMMUNITY_DELIVERY_ACCEPTED
+ *     (false in production) or an enabled production executor. Env flags alone
+ *     never authorize outreach.
+ *   - the tenant must be allowed by the review gate: a set
+ *     NODEHUB_COMMUNITY_REVIEW_TENANT_ID pins one tenant and never falls back to
+ *     global access; otherwise NODEHUB_COMMUNITY_REVIEW=1 is required.
+ * Fails closed when the tenant is unknown.
  */
-export function communityDispatchGate(env = process.env) {
-  if (communityKillSwitchActive(env)) {
-    return { ok: false, state: "kill_switch", code: "COMMUNITY_KILL_SWITCH" };
+export function communityDeliveryAuthorization(env = process.env, tenantId = null) {
+  const executor = communityProductionExecutor(env ?? {});
+  const accepted = acceptedOverride ?? (COMMUNITY_DELIVERY_ACCEPTED === true || executor.enabled === true);
+  if (!accepted) return { ok: false, state: "delivery_not_accepted", code: "COMMUNITY_DELIVERY_NOT_ACCEPTED" };
+  if (typeof tenantId !== "string" || !tenantId) {
+    return { ok: false, state: "review_tenant_not_allowed", code: "COMMUNITY_REVIEW_UNAVAILABLE" };
+  }
+  if (executor.enabled && tenantId !== executor.tenantId) {
+    return { ok: false, state: "review_tenant_not_allowed", code: "COMMUNITY_REVIEW_UNAVAILABLE" };
+  }
+  const access = communityReviewAccess({ ...env, DB: env?.DB ?? (env?.TURSO_DATABASE_URL ? true : undefined) });
+  if (!access.allows({ tenantId })) {
+    return { ok: false, state: "review_tenant_not_allowed", code: "COMMUNITY_REVIEW_UNAVAILABLE" };
   }
   return { ok: true };
 }
+
+/**
+ * Dispatch-time gate shared by EVERY Community Manager send path (one-to-one,
+ * broadcast chunk, adapted chunk, draft approval, campaign start/resume). It runs
+ * on every call, so a retried step re-checks it. Gates: kill switches, release
+ * acceptance and the review-tenant control (`tenantId` is required). Community
+ * sends are deliberately NOT gated on UNETWORK_LIVE_MESSAGING /
+ * UNETWORK_LIVE_MUTATIONS (Serg's decision). The messaging opt-in is re-read
+ * separately per send.
+ * @returns {{ ok: true } | { ok: false, state: string, code: string }}
+ */
+export function communityDispatchGate(env = process.env, { tenantId = null } = {}) {
+  if (communityKillSwitchActive(env)) {
+    return { ok: false, state: "kill_switch", code: "COMMUNITY_KILL_SWITCH" };
+  }
+  return communityDeliveryAuthorization(env, tenantId);
+}
+
+/* ── AI-adapted copy approval ───────────────────────────────────── */
+
+/**
+ * Per-recipient AI-adapted campaign copy is generated after campaign confirmation,
+ * so the operator never approves the final linted text. Until a review step
+ * exists that shows and approves that exact text (and binds a hash of it to the
+ * send), adapted dispatch is DISABLED on every path. Flip this only together with
+ * that approval flow.
+ */
+export const ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED = false;
+export const ADAPTED_APPROVAL_REQUIRED_CODE = "ADAPTED_COPY_APPROVAL_REQUIRED";
 
 /* ── Webhook SSRF protection ────────────────────────────────────── */
 

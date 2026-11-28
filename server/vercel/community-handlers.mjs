@@ -1,6 +1,10 @@
 import { lintCommunityDraft } from "./community-ai.mjs";
 import { communityJson } from "./community-api-auth.mjs";
-import { communityDispatchGate } from "./community-guards.mjs";
+import {
+  ADAPTED_APPROVAL_REQUIRED_CODE,
+  ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED,
+  communityDispatchGate,
+} from "./community-guards.mjs";
 import { resolveTenantRecipients } from "./community-send.mjs";
 import {
   createCampaign,
@@ -65,7 +69,7 @@ export async function handleDraftDecision({
 
   let editedBody = null;
   if (action !== "reject") {
-    const gate = communityDispatchGate(env);
+    const gate = communityDispatchGate(env, { tenantId });
     if (!gate.ok) return communityJson({ error: { code: gate.code } }, 503);
     if (action === "edit") {
       editedBody = typeof payload?.body === "string" ? payload.body.trim() : "";
@@ -137,6 +141,9 @@ export async function handleCampaignCreate({
   if (!title || !templateBody) {
     return communityJson({ error: { code: "CAMPAIGN_FIELDS_REQUIRED" } }, 400);
   }
+  if (copyMode === "ai_adapted" && !ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED) {
+    return communityJson({ error: { code: ADAPTED_APPROVAL_REQUIRED_CODE } }, 409);
+  }
   const seen = new Set();
   const requestedLeaseIds = [];
   const recipients = [];
@@ -202,7 +209,7 @@ export async function handleCampaignCreate({
       201,
     );
   }
-  const gate = communityDispatchGate(env);
+  const gate = communityDispatchGate(env, { tenantId });
   if (!gate.ok) {
     return communityJson({ campaign: created, started: false, error: { code: gate.code } }, 503);
   }
@@ -252,9 +259,12 @@ export async function handleCampaignControl({
     return communityJson({ campaign, hookResumed: false });
   }
 
-  // start / resume can cause sends: honor the kill switch and require explicit confirmation.
-  const gate = communityDispatchGate(env);
+  // start / resume can cause sends: honor the gates and require explicit confirmation.
+  const gate = communityDispatchGate(env, { tenantId });
   if (!gate.ok) return communityJson({ error: { code: gate.code } }, 503);
+  if (existing.copyMode === "ai_adapted" && !ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED) {
+    return communityJson({ error: { code: ADAPTED_APPROVAL_REQUIRED_CODE } }, 409);
+  }
   if (action === "start") {
     if (existing.state !== "draft") return illegal();
     if (payload?.confirm !== true) {

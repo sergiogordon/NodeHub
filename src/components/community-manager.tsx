@@ -1233,7 +1233,7 @@ function CommunityManager({ onUnauthorized, demo = false }: { onUnauthorized: ()
                           onChange={(e) => setCampCopyMode(e.target.value as CommunityCampaignCopyMode)}
                         >
                           <option value="reusable">Reusable Exact</option>
-                          <option value="ai_adapted">AI-Adapted</option>
+                          <option value="ai_adapted" disabled>AI-Adapted (needs copy approval, unavailable)</option>
                         </select>
                       </label>
                     </div>

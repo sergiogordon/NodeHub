@@ -499,6 +499,42 @@ export async function claimCampaignRecipients(db, tenantId, campaignId, leaseIds
   return claimed;
 }
 
+/**
+ * Other-campaign context for delivery confirmation on `leaseIds`:
+ *   - `overlappingLeaseIds`: leases that another campaign still holds `claimed`
+ *     (an unresolved attempt), so a matching message cannot be attributed to this one;
+ *   - `creditedMessageIds`: provider message ids already credited to a recipient row.
+ */
+export async function listOtherAttempts(db, tenantId, campaignId, leaseIds = []) {
+  if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
+  if (leaseIds.length === 0) return { overlappingLeaseIds: [], creditedMessageIds: [] };
+  const overlapping = new Set();
+  const credited = new Set();
+  for (let i = 0; i < leaseIds.length; i += 200) {
+    const slice = leaseIds.slice(i, i + 200);
+    const placeholders = slice.map((_, n) => `?${n + 3}`).join(", ");
+    const { results } = await db
+      .prepare(
+        `SELECT lease_id, state, message_id FROM cm_campaign_recipients
+         WHERE tenant_id = ?1 AND campaign_id != ?2 AND lease_id IN (${placeholders})
+           AND state IN ('claimed', 'sent')`,
+      )
+      .bind(tenantId, campaignId, ...slice)
+      .all();
+    for (const row of results ?? []) {
+      if (row.state === "claimed") overlapping.add(row.lease_id);
+      if (row.message_id) credited.add(row.message_id);
+    }
+  }
+  // Also exclude message ids credited within this campaign.
+  const { results: own } = await db
+    .prepare(`SELECT message_id FROM cm_campaign_recipients WHERE tenant_id = ?1 AND campaign_id = ?2 AND message_id IS NOT NULL`)
+    .bind(tenantId, campaignId)
+    .all();
+  for (const row of own ?? []) credited.add(row.message_id);
+  return { overlappingLeaseIds: [...overlapping], creditedMessageIds: [...credited] };
+}
+
 /** Return claimed recipients to `pending` (only when nothing was sent, e.g. 429). */
 export async function releaseCampaignRecipients(db, tenantId, campaignId, leaseIds = []) {
   if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
@@ -506,7 +542,7 @@ export async function releaseCampaignRecipients(db, tenantId, campaignId, leaseI
     await db
       .prepare(
         `UPDATE cm_campaign_recipients
-         SET state = 'pending', updated_at = ?4
+         SET state = 'pending', error = NULL, updated_at = ?4
          WHERE tenant_id = ?1 AND campaign_id = ?2 AND lease_id = ?3 AND state = 'claimed'`,
       )
       .bind(tenantId, campaignId, leaseId, Date.now())

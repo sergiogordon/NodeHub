@@ -14,12 +14,25 @@ import {
   sendBroadcastChunk,
   sendCommunityOneToOne,
 } from "../../server/vercel/community-send.mjs";
-import { communityDispatchGate } from "../../server/vercel/community-guards.mjs";
+import {
+  ADAPTED_APPROVAL_REQUIRED_CODE,
+  ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED,
+  communityDispatchGate,
+} from "../../server/vercel/community-guards.mjs";
+import {
+  DISPATCHING_MARKER,
+  UNCONFIRMED_MARKER,
+  decodeEvidence,
+  encodeEvidence,
+  isUnresolvedAttempt,
+  type DispatchEvidence,
+} from "../../server/vercel/community-evidence.mjs";
 import {
   claimCampaignRecipients,
   getCampaign,
   getLatestBrief,
   listCampaignRecipients,
+  listOtherAttempts,
   releaseCampaignRecipients,
   updateCampaignRecipient,
   updateCampaignState,
@@ -30,7 +43,14 @@ import {
 const AI_ADAPT_BATCH = 15;
 const REUSABLE_SEND_CHUNK = 50;
 const ADAPTED_SEND_CHUNK = 20;
-const UNCONFIRMED = "DELIVERY_UNCONFIRMED";
+const UNCONFIRMED = UNCONFIRMED_MARKER;
+
+/** Gate states that mean "nothing was posted, stop the run" (kill switch, acceptance, review tenant). */
+const GATE_STATES = new Set(["kill_switch", "delivery_not_accepted", "review_tenant_not_allowed"]);
+
+function unconfirmedError(evidence: DispatchEvidence | undefined, code?: string): string {
+  return evidence ? encodeEvidence(UNCONFIRMED, evidence) : `${UNCONFIRMED}${code ? `:${code}` : ""}`.slice(0, 120);
+}
 
 export interface BroadcastProgressEvent {
   campaignId: string;
@@ -76,9 +96,14 @@ async function loadCampaignStep(
     if (campaign.state !== "running" && campaign.state !== "paused_reconnect") {
       throw new FatalError(`CAMPAIGN_NOT_RUNNABLE:${campaign.state}`);
     }
-    const gate = communityDispatchGate();
+    const gate = communityDispatchGate(process.env, { tenantId });
     if (!gate.ok) {
       throw new FatalError(gate.code);
+    }
+    // Adapted copy is generated after confirmation and never operator-approved, so
+    // adapted dispatch stays disabled until an approval step exists.
+    if (campaign.copyMode === "ai_adapted" && !ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED) {
+      throw new FatalError(ADAPTED_APPROVAL_REQUIRED_CODE);
     }
     const updated = await updateCampaignState(db, tenantId, campaignId, {
       workflowRunId,
@@ -150,7 +175,7 @@ async function adaptRecipientsBatchStep(
 /** Fresh pause / kill-switch check before every chunk; the workflow must stop sending when it says "stop". */
 async function campaignGateStep(tenantId: string, campaignId: string): Promise<"go" | "stop"> {
   "use step";
-  if (!communityDispatchGate().ok) return "stop";
+  if (!communityDispatchGate(process.env, { tenantId }).ok) return "stop";
   const db = await openCommunityDb();
   try {
     const campaign = await getCampaign(db, tenantId, campaignId);
@@ -196,24 +221,36 @@ async function reconcileUnconfirmedStep(
       state: "claimed",
       limit: 2000,
     });
-    const items = claimed
-      .filter((r) => r.error?.startsWith(UNCONFIRMED))
-      .map((r) => ({ leaseId: r.leaseId, body: campaign.copyMode === "ai_adapted" ? (r.body ?? "") : campaign.templateBody }))
+    // Only attempts with a recorded dispatch (evidence) can ever be confirmed.
+    const unresolved = claimed.filter((r) => isUnresolvedAttempt(r.error));
+    const items = unresolved
+      .map((r) => ({
+        leaseId: r.leaseId,
+        body: campaign.copyMode === "ai_adapted" ? (r.body ?? "") : campaign.templateBody,
+        evidence: decodeEvidence(r.error),
+      }))
       .filter((i) => i.body);
     if (items.length === 0) return { confirmed: 0 };
-    let delivered: string[] = [];
+    let confirmed: { leaseId: string; messageId: string }[] = [];
     try {
-      ({ deliveredLeaseIds: delivered } = await confirmBroadcastDelivery({ tenantId, items }));
+      const others = await listOtherAttempts(db, tenantId, campaign.campaignId, items.map((i) => i.leaseId));
+      ({ confirmed } = await confirmBroadcastDelivery({
+        tenantId,
+        items,
+        excludeMessageIds: others.creditedMessageIds,
+        overlappingLeaseIds: others.overlappingLeaseIds,
+      }));
     } catch {
       return { confirmed: 0 }; // cannot read back: leave unconfirmed
     }
-    for (const leaseId of delivered) {
+    for (const { leaseId, messageId } of confirmed) {
       await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
         state: "sent",
+        messageId,
         error: null,
       });
     }
-    return { confirmed: delivered.length };
+    return { confirmed: confirmed.length };
   } finally {
     db.close?.();
   }
@@ -245,14 +282,26 @@ async function sendReusableChunkStep(
       return { status: "ok", sentDelta: 0, failedDelta: 0, skippedDelta: 0 };
     }
 
+    const others = await listOtherAttempts(db, tenantId, campaign.campaignId, claimed);
     const result = await sendBroadcastChunk({
       tenantId,
       leaseIds: claimed,
       body: campaign.templateBody,
+      excludeMessageIds: others.creditedMessageIds,
+      overlappingLeaseIds: others.overlappingLeaseIds,
+      // Durable dispatch record BEFORE the POST: if this write fails, nothing is sent.
+      recordAttempt: async ({ evidence }) => {
+        for (const [leaseId, ev] of Object.entries(evidence)) {
+          await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
+            state: "claimed",
+            error: encodeEvidence(DISPATCHING_MARKER, ev),
+          });
+        }
+      },
     });
 
     if (result.gated || result.killSwitch) {
-      // Kill switch / live-messaging gate closed at dispatch: nothing was posted.
+      // Kill switch / acceptance / review-tenant gate closed at dispatch: nothing was posted.
       await releaseCampaignRecipients(db, tenantId, campaign.campaignId, claimed);
       return { status: "stopped", sentDelta: 0, failedDelta: 0, skippedDelta: 0 };
     }
@@ -265,6 +314,15 @@ async function sendReusableChunkStep(
       });
     }
 
+    // Leases whose conversation could not be baselined were not posted and cannot be
+    // verified later: fail them (never retried automatically).
+    const unverifiable = new Set(result.unverifiableLeaseIds ?? []);
+    for (const leaseId of unverifiable) {
+      await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
+        state: "failed",
+        error: "BASELINE_UNREADABLE",
+      });
+    }
     // Leases that do not belong to the tenant are never messaged.
     const ineligible = new Set(result.ineligibleLeaseIds ?? []);
     for (const leaseId of ineligible) {
@@ -273,7 +331,7 @@ async function sendReusableChunkStep(
         error: "NOT_TENANT_LEASE",
       });
     }
-    const rest = claimed.filter((id) => !ineligible.has(id));
+    const rest = claimed.filter((id) => !ineligible.has(id) && !unverifiable.has(id));
 
     if (result.optInRefused) {
       // Provider refused before delivering anything.
@@ -283,31 +341,32 @@ async function sendReusableChunkStep(
           error: result.code ?? "MESSAGING_NOT_OPTED_IN",
         });
       }
-      return { status: "ok", sentDelta: 0, failedDelta: 0, skippedDelta: ineligible.size + rest.length };
+      return { status: "ok", sentDelta: 0, failedDelta: unverifiable.size, skippedDelta: ineligible.size + rest.length };
     }
 
     // Mark ONLY confirmed deliveries as sent. The rest stay `claimed` with an
     // unconfirmed marker: not sent, not re-POSTed, reconciled by readback later.
-    const delivered = new Set(result.deliveredLeaseIds ?? []);
+    const delivered = new Map((result.confirmed ?? []).map((c) => [c.leaseId, c.messageId]));
     let unconfirmed = 0;
     for (const leaseId of rest) {
       if (delivered.has(leaseId)) {
         await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
           state: "sent",
+          messageId: delivered.get(leaseId) ?? null,
           error: null,
         });
       } else {
         unconfirmed += 1;
         await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
           state: "claimed",
-          error: UNCONFIRMED,
+          error: unconfirmedError(result.evidence?.[leaseId]),
         });
       }
     }
     return {
       status: "ok",
       sentDelta: rest.length - unconfirmed,
-      failedDelta: unconfirmed,
+      failedDelta: unconfirmed + unverifiable.size,
       skippedDelta: ineligible.size,
     };
   } catch (error) {
@@ -327,11 +386,14 @@ async function sendReusableChunkStep(
     }
     // The POST outcome is uncertain: keep recipients out of `pending` (never blind
     // re-send). Unverified ones stay claimed+unconfirmed; the rest are failed.
+    const errEvidence = (error as { evidence?: Record<string, DispatchEvidence> })?.evidence;
     const unverified = new Set((error as { unconfirmedLeaseIds?: string[] })?.unconfirmedLeaseIds ?? []);
     for (const leaseId of claimed) {
+      // A lease with a recorded dispatch is never `failed`: the POST may have landed.
+      const keepClaimed = unverified.has(leaseId) || Boolean(errEvidence?.[leaseId]);
       await updateCampaignRecipient(db, tenantId, campaign.campaignId, leaseId, {
-        state: unverified.has(leaseId) ? "claimed" : "failed",
-        error: unverified.has(leaseId) ? `${UNCONFIRMED}:${code}`.slice(0, 120) : code,
+        state: keepClaimed ? "claimed" : "failed",
+        error: keepClaimed ? unconfirmedError(errEvidence?.[leaseId], code) : code,
       });
     }
     return { status: "ok", sentDelta: 0, failedDelta: claimed.length, skippedDelta: 0 };
@@ -411,11 +473,20 @@ async function sendAdaptedChunkStep(
       if (!won) continue; // already claimed/sent by another run
 
       try {
+        const others = await listOtherAttempts(db, tenantId, campaignId, [recipient.leaseId]);
         const res = await sendCommunityOneToOne({
           tenantId,
           licenseId: target.licenseId,
           conversationId: target.conversationId,
           body,
+          excludeMessageIds: others.creditedMessageIds,
+          overlapping: others.overlappingLeaseIds.includes(recipient.leaseId),
+          recordAttempt: async ({ evidence }) => {
+            await updateCampaignRecipient(db, tenantId, campaignId, recipient.leaseId, {
+              state: "claimed",
+              error: encodeEvidence(DISPATCHING_MARKER, evidence),
+            });
+          },
         });
         if (res.ok) {
           sentDelta += 1;
@@ -425,7 +496,7 @@ async function sendAdaptedChunkStep(
             error: null,
           });
         } else {
-          if (res.state === "kill_switch") {
+          if (GATE_STATES.has(res.state ?? "")) {
             await releaseCampaignRecipients(db, tenantId, campaignId, [recipient.leaseId]);
             return { status: "stopped", sentDelta, failedDelta, skippedDelta };
           }
@@ -440,7 +511,7 @@ async function sendAdaptedChunkStep(
           // `unconfirmed` stays claimed (not sent, not re-POSTed, reconciled later).
           await updateCampaignRecipient(db, tenantId, campaignId, recipient.leaseId, {
             state: res.state === "unconfirmed" ? "claimed" : "failed",
-            error: res.state === "unconfirmed" ? UNCONFIRMED : res.state,
+            error: res.state === "unconfirmed" ? unconfirmedError(res.evidence) : res.state,
           });
         }
       } catch (error) {

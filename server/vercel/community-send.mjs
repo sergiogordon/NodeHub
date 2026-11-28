@@ -11,19 +11,16 @@ import { createLiveData } from "../live-data.mjs";
 import {
   MESSAGING_COMMAND_CONTRACT,
   assertMessagingEligible,
-  messageIds,
   normalizeMessageBody,
-  sentMessageFromConversation,
 } from "../license-messaging.mjs";
 import {
-  deliveredConversationIds,
   isMassRateLimit,
   postMassMessage,
-  readMassConversations,
 } from "../messaging-mass-send.mjs";
 import { normalizeMessagingConversation } from "../schemas.mjs";
 import { boundLeasedLicenseIdSet, normalizeMassMessageRecipientRow } from "../messaging-mass-recipients.mjs";
 import { isMassOptInRefusal } from "../messaging-mass-send.mjs";
+import { buildDispatchEvidence, verifyDispatchEvidence } from "./community-evidence.mjs";
 
 const DEFAULT_ORIGINS = ["https://manage.unetwork.io"];
 
@@ -367,12 +364,15 @@ export async function sendCommunityOneToOne({
   body,
   expectedHeadMessageId = null,
   draftId = null,
+  recordAttempt = null,
+  excludeMessageIds = [],
+  overlapping = false,
   env = process.env,
   runtime = null,
   now = Date.now,
 } = {}) {
   if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
-  const gate = communityDispatchGate(env);
+  const gate = communityDispatchGate(env, { tenantId });
   if (!gate.ok) return { ok: false, state: gate.state, code: gate.code };
   const normalizedBody = normalizeMessageBody(body);
   const ownsRuntime = !runtime;
@@ -450,8 +450,16 @@ export async function sendCommunityOneToOne({
       }
     }
 
-    const beforeIds = messageIds(before);
     const dispatchStartedAt = now();
+    const evidence = buildDispatchEvidence({
+      dispatchId: crypto.randomUUID(),
+      startedAt: dispatchStartedAt,
+      subjectId: session.subjectId,
+      conversation: before,
+    });
+    // Durable record of the attempt BEFORE the POST. If it cannot be written the
+    // message is not sent, so every possible delivery has evidence to match.
+    if (typeof recordAttempt === "function") await recordAttempt({ evidence });
     let responseMessage = null;
     let postError = null;
 
@@ -473,8 +481,10 @@ export async function sendCommunityOneToOne({
       // the provider committed the message.
       postError = error;
     }
+    evidence.e = now();
 
-    // Readback verification.
+    // Readback verification tied to the recorded attempt (sender, exact body,
+    // outside the baseline, inside the dispatch window, unique).
     let verified = null;
     try {
       const after = await rt.liveData.readMessagingConversation(session, {
@@ -487,15 +497,17 @@ export async function sendCommunityOneToOne({
           leaseId: target.leaseId,
           subjectId: session.subjectId,
         });
-        const sent = sentMessageFromConversation(after, {
+        const outcome = verifyDispatchEvidence({
+          conversation: after,
           body: normalizedBody,
-          beforeIds,
-          responseMessage,
+          evidence,
           subjectId: session.subjectId,
+          nowMs: now(),
+          responseMessageId: responseMessage?.id ?? null,
+          excludeMessageIds,
+          overlapping,
         });
-        if (sent && !beforeIds.has(sent.id) && Date.parse(sent.sentAt) >= dispatchStartedAt - 10_000) {
-          verified = sent;
-        }
+        if (outcome.state === "confirmed") verified = { id: outcome.messageId, sentAt: outcome.sentAt };
       }
     } catch {
       // A readback failure does not prove non-delivery; surface unconfirmed.
@@ -522,37 +534,68 @@ export async function sendCommunityOneToOne({
       status: postError?.status ?? null,
       code: postError?.code ?? null,
       retryAfterMs: postError?.retryAfterMs ?? null,
+      evidence,
     };
   } finally {
     if (ownsRuntime) rt.close();
   }
 }
 
+async function readLeaseConversation(rt, session, row) {
+  const record = await rt.liveData.readMessagingConversation(session, {
+    licenseId: row.licenseId,
+    leaseId: row.leaseId,
+    conversationId: row.conversationId,
+    subjectId: session.subjectId,
+  });
+  if (!record) return null;
+  normalizeMessagingConversation(record, {
+    licenseId: row.licenseId,
+    leaseId: row.leaseId,
+    subjectId: session.subjectId,
+  });
+  return record;
+}
+
+async function mapInBatches(items, size, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
+  }
+  return out;
+}
+
 /**
- * Send a bulk broadcast chunk via Unetwork `messaging_mass_message_send`
- * with readback verification via `messaging_conversations_list`.
+ * Send a bulk broadcast chunk via Unetwork `messaging_mass_message_send`.
  *
  * Gates (checked on every call, so on every retry):
- *   - kill switches + live-messaging opt-ins (`communityDispatchGate`)
+ *   - kill switches, release acceptance and the review-tenant control
+ *     (`communityDispatchGate`, tenant-scoped)
  *   - account messaging opt-in and per-lease tenant ownership: only leases the
  *     tenant's own session lists as messageable are ever POSTed
- *   - reconcile before re-POST: leases whose conversation already shows this
- *     body are NOT posted again and are reported as `deliveredLeaseIds`
  *
- * The result reports delivery per lease. Only `deliveredLeaseIds` are confirmed;
- * `unconfirmedLeaseIds` were posted but could not be verified, and callers must
- * not mark them sent nor re-POST them blindly.
+ * Delivery evidence: before the POST each lease's conversation is read to build a
+ * baseline and `recordAttempt` persists it (a failure aborts the send). After the
+ * POST each conversation is read back and a lease is confirmed ONLY when a unique
+ * message from this session's own subject, with the exact body, outside the
+ * baseline and inside the dispatch window, is found (see community-evidence.mjs).
+ * The bulk conversation list (last body + time, no sender) is never used as proof.
+ * Ambiguous or unverifiable leases are reported in `unconfirmedLeaseIds` with
+ * their evidence; callers must not mark them sent nor re-POST them.
  */
 export async function sendBroadcastChunk({
   tenantId,
   leaseIds,
   body,
+  recordAttempt = null,
+  excludeMessageIds = [],
+  overlappingLeaseIds = [],
   env = process.env,
   runtime = null,
   now = Date.now,
 } = {}) {
   if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
-  const gate = communityDispatchGate(env);
+  const gate = communityDispatchGate(env, { tenantId });
   if (!gate.ok) {
     return { ok: false, killSwitch: gate.state === "kill_switch", gated: true, state: gate.state, code: gate.code };
   }
@@ -565,21 +608,39 @@ export async function sendBroadcastChunk({
     const requested = [...new Set(Array.isArray(leaseIds) ? leaseIds : [])];
     const owned = requested.filter((id) => index.has(id));
     const ineligibleLeaseIds = requested.filter((id) => !index.has(id));
+    const empty = { deliveredLeaseIds: [], confirmed: [], unconfirmedLeaseIds: [], evidence: {} };
     if (owned.length === 0) {
-      return { ok: false, code: "NO_ELIGIBLE_RECIPIENTS", ineligibleLeaseIds, deliveredLeaseIds: [], unconfirmedLeaseIds: [] };
+      return { ok: false, code: "NO_ELIGIBLE_RECIPIENTS", ineligibleLeaseIds, ...empty };
     }
 
-    // Reconcile first: never re-POST to a conversation that already has this body.
-    const sinceMs = now() - 24 * 60 * 60 * 1000;
-    const before = await readMassConversations(rt.request, session).catch(() => null);
-    const alreadyIds = before ? deliveredConversationIds(before, normalizedBody, sinceMs) : new Set();
-    const alreadyDelivered = owned.filter((id) => alreadyIds.has(index.get(id).conversationId));
-    const toPost = owned.filter((id) => !alreadyIds.has(index.get(id).conversationId));
-    if (toPost.length === 0) {
-      return { ok: true, sentCount: 0, deliveredLeaseIds: alreadyDelivered, unconfirmedLeaseIds: [], ineligibleLeaseIds, deliveredConversationIds: [] };
-    }
+    // Baseline read per lease. A lease whose conversation cannot be read cannot be
+    // verified later, so it is not posted (`unverifiableLeaseIds`).
+    const dispatchId = crypto.randomUUID();
+    const startedAt = now();
+    const baselines = await mapInBatches(owned, 10, async (leaseId) => {
+      try {
+        const conversation = await readLeaseConversation(rt, session, index.get(leaseId));
+        return conversation ? { leaseId, conversation } : { leaseId, conversation: null };
+      } catch {
+        return { leaseId, conversation: null };
+      }
+    });
+    const unverifiableLeaseIds = baselines.filter((b) => !b.conversation).map((b) => b.leaseId);
+    const toPost = baselines.filter((b) => b.conversation).map((b) => b.leaseId);
+    const evidence = Object.fromEntries(
+      baselines
+        .filter((b) => b.conversation)
+        .map((b) => [
+          b.leaseId,
+          buildDispatchEvidence({ dispatchId, startedAt, subjectId: session.subjectId, conversation: b.conversation }),
+        ]),
+    );
+    const base = { ineligibleLeaseIds, unverifiableLeaseIds };
+    if (toPost.length === 0) return { ok: true, sentCount: 0, ...base, ...empty };
 
-    const dispatchStartedAt = now();
+    // Durable dispatch record BEFORE the POST; if it fails, nothing is posted.
+    if (typeof recordAttempt === "function") await recordAttempt({ dispatchId, startedAt, evidence });
+
     let sentCount = 0;
     let postError = null;
     try {
@@ -597,39 +658,61 @@ export async function sendBroadcastChunk({
           rateLimited: true,
           retryAfterMs: error?.retryAfterMs ?? 60_000,
           code: error?.code ?? "PROVIDER_HTTP_429",
-          ineligibleLeaseIds,
-          deliveredLeaseIds: alreadyDelivered,
-          unconfirmedLeaseIds: [],
+          ...base,
+          ...empty,
         };
       }
       if (isMassOptInRefusal(error)) {
         // Provider refused before delivering anything.
-        return { ok: false, optInRefused: true, code: error.code, ineligibleLeaseIds, deliveredLeaseIds: alreadyDelivered, unconfirmedLeaseIds: [] };
+        return { ok: false, optInRefused: true, code: error.code, ...base, ...empty };
       }
       postError = error;
     }
+    const endedAt = now();
+    for (const id of toPost) evidence[id] = { ...evidence[id], e: endedAt };
 
-    const after = await readMassConversations(rt.request, session).catch(() => null);
-    const deliveredIds = after
-      ? deliveredConversationIds(after, normalizedBody, dispatchStartedAt - 10_000)
-      : new Set();
-    const confirmed = toPost.filter((id) => deliveredIds.has(index.get(id).conversationId));
-    const unconfirmed = toPost.filter((id) => !deliveredIds.has(index.get(id).conversationId));
+    // Readback tied to the recorded attempt, per lease.
+    const overlapping = new Set(overlappingLeaseIds);
+    const outcomes = await mapInBatches(toPost, 10, async (leaseId) => {
+      try {
+        const conversation = await readLeaseConversation(rt, session, index.get(leaseId));
+        return {
+          leaseId,
+          outcome: verifyDispatchEvidence({
+            conversation,
+            body: normalizedBody,
+            evidence: evidence[leaseId],
+            subjectId: session.subjectId,
+            nowMs: now(),
+            excludeMessageIds,
+            overlapping: overlapping.has(leaseId),
+          }),
+        };
+      } catch {
+        return { leaseId, outcome: { state: "unconfirmed", reason: "readback_failed" } };
+      }
+    });
+    const confirmed = outcomes
+      .filter((o) => o.outcome.state === "confirmed")
+      .map((o) => ({ leaseId: o.leaseId, messageId: o.outcome.messageId, sentAt: o.outcome.sentAt }));
+    const unconfirmedLeaseIds = outcomes.filter((o) => o.outcome.state !== "confirmed").map((o) => o.leaseId);
 
     if (postError && confirmed.length === 0) {
       // Uncertain outcome and nothing verified: surface for review, never "sent".
       const err = postError;
-      err.unconfirmedLeaseIds = unconfirmed;
+      err.unconfirmedLeaseIds = unconfirmedLeaseIds;
+      err.evidence = evidence;
       throw err;
     }
 
     return {
       ok: true,
       sentCount,
-      deliveredLeaseIds: [...alreadyDelivered, ...confirmed],
-      unconfirmedLeaseIds: unconfirmed,
-      ineligibleLeaseIds,
-      deliveredConversationIds: [...deliveredIds],
+      deliveredLeaseIds: confirmed.map((c) => c.leaseId),
+      confirmed,
+      unconfirmedLeaseIds,
+      evidence,
+      ...base,
     };
   } finally {
     if (ownsRuntime) rt.close();
@@ -637,34 +720,62 @@ export async function sendBroadcastChunk({
 }
 
 /**
- * Reconcile previously unconfirmed broadcast deliveries (read-only, never POSTs).
- * `items` is `[{ leaseId, body }]`; returns the lease ids whose conversation now
- * shows that exact body as the last message. Everything else stays unconfirmed.
+ * Reconcile previously unconfirmed deliveries (read-only, never POSTs).
+ * `items` is `[{ leaseId, body, evidence }]` where `evidence` is the dispatch
+ * record stored before the original POST. A lease is confirmed only by a unique
+ * message tied to that record (own sender, exact body, outside the baseline,
+ * inside the dispatch window, not credited elsewhere, no overlapping attempt).
+ * Items without evidence, or that are ambiguous, stay unconfirmed.
  */
 export async function confirmBroadcastDelivery({
   tenantId,
   items = [],
+  excludeMessageIds = [],
+  overlappingLeaseIds = [],
   env = process.env,
   runtime = null,
   now = Date.now,
 } = {}) {
   if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
-  if (items.length === 0) return { deliveredLeaseIds: [] };
+  if (items.length === 0) return { deliveredLeaseIds: [], confirmed: [], unconfirmed: [] };
   const ownsRuntime = !runtime;
   const rt = runtime ?? (await openCommunityRuntime({ env }));
   try {
     const session = await rt.requireTenantSession(tenantId);
     const index = await readTenantRecipientIndex(rt, session);
-    const conversations = await readMassConversations(rt.request, session);
-    const sinceMs = now() - 7 * 24 * 60 * 60 * 1000;
-    const deliveredLeaseIds = [];
+    const overlapping = new Set(overlappingLeaseIds);
+    const credited = new Set(excludeMessageIds);
+    const confirmed = [];
+    const unconfirmed = [];
     for (const item of items) {
       const row = index.get(item.leaseId);
-      if (!row?.conversationId) continue;
-      const ids = deliveredConversationIds(conversations, normalizeMessageBody(item.body), sinceMs);
-      if (ids.has(row.conversationId)) deliveredLeaseIds.push(item.leaseId);
+      if (!row?.conversationId || !item.evidence) {
+        unconfirmed.push({ leaseId: item.leaseId, reason: item.evidence ? "not_tenant_lease" : "no_dispatch_record" });
+        continue;
+      }
+      let outcome;
+      try {
+        const conversation = await readLeaseConversation(rt, session, row);
+        outcome = verifyDispatchEvidence({
+          conversation,
+          body: normalizeMessageBody(item.body),
+          evidence: item.evidence,
+          subjectId: session.subjectId,
+          nowMs: now(),
+          excludeMessageIds: credited,
+          overlapping: overlapping.has(item.leaseId),
+        });
+      } catch {
+        outcome = { state: "unconfirmed", reason: "readback_failed" };
+      }
+      if (outcome.state === "confirmed") {
+        credited.add(outcome.messageId); // one message can never confirm two recipients
+        confirmed.push({ leaseId: item.leaseId, messageId: outcome.messageId, sentAt: outcome.sentAt });
+      } else {
+        unconfirmed.push({ leaseId: item.leaseId, reason: outcome.reason });
+      }
     }
-    return { deliveredLeaseIds };
+    return { deliveredLeaseIds: confirmed.map((c) => c.leaseId), confirmed, unconfirmed };
   } finally {
     if (ownsRuntime) rt.close();
   }

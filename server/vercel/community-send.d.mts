@@ -52,6 +52,7 @@ export interface SendOneToOneResult {
   status?: number | null;
   code?: string | null;
   retryAfterMs?: number | null;
+  evidence?: import("./community-evidence.mjs").DispatchEvidence;
 }
 
 export interface SendBroadcastChunkResult {
@@ -61,7 +62,11 @@ export interface SendBroadcastChunkResult {
   retryAfterMs?: number;
   code?: string;
   sentCount?: number;
-  deliveredConversationIds?: string[];
+  confirmed?: { leaseId: string; messageId: string; sentAt: string }[];
+  /** Pre-POST dispatch evidence per lease (persist it; reconcile uses it). */
+  evidence?: Record<string, import("./community-evidence.mjs").DispatchEvidence>;
+  /** Leases not posted because their conversation could not be baselined. */
+  unverifiableLeaseIds?: string[];
   gated?: boolean;
   state?: string;
   optInRefused?: boolean;
@@ -79,7 +84,7 @@ export interface ResolvedRecipient {
   conversationId: string | null;
   alias: string | null;
 }
-export function communityDispatchGate(env?: NodeJS.ProcessEnv): { ok: true } | { ok: false; state: string; code: string };
+export function communityDispatchGate(env?: NodeJS.ProcessEnv, options?: { tenantId?: string | null }): { ok: true } | { ok: false; state: string; code: string };
 export function resolveTenantRecipients(options: {
   tenantId: string;
   leaseIds?: string[];
@@ -112,6 +117,9 @@ export function sendCommunityOneToOne(options: {
   body: string;
   expectedHeadMessageId?: string | null;
   draftId?: string | null;
+  recordAttempt?: ((a: { evidence: import("./community-evidence.mjs").DispatchEvidence }) => Promise<void>) | null;
+  excludeMessageIds?: Iterable<string>;
+  overlapping?: boolean;
   env?: NodeJS.ProcessEnv;
   runtime?: unknown;
   now?: () => number;
@@ -120,14 +128,23 @@ export function sendBroadcastChunk(options: {
   tenantId: string;
   leaseIds: string[];
   body: string;
+  recordAttempt?: ((a: { dispatchId: string; startedAt: number; evidence: Record<string, import("./community-evidence.mjs").DispatchEvidence> }) => Promise<void>) | null;
+  excludeMessageIds?: Iterable<string>;
+  overlappingLeaseIds?: string[];
   env?: NodeJS.ProcessEnv;
   runtime?: unknown;
   now?: () => number;
 }): Promise<SendBroadcastChunkResult>;
 export function confirmBroadcastDelivery(options: {
   tenantId: string;
-  items?: { leaseId: string; body: string }[];
+  items?: { leaseId: string; body: string; evidence: import("./community-evidence.mjs").DispatchEvidence | null }[];
+  excludeMessageIds?: Iterable<string>;
+  overlappingLeaseIds?: string[];
   env?: NodeJS.ProcessEnv;
   runtime?: unknown;
   now?: () => number;
-}): Promise<{ deliveredLeaseIds: string[] }>;
+}): Promise<{
+  deliveredLeaseIds: string[];
+  confirmed: { leaseId: string; messageId: string; sentAt: string }[];
+  unconfirmed: { leaseId: string; reason: string }[];
+}>;

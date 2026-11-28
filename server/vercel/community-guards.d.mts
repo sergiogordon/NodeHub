@@ -14,4 +14,8 @@ export function assertSafeWebhookTarget(
   options?: { lookupImpl?: (host: string, opts: object) => Promise<Array<{ address: string }>> },
 ): Promise<{ ok: boolean; url?: URL; reason?: string }>;
 
-export function communityDispatchGate(env?: NodeJS.ProcessEnv): { ok: true } | { ok: false; state: string; code: string };
+export function __setCommunityDeliveryAcceptedForTests(value: boolean | null): void;
+export function communityDeliveryAuthorization(env?: NodeJS.ProcessEnv, tenantId?: string | null): { ok: true } | { ok: false; state: string; code: string };
+export function communityDispatchGate(env?: NodeJS.ProcessEnv, options?: { tenantId?: string | null }): { ok: true } | { ok: false; state: string; code: string };
+export const ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED: boolean;
+export const ADAPTED_APPROVAL_REQUIRED_CODE: string;

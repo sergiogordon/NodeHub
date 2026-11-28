@@ -10,6 +10,8 @@ import { adaptedCopyFlags } from "../server/vercel/community-ai.mjs";
 import { requireGrokBotAutomation } from "../server/vercel/community-api-auth.mjs";
 import { deliverApprovedDraft } from "../server/vercel/community-deliver.mjs";
 import {
+  ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED,
+  __setCommunityDeliveryAcceptedForTests,
   assertSafeWebhookTarget,
   communityKillSwitchActive,
   isBlockedIp,
@@ -28,6 +30,7 @@ import {
   getCampaign,
   getDraft,
   listCampaignRecipients,
+  listOtherAttempts,
   updateCampaignState,
   updateCampaignRecipient,
   upsertAutonomySettings,
@@ -39,7 +42,10 @@ import { dispatchCommunityWebhook } from "../server/vercel/community-webhook.mjs
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const T1 = "acct_1111111111111111111111111111aaaa";
 const T2 = "acct_2222222222222222222222222222bbbb";
-const LIVE = { UNETWORK_LIVE_MESSAGING: "1", UNETWORK_LIVE_MUTATIONS: "1" };
+// Release acceptance is source-controlled (false); tests opt in via the test-only
+// override, and review-tenant access is pinned to T1 like production would be.
+__setCommunityDeliveryAcceptedForTests(true);
+const LIVE = { NODEHUB_COMMUNITY_REVIEW_TENANT_ID: T1, TURSO_DATABASE_URL: "libsql://test" };
 const allowAll = async ({ leaseIds }) => ({ allowed: leaseIds.map((leaseId) => ({ leaseId, alias: null })), rejected: [] });
 const CLEAN_BODY = "Hey there, we've checked on your node and it's online now. You're all set on our end. Hang in there!";
 const DASHY_BODY = "Hey there, your node is fine — we checked it. You're all set on our end. Hang in there!";
@@ -489,26 +495,47 @@ test("GrokBot decisions lint the final body on approve and edit, and cannot over
 
 const OTHER_BODY = "Hey there, quick update from our team. Thanks for running a node with us!";
 
-function massRuntime(db, { optedIn = true, own = ["lease_a", "lease_b"], posts, conversations, postImpl = null } = {}) {
+const SUBJECT = "uno_1";
+/**
+ * Fake provider with per-lease threads. A mass POST appends a message from SUBJECT to
+ * each lease in `deliverTo` (default: all posted leases). `threads` can be pre-seeded.
+ */
+function massRuntime(db, { optedIn = true, own = ["lease_a", "lease_b"], posts, threads = {}, deliverTo = null, postImpl = null, onPost = null, unreadable = [] } = {}) {
   const massRows = own.map((id) => ({ licenseId: `0x${id}`, leaseId: id, conversationId: `conv_${id}`, uloUserId: `ulo_${id}` }));
   const identities = own.map((id) => ({ id: `0x${id}`, isBound: true, isLeased: true }));
+  for (const id of own) threads[id] ??= [];
+  let seq = 0;
   return {
     db,
+    threads,
     request: async (path, init) => {
       if (path.includes("messaging_mass_message_send")) {
         posts.push(init.body.leaseIds);
-        if (postImpl) return postImpl(init.body);
+        onPost?.();
+        if (postImpl) return postImpl(init.body, threads);
+        for (const id of init.body.leaseIds) {
+          if (deliverTo && !deliverTo.includes(id)) continue;
+          threads[id].push({ id: `msg_${++seq}`, conversationId: `conv_${id}`, senderUserId: SUBJECT, body: init.body.body, sentAt: new Date().toISOString() });
+        }
         return { sentCount: init.body.leaseIds.length };
       }
-      return path.includes("&id=gt.") ? [] : conversations(); // messaging_conversations_list (keyset pages)
+      return [];
     },
     sessions: {},
     liveData: {
       readMessagingOptIn: async () => optedIn,
       readMassMessageRecipients: async () => massRows,
       readLicenseIdentities: async () => identities,
+      readMessagingConversation: async (_session, target) => {
+        if (unreadable.includes(target.leaseId)) throw new Error("readback down");
+        return {
+          userRole: "uno",
+          conversation: { id: target.conversationId, leaseId: target.leaseId, licenseId: target.licenseId, unoUserId: SUBJECT, uloUserId: `ulo_${target.leaseId}` },
+          messages: [...threads[target.leaseId]],
+        };
+      },
     },
-    requireTenantSession: async () => ({ subjectId: "uno_1", accessToken: "tok" }),
+    requireTenantSession: async () => ({ subjectId: SUBJECT, accessToken: "tok" }),
     close() {},
   };
 }
@@ -517,22 +544,22 @@ test("community sends are not gated on live-messaging flags; kill switches still
   const db = createDb();
   try {
     // No UNETWORK_LIVE_* flags at all: the gate is open and sends go through.
-    assert.deepEqual(communityDispatchGate({}), { ok: true });
+    assert.deepEqual(communityDispatchGate(LIVE, { tenantId: T1 }), { ok: true });
     const sentBodies = [];
     const rt = fakeRuntime(db, { sentBodies });
-    const one = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, env: {}, runtime: rt });
+    const one = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, env: LIVE, runtime: rt });
     assert.equal(one.state, "sent");
     assert.equal(sentBodies.length, 1);
     const posts = [];
-    const mass = massRuntime(db, { posts, conversations: () => [] });
-    const chunk = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: {}, runtime: mass });
+    const mass = massRuntime(db, { posts });
+    const chunk = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: LIVE, runtime: mass });
     assert.notEqual(chunk.gated, true);
     assert.equal(posts.length, 1);
     // Both kill switches still block every path, with or without the live flags.
     for (const k of ["NODEHUB_COMMUNITY_KILL_SWITCH", "NODEHUB_GROK_BROADCAST_KILL_SWITCH"]) {
       for (const base of [{}, LIVE]) {
         const env = { ...base, [k]: "1" };
-        assert.equal(communityDispatchGate(env).state, "kill_switch");
+        assert.equal(communityDispatchGate(env, { tenantId: T1 }).state, "kill_switch");
         const blocked = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: OTHER_BODY, env, runtime: rt });
         assert.equal(blocked.state, "kill_switch");
         const c = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: DASHY_BODY, env, runtime: mass });
@@ -557,7 +584,7 @@ test("delivery bypassed the messaging opt-in: one-to-one and broadcast refuse wh
     );
     assert.equal(sentBodies.length, 0);
     const posts = [];
-    const mass = massRuntime(db, { optedIn: false, posts, conversations: () => [] });
+    const mass = massRuntime(db, { optedIn: false, posts });
     await assert.rejects(
       sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: LIVE, runtime: mass }),
       (e) => e.code === "MY_OPT_IN_REQUIRED",
@@ -583,7 +610,7 @@ test("campaign accepted client-supplied leases outside the tenant: broadcast chu
   const db = createDb();
   try {
     const posts = [];
-    const mass = massRuntime(db, { posts, conversations: () => [] });
+    const mass = massRuntime(db, { posts });
     const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_FOREIGN"], body: OTHER_BODY, env: LIVE, runtime: mass });
     assert.deepEqual(posts, [["lease_a"]]);
     assert.deepEqual(res.ineligibleLeaseIds, ["lease_FOREIGN"]);
@@ -598,10 +625,10 @@ test("campaign accepted client-supplied leases outside the tenant: broadcast chu
 test("campaign accepted client-supplied leases outside the tenant: create ignores them and discards client bodies", async () => {
   const db = createDb();
   try {
-    const mass = massRuntime(db, { posts: [], conversations: () => [] });
+    const mass = massRuntime(db, { posts: [] });
     const resolveRecipients = (o) => resolveTenantRecipients({ ...o, runtime: mass });
     const payload = {
-      title: "T", templateBody: CLEAN_BODY, copyMode: "ai_adapted",
+      title: "T", templateBody: CLEAN_BODY, copyMode: "reusable",
       recipients: [{ leaseId: "lease_a", body: "INJECTED UNREVIEWED COPY" }, { leaseId: "lease_FOREIGN" }],
     };
     const res = await json(await handleCampaignCreate({ tenantId: T1, db, payload, startCampaign: async () => "r", env: LIVE, resolveRecipients }));
@@ -615,7 +642,7 @@ test("campaign accepted client-supplied leases outside the tenant: create ignore
     const onlyForeign = await json(await handleCampaignCreate({ tenantId: T1, db, payload: { ...payload, recipients: [{ leaseId: "lease_FOREIGN" }] }, startCampaign: async () => "r", env: LIVE, resolveRecipients }));
     assert.equal(onlyForeign.status, 422);
     // fails closed when recipient truth cannot be read (not opted in)
-    const closed = massRuntime(db, { optedIn: false, posts: [], conversations: () => [] });
+    const closed = massRuntime(db, { optedIn: false, posts: [] });
     const refused = await json(await handleCampaignCreate({ tenantId: T1, db, payload, startCampaign: async () => "r", env: LIVE, resolveRecipients: (o) => resolveTenantRecipients({ ...o, runtime: closed }) }));
     assert.equal(refused.status, 409);
     assert.equal(refused.body.error.code, "MY_OPT_IN_REQUIRED");
@@ -637,43 +664,198 @@ test("reusable broadcast marked unverified deliveries as sent: only confirmed le
   const db = createDb();
   try {
     const posts = [];
-    let sentAt = null;
-    // provider says 2 sent, but readback only shows lease_a's conversation
-    const conversations = () => sentAt ? [{ id: "conv_lease_a", lastMessageBody: OTHER_BODY, lastMessageAt: new Date(sentAt).toISOString() }] : [];
-    const mass = massRuntime(db, { posts, conversations, postImpl: (b) => { sentAt = Date.now(); return { sentCount: b.leaseIds.length }; } });
+    // provider says 2 sent, but only lease_a's thread shows the message
+    const mass = massRuntime(db, { posts, deliverTo: ["lease_a"] });
     const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: mass });
     assert.equal(res.ok, true);
     assert.deepEqual(res.deliveredLeaseIds, ["lease_a"]);
     assert.deepEqual(res.unconfirmedLeaseIds, ["lease_b"]);
+    assert.ok(res.confirmed[0].messageId);
+    assert.ok(res.evidence.lease_b.e >= res.evidence.lease_b.t);
 
-    // POST error with nothing verified: throws, and carries the unverified leases
-    const failing = massRuntime(db, { posts: [], conversations: () => [], postImpl: () => { throw Object.assign(new Error("boom"), { code: "PROVIDER_HTTP_500", status: 500 }); } });
+    // POST error with nothing verified: throws, carrying the unverified leases and their evidence
+    const failing = massRuntime(db, { posts: [], postImpl: () => { throw Object.assign(new Error("boom"), { code: "PROVIDER_HTTP_500", status: 500 }); } });
     await assert.rejects(
       sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: failing }),
-      (e) => e.code === "PROVIDER_HTTP_500" && e.unconfirmedLeaseIds.length === 2,
+      (e) => e.code === "PROVIDER_HTTP_500" && e.unconfirmedLeaseIds.length === 2 && Boolean(e.evidence.lease_a),
     );
   } finally {
     db.close();
   }
 });
 
-test("reusable broadcast re-POSTed without reconciling: already delivered conversations are not posted again", async () => {
+test("bulk readback credited the wrong campaign: confirmation needs the recorded sender, baseline and window", async () => {
+  const db = createDb();
+  try {
+    const old = new Date(Date.now() - 3600_000).toISOString();
+    // lease_a: an identical OLD message from the same sender (an earlier campaign). The new POST
+    // delivers nothing, so lease_a must NOT be credited. lease_b: an identical message from the OTHER
+    // party arrives after dispatch (not our sender). Neither may be confirmed.
+    const threads = { lease_a: [{ id: "old_1", conversationId: "conv_lease_a", senderUserId: SUBJECT, body: OTHER_BODY, sentAt: old }], lease_b: [] };
+    const posts = [];
+    const mass = massRuntime(db, { posts, threads, deliverTo: [], onPost: () => {
+      threads.lease_b.push({ id: "in_1", conversationId: "conv_lease_b", senderUserId: "ulo_lease_b", body: OTHER_BODY, sentAt: new Date().toISOString() });
+    } });
+    const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: mass });
+    assert.deepEqual(posts, [["lease_a", "lease_b"]]); // an old identical message is not "already delivered"
+    assert.deepEqual(res.deliveredLeaseIds, []);
+    assert.deepEqual(res.unconfirmedLeaseIds.sort(), ["lease_a", "lease_b"]);
+
+    // two matching new messages in one thread are ambiguous: stay unconfirmed
+    const dup = massRuntime(db, { posts: [], onPost: () => {} });
+    const origRequest = dup.request;
+    dup.request = async (path, init) => {
+      const out = await origRequest(path, init);
+      if (path.includes("messaging_mass_message_send")) dup.threads.lease_a.push({ id: "dup_1", conversationId: "conv_lease_a", senderUserId: SUBJECT, body: OTHER_BODY, sentAt: new Date().toISOString() });
+      return out;
+    };
+    const amb = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: dup });
+    assert.deepEqual(amb.deliveredLeaseIds, ["lease_b"]);
+    assert.deepEqual(amb.unconfirmedLeaseIds, ["lease_a"]);
+
+    // a message already credited elsewhere, or an overlapping attempt on the lease, never confirms
+    const shared = massRuntime(db, { posts: [] });
+    const first = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: LIVE, runtime: shared });
+    const credited = first.confirmed[0].messageId;
+    const again = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: LIVE, runtime: massRuntime(db, { posts: [], threads: shared.threads, deliverTo: [] }), excludeMessageIds: [credited] });
+    assert.deepEqual(again.deliveredLeaseIds, []);
+    const overlap = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_b"], body: OTHER_BODY, env: LIVE, runtime: massRuntime(db, { posts: [] }), overlappingLeaseIds: ["lease_b"] });
+    assert.deepEqual(overlap.deliveredLeaseIds, []);
+    assert.deepEqual(overlap.unconfirmedLeaseIds, ["lease_b"]);
+
+    // an unreadable conversation cannot be baselined, so it is not posted at all
+    const posts3 = [];
+    const down = massRuntime(db, { posts: posts3, unreadable: ["lease_b"] });
+    const part = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: down });
+    assert.deepEqual(posts3, [["lease_a"]]);
+    assert.deepEqual(part.unverifiableLeaseIds, ["lease_b"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("dispatch evidence is recorded BEFORE the POST; a failed record aborts the send", async () => {
+  const db = createDb();
+  try {
+    const order = [];
+    const mass = massRuntime(db, { posts: [], onPost: () => order.push("post") });
+    await sendBroadcastChunk({
+      tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: LIVE, runtime: mass,
+      recordAttempt: async ({ evidence }) => { order.push("record"); assert.equal(evidence.lease_a.s, SUBJECT); },
+    });
+    assert.deepEqual(order, ["record", "post"]);
+    const posts = [];
+    await assert.rejects(sendBroadcastChunk({
+      tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: LIVE, runtime: massRuntime(db, { posts }),
+      recordAttempt: async () => { throw new Error("db down"); },
+    }), /db down/);
+    assert.equal(posts.length, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("reconcile keeps ambiguous deliveries unconfirmed and never POSTs or retries them", async () => {
   const db = createDb();
   try {
     const posts = [];
-    const conversations = () => [{ id: "conv_lease_a", lastMessageBody: OTHER_BODY, lastMessageAt: new Date().toISOString() }];
-    const mass = massRuntime(db, { posts, conversations });
-    const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: mass });
-    assert.deepEqual(posts, [["lease_b"]]); // lease_a already has this message
-    assert.ok(res.deliveredLeaseIds.includes("lease_a"));
-    assert.deepEqual(res.unconfirmedLeaseIds, ["lease_b"]);
-
-    // read-only reconcile of a previously unconfirmed delivery never POSTs
+    // Dispatch to lease_a and lease_b, but make provider readback fail afterwards: both unconfirmed with evidence.
+    const mass = massRuntime(db, { posts });
+    const sendRt = massRuntime(db, { posts, threads: mass.threads });
+    let failReads = false;
+    const readConv = sendRt.liveData.readMessagingConversation;
+    sendRt.liveData.readMessagingConversation = async (...a) => { if (failReads) throw new Error("down"); return readConv(...a); };
+    sendRt.request = ((orig) => async (path, init) => { const out = await orig(path, init); if (path.includes("mass_message_send")) failReads = true; return out; })(sendRt.request);
+    const res = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a", "lease_b"], body: OTHER_BODY, env: LIVE, runtime: sendRt });
+    assert.deepEqual(res.deliveredLeaseIds, []);
+    assert.equal(res.unconfirmedLeaseIds.length, 2);
     const posts2 = [];
-    const rec = massRuntime(db, { posts: posts2, conversations });
-    const out = await confirmBroadcastDelivery({ tenantId: T1, items: [{ leaseId: "lease_a", body: OTHER_BODY }, { leaseId: "lease_b", body: OTHER_BODY }], runtime: rec });
-    assert.deepEqual(out.deliveredLeaseIds, ["lease_a"]);
+    const rec = massRuntime(db, { posts: posts2, threads: mass.threads });
+    // no recorded dispatch evidence => never confirmed, even if a matching message exists
+    let out = await confirmBroadcastDelivery({ tenantId: T1, items: [{ leaseId: "lease_a", body: OTHER_BODY, evidence: null }], runtime: rec });
+    assert.deepEqual(out.deliveredLeaseIds, []);
+    assert.equal(out.unconfirmed[0].reason, "no_dispatch_record");
+    // with the recorded evidence both are confirmed, each by its own unique message, and nothing is POSTed
+    out = await confirmBroadcastDelivery({ tenantId: T1, items: ["lease_a", "lease_b"].map((l) => ({ leaseId: l, body: OTHER_BODY, evidence: res.evidence[l] })), runtime: rec });
+    assert.deepEqual(out.deliveredLeaseIds, ["lease_a", "lease_b"]);
     assert.equal(posts2.length, 0);
+    // evidence from a different sender never matches
+    out = await confirmBroadcastDelivery({ tenantId: T1, items: [{ leaseId: "lease_a", body: OTHER_BODY, evidence: { ...res.evidence.lease_a, s: "someone_else" } }], runtime: rec });
+    assert.deepEqual(out.deliveredLeaseIds, []);
+    // a message credited to another recipient row is excluded
+    out = await confirmBroadcastDelivery({ tenantId: T1, items: [{ leaseId: "lease_a", body: OTHER_BODY, evidence: res.evidence.lease_a }], excludeMessageIds: [mass.threads.lease_a[0].id], runtime: rec });
+    assert.deepEqual(out.deliveredLeaseIds, []);
+  } finally {
+    db.close();
+  }
+});
+
+test("workflow persists dispatch evidence and only credits confirmed ids (source contract)", () => {
+  const src = readFileSync(path.resolve(__dirname, "../workflows/community/broadcast-campaign.ts"), "utf8");
+  assert.ok(src.includes("recordAttempt"));
+  assert.ok(src.includes("encodeEvidence(DISPATCHING_MARKER"));
+  assert.ok(src.includes("decodeEvidence(r.error)"));
+  assert.ok(!/deliveredLeaseIds/.test(src.replace(/\/\/.*$/gm, "")));
+});
+
+test("delivery bypassed Community acceptance and review-tenant controls: every send path is gated", async () => {
+  const db = createDb();
+  try {
+    const sendOne = (env, tenantId = T1) => sendCommunityOneToOne({ tenantId, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, env, runtime: fakeRuntime(db, { sentBodies: [] }) });
+    const sendMass = (env, tenantId = T1) => sendBroadcastChunk({ tenantId, leaseIds: ["lease_a"], body: OTHER_BODY, env, runtime: massRuntime(db, { posts: [] }) });
+    try {
+      // 1) release acceptance is source-controlled: env flags alone never open it
+      __setCommunityDeliveryAcceptedForTests(null);
+      const flags = { ...LIVE, NODEHUB_COMMUNITY_DELIVERY: "1", NODEHUB_COMMUNITY_BACKGROUND: "1", NODEHUB_COMMUNITY_EXECUTOR_APPROVED: "1", NODEHUB_COMMUNITY_REVIEW: "1" };
+      assert.equal(communityDispatchGate(flags, { tenantId: T1 }).state, "delivery_not_accepted");
+      assert.equal((await sendOne(flags)).state, "delivery_not_accepted");
+      assert.equal((await sendMass(flags)).state, "delivery_not_accepted");
+      const draftId = await pendingDraft(db);
+      const delivered = await deliverApprovedDraft({ db, tenantId: T1, draftId, finalBody: CLEAN_BODY, targetState: "approved", decisionSource: "t", env: flags, send: async () => assert.fail("must not send") });
+      assert.equal(delivered.status, "delivery_not_accepted");
+      const approve = await json(await handleDraftDecision({ env: flags, tenantId: T1, db, draftId: await pendingDraft(db), payload: { decision: "approve" }, source: "operator_ui", resumeHook: async () => assert.fail("must not resume") }));
+      assert.equal(approve.status, 503);
+      assert.equal(approve.body.error.code, "COMMUNITY_DELIVERY_NOT_ACCEPTED");
+    } finally {
+      __setCommunityDeliveryAcceptedForTests(true);
+    }
+    // 2) review tenant: a pinned tenant never falls back to global access
+    const pinned = { ...LIVE };
+    assert.deepEqual(communityDispatchGate(pinned, { tenantId: T1 }), { ok: true });
+    assert.equal(communityDispatchGate(pinned, { tenantId: T2 }).state, "review_tenant_not_allowed");
+    assert.equal(communityDispatchGate({ ...pinned, NODEHUB_COMMUNITY_REVIEW: "1" }, { tenantId: T2 }).state, "review_tenant_not_allowed");
+    assert.equal(communityDispatchGate({ NODEHUB_COMMUNITY_REVIEW_TENANT_ID: "bogus", TURSO_DATABASE_URL: "x", NODEHUB_COMMUNITY_REVIEW: "1" }, { tenantId: T1 }).state, "review_tenant_not_allowed");
+    assert.equal(communityDispatchGate({}, { tenantId: T1 }).state, "review_tenant_not_allowed"); // review not enabled
+    assert.equal(communityDispatchGate({ NODEHUB_COMMUNITY_REVIEW: "1", TURSO_DATABASE_URL: "x" }, { tenantId: T2 }).ok, true); // unscoped global review
+    assert.equal(communityDispatchGate(pinned).state, "review_tenant_not_allowed"); // tenant unknown fails closed
+    assert.equal((await sendOne(pinned, T2)).state, "review_tenant_not_allowed");
+    assert.equal((await sendMass(pinned, T2)).state, "review_tenant_not_allowed");
+    const camp = await json(await handleCampaignControl({ tenantId: T2, db, campaignId: "nope", payload: { action: "start", confirm: true }, resumeHook: async () => {}, startCampaign: async () => "r", env: pinned }));
+    assert.equal(camp.status, 404);
+  } finally {
+    db.close();
+  }
+});
+
+test("ai_adapted copy dispatched without operator approval: adapted campaigns cannot be created, started or run", async () => {
+  const db = createDb();
+  try {
+    const started = [];
+    const startCampaign = async (...a) => { started.push(a); return "run"; };
+    const payload = { title: "T", templateBody: CLEAN_BODY, copyMode: "ai_adapted", recipients: [{ leaseId: "lease_a" }], confirm: true };
+    const created = await json(await handleCampaignCreate({ tenantId: T1, db, payload, startCampaign, env: LIVE, resolveRecipients: allowAll }));
+    assert.equal(created.status, 409);
+    assert.equal(created.body.error.code, "ADAPTED_COPY_APPROVAL_REQUIRED");
+    // an already-saved adapted draft cannot be started or resumed either
+    await db.prepare(`INSERT INTO cm_campaigns (campaign_id, tenant_id, title, copy_mode, template_body, state, created_at, updated_at) VALUES ('ca', ?1, 't', 'ai_adapted', 'b', 'draft', 1, 1)`).bind(T1).run();
+    const start = await json(await handleCampaignControl({ tenantId: T1, db, campaignId: "ca", payload: { action: "start", confirm: true }, resumeHook: async () => {}, startCampaign, env: LIVE }));
+    assert.equal(start.status, 409);
+    assert.equal(start.body.error.code, "ADAPTED_COPY_APPROVAL_REQUIRED");
+    assert.equal((await getCampaign(db, T1, "ca")).state, "draft");
+    assert.equal(started.length, 0);
+    const src = readFileSync(path.resolve(__dirname, "../workflows/community/broadcast-campaign.ts"), "utf8");
+    assert.equal(ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED, false);
+    assert.ok(/copyMode === "ai_adapted" && !ADAPTED_DISPATCH_APPROVAL_IMPLEMENTED/.test(src));
   } finally {
     db.close();
   }
@@ -682,13 +864,29 @@ test("reusable broadcast re-POSTed without reconciling: already delivered conver
 test("adapted path used licenseId: recipient.leaseId: the workflow resolves the license from the tenant's recipient rows", async () => {
   const db = createDb();
   try {
-    const mass = massRuntime(db, { posts: [], conversations: () => [] });
+    const mass = massRuntime(db, { posts: [] });
     const { allowed } = await resolveTenantRecipients({ tenantId: T1, leaseIds: ["lease_a"], runtime: mass });
     assert.equal(allowed[0].licenseId, "0xlease_a");
     assert.notEqual(allowed[0].licenseId, allowed[0].leaseId);
     const src = readFileSync(path.resolve(__dirname, "../workflows/community/broadcast-campaign.ts"), "utf8");
     assert.ok(!/licenseId:\s*recipient\.leaseId/.test(src));
     assert.ok(/licenseId:\s*target\.licenseId/.test(src));
+  } finally {
+    db.close();
+  }
+});
+
+test("other-campaign attempts: claimed rows overlap and sent message ids are credited", async () => {
+  const db = createDb();
+  try {
+    for (const id of ["c1", "c2"]) await db.prepare(`INSERT INTO cm_campaigns (campaign_id, tenant_id, title, copy_mode, template_body, state, created_at, updated_at) VALUES (?2, ?1, 't', 'reusable', 'b', 'running', 1, 1)`).bind(T1, id).run();
+    await upsertCampaignRecipients(db, "c2", T1, [{ leaseId: "a" }, { leaseId: "b" }, { leaseId: "c" }]);
+    await claimCampaignRecipients(db, T1, "c2", ["a", "b"]);
+    await updateCampaignRecipient(db, T1, "c2", "b", { state: "sent", messageId: "m_b" });
+    const out = await listOtherAttempts(db, T1, "c1", ["a", "b", "c"]);
+    assert.deepEqual(out.overlappingLeaseIds, ["a"]);
+    assert.deepEqual(out.creditedMessageIds, ["m_b"]);
+    assert.deepEqual((await listOtherAttempts(db, T2, "c1", ["a", "b"])).overlappingLeaseIds, []); // tenant scoped
   } finally {
     db.close();
   }
