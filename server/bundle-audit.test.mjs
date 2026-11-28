@@ -109,3 +109,26 @@ test("bundle audit reports a redirected asset as incomplete without following it
     restore();
   }
 });
+
+test("bundle audit accepts the protocol_forwarding names as registered source-only inventory", async () => {
+  const names = ["get_state", "opt_in", "pause", "resume", "get_current", "accept", "decline"];
+  const fns = ["offer_share", "report"];
+  const restore = withFetch(async url => {
+    const href = String(url);
+    if (href === PORTAL_ENTRY_PAGE) return new Response('<script src="/assets/app.js"></script>', { status: 200 });
+    if (href === "https://manage.unetwork.io/assets/app.js") {
+      return new Response([...names.map(n => `c.rpc("protocol_forwarding_${n}");`), ...fns.map(n => `c.functions.invoke("protocol_forwarding_${n}");`)].join("\n"), { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  });
+  try {
+    const result = await runBundleAudit({ entryPage: PORTAL_ENTRY_PAGE });
+    assert.equal(result.rpcLiteralCount, 7);
+    assert.equal(result.functionLiteralCount, 2);
+    assert.deepEqual(result.missingRpc, []);
+    assert.deepEqual(result.missingFunctions, []);
+    assert.equal(result.complete, true);
+  } finally {
+    restore();
+  }
+});
