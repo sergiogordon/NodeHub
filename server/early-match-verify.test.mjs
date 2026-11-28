@@ -564,3 +564,126 @@ test("published pass candidates are the unleased rows of the latest generation",
   }
   db.close();
 });
+
+async function totalChanges(db) {
+  return Number((await db.prepare("SELECT total_changes() AS n").bind().first()).n);
+}
+
+test("a D1 finish writes only the license and audience rows that changed", async () => {
+  const thirdId = "0x" + "d".repeat(64);
+  const db = createSqliteD1();
+  db.exec(readMigrations().find(file => file.name === "0039_early_match_inventory.sql").sql);
+  const store = createD1EarlyMatchInventoryStore({ db });
+  const build = await store.beginBuild(tenantId, 1_700_000_000_000);
+  const licenses = [license(licenseId), license(otherId, "someone-else"), license(thirdId, ulo, { leaseId: "lease-3" })];
+  const audience = [
+    { licenseId, leaseId, uloUserId: ulo },
+    { licenseId: otherId, leaseId: "lease-2", uloUserId: "someone-else" },
+  ];
+  await store.finishBuild(tenantId, build.generation, { observedAt: 1_700_000_000_000, licenses, audience });
+
+  // The same snapshot again: only the snapshot pointer row is touched.
+  let before = await totalChanges(db);
+  await store.finishBuild(tenantId, build.generation, { observedAt: 1_700_000_100_000, licenses, audience });
+  assert.equal(await totalChanges(db) - before, 1);
+
+  // One license loses its lessee, one license and one audience row go away, and
+  // one audience row changes user: four row writes plus the pointer.
+  before = await totalChanges(db);
+  await store.finishBuild(tenantId, build.generation, {
+    observedAt: 1_700_000_200_000,
+    licenses: [license(licenseId), license(otherId, null, { isLeased: false, leaseId: null })],
+    audience: [{ licenseId, leaseId, uloUserId: "ulo-operator-2" }],
+  });
+  assert.equal(await totalChanges(db) - before, 5);
+  const published = await store.readPublished(tenantId);
+  assert.equal(published.generation, build.generation);
+  assert.equal(published.observedAt, 1_700_000_200_000);
+  assert.deepEqual(published.licenses.map(row => row.id).sort(), [licenseId, otherId].sort());
+  const other = published.licenses.find(row => row.id === otherId);
+  assert.equal(other.leaseUserId, null, "a changed row is replaced, not merged");
+  assert.equal(other.leaseId, null);
+  assert.equal(other.isLeased, false);
+  assert.deepEqual(published.audience, [{ licenseId, leaseId, uloUserId: "ulo-operator-2" }]);
+  assert.deepEqual((await store.readPublishedPassCandidates(tenantId)).licenseIds, [otherId]);
+});
+
+test("a refresh with a published snapshot updates it in place instead of staging a new generation", async () => {
+  const db = createSqliteD1();
+  db.exec(readMigrations().find(file => file.name === "0039_early_match_inventory.sql").sql);
+  const inventoryStore = createD1EarlyMatchInventoryStore({ db });
+  const thirdId = "0x" + "e".repeat(64);
+  const state = {
+    inventory: [license(licenseId), license(otherId, "someone-else"), license(thirdId, null, { isLeased: false, leaseId: null })],
+    identitiesFail: false,
+  };
+  let clock = Date.parse("2026-10-17T20:00:00.000Z");
+  const integration = createEarlyMatchIntegration({
+    store: createMemoryIntegrationTokenStore(),
+    inventoryStore,
+    now: () => clock,
+    origin: "https://manage.unetworknodes.io",
+    requireTenantSession: async () => ({ tenantId, walletAddress: wallet, subjectId: "subject" }),
+    read: async (_session, source, pagination, extra) => {
+      if (source === "licenses.list" && extra?.licenseId) return state.inventory.filter(row => row.id === extra.licenseId);
+      if (source === "licenses.list") {
+        const offset = pagination?.offset ?? 0;
+        return state.inventory.slice(offset, offset + (pagination?.pageSize ?? 100));
+      }
+      if (source === "licenses.ids") {
+        if (state.identitiesFail) throw new Error("ids unavailable");
+        return state.inventory.map(row => identity(row.id, row.isLeased === true));
+      }
+      if (source === "messaging.massMessageRecipients") return state.inventory
+        .filter(row => row.leaseUserId)
+        .map(row => ({ licenseId: row.id, leaseId: row.leaseId, uloUserId: row.leaseUserId }));
+      if (source === "lease.id-by-license") return null;
+      if (source === "messaging.conversations") return [];
+      if (source === "messaging.eligibility") return [];
+      throw new Error(`unexpected ${source}`);
+    },
+  });
+  await tokenFor(integration);
+
+  const first = await integration.scheduledRefresh();
+  assert.equal(first[0].state, "complete");
+  assert.equal(await inventoryStore.readPublishedPassGeneration(tenantId), 1);
+
+  // Past the freshness window with nothing changed: no new generation and no
+  // license or audience writes, only the published-at pointer.
+  clock += 46 * 60 * 1000;
+  let before = await totalChanges(db);
+  const unchanged = await integration.scheduledRefresh();
+  assert.equal(unchanged[0].state, "complete");
+  assert.equal(await totalChanges(db) - before, 1);
+  assert.equal(await inventoryStore.readPublishedPassGeneration(tenantId), 1);
+  assert.equal((await inventoryStore.progress(tenantId)).publishedAt, clock);
+
+  // A license becomes leased: the published generation picks it up in place.
+  state.inventory[2] = license(thirdId, "new-operator", { leaseId: "lease-3" });
+  clock += 46 * 60 * 1000;
+  before = await totalChanges(db);
+  const changed = await integration.scheduledRefresh();
+  assert.equal(changed[0].state, "complete");
+  assert.equal(await totalChanges(db) - before, 3, "one license row, one audience row, and the pointer");
+  assert.equal(await inventoryStore.readPublishedPassGeneration(tenantId), 1);
+  assert.deepEqual((await inventoryStore.readPublishedPassCandidates(tenantId)).licenseIds, []);
+  const leftover = await db.prepare("SELECT COUNT(*) AS n FROM early_match_license_rows WHERE generation <> 1").bind().first();
+  assert.equal(leftover.n, 0);
+
+  // When the identity read fails, the walk is staged in a new generation and
+  // the published snapshot stays as it was, exactly as before.
+  state.identitiesFail = true;
+  clock += 46 * 60 * 1000;
+  const failed = await integration.scheduledRefresh();
+  assert.equal(failed[0].state, "partial");
+  const progress = await inventoryStore.progress(tenantId);
+  assert.equal(progress.publishedGeneration, 1);
+  assert.equal(progress.buildingGeneration, 2);
+  state.identitiesFail = false;
+  const resumed = await integration.scheduledRefresh();
+  assert.equal(resumed[0].state, "complete");
+  assert.equal(await inventoryStore.readPublishedPassGeneration(tenantId), 2);
+  const stale = await db.prepare("SELECT COUNT(*) AS n FROM early_match_license_rows WHERE generation = 1").bind().first();
+  assert.equal(stale.n, 0);
+});

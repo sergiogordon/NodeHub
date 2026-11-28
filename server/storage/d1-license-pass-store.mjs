@@ -855,7 +855,11 @@ const WALLET_POOL_SYNC = `INSERT INTO license_pass_pool
  WHERE license_pass_pool.state IN ('available','disabled')
   AND NOT EXISTS (SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a
    ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id
-   WHERE r.tenant_id=license_pass_pool.tenant_id AND r.license_id=license_pass_pool.license_id AND a.state IN ('ambiguous','issued'))`;
+   WHERE r.tenant_id=license_pass_pool.tenant_id AND r.license_id=license_pass_pool.license_id AND a.state IN ('ambiguous','issued'))
+  AND (license_pass_pool.alias IS NOT excluded.alias OR license_pass_pool.lease_state IS NOT excluded.lease_state
+   OR license_pass_pool.widget_id IS NOT excluded.widget_id OR license_pass_pool.owner_subject_id IS NOT excluded.owner_subject_id
+   OR license_pass_pool.owner_wallet_address IS NOT excluded.owner_wallet_address OR license_pass_pool.selected_group_id IS NOT excluded.selected_group_id
+   OR license_pass_pool.state<>'available' OR license_pass_pool.reservation_id IS NOT NULL OR license_pass_pool.reserved_until IS NOT NULL)`;
 const WALLET_DISABLE_STALE = `UPDATE license_pass_pool SET state='disabled',updated_at=?
  WHERE tenant_id=? AND widget_id=? AND state='available'
  AND EXISTS (SELECT 1 FROM license_pass_inventory_snapshots s WHERE s.tenant_id=? AND s.widget_id=? AND s.snapshot_id=? AND s.state='syncing')
@@ -904,6 +908,35 @@ const WALLET_SNAPSHOT_READY = `UPDATE license_pass_inventory_snapshots SET state
    AND d.owner_subject_id=license_pass_inventory_snapshots.owner_subject_id
    AND d.owner_wallet_address=license_pass_inventory_snapshots.owner_wallet_address
    AND d.inventory_revision=license_pass_inventory_snapshots.config_revision)`;
+// A refresh that finds the wallet exactly as the ready snapshot already
+// records it keeps that snapshot and only moves its refreshed_at forward. The
+// same definition binding as WALLET_SNAPSHOT_BEGIN must still hold, and the
+// snapshot must still be the one that was read, so a concurrent refresh or a
+// revision change sends the caller down the full sync instead.
+const WALLET_SNAPSHOT_REUSE = `UPDATE license_pass_inventory_snapshots SET refreshed_at=?,updated_at=?
+ WHERE tenant_id=? AND widget_id=? AND snapshot_id=? AND state='ready'
+  AND owner_subject_id=? AND owner_wallet_address=? AND config_revision=?
+  AND EXISTS (SELECT 1 FROM license_pass_definitions d WHERE d.tenant_id=license_pass_inventory_snapshots.tenant_id
+   AND d.widget_id=license_pass_inventory_snapshots.widget_id AND d.scalable_mode=1 AND d.explicit_opt_in=1
+   AND d.owner_subject_id=license_pass_inventory_snapshots.owner_subject_id
+   AND d.owner_wallet_address=license_pass_inventory_snapshots.owner_wallet_address
+   AND d.inventory_revision=license_pass_inventory_snapshots.config_revision)`;
+const WALLET_SNAPSHOT_CURRENT = `SELECT snapshot_id,state,owner_subject_id,owner_wallet_address,config_revision
+ FROM license_pass_inventory_snapshots WHERE tenant_id=? AND widget_id=?`;
+const WALLET_FACTS_CURRENT = `SELECT license_id,owner_subject_id,owner_wallet_address,selected_group_id,terms_json,config_revision,snapshot_id
+ FROM license_pass_wallet_pool_facts WHERE tenant_id=? AND widget_id=?`;
+const WALLET_FACTS_CURRENT_OBSERVED = WALLET_FACTS_CURRENT.replace(",snapshot_id\n", ",snapshot_id,observed_lease_end_at\n");
+const WALLET_POOL_CURRENT = `SELECT p.license_id,p.alias,p.lease_state,p.state,p.reservation_id,p.reserved_until,
+ p.owner_subject_id,p.owner_wallet_address,p.selected_group_id,
+ EXISTS (SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a ON a.tenant_id=r.tenant_id AND a.reservation_id=r.reservation_id
+  WHERE r.tenant_id=p.tenant_id AND r.license_id=p.license_id AND a.state IN ('ambiguous','issued')) AS allocation_locked
+ FROM license_pass_pool p WHERE p.tenant_id=? AND p.widget_id=?`;
+const WALLET_POOL_CURRENT_READY = WALLET_POOL_CURRENT.replace(" AS allocation_locked\n",
+  " AS allocation_locked,\n EXISTS (SELECT 1 FROM license_pass_ready_leases rl WHERE rl.tenant_id=p.tenant_id AND rl.entry_id=p.entry_id AND rl.state='ready') AS ready_locked\n");
+// Pool states in which WALLET_FACT_SYNC_* refuses to move a fact onto a new
+// snapshot. The full sync leaves such a fact on the old snapshot, so a refresh
+// that sees one of these cannot be skipped.
+const WALLET_FACT_HELD_STATES = new Set(["reserved", "assigned", "unavailable_already_leased", "reissuing"]);
 
 function invalid() {
   return new Error(INVALID);
@@ -2133,6 +2166,50 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     });
   }
 
+  /**
+   * Returns the ready snapshot id when a full sync of `entries` would leave
+   * every fact and pool row as it is apart from moving the facts onto a new
+   * snapshot id. Returns null whenever the full sync would do anything else:
+   * add, change, retire or hold back a row, or find no ready snapshot.
+   */
+  async function walletInventoryUnchanged({ tenant, widget, owner, revision, entries, readySchema, observedSchema }) {
+    const snapshot = await db.prepare(WALLET_SNAPSHOT_CURRENT).bind(tenant, widget).first();
+    if (!snapshot || snapshot.state !== "ready" || snapshot.owner_subject_id !== owner.ownerSubjectId
+      || snapshot.owner_wallet_address !== owner.ownerWalletAddress || Number(snapshot.config_revision) !== revision) return null;
+    const snapshotId = snapshot.snapshot_id;
+    const facts = new Map();
+    for (const row of rowsOf(await db.prepare(observedSchema ? WALLET_FACTS_CURRENT_OBSERVED : WALLET_FACTS_CURRENT).bind(tenant, widget).all())) {
+      if (row.snapshot_id === snapshotId) facts.set(row.license_id, row);
+    }
+    if (facts.size !== entries.length) return null;
+    const pool = new Map();
+    for (const row of rowsOf(await db.prepare(readySchema ? WALLET_POOL_CURRENT_READY : WALLET_POOL_CURRENT).bind(tenant, widget).all())) {
+      pool.set(row.license_id, row);
+    }
+    const listed = new Set();
+    for (const entry of entries) {
+      listed.add(entry.licenseId);
+      const fact = facts.get(entry.licenseId);
+      if (!fact || fact.owner_subject_id !== owner.ownerSubjectId || fact.owner_wallet_address !== owner.ownerWalletAddress
+        || (fact.selected_group_id ?? null) !== entry.selectedGroupId || fact.terms_json !== JSON.stringify(entry.terms)
+        || Number(fact.config_revision) !== revision) return null;
+      if (observedSchema && entry.observedLeaseEndAt !== null && entry.observedLeaseEndAt !== fact.observed_lease_end_at) return null;
+      const row = pool.get(entry.licenseId);
+      if (!row) return null;
+      const allocationLocked = Boolean(row.allocation_locked);
+      if (WALLET_FACT_HELD_STATES.has(row.state) || row.reservation_id != null || allocationLocked) return null;
+      const poolSyncApplies = (row.state === "available" || row.state === "disabled") && !(readySchema && row.ready_locked);
+      if (poolSyncApplies && (row.state !== "available" || row.lease_state !== "not_leased"
+        || row.reserved_until != null || (row.alias ?? null) !== entry.alias
+        || row.owner_subject_id !== owner.ownerSubjectId || row.owner_wallet_address !== owner.ownerWalletAddress
+        || (row.selected_group_id ?? null) !== entry.selectedGroupId)) return null;
+    }
+    for (const row of pool.values()) {
+      if (row.state === "available" && !listed.has(row.license_id) && !(readySchema && row.ready_locked)) return null;
+    }
+    return snapshotId;
+  }
+
   async function syncWalletInventory({ tenantId, widgetId, ownerSubjectId, ownerWalletAddress, inventoryRevision, snapshotId, refreshedAt, entries } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
     const widget = assertPattern(widgetId, WIDGET_ID);
@@ -2157,6 +2234,21 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     if (new Set(normalizedEntries.map(row => row.licenseId)).size !== normalizedEntries.length
       || new Set(normalizedEntries.map(row => row.entryId)).size !== normalizedEntries.length) throw invalid();
 
+    const observedSchema = await walletLeaseObservationSchemaAvailable();
+    // The cron refreshes every open wallet pass every 15 minutes, and almost
+    // always finds the wallet unchanged. Rewriting every fact and pool row for
+    // that was most of the database's row writes. When nothing would change,
+    // keep the ready snapshot and only record that it was checked again.
+    const current = await walletInventoryUnchanged({
+      tenant, widget, owner, revision, entries: normalizedEntries, readySchema, observedSchema,
+    });
+    if (current) {
+      const reused = await db.prepare(WALLET_SNAPSHOT_REUSE).bind(
+        at, at, tenant, widget, current, owner.ownerSubjectId, owner.ownerWalletAddress, revision,
+      ).run();
+      if (changesOf(reused) === 1) return true;
+    }
+
     const begun = await db.prepare(WALLET_SNAPSHOT_BEGIN).bind(
       tenant, widget, snapshot, owner.ownerSubjectId, owner.ownerWalletAddress, revision, at, at,
       tenant, widget, owner.ownerSubjectId, owner.ownerWalletAddress, revision,
@@ -2166,7 +2258,6 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     // A snapshot remains `syncing` until every fact/upsert and stale-row
     // retirement completes. Any exception or revision race therefore makes
     // the preceding ready snapshot unavailable to the claim CAS.
-    const observedSchema = await walletLeaseObservationSchemaAvailable();
     for (const group of chunk(normalizedEntries, MAX_IN_CLAUSE)) {
       const statements = [];
       for (const entry of group) {

@@ -596,10 +596,25 @@ async function refreshTenantSnapshot({ read, inventoryStore, session, now }) {
     await inventoryStore.finishBuild(tenantId, published.generation, { observedAt: stamp, licenses: [...byId.values()], audience: published.audience });
     return { tenantId, state: "complete", filled: extra.size };
   }
-  const build = await inventoryStore.beginBuild(tenantId, stamp);
-  const inventory = await readInventory(read, session, { startOffset: build.offset, maxPages: REFRESH_PAGE_BUDGET });
-  if (inventory.rows.length) await inventoryStore.appendLicenses(tenantId, build.generation, inventory.rows);
+  // With a published snapshot and no build in progress, a walk that finishes in
+  // this tick is merged into the published generation in place: `finishBuild`
+  // writes only the rows that changed. Staging a new generation instead writes
+  // every license and audience row again and then deletes the old generation,
+  // on every refresh, which made this snapshot most of NodeHub's row writes.
+  // A walk that cannot finish here, or a tick whose identity or audience read
+  // fails, falls back to the staged generation exactly as before.
+  const inPlace = Boolean(progress?.publishedGeneration) && !progress.buildingGeneration
+    && typeof inventoryStore.mergeLicenseRows === "function";
+  let build = inPlace ? null : await inventoryStore.beginBuild(tenantId, stamp);
+  const inventory = await readInventory(read, session, { startOffset: build ? build.offset : 0, maxPages: REFRESH_PAGE_BUDGET });
+  if (build && inventory.rows.length) await inventoryStore.appendLicenses(tenantId, build.generation, inventory.rows);
+  const stage = async () => {
+    if (build) return;
+    build = await inventoryStore.beginBuild(tenantId, stamp);
+    if (inventory.rows.length) await inventoryStore.appendLicenses(tenantId, build.generation, inventory.rows);
+  };
   if (!inventory.complete) {
+    await stage();
     await inventoryStore.markProgress(tenantId, build.generation, inventory.nextOffset);
     return { tenantId, state: "partial", nextOffset: inventory.nextOffset };
   }
@@ -608,10 +623,13 @@ async function refreshTenantSnapshot({ read, inventoryStore, session, now }) {
     readArray(read, session, "messaging.massMessageRecipients"),
   ]);
   if (!identities || !audience) {
+    await stage();
     await inventoryStore.markProgress(tenantId, build.generation, alignedResume(inventory.nextOffset));
     return { tenantId, state: "partial" };
   }
-  const byId = rowsByLicense(await inventoryStore.readGeneration(tenantId, build.generation));
+  const byId = rowsByLicense(build
+    ? await inventoryStore.readGeneration(tenantId, build.generation)
+    : inventoryStore.mergeLicenseRows(inventory.rows));
   for (const identity of identities) {
     const id = text(identity?.id);
     if (!id) continue;
@@ -621,7 +639,7 @@ async function refreshTenantSnapshot({ read, inventoryStore, session, now }) {
   }
   const extra = await attributeLessees(read, session, unresolvedLesseeIds([...byId.values()], audience), byId, audience, { limit: REFRESH_LESSEE_LOOKUPS, includeConversations: false });
   writeResolvedLessees(byId, extra);
-  await inventoryStore.finishBuild(tenantId, build.generation, { observedAt: stamp, licenses: [...byId.values()], audience });
+  await inventoryStore.finishBuild(tenantId, build ? build.generation : progress.publishedGeneration, { observedAt: stamp, licenses: [...byId.values()], audience });
   return { tenantId, state: "complete", count: byId.size };
 }
 
