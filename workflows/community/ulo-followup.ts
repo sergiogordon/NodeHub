@@ -9,9 +9,11 @@ import {
   buildApprovalCardPayload,
   createDraft,
   getLatestBrief,
-  updateDraftDecision,
+  transitionDraft,
   updateTicketState,
 } from "../../server/vercel/community-store.mjs";
+import { deliverApprovedDraft } from "../../server/vercel/community-deliver.mjs";
+import { normalizeDraftDecision } from "../../server/vercel/community-guards.mjs";
 import { dispatchCommunityWebhook } from "../../server/vercel/community-webhook.mjs";
 
 export interface UloFollowUpContext {
@@ -174,39 +176,31 @@ async function sendFollowUpDraftStep(
   const finalBody =
     decision.action === "edit" && decision.body?.trim() ? decision.body.trim() : draft.body;
   const targetState = decision.action === "edit" ? "edited" : "approved";
+  const decisionSource = decision.decisionSource ?? "grok_bot";
 
   const db = await openCommunityDb();
   try {
-    await updateDraftDecision(db, tenantId, draft.draftId, {
-      state: targetState,
-      body: finalBody,
-      decisionSource: decision.decisionSource ?? "grok_bot",
-    });
-
-    const sent = await sendCommunityOneToOne({
+    const delivered = await deliverApprovedDraft({
+      db,
       tenantId,
-      licenseId: threadContext.licenseId,
-      conversationId: threadContext.conversationId,
-      body: finalBody,
-      expectedHeadMessageId: draft.expectedHeadMessageId,
       draftId: draft.draftId,
+      finalBody,
+      targetState,
+      decisionSource,
+      send: () =>
+        sendCommunityOneToOne({
+          tenantId,
+          licenseId: threadContext.licenseId,
+          conversationId: threadContext.conversationId,
+          body: finalBody,
+          expectedHeadMessageId: draft.expectedHeadMessageId,
+          draftId: draft.draftId,
+        }),
     });
-
-    if (sent.ok) {
-      await updateDraftDecision(db, tenantId, draft.draftId, {
-        state: "sent",
-        body: finalBody,
-        sentMessageId: sent.messageId ?? null,
-        decisionSource: decision.decisionSource ?? "grok_bot",
-      });
-      return { status: "sent", messageId: sent.messageId ?? null };
+    if (delivered.status === "sent") {
+      return { status: "sent", messageId: delivered.sent?.messageId ?? null };
     }
-
-    await updateDraftDecision(db, tenantId, draft.draftId, {
-      state: sent.state === "thread_head_changed" ? "superseded" : "failed",
-      decisionSource: decision.decisionSource ?? "grok_bot",
-    });
-    return { status: sent.state };
+    return { status: delivered.status };
   } finally {
     db.close?.();
   }
@@ -220,7 +214,7 @@ async function rejectFollowUpDraftStep(
   "use step";
   const db = await openCommunityDb();
   try {
-    await updateDraftDecision(db, tenantId, draftId, {
+    await transitionDraft(db, tenantId, draftId, ["pending"], {
       state: "rejected",
       decisionSource,
     });
@@ -302,14 +296,21 @@ export async function uloFollowUpWorkflow(
     return { status: "followup_expired", draftId: check.draftId };
   }
 
-  if (decisionRace.decision.action === "reject") {
+  // Only a known approve/edit action may ever lead to a send.
+  const decision = normalizeDraftDecision(decisionRace.decision);
+  if (!decision || decision.action === "superseded") {
+    await rejectFollowUpDraftStep(tenantId, check.draftId, "invalid_decision");
+    return { status: "invalid_decision", draftId: check.draftId };
+  }
+
+  if (decision.action === "reject") {
     await rejectFollowUpDraftStep(
       tenantId,
       check.draftId,
-      decisionRace.decision.decisionSource ?? "grok_bot",
+      decision.decisionSource ?? "grok_bot",
     );
     return { status: "followup_rejected", draftId: check.draftId };
   }
 
-  return sendFollowUpDraftStep(tenantId, threadContext, check, decisionRace.decision);
+  return sendFollowUpDraftStep(tenantId, threadContext, check, decision);
 }

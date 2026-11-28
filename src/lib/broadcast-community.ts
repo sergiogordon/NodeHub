@@ -404,8 +404,8 @@ export async function createCommunityCampaign(
   payload: CreateCommunityCampaignInput,
   signal?: AbortSignal,
   fetcher?: typeof fetch,
-): Promise<{ campaign: CommunityCampaign }> {
-  return workflowRequest<{ campaign: CommunityCampaign }>(`${WORKFLOW_BASE}/campaigns`, {
+): Promise<{ campaign: CommunityCampaign; started?: boolean; requiresConfirmation?: boolean }> {
+  return workflowRequest<{ campaign: CommunityCampaign; started?: boolean; requiresConfirmation?: boolean }>(`${WORKFLOW_BASE}/campaigns`, {
     method: 'POST',
     body: payload,
     signal,
@@ -415,13 +415,13 @@ export async function createCommunityCampaign(
 
 export async function controlCommunityCampaign(
   campaignId: string,
-  action: 'pause' | 'resume',
+  action: 'start' | 'pause' | 'resume',
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<{ campaign: CommunityCampaign }> {
   return workflowRequest<{ campaign: CommunityCampaign }>(
     `${WORKFLOW_BASE}/campaigns/${encodeURIComponent(campaignId)}/control`,
-    { method: 'POST', body: { action }, signal, fetcher },
+    { method: 'POST', body: action === 'start' ? { action, confirm: true } : { action }, signal, fetcher },
   );
 }
 

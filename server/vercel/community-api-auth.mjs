@@ -120,6 +120,10 @@ export async function requireCommunityOperator(request, { processEnv = process.e
     return { response: communityJson({ error: { code: "UNAUTHORIZED" } }, 401) };
   }
 
+  if (!session.tenantId || typeof session.tenantId !== "string") {
+    return { response: communityJson({ error: { code: "COMMUNITY_OWNER_REQUIRED" } }, 403) };
+  }
+
   const tenantDirectory = createD1TenantDirectory({ db, storageKey, now });
   const tenant = await tenantDirectory.loadTenant(session.tenantId);
   if (
@@ -168,6 +172,15 @@ export async function requireGrokBotAutomation(request, { processEnv = process.e
     now: () => currentTime,
   });
 
+  const hasConfiguredTenant = Boolean(
+    (typeof processEnv.NODEHUB_GROK_BROADCAST_TENANT_ID === "string" && processEnv.NODEHUB_GROK_BROADCAST_TENANT_ID.trim()) ||
+      (typeof processEnv.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID === "string" && processEnv.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID.trim()),
+  );
+  if (!hasConfiguredTenant) {
+    // Do not burn a replay nonce or touch the DB for a request we must refuse.
+    throw new ProviderError("GROK_COMMUNITY_TENANT_NOT_CONFIGURED", 503);
+  }
+
   const db = await openCommunityDb(processEnv);
   const replayStore = createD1GrokHmacReplayStore({ db });
   let claimed;
@@ -194,13 +207,18 @@ export async function requireGrokBotAutomation(request, { processEnv = process.e
     (typeof processEnv.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID === "string" && processEnv.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID.trim()) ||
     null;
 
+  // Fail closed: GrokBot automation is bound to exactly one configured tenant.
+  // With no configured tenant, any caller-supplied tenantId would be trusted.
+  if (!configuredTenant) {
+    throw new ProviderError("GROK_COMMUNITY_TENANT_NOT_CONFIGURED", 503);
+  }
   const requestedTenant =
     (body && typeof body.tenantId === "string" ? body.tenantId.trim() : null) ||
     url.searchParams.get("tenantId")?.trim() ||
     configuredTenant;
 
   const tenantId = assertGrokTenantId(requestedTenant);
-  if (configuredTenant && tenantId !== configuredTenant) {
+  if (tenantId !== configuredTenant) {
     throw new ProviderError("GROK_BROADCAST_TENANT_FORBIDDEN", 403);
   }
 

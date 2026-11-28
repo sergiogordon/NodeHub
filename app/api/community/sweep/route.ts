@@ -5,6 +5,7 @@ import {
   communityJson,
   requireCommunityOperator,
 } from "../../../../server/vercel/community-api-auth.mjs";
+import { communityKillSwitchActive } from "../../../../server/vercel/community-guards.mjs";
 import { checkinSweepWorkflow } from "../../../../workflows/community/checkin-sweep";
 
 export async function POST(request: Request) {
@@ -13,6 +14,9 @@ export async function POST(request: Request) {
     const auth = await requireCommunityOperator(request);
     if (auth.response) return auth.response;
     const { tenantId } = auth;
+    if (communityKillSwitchActive()) {
+      return communityJson({ error: { code: "COMMUNITY_KILL_SWITCH" } }, 503);
+    }
 
     let body: { slotKey?: string } = {};
     try {

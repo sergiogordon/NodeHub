@@ -1,11 +1,12 @@
 import { connection } from "next/server";
-import { resumeHook } from "workflow/api";
+import { resumeHook, start } from "workflow/api";
 import {
   communityErrorResponse,
   communityJson,
   requireCommunityOperator,
 } from "../../../../../../server/vercel/community-api-auth.mjs";
-import { getCampaign, updateCampaignState } from "../../../../../../server/vercel/community-store.mjs";
+import { handleCampaignControl } from "../../../../../../server/vercel/community-handlers.mjs";
+import { broadcastCampaignWorkflow } from "../../../../../../workflows/community/broadcast-campaign";
 
 export async function POST(
   request: Request,
@@ -15,43 +16,24 @@ export async function POST(
   try {
     const auth = await requireCommunityOperator(request);
     if (auth.response) return auth.response;
-    const { tenantId, db } = auth;
     const { id } = await context.params;
 
-    let payload: { action?: string };
+    let payload;
     try {
       payload = await request.json();
     } catch {
       return communityJson({ error: { code: "INVALID_JSON_BODY" } }, 400);
     }
 
-    const action = typeof payload?.action === "string" ? payload.action.trim() : "";
-    if (action !== "pause" && action !== "resume") {
-      return communityJson({ error: { code: "INVALID_CAMPAIGN_ACTION" } }, 400);
-    }
-
-    const existing = await getCampaign(db, tenantId!, id);
-    if (!existing) {
-      return communityJson({ error: { code: "CAMPAIGN_NOT_FOUND" } }, 404);
-    }
-
-    const nextState = action === "pause" ? "paused" : "running";
-    const campaign = await updateCampaignState(db, tenantId!, id, { state: nextState });
-
-    let hookResumed = false;
-    if (action === "resume") {
-      try {
-        await resumeHook(`cm-campaign-resume:${id}`, {
-          action: "resume",
-          resumedAt: Date.now(),
-        });
-        hookResumed = true;
-      } catch {
-        hookResumed = false;
-      }
-    }
-
-    return communityJson({ campaign, hookResumed });
+    return await handleCampaignControl({
+      tenantId: auth.tenantId,
+      db: auth.db,
+      campaignId: id,
+      payload,
+      resumeHook,
+      startCampaign: async (tenantId: string, campaignId: string) =>
+        (await start(broadcastCampaignWorkflow, [tenantId, campaignId])).runId,
+    });
   } catch (error) {
     return communityErrorResponse(error);
   }

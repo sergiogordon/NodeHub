@@ -1,4 +1,5 @@
 import { ProviderError, createProviderHttp } from "../provider-http.mjs";
+import { communityKillSwitchActive } from "./community-guards.mjs";
 import { openLibsqlD1 } from "../storage/libsql-d1.mjs";
 import { createD1TenantDirectory } from "../storage/d1-tenant-store.mjs";
 import { createD1WalletSessionStore } from "../storage/d1-session-store.mjs";
@@ -311,6 +312,10 @@ export async function sendCommunityOneToOne({
   runtime = null,
   now = Date.now,
 } = {}) {
+  if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
+  if (communityKillSwitchActive(env)) {
+    return { ok: false, state: "kill_switch" };
+  }
   const normalizedBody = normalizeMessageBody(body);
   const ownsRuntime = !runtime;
   const rt = runtime ?? (await openCommunityRuntime({ env }));
@@ -354,20 +359,23 @@ export async function sendCommunityOneToOne({
       };
     }
 
-    // CAS claim on cm_drafts before any upstream POST so two concurrent workers
-    // cannot both dispatch the same draft.
+    // Atomic claim on cm_drafts before any upstream POST. The claim stamps a unique
+    // `claim:` marker into sent_message_id (only while it is NULL), so exactly one
+    // worker can win; a retried step or concurrent approval gets changes === 0.
+    // The marker is replaced by the real message id on success and deliberately
+    // left in place when delivery is unconfirmed, so an uncertain POST is never
+    // blindly re-sent.
     if (draftId) {
-      const claimAt = now();
       const claim = await rt.db
         .prepare(
           `UPDATE cm_drafts
-           SET updated_at = ?3
+           SET sent_message_id = ?3, updated_at = ?4
            WHERE tenant_id = ?1
              AND draft_id = ?2
-             AND state IN ('pending', 'approved', 'edited')
+             AND state IN ('approved', 'edited')
              AND sent_message_id IS NULL`,
         )
-        .bind(tenantId, draftId, claimAt)
+        .bind(tenantId, draftId, `claim:${crypto.randomUUID()}`, now())
         .run();
       if (claim?.meta?.changes !== 1) {
         return {
@@ -470,6 +478,10 @@ export async function sendBroadcastChunk({
   runtime = null,
   now = Date.now,
 } = {}) {
+  if (!tenantId) throw new ProviderError("TENANT_ID_REQUIRED", 400);
+  if (communityKillSwitchActive(env)) {
+    return { ok: false, killSwitch: true, code: "COMMUNITY_KILL_SWITCH" };
+  }
   const normalizedBody = normalizeMessageBody(body);
   const ownsRuntime = !runtime;
   const rt = runtime ?? (await openCommunityRuntime({ env }));

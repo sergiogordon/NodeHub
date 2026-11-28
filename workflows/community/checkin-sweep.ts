@@ -13,10 +13,12 @@ import {
   createDraft,
   getAutonomySettings,
   getLatestBrief,
-  updateDraftDecision,
+  transitionDraft,
   type BriefRecord,
   type CmAutonomySettings,
 } from "../../server/vercel/community-store.mjs";
+import { deliverApprovedDraft } from "../../server/vercel/community-deliver.mjs";
+import { communityKillSwitchActive, normalizeDraftDecision } from "../../server/vercel/community-guards.mjs";
 import { dispatchCommunityWebhook } from "../../server/vercel/community-webhook.mjs";
 
 const BATCH_SIZE = 20;
@@ -148,6 +150,7 @@ async function draftAndPersistCheckinBatchStep(
       const categoryMode =
         kind === "welcome" ? autonomy.settings.welcomesMode : autonomy.settings.checkinsMode;
       const autoSendEligible =
+        !communityKillSwitchActive() &&
         categoryMode === "guardrailed" &&
         remainingAutoCap > 0 &&
         drafted.lint.ok &&
@@ -220,6 +223,7 @@ async function sendCheckinDraftStep(
   const finalBody =
     decision.action === "edit" && decision.body?.trim() ? decision.body.trim() : draft.body;
   const targetState = decision.action === "edit" ? "edited" : "approved";
+  const decisionSource = decision.decisionSource ?? "grok_bot";
 
   console.log("[checkin-batch] sendCheckinDraftStep", {
     tenantId,
@@ -229,35 +233,26 @@ async function sendCheckinDraftStep(
 
   const db = await openCommunityDb();
   try {
-    await updateDraftDecision(db, tenantId, draft.draftId, {
-      state: targetState,
-      body: finalBody,
-      decisionSource: decision.decisionSource ?? "grok_bot",
-    });
-
-    const sent = await sendCommunityOneToOne({
+    const delivered = await deliverApprovedDraft({
+      db,
       tenantId,
-      licenseId: draft.licenseId,
-      conversationId: draft.conversationId,
-      body: finalBody,
       draftId: draft.draftId,
+      finalBody,
+      targetState,
+      decisionSource,
+      send: () =>
+        sendCommunityOneToOne({
+          tenantId,
+          licenseId: draft.licenseId,
+          conversationId: draft.conversationId,
+          body: finalBody,
+          draftId: draft.draftId,
+        }),
     });
-
-    if (sent.ok) {
-      await updateDraftDecision(db, tenantId, draft.draftId, {
-        state: "sent",
-        body: finalBody,
-        sentMessageId: sent.messageId ?? null,
-        decisionSource: decision.decisionSource ?? "grok_bot",
-      });
-      return { draftId: draft.draftId, state: "sent", messageId: sent.messageId ?? null };
+    if (delivered.status === "sent") {
+      return { draftId: draft.draftId, state: "sent", messageId: delivered.sent?.messageId ?? null };
     }
-
-    await updateDraftDecision(db, tenantId, draft.draftId, {
-      state: "failed",
-      decisionSource: decision.decisionSource ?? "grok_bot",
-    });
-    return { draftId: draft.draftId, state: sent.state };
+    return { draftId: draft.draftId, state: delivered.status };
   } finally {
     db.close?.();
   }
@@ -276,7 +271,7 @@ async function closeCheckinDraftStep(
   });
   const db = await openCommunityDb();
   try {
-    await updateDraftDecision(db, tenantId, draftId, {
+    await transitionDraft(db, tenantId, draftId, ["pending"], {
       state: "rejected",
       decisionSource,
     });
@@ -334,15 +329,21 @@ export async function checkinBatchWorkflow(
         return closeCheckinDraftStep(tenantId, draft.draftId, "timeout_7d");
       }
 
-      if (raced.decision.action === "reject") {
+      // Only a known approve/edit action may ever lead to a send.
+      const decision = normalizeDraftDecision(raced.decision);
+      if (!decision || decision.action === "superseded") {
+        return closeCheckinDraftStep(tenantId, draft.draftId, "invalid_decision");
+      }
+
+      if (decision.action === "reject") {
         return closeCheckinDraftStep(
           tenantId,
           draft.draftId,
-          raced.decision.decisionSource ?? "grok_bot",
+          decision.decisionSource ?? "grok_bot",
         );
       }
 
-      return sendCheckinDraftStep(tenantId, draft, raced.decision);
+      return sendCheckinDraftStep(tenantId, draft, decision);
     }),
   );
 

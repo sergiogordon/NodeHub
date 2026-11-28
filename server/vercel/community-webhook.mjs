@@ -1,5 +1,8 @@
 import { GROK_SIGNATURE_HEADER, GROK_TIMESTAMP_HEADER, parseGrokBotSecret, signGrokBotRequest } from "../ulo-reply-hmac.mjs";
+import { assertSafeWebhookTarget } from "./community-guards.mjs";
 import { getWebhookConfig } from "./community-store.mjs";
+
+const WEBHOOK_TIMEOUT_MS = 10_000;
 
 export const COMMUNITY_WEBHOOK_USER_AGENT = "NodeHub-CommunityManager/1.0";
 
@@ -15,6 +18,7 @@ export async function dispatchCommunityWebhook({
   secret = process.env.NODEHUB_GROK_BOT_HMAC_SECRET,
   fetchImpl = fetch,
   now = Date.now,
+  lookupImpl,
 }) {
   const config = await getWebhookConfig(db, tenantId);
   if (!config || !config.enabled || !config.webhookUrl) {
@@ -29,15 +33,12 @@ export async function dispatchCommunityWebhook({
     return { dispatched: false, reason: "hmac_secret_missing" };
   }
 
-  let targetUrl;
-  try {
-    targetUrl = new URL(config.webhookUrl);
-  } catch {
-    return { dispatched: false, reason: "webhook_url_invalid" };
+  // SSRF guard: https only, public addresses only, re-checked on every dispatch.
+  const target = await assertSafeWebhookTarget(config.webhookUrl, lookupImpl ? { lookupImpl } : undefined);
+  if (!target.ok) {
+    return { dispatched: false, reason: target.reason };
   }
-  if (targetUrl.protocol !== "https:" && targetUrl.protocol !== "http:") {
-    return { dispatched: false, reason: "webhook_url_invalid" };
-  }
+  const targetUrl = target.url;
 
   const timestamp = String(now());
   const rawBody = JSON.stringify(payload ?? {});
@@ -59,6 +60,8 @@ export async function dispatchCommunityWebhook({
       [GROK_SIGNATURE_HEADER]: signature,
     },
     body: rawBody,
+    redirect: "manual",
+    signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
   });
 
   return {

@@ -9,6 +9,7 @@ import {
   getWebhookConfig,
   upsertWebhookConfig,
 } from "../../../../server/vercel/community-store.mjs";
+import { assertSafeWebhookTarget } from "../../../../server/vercel/community-guards.mjs";
 import { dispatchCommunityWebhook } from "../../../../server/vercel/community-webhook.mjs";
 
 const ALLOWED_EVENTS = new Set(["draft.pending", "ticket.open"]);
@@ -47,14 +48,9 @@ export async function PUT(request: Request) {
       return communityJson({ error: { code: "WEBHOOK_URL_REQUIRED" } }, 400);
     }
     if (webhookUrl) {
-      let parsed: URL;
-      try {
-        parsed = new URL(webhookUrl);
-      } catch {
-        return communityJson({ error: { code: "WEBHOOK_URL_INVALID" } }, 400);
-      }
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        return communityJson({ error: { code: "WEBHOOK_URL_INVALID" } }, 400);
+      const target = await assertSafeWebhookTarget(webhookUrl);
+      if (!target.ok) {
+        return communityJson({ error: { code: "WEBHOOK_URL_INVALID", reason: target.reason } }, 400);
       }
     }
 

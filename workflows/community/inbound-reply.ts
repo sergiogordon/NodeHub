@@ -21,10 +21,12 @@ import {
   createTicket,
   getAutonomySettings,
   getLatestBrief,
-  updateDraftDecision,
+  transitionDraft,
   type BriefRecord,
   type CmAutonomySettings,
 } from "../../server/vercel/community-store.mjs";
+import { deliverApprovedDraft } from "../../server/vercel/community-deliver.mjs";
+import { communityKillSwitchActive, normalizeDraftDecision } from "../../server/vercel/community-guards.mjs";
 import { dispatchCommunityWebhook } from "../../server/vercel/community-webhook.mjs";
 import { uloFollowUpWorkflow } from "./ulo-followup.ts";
 
@@ -243,6 +245,7 @@ async function draftStep(
       !triage.sergsCall &&
       triage.intent !== "compensation_money";
     const autoSendEligible =
+      !communityKillSwitchActive() &&
       autonomy.settings.repliesMode === "guardrailed" &&
       autonomy.autoSentToday < autonomy.settings.dailyAutoCap &&
       isLowRiskFaq &&
@@ -330,7 +333,8 @@ async function markDraftStateStep(
   });
   const db = await openCommunityDb();
   try {
-    await updateDraftDecision(db, tenantId, draftId, {
+    // Only a still-pending draft may be rejected/superseded; never overwrite sent/approved.
+    await transitionDraft(db, tenantId, draftId, ["pending"], {
       state,
       decisionSource,
     });
@@ -364,41 +368,34 @@ async function deliverStep(
 
   const db = await openCommunityDb();
   try {
-    await updateDraftDecision(db, tenantId, draft.draftId, {
-      state: targetState,
-      body: finalBody,
-      decisionSource: decision.decisionSource ?? "grok_bot",
-    });
-
-    const sent = await sendCommunityOneToOne({
+    const decisionSource = decision.decisionSource ?? "grok_bot";
+    const delivered = await deliverApprovedDraft({
+      db,
       tenantId,
-      licenseId: context.thread.licenseId,
-      conversationId: context.thread.conversationId,
-      body: finalBody,
-      expectedHeadMessageId: draft.expectedHeadMessageId,
       draftId: draft.draftId,
+      finalBody,
+      targetState,
+      decisionSource,
+      send: () =>
+        sendCommunityOneToOne({
+          tenantId,
+          licenseId: context.thread.licenseId,
+          conversationId: context.thread.conversationId,
+          body: finalBody,
+          expectedHeadMessageId: draft.expectedHeadMessageId,
+          draftId: draft.draftId,
+        }),
     });
 
-    if (!sent.ok) {
-      const nextState = sent.state === "thread_head_changed" ? "superseded" : "failed";
-      await updateDraftDecision(db, tenantId, draft.draftId, {
-        state: nextState,
-        decisionSource: decision.decisionSource ?? "grok_bot",
-      });
+    if (delivered.status !== "sent" || !delivered.sent) {
       console.log("[inbound-reply] deliverStep not sent", {
         tenantId,
         draftId: draft.draftId,
-        reason: sent.state,
+        reason: delivered.status,
       });
-      return { status: sent.state, draftId: draft.draftId };
+      return { status: delivered.status, draftId: draft.draftId };
     }
-
-    await updateDraftDecision(db, tenantId, draft.draftId, {
-      state: "sent",
-      body: finalBody,
-      sentMessageId: sent.messageId ?? null,
-      decisionSource: decision.decisionSource ?? "grok_bot",
-    });
+    const sent = delivered.sent as { messageId?: string | null };
 
     let followUpRunId: string | null = null;
     if (context.thread.conversationId && triage.intent !== "ack_thanks") {
@@ -492,30 +489,37 @@ export async function inboundReplyWorkflow(
       return { status: "expired", draftId: draft.draftId };
     }
 
-    if (raced.decision.action === "superseded") {
+    // Hook payloads come from routes/bots: only a known action may ever lead to a send.
+    const decision = normalizeDraftDecision(raced.decision);
+    if (!decision) {
+      await markDraftStateStep(tenantId, draft.draftId, "rejected", "invalid_decision");
+      return { status: "invalid_decision", draftId: draft.draftId };
+    }
+
+    if (decision.action === "superseded") {
       await markDraftStateStep(
         tenantId,
         draft.draftId,
         "superseded",
-        raced.decision.decisionSource ?? "inbound_superseded",
+        decision.decisionSource ?? "inbound_superseded",
       );
-      if (raced.decision.newPayload) {
-        currentPayload = raced.decision.newPayload;
+      if (decision.newPayload) {
+        currentPayload = decision.newPayload as InboundReplyPayload;
       }
       continue;
     }
 
-    if (raced.decision.action === "reject") {
+    if (decision.action === "reject") {
       await markDraftStateStep(
         tenantId,
         draft.draftId,
         "rejected",
-        raced.decision.decisionSource ?? "grok_bot",
+        decision.decisionSource ?? "grok_bot",
       );
       return { status: "rejected", draftId: draft.draftId };
     }
 
-    return deliverStep(tenantId, draft, context, triage, raced.decision);
+    return deliverStep(tenantId, draft, context, triage, decision);
   }
 
   return { status: "max_supersede_iterations_reached" };

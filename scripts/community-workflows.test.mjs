@@ -392,12 +392,12 @@ test("community-store.mjs CRUD for briefs, drafts, campaigns, tickets, and webho
       { leaseId: "lease_1", contactId: "c_1", licenseAlias: "Alpha" },
       { leaseId: "lease_2", contactId: "c_2", licenseAlias: "Beta" },
     ]);
-    await updateCampaignRecipient(db, "camp_1", "lease_1", {
+    await updateCampaignRecipient(db, tenantId, "camp_1", "lease_1", {
       state: "sent",
       body: "Personalized Alpha update. Keep up the great work!",
       messageId: "msg_101",
     });
-    const recipients = await listCampaignRecipients(db, "camp_1");
+    const recipients = await listCampaignRecipients(db, tenantId, "camp_1");
     assert.equal(recipients.length, 2);
     const sentRecipient = recipients.find((r) => r.leaseId === "lease_1");
     assert.equal(sentRecipient.state, "sent");
@@ -502,6 +502,7 @@ test("dispatchCommunityWebhook signs payload with valid HMAC-SHA256 headers and 
       payload,
       secret,
       now: () => fixedNow,
+      lookupImpl: async () => [{ address: "93.184.216.34" }],
       fetchImpl: async (url, init) => {
         capturedUrl = url;
         capturedInit = init;

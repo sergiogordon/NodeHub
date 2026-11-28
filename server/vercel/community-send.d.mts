@@ -42,10 +42,10 @@ export interface DueCheckinUlo {
 
 export interface SendOneToOneResult {
   ok: boolean;
-  state: "sent" | "unconfirmed" | "thread_head_changed" | "already_claimed_or_closed";
-  licenseId: string;
-  leaseId: string;
-  conversationId: string | null;
+  state: "sent" | "unconfirmed" | "thread_head_changed" | "already_claimed_or_closed" | "kill_switch";
+  licenseId?: string;
+  leaseId?: string;
+  conversationId?: string | null;
   messageId?: string;
   sentAt?: string;
   latestMessageId?: string | null;
@@ -57,6 +57,7 @@ export interface SendOneToOneResult {
 export interface SendBroadcastChunkResult {
   ok: boolean;
   rateLimited?: boolean;
+  killSwitch?: boolean;
   retryAfterMs?: number;
   code?: string;
   sentCount?: number;

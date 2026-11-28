@@ -188,7 +188,7 @@ export function listBriefs(db: any, tenantId: string, options?: { limit?: number
 
 export function createDraft(db: any, draft: Partial<CmDraft> & { tenantId: string; kind: string; body: string }): Promise<CmDraft>;
 export function getDraft(db: any, tenantId: string, draftId: string): Promise<CmDraft | null>;
-export function getDraftByHookToken(db: any, hookToken: string): Promise<CmDraft | null>;
+export function getDraftByHookToken(db: any, tenantId: string, hookToken: string): Promise<CmDraft | null>;
 export function listDrafts(db: any, tenantId: string, options?: { state?: string | null; kind?: string | null; limit?: number }): Promise<CmDraft[]>;
 export function updateDraftDecision(
   db: any,
@@ -196,6 +196,14 @@ export function updateDraftDecision(
   draftId: string,
   patch: { state: string; body?: string | null; decisionSource?: string | null; sentMessageId?: string | null; decidedAt?: number },
 ): Promise<CmDraft | null>;
+
+export function transitionDraft(
+  db: any,
+  tenantId: string,
+  draftId: string,
+  fromStates: string | string[],
+  patch: { state: string; body?: string | null; decisionSource?: string | null; sentMessageId?: string | null; decidedAt?: number },
+): Promise<boolean>;
 
 export function createCampaign(
   db: any,
@@ -217,11 +225,15 @@ export function upsertCampaignRecipients(
 ): Promise<void>;
 export function listCampaignRecipients(
   db: any,
+  tenantId: string,
   campaignId: string,
   options?: { state?: string | null; limit?: number },
 ): Promise<CmCampaignRecipient[]>;
+export function claimCampaignRecipients(db: any, tenantId: string, campaignId: string, leaseIds: string[]): Promise<string[]>;
+export function releaseCampaignRecipients(db: any, tenantId: string, campaignId: string, leaseIds: string[]): Promise<void>;
 export function updateCampaignRecipient(
   db: any,
+  tenantId: string,
   campaignId: string,
   leaseId: string,
   patch?: Partial<Pick<CmCampaignRecipient, "state" | "body" | "messageId" | "error">>,

@@ -521,15 +521,19 @@ function CommunityManager({ onUnauthorized, demo = false }: { onUnauthorized: ()
       setCampTitle('');
       setCampTemplate('');
       setCampGroup('');
-      setNotice(`Campaign "${res.campaign.title}" started (${res.campaign.totalCount} recipients).`);
+      setNotice(
+        res.started
+          ? `Campaign "${res.campaign.title}" started (${res.campaign.totalCount} recipients).`
+          : `Campaign "${res.campaign.title}" saved as a draft (${res.campaign.totalCount} recipients). Review it below, then confirm to send.`,
+      );
     });
   }
 
-  async function handleCampaignControl(campaignId: string, action: 'pause' | 'resume') {
-    await runBusyAction(action === 'pause' ? 'Pausing campaign…' : 'Resuming campaign…', async (signal) => {
+  async function handleCampaignControl(campaignId: string, action: 'start' | 'pause' | 'resume') {
+    await runBusyAction(action === 'pause' ? 'Pausing campaign…' : action === 'start' ? 'Starting campaign…' : 'Resuming campaign…', async (signal) => {
       await controlCommunityCampaign(campaignId, action, signal);
       await loadWorkflow(signal);
-      setNotice(action === 'pause' ? 'Campaign paused.' : 'Campaign resumed.');
+      setNotice(action === 'pause' ? 'Campaign paused.' : action === 'start' ? 'Campaign confirmed and started.' : 'Campaign resumed.');
     });
   }
 
@@ -1288,6 +1292,11 @@ function CommunityManager({ onUnauthorized, demo = false }: { onUnauthorized: ()
                               <Badge variant="muted">{camp.copyMode === 'reusable' ? 'Reusable Exact' : 'AI-Adapted'}</Badge>
                             </div>
                             <div className="community-actions">
+                              {camp.state === 'draft' && (
+                                <Button size="sm" disabled={busy || camp.totalCount === 0} onClick={() => void handleCampaignControl(camp.campaignId, 'start')}>
+                                  Confirm &amp; send to {camp.totalCount}
+                                </Button>
+                              )}
                               {camp.state === 'running' && (
                                 <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleCampaignControl(camp.campaignId, 'pause')}>
                                   Pause

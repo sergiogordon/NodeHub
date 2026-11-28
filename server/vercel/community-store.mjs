@@ -217,10 +217,11 @@ export async function getDraft(db, tenantId, draftId) {
   return mapDraftRow(row);
 }
 
-export async function getDraftByHookToken(db, hookToken) {
+export async function getDraftByHookToken(db, tenantId, hookToken) {
+  if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
   const row = await db
-    .prepare("SELECT * FROM cm_drafts WHERE hook_token = ?1 LIMIT 1")
-    .bind(hookToken)
+    .prepare("SELECT * FROM cm_drafts WHERE tenant_id = ?1 AND hook_token = ?2 LIMIT 1")
+    .bind(tenantId, hookToken)
     .first();
   return mapDraftRow(row);
 }
@@ -259,6 +260,30 @@ export async function updateDraftDecision(db, tenantId, draftId, { state, body =
     .run();
 
   return getDraft(db, tenantId, draftId);
+}
+
+/**
+ * Atomic compare-and-set draft transition. Applies `patch` only when the draft is
+ * still in one of `fromStates`; resolves to `true` when exactly one row changed.
+ */
+export async function transitionDraft(db, tenantId, draftId, fromStates, { state, body = null, decisionSource = null, sentMessageId = null, decidedAt = Date.now() }) {
+  if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
+  const states = Array.isArray(fromStates) ? fromStates : [fromStates];
+  const placeholders = states.map((_, i) => `?${i + 9}`).join(", ");
+  const result = await db
+    .prepare(
+      `UPDATE cm_drafts
+       SET state = ?3,
+           body = COALESCE(?4, body),
+           decision_source = COALESCE(?5, decision_source),
+           sent_message_id = COALESCE(?6, sent_message_id),
+           decided_at = COALESCE(?7, decided_at),
+           updated_at = ?8
+       WHERE tenant_id = ?1 AND draft_id = ?2 AND state IN (${placeholders})`,
+    )
+    .bind(tenantId, draftId, state, body, decisionSource, sentMessageId, decidedAt, Date.now(), ...states)
+    .run();
+  return result?.meta?.changes === 1;
 }
 
 /* ── Campaigns (cm_campaigns & cm_campaign_recipients) ──────────── */
@@ -411,9 +436,10 @@ export async function upsertCampaignRecipients(db, campaignId, tenantId, recipie
   }
 }
 
-export async function listCampaignRecipients(db, campaignId, { state = null, limit = 500 } = {}) {
-  const clauses = ["campaign_id = ?1"];
-  const params = [campaignId];
+export async function listCampaignRecipients(db, tenantId, campaignId, { state = null, limit = 500 } = {}) {
+  if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
+  const clauses = ["tenant_id = ?1", "campaign_id = ?2"];
+  const params = [tenantId, campaignId];
   if (state) {
     params.push(state);
     clauses.push(`state = ?${params.length}`);
@@ -424,7 +450,8 @@ export async function listCampaignRecipients(db, campaignId, { state = null, lim
   return (results ?? []).map(mapRecipientRow);
 }
 
-export async function updateCampaignRecipient(db, campaignId, leaseId, patch = {}) {
+export async function updateCampaignRecipient(db, tenantId, campaignId, leaseId, patch = {}) {
+  if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
   const now = Date.now();
   await db
     .prepare(
@@ -434,7 +461,7 @@ export async function updateCampaignRecipient(db, campaignId, leaseId, patch = {
            message_id = COALESCE(?5, message_id),
            error = ?6,
            updated_at = ?7
-       WHERE campaign_id = ?1 AND lease_id = ?2`,
+       WHERE tenant_id = ?8 AND campaign_id = ?1 AND lease_id = ?2`,
     )
     .bind(
       campaignId,
@@ -444,8 +471,47 @@ export async function updateCampaignRecipient(db, campaignId, leaseId, patch = {
       patch.messageId ?? null,
       patch.error ?? null,
       now,
+      tenantId,
     )
     .run();
+}
+
+/**
+ * Atomically claim `pending` recipients (pending -> claimed) before any upstream
+ * send. Returns only the recipients this caller won, so a retried step or a
+ * concurrent worker can never send to the same lease twice.
+ */
+export async function claimCampaignRecipients(db, tenantId, campaignId, leaseIds = []) {
+  if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
+  const claimed = [];
+  const now = Date.now();
+  for (const leaseId of leaseIds) {
+    const result = await db
+      .prepare(
+        `UPDATE cm_campaign_recipients
+         SET state = 'claimed', updated_at = ?4
+         WHERE tenant_id = ?1 AND campaign_id = ?2 AND lease_id = ?3 AND state = 'pending'`,
+      )
+      .bind(tenantId, campaignId, leaseId, now)
+      .run();
+    if (result?.meta?.changes === 1) claimed.push(leaseId);
+  }
+  return claimed;
+}
+
+/** Return claimed recipients to `pending` (only when nothing was sent, e.g. 429). */
+export async function releaseCampaignRecipients(db, tenantId, campaignId, leaseIds = []) {
+  if (!tenantId) throw new Error("TENANT_ID_REQUIRED");
+  for (const leaseId of leaseIds) {
+    await db
+      .prepare(
+        `UPDATE cm_campaign_recipients
+         SET state = 'pending', updated_at = ?4
+         WHERE tenant_id = ?1 AND campaign_id = ?2 AND lease_id = ?3 AND state = 'claimed'`,
+      )
+      .bind(tenantId, campaignId, leaseId, Date.now())
+      .run();
+  }
 }
 
 /* ── Tickets (cm_tickets) ───────────────────────────────────────── */
