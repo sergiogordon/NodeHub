@@ -105,10 +105,12 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   ulo_reply_draft_queued: Object.freeze(["state", "conversationId"]),
   ulo_reply_manual_compose_queued: Object.freeze(["state", "quantity"]),
   ulo_reply_resolve_completed: Object.freeze(["state", "reason"]),
-  ulo_reply_draft_approved: Object.freeze(["state", "reason"]),
+  // correlationId is the opaque per-approval ID shared by the approval and the
+  // send entries it leads to; it is random and identifies no tenant or message.
+  ulo_reply_draft_approved: Object.freeze(["state", "reason", "correlationId"]),
   ulo_reply_draft_rejected: Object.freeze(["state"]),
-  ulo_reply_send_verified: Object.freeze(["state", "reason"]),
-  ulo_reply_send_failed: Object.freeze(["reason"]),
+  ulo_reply_send_verified: Object.freeze(["state", "reason", "correlationId"]),
+  ulo_reply_send_failed: Object.freeze(["reason", "correlationId"]),
   grok_broadcast_draft_created: Object.freeze(["state", "quantity"]),
   grok_broadcast_send_progress: Object.freeze(["state", "quantity"]),
   grok_broadcast_send_completed: Object.freeze(["state", "quantity"]),
@@ -212,6 +214,7 @@ const FIELD_KINDS = Object.freeze({
   durationMonths: "count",
   capability: "code",
   conversationId: "identifier",
+  correlationId: "identifier",
   action: "code",
 });
 

@@ -61,6 +61,11 @@ function audit(auditLog, eventType, accountId, metadata) {
   try { auditLog?.record({ eventType, accountId, metadata }); } catch { /* never blocks */ }
 }
 
+/** One opaque ID per approval attempt: random, carries no tenant, queue or message data. */
+function newCorrelationId() {
+  return `corr_${randomBytes(18).toString("base64url")}`;
+}
+
 function sendIdempotencyKey(tenantId, queueId) {
   return createHash("sha256").update(`ulo-reply-send:v1:${tenantId}:${queueId}`).digest("hex");
 }
@@ -567,12 +572,15 @@ export function createUloReplyAutomation({
     const ctx = tenantMessagingSessions(session);
     const messaging = messagingForTenantSession(session, ctx.sessions);
     const idempotencyKey = item.sendIdempotencyKey ?? sendIdempotencyKey(tenantId, queueId);
+    // Minted at approval and carried to the send's audit entries; the idempotency
+    // key is a 64-hex digest the audit boundary rightly refuses to store.
+    const correlationId = newCorrelationId();
     await store.updateQueue({
       tenantId,
       queueId,
       patch: { state: "sending", draftBody: outbound.trim(), sendIdempotencyKey: idempotencyKey },
     });
-    audit(auditLog, "ulo_reply_draft_approved", tenantId, { state: "sending", reason: idempotencyKey });
+    audit(auditLog, "ulo_reply_draft_approved", tenantId, { state: "sending", correlationId });
 
     let preview;
     let confirmed;
@@ -601,12 +609,12 @@ export function createUloReplyAutomation({
           else await store.updateQueue({ tenantId, queueId, patch: { state: "pending" } });
         }
       }
-      audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error?.code ?? "ULO_REPLY_SEND_FAILED" });
+      audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: error?.code ?? "ULO_REPLY_SEND_FAILED", correlationId });
       throw error;
     }
     if (confirmed.state !== "verified") {
       await store.updateQueue({ tenantId, queueId, patch: { state: "failed", rejectReason: confirmed.state } });
-      audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: confirmed.state });
+      audit(auditLog, "ulo_reply_send_failed", tenantId, { reason: confirmed.state, correlationId });
       return { state: confirmed.state, queueId };
     }
     await store.updateQueue({
@@ -616,7 +624,7 @@ export function createUloReplyAutomation({
         previewConfirmationId: preview.confirmationId,
       },
     });
-    audit(auditLog, "ulo_reply_send_verified", tenantId, { state: "sent", reason: idempotencyKey });
+    audit(auditLog, "ulo_reply_send_verified", tenantId, { state: "sent", correlationId });
     return { state: "sent", queueId, messageId: confirmed.messageId ?? null, idempotencyKey };
   }
 

@@ -1,0 +1,31 @@
+{
+  "baselineSource": "56932dc954d4bf18ab299232b3c32b39e92a3c2c",
+  "purpose": "Carry one opaque correlation ID from Grok reply approval through send in the ULO reply audit events.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/audit-log.mjs",
+    "server/ulo-reply-automation.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "0bdc2ffbbe783f2b69c84e671bcb7db44ad34caba1b8e6bd1e3afd2f951c535f",
+        "after": "0a7da5932eeb05a3cba79502c7f65e259f328990817bbdecb998b27169636b67"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "4cbb7d7e4c4161e39a1caa39fe136e13298ce339fab0976b3da096a3c5045ea8",
+        "after": "ab03b493cb17c7bd0f9aa377cb448133d992978f3b1acd8b2a3ec4146e83a698"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/audit-log.mjs": {
+        "before": "0bdc2ffbbe783f2b69c84e671bcb7db44ad34caba1b8e6bd1e3afd2f951c535f",
+        "after": "0a7da5932eeb05a3cba79502c7f65e259f328990817bbdecb998b27169636b67"
+      }
+    }
+  }
+}

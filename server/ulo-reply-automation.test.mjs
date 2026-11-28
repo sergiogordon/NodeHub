@@ -15,6 +15,7 @@ import { signGrokBotRequest, verifyGrokBotRequest } from "./ulo-reply-hmac.mjs";
 import { grokBroadcastGlobalConfig, createGrokBroadcastAutomation } from "./grok-broadcast-automation.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { messagingTargetScope } from "./license-messaging.mjs";
+import { normalizeAuditEvent } from "./audit-log.mjs";
 
 const TENANT = "acct_" + "a".repeat(32);
 const NOW = Date.parse("2026-10-15T12:00:00.000Z");
@@ -253,6 +254,49 @@ test("approve uses preview then confirm once", async () => {
     (error) => error?.code === "ULO_REPLY_QUEUE_NOT_FOUND",
   );
   assert.equal(h.sendCount(), 1);
+});
+
+test("the approval and the send it leads to share one opaque correlation ID that survives audit normalization", async () => {
+  const h = harness();
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  const result = await h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "approve" });
+  assert.equal(result.state, "sent");
+  const approved = h.audits.filter(event => event.eventType === "ulo_reply_draft_approved");
+  const sent = h.audits.filter(event => event.eventType === "ulo_reply_send_verified");
+  assert.equal(approved.length, 1);
+  assert.equal(sent.length, 1);
+  const id = approved[0].metadata.correlationId;
+  assert.match(id, /^corr_[A-Za-z0-9_-]{24}$/);
+  assert.equal(sent[0].metadata.correlationId, id);
+  // Opaque: nothing of the tenant, queue item, message or idempotency key in it.
+  assert.ok(![TENANT, pending.queueId, result.idempotencyKey, result.messageId].some(value => id.includes(value)));
+  // And the real audit boundary keeps it on both rows rather than dropping it.
+  for (const event of [approved[0], sent[0]]) {
+    const row = normalizeAuditEvent(event);
+    assert.equal(row.metadata.correlationId, id);
+    assert.equal(row.droppedFields, 0);
+  }
+});
+
+test("a failed send carries the same correlation ID as its approval, and each approval gets its own", async () => {
+  const h = harness({ deps: { messagingForTenantSession: () => ({
+    preview: async () => ({ confirmationId: "conf-1234567890123456789012345678901234567890123", draftScope: scopeFor() }),
+    confirm: async () => ({ state: "unconfirmed" }),
+  }) } });
+  await h.service.pollTenant(TENANT);
+  const [pending] = await h.service.listPendingPublic({ tenantId: TENANT });
+  const result = await h.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: pending.queueId, decision: "approve" });
+  assert.notEqual(result.state, "sent");
+  const approved = h.audits.find(event => event.eventType === "ulo_reply_draft_approved");
+  const failed = h.audits.find(event => event.eventType === "ulo_reply_send_failed" && event.metadata.correlationId);
+  assert.ok(failed);
+  assert.equal(failed.metadata.correlationId, approved.metadata.correlationId);
+  const other = harness();
+  await other.service.pollTenant(TENANT);
+  const [second] = await other.service.listPendingPublic({ tenantId: TENANT });
+  await other.service.decide({ tenantId: TENANT, ownerApproval: ownerApprovalFor(TENANT), queueId: second.queueId, decision: "approve" });
+  assert.notEqual(other.audits.find(event => event.eventType === "ulo_reply_draft_approved").metadata.correlationId, approved.metadata.correlationId);
 });
 
 test("paused automation cannot approve or send a pending ULO reply", async () => {
