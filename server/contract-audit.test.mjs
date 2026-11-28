@@ -16,6 +16,16 @@ describe("contract registry audit", () => {
       assert.equal(SOURCE_ONLY_UPSTREAM_ROUTES[id].safety,'write-unknown');
     }
   });
+  it('protocol_forwarding names are registered inventory-only write-unknown with the exact upstream paths',()=>{
+    const rpcs=['get_state','opt_in','pause','resume','get_current','accept','decline'];
+    const fns=['offer_share','report'];
+    const expected=[...rpcs.map(n=>['protocol-forwarding.'+n.replace(/_/g,'-'),'/rest/v1/rpc/protocol_forwarding_'+n]),...fns.map(n=>['protocol-forwarding.'+n.replace(/_/g,'-'),'/functions/v1/protocol_forwarding_'+n])];
+    for(const [id,path] of expected){
+      const r=SOURCE_ONLY_UPSTREAM_ROUTES[id];
+      assert.equal(r.path,path);assert.equal(r.method,'POST');assert.equal(r.enabled,false);assert.equal(r.safety,'write-unknown');
+    }
+    assert.equal(runContractAudit().ok,true);
+  });
   it("requires a redacted fixture and read-only contract for every enabled route", () => {
     const result = runContractAudit();
     assert.equal(result.ok, true, result.errors.join("\n"));
