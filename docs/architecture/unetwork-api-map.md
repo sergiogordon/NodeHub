@@ -528,6 +528,16 @@ validator. "validated" means `server/read-contracts.mjs` checks the body.
 | `wallet_settings_get` | read | `wallet.settings` validated | `{}` |
 | `wallet_settings_save` | write | registered, disabled | not captured |
 
+### Protocol forwarding (2026-11-28 bundle, source-only)
+
+Seen as literals in the live portal bundle on 2026-11-28. All are registered
+disabled as `write-unknown` with no adapter, proxy, validator or contract.
+
+| Name | Kind | NodeHub |
+| --- | --- | --- |
+| `protocol_forwarding_get_state`, `_opt_in`, `_pause`, `_resume`, `_get_current`, `_accept`, `_decline` (RPC) | unknown | source-only, not captured |
+| `protocol_forwarding_offer_share`, `protocol_forwarding_report` (edge functions) | unknown | source-only, not captured |
+
 ### Auth, not in the bundle as RPC names
 
 | Id | Path | Kind |
