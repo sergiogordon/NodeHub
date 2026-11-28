@@ -276,7 +276,7 @@ describe("audit boundary", () => {
     // kind accepts, in every event, still encodes far inside `MAX_METADATA_BYTES`.
     // Deliberately not hex-only: a 64-character hex string is refused as a key
     // shape, which is the behaviour the case above relies on.
-    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), errorCode: "G".repeat(64), action: "x".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), purpose: "u".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMonths: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
+    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), errorCode: "G".repeat(64), action: "x".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), purpose: "u".repeat(64), capability: "y".repeat(64), conversationId: `conv-${"a".repeat(200)}`, correlationId: `corr_${"c".repeat(200)}`, origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMonths: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
     for (const eventType of AUDIT_EVENT_TYPES) {
       const metadata = Object.fromEntries(AUDIT_METADATA_FIELDS[eventType].map(field => [field, longest[field]]));
       const normalized = normalizeAuditEvent({ eventType, accountId: ACCOUNT_A, metadata });

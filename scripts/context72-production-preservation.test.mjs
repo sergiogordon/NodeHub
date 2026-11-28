@@ -197,6 +197,14 @@ assert.deepEqual(walletWriteChurn.addedMigrations,[]);
 assert.equal(walletWriteChurn.productionPackageSeal,false);
 assert.equal(walletWriteChurn.productionDeploymentVerified,false);
 assert.equal(walletWriteChurn.productionMigrationApplied,false);
+const uloReplyAuditCorrelation=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-audit-correlation-id-delta.json',import.meta.url)));
+assert.equal(uloReplyAuditCorrelation.baselineSource,'56932dc954d4bf18ab299232b3c32b39e92a3c2c');
+assert.deepEqual(uloReplyAuditCorrelation.allowedPaths,['server/audit-log.mjs','server/ulo-reply-automation.mjs']);
+assert.deepEqual(uloReplyAuditCorrelation.addedRuntimeFiles,[]);
+assert.deepEqual(uloReplyAuditCorrelation.addedMigrations,[]);
+assert.equal(uloReplyAuditCorrelation.productionPackageSeal,false);
+assert.equal(uloReplyAuditCorrelation.productionDeploymentVerified,false);
+assert.equal(uloReplyAuditCorrelation.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -246,7 +254,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),automationReliability.graphs[entry]),walletWriteChurn.graphs[entry]),earlyMatchWriteChurn.graphs[entry]),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),uloReplyAuditCorrelation.graphs[entry]),automationReliability.graphs[entry]),walletWriteChurn.graphs[entry]),earlyMatchWriteChurn.graphs[entry]),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1077,7 +1085,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const beforeAutomationReliability=revertGraph({...candidate},automationReliability.graphs[entry]);
+  const beforeUloReplyAuditCorrelation=revertGraph({...candidate},uloReplyAuditCorrelation.graphs[entry]);
+  const beforeAutomationReliability=revertGraph({...beforeUloReplyAuditCorrelation},automationReliability.graphs[entry]);
   const beforeWalletWriteChurn=revertGraph({...beforeAutomationReliability},walletWriteChurn.graphs[entry]);
   const beforeEarlyMatchWriteChurn=revertGraph({...beforeWalletWriteChurn},earlyMatchWriteChurn.graphs[entry]);
   const beforeWp1QueueHardening=revertGraph({...beforeEarlyMatchWriteChurn},wp1QueueHardening.graphs[entry]);
@@ -1229,7 +1238,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(automationReliability.graphs[entry]??{})) {
    assert.ok(automationReliability.allowedPaths.includes(path),'the automation reliability fixes stay within the cron, License Pass and ULO reply');
    assert.equal(expected[path]??null,change.before,'the automation reliability fixes start from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'the automation reliability fixes bind exact candidate bytes');
+   assert.equal(beforeUloReplyAuditCorrelation[path]??null,change.after,'the automation reliability fixes bind exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(uloReplyAuditCorrelation.graphs[entry]??{})) {
+   assert.ok(uloReplyAuditCorrelation.allowedPaths.includes(path),'the audit correlation ID stays within the audit log and ULO reply automation');
+   assert.equal(expected[path]??null,change.before,'the audit correlation ID starts from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'the audit correlation ID binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);
