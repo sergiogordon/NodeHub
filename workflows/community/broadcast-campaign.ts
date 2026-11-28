@@ -425,7 +425,7 @@ async function sendAdaptedChunkStep(
             error: null,
           });
         } else {
-          if (res.state === "kill_switch" || res.state === "live_messaging_disabled") {
+          if (res.state === "kill_switch") {
             await releaseCampaignRecipients(db, tenantId, campaignId, [recipient.leaseId]);
             return { status: "stopped", sentDelta, failedDelta, skippedDelta };
           }

@@ -42,7 +42,7 @@ export interface DueCheckinUlo {
 
 export interface SendOneToOneResult {
   ok: boolean;
-  state: "sent" | "unconfirmed" | "thread_head_changed" | "already_claimed_or_closed" | "kill_switch" | "live_messaging_disabled";
+  state: "sent" | "unconfirmed" | "thread_head_changed" | "already_claimed_or_closed" | "kill_switch";
   licenseId?: string;
   leaseId?: string;
   conversationId?: string | null;

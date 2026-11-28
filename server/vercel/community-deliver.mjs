@@ -63,7 +63,7 @@ export async function deliverApprovedDraft({
 
   await transitionDraft(db, tenantId, draftId, IN_FLIGHT, {
     state: sent.state === "thread_head_changed" ? "superseded" : "failed",
-    decisionSource: sent.state === "kill_switch" || sent.state === "live_messaging_disabled" ? sent.state : decisionSource,
+    decisionSource: sent.state === "kill_switch" ? sent.state : decisionSource,
   });
   return { status: sent.state, sent };
 }

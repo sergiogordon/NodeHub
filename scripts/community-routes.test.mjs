@@ -513,26 +513,34 @@ function massRuntime(db, { optedIn = true, own = ["lease_a", "lease_b"], posts, 
   };
 }
 
-test("delivery bypassed the live-messaging gate: every send path refuses without it", async () => {
+test("community sends are not gated on live-messaging flags; kill switches still gate every path", async () => {
   const db = createDb();
   try {
+    // No UNETWORK_LIVE_* flags at all: the gate is open and sends go through.
+    assert.deepEqual(communityDispatchGate({}), { ok: true });
     const sentBodies = [];
     const rt = fakeRuntime(db, { sentBodies });
     const one = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: CLEAN_BODY, env: {}, runtime: rt });
-    assert.equal(one.state, "live_messaging_disabled");
-    assert.equal(sentBodies.length, 0);
+    assert.equal(one.state, "sent");
+    assert.equal(sentBodies.length, 1);
     const posts = [];
     const mass = massRuntime(db, { posts, conversations: () => [] });
-    const chunk = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: { UNETWORK_LIVE_MESSAGING: "1" }, runtime: mass });
-    assert.equal(chunk.gated, true);
-    assert.equal(posts.length, 0);
-    // approval of a draft is also gated before it is ever approved
-    const draftId = await pendingDraft(db);
-    const delivered = await deliverApprovedDraft({ db, tenantId: T1, draftId, finalBody: CLEAN_BODY, targetState: "approved", decisionSource: "t", env: {}, send: async () => assert.fail("must not send") });
-    assert.equal(delivered.status, "live_messaging_disabled");
-    // and the kill switch still wins when the live flags are on
-    assert.equal(communityDispatchGate({ ...LIVE, NODEHUB_GROK_BROADCAST_KILL_SWITCH: "1" }).state, "kill_switch");
-    assert.equal(communityDispatchGate(LIVE).ok, true);
+    const chunk = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: OTHER_BODY, env: {}, runtime: mass });
+    assert.notEqual(chunk.gated, true);
+    assert.equal(posts.length, 1);
+    // Both kill switches still block every path, with or without the live flags.
+    for (const k of ["NODEHUB_COMMUNITY_KILL_SWITCH", "NODEHUB_GROK_BROADCAST_KILL_SWITCH"]) {
+      for (const base of [{}, LIVE]) {
+        const env = { ...base, [k]: "1" };
+        assert.equal(communityDispatchGate(env).state, "kill_switch");
+        const blocked = await sendCommunityOneToOne({ tenantId: T1, licenseId: "0xlic", conversationId: "conv_1", body: OTHER_BODY, env, runtime: rt });
+        assert.equal(blocked.state, "kill_switch");
+        const c = await sendBroadcastChunk({ tenantId: T1, leaseIds: ["lease_a"], body: DASHY_BODY, env, runtime: mass });
+        assert.equal(c.gated, true);
+      }
+    }
+    assert.equal(sentBodies.length, 1);
+    assert.equal(posts.length, 1);
   } finally {
     db.close();
   }
