@@ -81,13 +81,27 @@ disables it; reads use the tenant's stored provider session with `account.read`.
 
 ## Cost and caching
 
-Three provider reads per request (`licenses.ids`, `licenses.list` for the one
-license, `statistics.license-daily` for 30 days), two in parallel. `queueId` adds
-one local D1/store read, `conversationId` one provider read. The provider-read
-result is cached per tenant+license for 60 s per server instance (best effort;
-serverless instances don't share it), so repeated calls with different `days`
-are free. `fresh=1` bypasses it. Provider 429s surface as the route's error
-response; there is no pagination or retry loop.
+Two provider reads per request, run in parallel: `licenses.list` with the
+`licenseId` (a point read: ownership proof, bound/leased flags, alias, lease
+dates, last check-in) and `statistics.license-daily` for 30 days. The account-wide
+`licenses.ids` read is made only when the point row omits `isBound` or `isLeased`
+(then one extra read, matched by exact license id). `queueId` adds one local
+D1/store read, `conversationId` one provider read. The history read starts before
+ownership is confirmed; its result is used only after the point row has proven
+ownership, and an unowned license returns 404 with no data.
+
+A failed `licenses.list` or history read is an error response (provider status,
+e.g. 502, 401, 429), never a silent `last_checkin: null`. `inventory_row_available`
+is therefore always `true` on success.
+
+The provider-read result is cached per tenant+license for 60 s per server
+instance (best effort; serverless instances don't share it), so repeated calls
+with different `days` are free. `fresh=1` bypasses it. There is no pagination or
+retry loop.
+
+The response carries `Cache-Control: no-store`: it is per-license ops data on a
+signed route whose requests are unique (timestamp + signature), so shared or
+browser caches would add nothing and risk retaining it. Caching is server-side only.
 
 ## Errors
 
