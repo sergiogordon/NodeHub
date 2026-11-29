@@ -7,6 +7,7 @@
   "allowedPaths": [
     "server/bff.mjs",
     "server/grok-license-metrics.mjs",
+    "server/live-data.mjs",
     "server/route-registry.mjs"
   ],
   "addedRuntimeFiles": [
@@ -21,7 +22,11 @@
       },
       "server/grok-license-metrics.mjs": {
         "before": null,
-        "after": "cd68ab95d4f67a836890b2814d26790699edf1a2db40fcab3c1fa8e1b6d664cd"
+        "after": "08514e1ef7819d73433d712ce6e9541cb6a0e81d2195a48569394b7332e41604"
+      },
+      "server/live-data.mjs": {
+        "before": "24657ea2110241bd789de8e0f6f9fda713c54a93367eca07e2eb2c84d151df24",
+        "after": "e2b47dd3a7289184899ee0ba0091a89779d00e88b1e354171895d8f686ddf4e8"
       },
       "server/route-registry.mjs": {
         "before": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146",
@@ -29,6 +34,10 @@
       }
     },
     "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "24657ea2110241bd789de8e0f6f9fda713c54a93367eca07e2eb2c84d151df24",
+        "after": "e2b47dd3a7289184899ee0ba0091a89779d00e88b1e354171895d8f686ddf4e8"
+      },
       "server/route-registry.mjs": {
         "before": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146",
         "after": "ec0ad9fe585f2f16c8e180a7003656aa53bf6f9097e346d23639962e76e95d11"

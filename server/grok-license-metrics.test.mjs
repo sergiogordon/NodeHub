@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createBffRequestHandler } from "./bff.mjs";
+import { createLiveData } from "./live-data.mjs";
+import { ProviderError } from "./provider-http.mjs";
 import { grokBroadcastGlobalConfig } from "./grok-broadcast-automation.mjs";
 import { createGrokLicenseMetrics, GROK_LICENSE_METRICS_ROUTE } from "./grok-license-metrics.mjs";
 import { NODEHUB_LOCAL_ROUTES } from "./route-registry.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
-import { readMigrationSql } from "./storage/migration-fixtures.mjs";
+import { readMigrations } from "./storage/migration-fixtures.mjs";
 import { signGrokBotRequest } from "./ulo-reply-hmac.mjs";
 
 // Synthetic fixtures only.
@@ -142,7 +145,8 @@ test("route is registered read-only and signed requests are enforced", async t =
   assert.deepEqual(entry, { method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false });
 
   const db = createSqliteD1();
-  db.exec(readMigrationSql());
+  // Migration 0047 is never applied, even to this in-memory fixture.
+  db.exec(readMigrations().filter(migration => !migration.name.startsWith("0047")).map(migration => migration.sql).join("\n"));
   t.after(() => db.close());
   const upstream = [];
   const handler = createBffRequestHandler({
@@ -173,6 +177,11 @@ test("route is registered read-only and signed requests are enforced", async t =
   // HMAC-signed, per-license ops data: never stored by shared caches.
   assert.equal(first.headers.get("cache-control"), "no-store");
   assert.doesNotMatch((await first.json()).error?.code ?? "", /^ULO_REPLY_GROK_/);
+  // A valid key over a different request: the signature binds the path and query.
+  const tamperedPath = `${GROK_LICENSE_METRICS_ROUTE}?tenantId=${TENANT}&licenseId=0xother`;
+  const tampered = await runNodeHandler(handler, new Request(`http://localhost:8787${tamperedPath}`, { headers }));
+  assert.equal(tampered.status, 401);
+  assert.equal(tampered.headers.get("cache-control"), "no-store");
   const replay = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers }));
   assert.equal(replay.status, 409);
   const unknown = await runNodeHandler(handler, new Request(`http://localhost:8787${path}&wallet=1`, { headers }));
@@ -211,6 +220,11 @@ test("point read and history read overlap, and ownership is checked once from th
   const metrics = createGrokLicenseMetrics({ liveData, requireTenantSession: async tenantId => ({ tenantId }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW });
   await run(metrics, `licenseId=${LICENSE}`);
   assert.equal(peak, 2);
+  // The metrics module does not compare wallets itself: a wallet-less row from
+  // a session that has a wallet is accepted here because the provider adapter
+  // is the single place that check lives (see the real-adapter test below).
+  const walleted = createGrokLicenseMetrics({ liveData, requireTenantSession: async tenantId => ({ tenantId, walletAddress: "0xbbb" }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW });
+  assert.equal((await run(walleted, `licenseId=${LICENSE}`)).ok, true);
 });
 
 test("licenses.list failures and ownership problems surface instead of becoming null check-ins", async () => {
@@ -232,10 +246,83 @@ test("licenses.list failures and ownership problems surface instead of becoming 
     requireTenantSession: async tenantId => ({ tenantId }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW,
   });
   await assert.rejects(run(broken, `licenseId=${LICENSE}`), { status: 502 });
-  // A row owned by a different wallet is refused when the session has a wallet.
-  const foreign = createGrokLicenseMetrics({
-    liveData: { readAuthenticatedSource: async () => [{ id: LICENSE, ownerWalletAddress: "0xAAA", isBound: true, isLeased: true }], readLicenseDailyHistory: async () => [] },
-    requireTenantSession: async tenantId => ({ tenantId, walletAddress: "0xbbb" }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW,
+});
+
+test("signed negative earnings survive projection and window totals", async () => {
+  const { metrics } = fixture({ history: [row(0, 1, "-17"), row(1, 1, "100"), row(2, 1, -5), row(3, 1, "-9007199254740993123"), row(4, 1, "abc")] });
+  const out = await run(metrics, `licenseId=${LICENSE}&days=7`);
+  const item = out.items[0];
+  const byDate = Object.fromEntries(item.daily.map(d => [d.date, d.earnings_micros]));
+  assert.equal(byDate[day(0)], "-17");
+  assert.equal(byDate[day(2)], "-5");
+  assert.equal(byDate[day(3)], "-9007199254740993123");
+  assert.equal(byDate[day(4)], "0");
+  assert.equal(item.window_summary.earnings_micros, String(-17n + 100n - 5n - 9007199254740993123n));
+  assert.equal(item.uptime.d30.earnings_micros, item.window_summary.earnings_micros);
+});
+
+test("cache never serves a window that ended on a previous UTC day", async () => {
+  const clock = { now: Date.parse("2026-11-28T23:59:50.000Z") };
+  const { metrics } = fixture({ history: [], clock });
+  const run2 = async () => metrics.metrics({ tenantId: TENANT, params: new URLSearchParams(`tenantId=${TENANT}&licenseId=${LICENSE}&days=1`) });
+  // fixture() asserts endDate against NOW's day, so drive this one directly.
+  const calls = [];
+  const live = {
+    readAuthenticatedSource: async (_s, _src, _p, extra) => [{ id: extra.licenseId, isBound: true, isLeased: true }],
+    readLicenseDailyHistory: async (_s, { endDate }) => { calls.push(endDate); return []; },
+  };
+  const m = createGrokLicenseMetrics({ liveData: live, requireTenantSession: async tenantId => ({ tenantId }), authorizeAccount: () => {}, config: CONFIG, now: () => clock.now });
+  const first = await m.metrics({ tenantId: TENANT, params: new URLSearchParams(`tenantId=${TENANT}&licenseId=${LICENSE}&days=1`) });
+  assert.equal(first.window.end_date, "2026-11-28");
+  clock.now = Date.parse("2026-11-29T00:00:05.000Z"); // well inside the 60s TTL
+  const second = await m.metrics({ tenantId: TENANT, params: new URLSearchParams(`tenantId=${TENANT}&licenseId=${LICENSE}&days=1`) });
+  assert.equal(second.cached, false);
+  assert.equal(second.window.end_date, "2026-11-29");
+  assert.deepEqual(calls, ["2026-11-28", "2026-11-29"]);
+  const third = await m.metrics({ tenantId: TENANT, params: new URLSearchParams(`tenantId=${TENANT}&licenseId=${LICENSE}&days=1`) });
+  assert.equal(third.cached, true);
+  void run2;
+});
+
+test("conversation selector returns documented 404s through the real provider adapter", async () => {
+  const session = { tenantId: TENANT, subjectId: "uno-1", walletAddress: "0xabc", accessToken: "t" };
+  const build = summary => createGrokLicenseMetrics({
+    liveData: createLiveData({ request: async path => {
+      if (path.includes("messaging_conversations_list?")) return summary();
+      throw new Error(path);
+    } }),
+    requireTenantSession: async () => session, authorizeAccount: () => {}, config: CONFIG, now: () => NOW,
   });
-  await assert.rejects(run(foreign, `licenseId=${LICENSE}`), { code: "LICENSE_OWNER_UNVERIFIED", status: 403 });
+  const q = "conversationId=thread-1";
+  await assert.rejects(run(build(() => []), q), { code: "ULO_REPLY_CONVERSATION_NOT_FOUND", status: 404 });
+  await assert.rejects(run(build(() => [{ id: "thread-1", unoUserId: "uno-1" }]), q), { code: "GROK_LICENSE_METRICS_LICENSE_UNRESOLVED", status: 404 });
+  // Ambiguous, mismatched or foreign-subject data still fails closed.
+  await assert.rejects(run(build(() => [{ id: "thread-1", licenseId: "a", unoUserId: "uno-1" }, { id: "thread-1", licenseId: "b", unoUserId: "uno-1" }]), q), { code: "MESSAGING_LICENSE_UNVERIFIED", status: 503 });
+  await assert.rejects(run(build(() => [{ id: "other", licenseId: "a", unoUserId: "uno-1" }]), q), { code: "MESSAGING_CONVERSATION_MISMATCH", status: 502 });
+  await assert.rejects(run(build(() => [{ id: "thread-1", licenseId: "a", unoUserId: "someone" }]), q), { code: "UPSTREAM_SUBJECT_MISMATCH", status: 401 });
+});
+
+test("the real adapter is the single wallet check, and inventory failures map to 502 over HTTP", async () => {
+  const fixtureRows = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url), "utf8")).licenses.list;
+  const owned = { ...fixtureRows[0], id: LICENSE, ownerWalletAddress: "0xABC", isBound: true, isLeased: true };
+  let mode = "ok";
+  const live = createLiveData({ request: async path => {
+    if (path.includes("statistics")) return [];
+    if (mode === "timeout") throw new ProviderError("PROVIDER_TIMEOUT", 504);
+    if (mode === "refused") throw new ProviderError("UNETWORK_ORIGIN_NOT_ALLOWED", 403);
+    if (mode === "foreign") return [{ ...owned, ownerWalletAddress: "0xdef" }];
+    return [owned];
+  } });
+  const session = { tenantId: TENANT, subjectId: "uno-1", walletAddress: "0xabc", accessToken: "t" };
+  const metrics = createGrokLicenseMetrics({ liveData: live, requireTenantSession: async () => session, authorizeAccount: () => {}, config: CONFIG, now: () => NOW });
+  const go = () => run(metrics, `licenseId=${LICENSE}&fresh=1`);
+  assert.equal((await go()).items[0].status.bound, true);
+  mode = "foreign";
+  await assert.rejects(go(), { code: "UPSTREAM_SUBJECT_MISMATCH", status: 401 });
+  for (mode of ["timeout", "refused"]) await assert.rejects(go(), { code: "GROK_LICENSE_METRICS_INVENTORY_UNAVAILABLE", status: 502 });
+  // Auth and rate-limit statuses keep their own meaning.
+  const passthrough = error => createGrokLicenseMetrics({ liveData: { readAuthenticatedSource: async () => { throw error; }, readLicenseDailyHistory: async () => [] }, requireTenantSession: async () => session, authorizeAccount: () => {}, config: CONFIG, now: () => NOW });
+  await assert.rejects(run(passthrough(new ProviderError("X", 429)), `licenseId=${LICENSE}`), { status: 429 });
+  await assert.rejects(run(passthrough(new ProviderError("X", 401)), `licenseId=${LICENSE}`), { status: 401 });
+  await assert.rejects(run(passthrough(new ProviderError("X", 504)), `licenseId=${LICENSE}`), { code: "GROK_LICENSE_METRICS_INVENTORY_UNAVAILABLE", status: 502 });
 });
