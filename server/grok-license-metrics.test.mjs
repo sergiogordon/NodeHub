@@ -363,7 +363,10 @@ test("a signed 200 over the real BFF handler and a real wallet session carries C
   const tenantId = (await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind("uno-one").first()).id;
   handler = createBffRequestHandler({ env: { ...baseEnv, NODEHUB_GROK_BOT_HMAC_SECRET: SECRET, NODEHUB_GROK_BROADCAST_TENANT_ID: tenantId, NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: tenantId }, upstreamFetch });
   const path = `${GROK_LICENSE_METRICS_ROUTE}?tenantId=${tenantId}&licenseId=${LICENSE}&days=1`;
-  const timestamp = Date.now();
+  // Every signed request gets a distinct timestamp (replay identity), kept inside the accepted window.
+  let lastTs = Date.now() - 1000;
+  const nextTs = () => (lastTs += 1);
+  const timestamp = nextTs();
   const signed = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers: {
     host: "localhost:8787",
     "x-grok-timestamp": String(timestamp),
@@ -378,7 +381,7 @@ test("a signed 200 over the real BFF handler and a real wallet session carries C
   // Inventory failures through the signed BFF mapping: 401/429 keep their meaning, refusals and timeouts become 502.
   const signedGet = async query => {
     const failPath = `${GROK_LICENSE_METRICS_ROUTE}?tenantId=${tenantId}&licenseId=${LICENSE}&days=1&fresh=1${query}`;
-    const ts = Date.now();
+    const ts = nextTs();
     const response = await runNodeHandler(handler, new Request(`http://localhost:8787${failPath}`, { headers: {
       host: "localhost:8787",
       "x-grok-timestamp": String(ts),
@@ -393,8 +396,11 @@ test("a signed 200 over the real BFF handler and a real wallet session carries C
   }
   for (const [mode, result] of failures) {
     assert.equal(result.cacheControl, "no-store", mode);
-    if (mode === "401") assert.equal(result.status, 401, JSON.stringify(result.body));
-    else if (mode === "429") assert.equal(result.status, 429, JSON.stringify(result.body));
+    if (mode === "401" || mode === "429") {
+      assert.equal(result.status, Number(mode), JSON.stringify(result.body));
+      // Provider 401/429 keep the provider code, which differs from a BFF authentication failure.
+      assert.equal(result.body.error?.code, `PROVIDER_HTTP_${mode}`, JSON.stringify(result.body));
+    }
     else {
       assert.equal(result.status, 502, `${mode}: ${JSON.stringify(result.body)}`);
       assert.equal(result.body.error?.code ?? result.body.code, "GROK_LICENSE_METRICS_INVENTORY_UNAVAILABLE", `${mode}: ${JSON.stringify(result.body)}`);
