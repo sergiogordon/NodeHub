@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { createBffRequestHandler } from "./bff.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { ProviderError } from "./provider-http.mjs";
@@ -325,4 +326,47 @@ test("the real adapter is the single wallet check, and inventory failures map to
   await assert.rejects(run(passthrough(new ProviderError("X", 429)), `licenseId=${LICENSE}`), { status: 429 });
   await assert.rejects(run(passthrough(new ProviderError("X", 401)), `licenseId=${LICENSE}`), { status: 401 });
   await assert.rejects(run(passthrough(new ProviderError("X", 504)), `licenseId=${LICENSE}`), { code: "GROK_LICENSE_METRICS_INVENTORY_UNAVAILABLE", status: 502 });
+});
+
+test("a signed 200 over the real BFF handler and a real wallet session carries Cache-Control: no-store", async t => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const origin = "http://localhost:5173";
+  const db = createSqliteD1();
+  // Migration 0047 is never applied, even to this in-memory fixture.
+  db.exec(readMigrations().filter(migration => !migration.name.startsWith("0047")).map(migration => migration.sql).join("\n"));
+  t.after(() => db.close());
+  const today = new Date().toISOString().slice(0, 10);
+  const upstreamFetch = async url => {
+    const { pathname } = new URL(url);
+    if (pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
+    if (pathname === "/auth/v1/user") { const sub = `web3:ethereum:${account.address.toLowerCase()}`; return Response.json({ id: "uno-one", identities: [{ id: sub, user_id: "uno-one", provider: "web3", identity_data: { sub } }] }); }
+    if (pathname.endsWith("licenses_get_licenses")) return Response.json([{ id: LICENSE, alias: "rig", ownerWalletAddress: account.address, isBound: true, isLeased: true, validationLastSuccessAt: "2026-11-27T08:30:00.000Z" }]);
+    if (pathname.endsWith("statistics_license_daily")) return Response.json([{ date: today, uptime: 0.9, sumMicros: -17, allocationCount: 1, buckets: ["license_owner"] }]);
+    throw new Error(`Unexpected network destination: ${pathname}`);
+  };
+  const baseEnv = { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db };
+  let handler = createBffRequestHandler({ env: baseEnv, upstreamFetch });
+  let cookie = "";
+  const post = async (path, body) => {
+    const response = await runNodeHandler(handler, new Request(origin + path, { method: "POST", headers: { origin, cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    if (response.headers.getSetCookie().length) cookie = response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+    return { status: response.status, body: await response.json() };
+  };
+  const challenge = await post("/api/auth/challenge", { address: account.address, chainId: 1 });
+  assert.equal(challenge.status, 200);
+  assert.equal((await post("/api/auth/verify", { message: challenge.body.message, signature: await account.signMessage({ message: challenge.body.message }) })).status, 200);
+  const tenantId = (await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind("uno-one").first()).id;
+  handler = createBffRequestHandler({ env: { ...baseEnv, NODEHUB_GROK_BOT_HMAC_SECRET: SECRET, NODEHUB_GROK_BROADCAST_TENANT_ID: tenantId, NODEHUB_ULO_REPLY_HMAC_TENANT_IDS: tenantId }, upstreamFetch });
+  const path = `${GROK_LICENSE_METRICS_ROUTE}?tenantId=${tenantId}&licenseId=${LICENSE}&days=1`;
+  const timestamp = Date.now();
+  const signed = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers: {
+    host: "localhost:8787",
+    "x-grok-timestamp": String(timestamp),
+    "x-grok-signature": signGrokBotRequest({ secret: SECRET, timestamp, method: "GET", path, rawBody: "" }),
+  } }));
+  const body = await signed.json();
+  assert.equal(signed.status, 200, JSON.stringify(body));
+  assert.equal(signed.headers.get("cache-control"), "no-store");
+  assert.equal(body.items[0].license_id, LICENSE);
+  assert.equal(body.items[0].daily[0].earnings_micros, "-17");
 });
