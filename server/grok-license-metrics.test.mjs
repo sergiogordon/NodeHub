@@ -20,13 +20,17 @@ function day(offset) {
   return new Date(NOW - offset * 86_400_000).toISOString().slice(0, 10);
 }
 
-function fixture({ history, queue = {}, conversations = {}, clock = { now: NOW }, config = CONFIG } = {}) {
+function fixture({ history, queue = {}, conversations = {}, clock = { now: NOW }, config = CONFIG, listRow = {}, listError = null, historyDelay = 0 } = {}) {
   const calls = [];
   const liveData = {
     async readAuthenticatedSource(_session, source, _pagination, extra) {
       calls.push(source);
       if (source === "licenses.ids") return [{ id: LICENSE, alias: "rig", isBound: true, isLeased: true }, { id: "0xother", alias: null, isBound: false, isLeased: false }];
-      if (source === "licenses.list") return [{ id: extra.licenseId, leaseFrom: "2026-01-01T00:00:00.000Z", leaseTo: null, validationLastSuccessAt: "2026-11-27T08:30:00.000Z", leaseId: "SYNTHLEASECODE" }];
+      if (source === "licenses.list") {
+        if (listError) throw listError;
+        if (extra.licenseId !== LICENSE) return [];
+        return [{ id: extra.licenseId, alias: "rig", isBound: true, isLeased: true, leaseFrom: "2026-01-01T00:00:00.000Z", leaseTo: null, validationLastSuccessAt: "2026-11-27T08:30:00.000Z", leaseId: "SYNTHLEASECODE", ...listRow }];
+      }
       if (source === "messaging.conversations") {
         const row = conversations[extra.bindingConversationId];
         return row ? [row] : [];
@@ -35,6 +39,7 @@ function fixture({ history, queue = {}, conversations = {}, clock = { now: NOW }
     },
     async readLicenseDailyHistory(_session, { licenseId, startDate, endDate, verifiedMembership }) {
       calls.push("statistics.license-daily");
+      if (historyDelay) await new Promise(resolve => setTimeout(resolve, historyDelay));
       assert.ok(verifiedMembership.some(row => row.id === licenseId));
       assert.equal(endDate, day(0));
       assert.equal(startDate, day(29));
@@ -78,8 +83,8 @@ test("returns 7d/30d uptime, daily series, check-in, status and earnings for one
   assert.equal(item.daily.at(-2).earnings_micros, "2000000");
   assert.equal(out.window.days, 7);
   assert.equal(JSON.stringify(out).includes("SYNTHLEASECODE"), false);
-  // One identity read, one inventory row, one history read.
-  assert.deepEqual(calls.sort(), ["licenses.ids", "licenses.list", "statistics.license-daily"]);
+  // Hot path: the point row and the history read only; no account-wide id list.
+  assert.deepEqual(calls.sort(), ["licenses.list", "statistics.license-daily"]);
 });
 
 test("no data yields null uptime, not zero", async () => {
@@ -165,10 +170,72 @@ test("route is registered read-only and signed requests are enforced", async t =
     "x-grok-signature": signGrokBotRequest({ secret: SECRET, timestamp, method: "GET", path, rawBody: "" }),
   };
   const first = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers }));
+  // HMAC-signed, per-license ops data: never stored by shared caches.
+  assert.equal(first.headers.get("cache-control"), "no-store");
   assert.doesNotMatch((await first.json()).error?.code ?? "", /^ULO_REPLY_GROK_/);
   const replay = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers }));
   assert.equal(replay.status, 409);
   const unknown = await runNodeHandler(handler, new Request(`http://localhost:8787${path}&wallet=1`, { headers }));
   assert.equal(unknown.status, 400);
   assert.equal(upstream.length, 0);
+});
+
+test("falls back to licenses.ids only when the point row omits a bound/leased flag", async () => {
+  const { metrics, calls } = fixture({ history: [], listRow: { isBound: undefined, alias: undefined } });
+  const out = await run(metrics, `licenseId=${LICENSE}`);
+  assert.deepEqual(out.items[0].status, { bound: true, leased: true, alias: "rig" });
+  assert.deepEqual(calls.sort(), ["licenses.ids", "licenses.list", "statistics.license-daily"]);
+  const both = fixture({ history: [], listRow: { isBound: false, isLeased: false, alias: "row-alias" } });
+  const item = (await run(both.metrics, `licenseId=${LICENSE}`)).items[0];
+  assert.deepEqual(item.status, { bound: false, leased: false, alias: "row-alias" });
+  assert.equal(both.calls.includes("licenses.ids"), false);
+});
+
+test("point read and history read overlap, and ownership is checked once from the point row", async () => {
+  let active = 0, peak = 0;
+  const liveData = {
+    async readAuthenticatedSource(_s, source, _p, extra) {
+      assert.equal(source, "licenses.list");
+      active += 1; peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      active -= 1;
+      return [{ id: extra.licenseId, isBound: true, isLeased: true }];
+    },
+    async readLicenseDailyHistory() {
+      active += 1; peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      active -= 1;
+      return [];
+    },
+  };
+  const metrics = createGrokLicenseMetrics({ liveData, requireTenantSession: async tenantId => ({ tenantId }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW });
+  await run(metrics, `licenseId=${LICENSE}`);
+  assert.equal(peak, 2);
+});
+
+test("licenses.list failures and ownership problems surface instead of becoming null check-ins", async () => {
+  for (const [error, expected] of [
+    [Object.assign(new Error("boom"), { code: "PROVIDER_UNAVAILABLE", status: 502 }), { status: 502 }],
+    [Object.assign(new Error("auth"), { code: "UPSTREAM_AUTH", status: 401 }), { status: 401 }],
+    [Object.assign(new Error("rate"), { code: "RATE", status: 429 }), { status: 429 }],
+  ]) {
+    const { metrics } = fixture({ history: [], listError: error });
+    await assert.rejects(run(metrics, `licenseId=${LICENSE}`), expected);
+  }
+  // Unowned or unknown license: not found, even though the history read ran.
+  const { metrics, calls } = fixture({ history: [row(0, 1)] });
+  await assert.rejects(run(metrics, "licenseId=0xnotmine"), { code: "LICENSE_NOT_AVAILABLE", status: 404 });
+  assert.equal(calls.includes("licenses.ids"), false);
+  // A history failure is also surfaced, never partial data.
+  const broken = createGrokLicenseMetrics({
+    liveData: { readAuthenticatedSource: async () => [{ id: LICENSE, isBound: true, isLeased: true }], readLicenseDailyHistory: async () => { throw Object.assign(new Error("h"), { code: "PROVIDER_UNAVAILABLE", status: 502 }); } },
+    requireTenantSession: async tenantId => ({ tenantId }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW,
+  });
+  await assert.rejects(run(broken, `licenseId=${LICENSE}`), { status: 502 });
+  // A row owned by a different wallet is refused when the session has a wallet.
+  const foreign = createGrokLicenseMetrics({
+    liveData: { readAuthenticatedSource: async () => [{ id: LICENSE, ownerWalletAddress: "0xAAA", isBound: true, isLeased: true }], readLicenseDailyHistory: async () => [] },
+    requireTenantSession: async tenantId => ({ tenantId, walletAddress: "0xbbb" }), authorizeAccount: () => {}, config: CONFIG, now: () => NOW,
+  });
+  await assert.rejects(run(foreign, `licenseId=${LICENSE}`), { code: "LICENSE_OWNER_UNVERIFIED", status: 403 });
 });

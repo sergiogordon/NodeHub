@@ -8,9 +8,9 @@ import { ProviderError } from "./provider-http.mjs";
  * BFF verifies `x-grok-timestamp`/`x-grok-signature` and claims the signature
  * before this module runs, and this module refuses every tenant except
  * `grokBroadcastGlobalConfig`'s `allowedTenantId`. Reads only, through the
- * tenant session: `licenses.ids` (membership, bound/leased), `licenses.list`
- * (last check-in), `statistics.license-daily` (one request for one license,
- * 30 UTC days). A queueId resolves through a read of the reply queue row; a
+ * tenant session: `licenses.list` with the licenseId (ownership, bound/leased,
+ * last check-in; `licenses.ids` only when that row omits a flag) in parallel
+ * with `statistics.license-daily` (one license, 30 UTC days). A queueId resolves through a read of the reply queue row; a
  * conversationId resolves through the provider's conversation summary.
  * Nothing is written.
  */
@@ -150,18 +150,32 @@ export function createGrokLicenseMetrics({
 
     const endDate = utcDate(nowMs);
     const startDate = utcDate(nowMs - (GROK_LICENSE_METRICS_WINDOW_DAYS - 1) * DAY);
-    const identities = await liveData.readAuthenticatedSource(session, "licenses.ids");
-    if (!Array.isArray(identities)) throw new ProviderError("PROVIDER_SCHEMA_INVALID", 502);
-    const identity = identities.find(candidate => candidate?.id === licenseId);
-    if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
-    const [rows, history] = await Promise.all([
-      liveData.readAuthenticatedSource(session, "licenses.list", undefined, { licenseId }).catch(error => {
-        if (error?.status === 401 || error?.status === 429) throw error;
-        return null;
-      }),
-      liveData.readLicenseDailyHistory(session, { licenseId, startDate, endDate, verifiedMembership: identities }),
+    // The point read is the ownership proof (readSource rejects a row whose
+    // ownerWalletAddress is not the session wallet) and carries the flags. The
+    // history read starts in parallel with a placeholder membership, so its
+    // result is used only after the point read has verified ownership below.
+    const [rowResult, historyResult] = await Promise.allSettled([
+      liveData.readAuthenticatedSource(session, "licenses.list", undefined, { licenseId }),
+      liveData.readLicenseDailyHistory(session, { licenseId, startDate, endDate, verifiedMembership: [{ id: licenseId }] }),
     ]);
-    const row = Array.isArray(rows) && rows.length === 1 && rows[0]?.id === licenseId ? rows[0] : null;
+    // Ownership failures win over history failures; nothing is swallowed.
+    if (rowResult.status === "rejected") throw rowResult.reason;
+    const rows = rowResult.value;
+    if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== licenseId) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    const row = rows[0];
+    const sessionWallet = typeof session?.walletAddress === "string" ? session.walletAddress.toLowerCase() : null;
+    if (sessionWallet !== null && (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== sessionWallet)) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
+    if (historyResult.status === "rejected") throw historyResult.reason;
+    const history = historyResult.value;
+    // Captured list rows may omit the bound/leased flags: only then fall back
+    // to the account-wide id list, matched by exact license id.
+    let identity = null;
+    if (typeof row.isBound !== "boolean" || typeof row.isLeased !== "boolean") {
+      const identities = await liveData.readAuthenticatedSource(session, "licenses.ids");
+      if (!Array.isArray(identities)) throw new ProviderError("PROVIDER_SCHEMA_INVALID", 502);
+      identity = identities.find(candidate => candidate?.id === licenseId) ?? null;
+    }
+    const flag = key => (typeof row[key] === "boolean" ? row[key] : typeof identity?.[key] === "boolean" ? identity[key] : null);
     const checkinRaw = nullableString(row?.validationLastSuccessAt);
     const checkinMs = checkinRaw === null ? NaN : Date.parse(checkinRaw);
     const daily = buildMetricsDaily(history, { endDate });
@@ -170,13 +184,13 @@ export function createGrokLicenseMetrics({
       read_at: new Date(nowMs).toISOString(),
       license_id: licenseId,
       status: {
-        bound: typeof identity.isBound === "boolean" ? identity.isBound : null,
-        leased: typeof identity.isLeased === "boolean" ? identity.isLeased : null,
-        alias: nullableString(identity.alias),
+        bound: flag("isBound"),
+        leased: flag("isLeased"),
+        alias: nullableString(row.alias) ?? nullableString(identity?.alias),
       },
       lease_start: nullableString(row?.leaseFrom),
       lease_end: nullableString(row?.leaseTo),
-      last_checkin: { at: Number.isFinite(checkinMs) ? new Date(checkinMs).toISOString() : null, source: CHECKIN_SOURCE, inventory_row_available: row !== null },
+      last_checkin: { at: Number.isFinite(checkinMs) ? new Date(checkinMs).toISOString() : null, source: CHECKIN_SOURCE, inventory_row_available: true },
       last_positive_uptime_date: lastPositive?.date ?? null,
       daily,
     };
