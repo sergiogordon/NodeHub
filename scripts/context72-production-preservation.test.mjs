@@ -207,7 +207,7 @@ assert.equal(uloReplyAuditCorrelation.productionDeploymentVerified,false);
 assert.equal(uloReplyAuditCorrelation.productionMigrationApplied,false);
 const grokLicenseMetrics=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-license-metrics-delta.json',import.meta.url)));
 assert.equal(grokLicenseMetrics.baselineSource,'d03f7a2a638babae370a987fbcb353339e644614');
-assert.deepEqual(grokLicenseMetrics.allowedPaths,['server/bff.mjs','server/grok-license-metrics.mjs','server/route-registry.mjs']);
+assert.deepEqual(grokLicenseMetrics.allowedPaths,['server/bff.mjs','server/grok-license-metrics.mjs','server/live-data.mjs','server/route-registry.mjs']);
 assert.deepEqual(grokLicenseMetrics.addedRuntimeFiles,['server/grok-license-metrics.mjs']);
 assert.deepEqual(grokLicenseMetrics.addedMigrations,[]);
 assert.equal(grokLicenseMetrics.productionPackageSeal,false);

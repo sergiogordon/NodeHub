@@ -31,8 +31,23 @@ function utcDate(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+// Inventory read failures are one contract: auth (401) and rate limit (429)
+// pass through, everything else is a 502 that names the inventory read.
+function inventoryError(error) {
+  const status = error?.status;
+  if ((status === 401 || status === 429 || status === 404) && typeof error?.code === "string") return error;
+  return new ProviderError("GROK_LICENSE_METRICS_INVENTORY_UNAVAILABLE", 502);
+}
+
 function nullableString(value) {
   return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+// Micros are signed: the provider schema accepts a safe integer or a signed
+// integer string, and a negative adjustment must not be flattened to zero.
+function microsString(value) {
+  if (typeof value === "number") return Number.isSafeInteger(value) ? String(value) : "0";
+  return typeof value === "string" && /^-?\d{1,128}$/.test(value) ? BigInt(value).toString() : "0";
 }
 
 const round1 = value => Math.round(value * 1000) / 10;
@@ -67,7 +82,7 @@ export function buildMetricsDaily(rows, { endDate }) {
       uptime,
       uptime_pct: uptime === null ? null : round1(uptime),
       state: uptime === null ? "unknown" : uptime > 0 ? "positive" : "zero",
-      earnings_micros: /^\d+$/.test(String(row?.amountMicros ?? "")) ? String(row.amountMicros) : "0",
+      earnings_micros: microsString(row?.amountMicros),
       observed: row !== undefined,
     });
   }
@@ -135,7 +150,7 @@ export function createGrokLicenseMetrics({
       return item.licenseId;
     }
     // Bound to this subject by the provider read itself, as the reply path does.
-    const rows = await liveData.readAuthenticatedSource(session, "messaging.conversations", undefined, { bindingConversationId: value });
+    const rows = await liveData.readAuthenticatedSource(session, "messaging.conversations", undefined, { bindingConversationId: value, bindingLookup: true });
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row || row.id !== value) throw new ProviderError("ULO_REPLY_CONVERSATION_NOT_FOUND", 404);
     if (row.unoUserId !== undefined && session?.subjectId !== undefined && row.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
@@ -146,9 +161,10 @@ export function createGrokLicenseMetrics({
   async function readLicense(session, tenantId, licenseId, { fresh, nowMs }) {
     const cacheKey = `${tenantId}\u0000${licenseId}`;
     const hit = cache.get(cacheKey);
-    if (!fresh && hit && nowMs - hit.at < cacheTtlMs) return { ...hit.value, cached: true };
-
     const endDate = utcDate(nowMs);
+    // A hit must be for the current UTC day, or the window end would be stale.
+    if (!fresh && hit && hit.endDate === endDate && nowMs - hit.at < cacheTtlMs) return { ...hit.value, cached: true };
+
     const startDate = utcDate(nowMs - (GROK_LICENSE_METRICS_WINDOW_DAYS - 1) * DAY);
     // The point read is the ownership proof (readSource rejects a row whose
     // ownerWalletAddress is not the session wallet) and carries the flags. The
@@ -159,19 +175,17 @@ export function createGrokLicenseMetrics({
       liveData.readLicenseDailyHistory(session, { licenseId, startDate, endDate, verifiedMembership: [{ id: licenseId }] }),
     ]);
     // Ownership failures win over history failures; nothing is swallowed.
-    if (rowResult.status === "rejected") throw rowResult.reason;
+    if (rowResult.status === "rejected") throw inventoryError(rowResult.reason);
     const rows = rowResult.value;
     if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== licenseId) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
     const row = rows[0];
-    const sessionWallet = typeof session?.walletAddress === "string" ? session.walletAddress.toLowerCase() : null;
-    if (sessionWallet !== null && (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== sessionWallet)) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
     if (historyResult.status === "rejected") throw historyResult.reason;
     const history = historyResult.value;
     // Captured list rows may omit the bound/leased flags: only then fall back
     // to the account-wide id list, matched by exact license id.
     let identity = null;
     if (typeof row.isBound !== "boolean" || typeof row.isLeased !== "boolean") {
-      const identities = await liveData.readAuthenticatedSource(session, "licenses.ids");
+      const identities = await liveData.readAuthenticatedSource(session, "licenses.ids").catch(error => { throw inventoryError(error); });
       if (!Array.isArray(identities)) throw new ProviderError("PROVIDER_SCHEMA_INVALID", 502);
       identity = identities.find(candidate => candidate?.id === licenseId) ?? null;
     }
@@ -195,7 +209,7 @@ export function createGrokLicenseMetrics({
       daily,
     };
     if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
-    cache.set(cacheKey, { at: nowMs, value });
+    cache.set(cacheKey, { at: nowMs, endDate, value });
     return { ...value, cached: false };
   }
 

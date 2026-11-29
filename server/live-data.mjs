@@ -167,6 +167,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     // The filter is not a client-supplied license: the provider must publish
     // the license, and the row is accepted only when its subject matches.
     let bindingConversationId = null;
+    const bindingLookup = history?.bindingLookup === true;
     if (id === "messaging.conversations" && history && Object.hasOwn(history, "bindingConversationId")) {
       bindingConversationId = history.bindingConversationId;
       if (typeof bindingConversationId !== "string" || !MESSAGING_ID.test(bindingConversationId)) throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
@@ -218,10 +219,15 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       // Zero or two rows cannot prove a unique license. A row that omits the
       // subject or the license is not a match. A different conversation id is
       // a provider mismatch, not an unverified license.
+      // A read-only lookup caller (`bindingLookup`) gets a plain 404 for a
+      // conversation the provider does not return; ambiguous or malformed
+      // data still fails closed as unverified.
+      if (bindingLookup && Array.isArray(data) && data.length === 0) throw new ProviderError("ULO_REPLY_CONVERSATION_NOT_FOUND", 404);
       if (!Array.isArray(data) || data.length !== 1) throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
       const row = data[0];
       if (row?.id !== bindingConversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
       if (typeof row.unoUserId !== "string" || !row.unoUserId || row.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      if (bindingLookup && (row.licenseId === undefined || row.licenseId === null || row.licenseId === "")) throw new ProviderError("GROK_LICENSE_METRICS_LICENSE_UNRESOLVED", 404);
       if (typeof row.licenseId !== "string" || !MESSAGING_ID.test(row.licenseId)) throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
     }
     return data;

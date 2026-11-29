@@ -90,13 +90,21 @@ D1/store read, `conversationId` one provider read. The history read starts befor
 ownership is confirmed; its result is used only after the point row has proven
 ownership, and an unowned license returns 404 with no data.
 
-A failed `licenses.list` or history read is an error response (provider status,
-e.g. 502, 401, 429), never a silent `last_checkin: null`. `inventory_row_available`
+A failed `licenses.list` read is an error response, never a silent
+`last_checkin: null`: `401` and `429` keep their meaning, a missing license is `404`,
+and every other inventory failure (timeout, provider refusal, bad schema) is
+`502 GROK_LICENSE_METRICS_INVENTORY_UNAVAILABLE`. A failed history read passes the
+provider status through. The wallet-ownership check lives only in the provider
+adapter (`UPSTREAM_SUBJECT_MISMATCH` 401); this module adds only the exact
+license-id match. `inventory_row_available`
 is therefore always `true` on success.
 
 The provider-read result is cached per tenant+license for 60 s per server
 instance (best effort; serverless instances don't share it), so repeated calls
-with different `days` are free. `fresh=1` bypasses it. There is no pagination or
+with different `days` are free. `fresh=1` bypasses it. A cached entry is used only
+while the UTC date still equals the date it was built for, so the window never
+ends on yesterday after midnight UTC. Earnings micros are signed: negative
+daily values and totals are reported as-is, never as zero. There is no pagination or
 retry loop.
 
 The response carries `Cache-Control: no-store`: it is per-license ops data on a
