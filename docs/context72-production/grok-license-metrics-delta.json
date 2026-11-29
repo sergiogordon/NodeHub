@@ -1,0 +1,59 @@
+{
+  "baselineSource": "d03f7a2a638babae370a987fbcb353339e644614",
+  "purpose": "Signed read-only Grok automation per-license recent uptime and earnings metrics route.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/grok-license-metrics.mjs",
+    "server/live-data.mjs",
+    "server/route-registry.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/grok-license-metrics.mjs"
+  ],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "b967f4807ab15b172157e51f1ddea5b9ae48ebb21e020db4f22219891e069783",
+        "after": "2a7299deca94f3160a4fe400fa52d007c83e4855ac1fa9ec95f1475646a9dd18"
+      },
+      "server/grok-license-metrics.mjs": {
+        "before": null,
+        "after": "08514e1ef7819d73433d712ce6e9541cb6a0e81d2195a48569394b7332e41604"
+      },
+      "server/live-data.mjs": {
+        "before": "24657ea2110241bd789de8e0f6f9fda713c54a93367eca07e2eb2c84d151df24",
+        "after": "e2b47dd3a7289184899ee0ba0091a89779d00e88b1e354171895d8f686ddf4e8"
+      },
+      "server/route-registry.mjs": {
+        "before": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146",
+        "after": "ec0ad9fe585f2f16c8e180a7003656aa53bf6f9097e346d23639962e76e95d11"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "24657ea2110241bd789de8e0f6f9fda713c54a93367eca07e2eb2c84d151df24",
+        "after": "e2b47dd3a7289184899ee0ba0091a89779d00e88b1e354171895d8f686ddf4e8"
+      },
+      "server/route-registry.mjs": {
+        "before": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146",
+        "after": "ec0ad9fe585f2f16c8e180a7003656aa53bf6f9097e346d23639962e76e95d11"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146",
+        "after": "ec0ad9fe585f2f16c8e180a7003656aa53bf6f9097e346d23639962e76e95d11"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "e8d8e766fa43c218175616f848ae3a9bf3d157b6c8ff195aeac54779da6aa146",
+        "after": "ec0ad9fe585f2f16c8e180a7003656aa53bf6f9097e346d23639962e76e95d11"
+      }
+    }
+  }
+}

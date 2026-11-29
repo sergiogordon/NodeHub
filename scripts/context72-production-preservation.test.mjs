@@ -205,6 +205,14 @@ assert.deepEqual(uloReplyAuditCorrelation.addedMigrations,[]);
 assert.equal(uloReplyAuditCorrelation.productionPackageSeal,false);
 assert.equal(uloReplyAuditCorrelation.productionDeploymentVerified,false);
 assert.equal(uloReplyAuditCorrelation.productionMigrationApplied,false);
+const grokLicenseMetrics=JSON.parse(readFileSync(new URL('../docs/context72-production/grok-license-metrics-delta.json',import.meta.url)));
+assert.equal(grokLicenseMetrics.baselineSource,'d03f7a2a638babae370a987fbcb353339e644614');
+assert.deepEqual(grokLicenseMetrics.allowedPaths,['server/bff.mjs','server/grok-license-metrics.mjs','server/live-data.mjs','server/route-registry.mjs']);
+assert.deepEqual(grokLicenseMetrics.addedRuntimeFiles,['server/grok-license-metrics.mjs']);
+assert.deepEqual(grokLicenseMetrics.addedMigrations,[]);
+assert.equal(grokLicenseMetrics.productionPackageSeal,false);
+assert.equal(grokLicenseMetrics.productionDeploymentVerified,false);
+assert.equal(grokLicenseMetrics.productionMigrationApplied,false);
 assert.equal(originProxy.baselineSource,'83db5e28f30f8b2db018de15e406cd98f7414b7e');
 assert.deepEqual(originProxy.allowedPaths,['server/runtime/cloudflare-runtime.mjs','server/runtime/origin-proxy.mjs']);
 assert.deepEqual(originProxy.addedRuntimeFiles,['server/runtime/origin-proxy.mjs']);
@@ -1085,7 +1093,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   const candidate=localGraph(root,entry);
-  const beforeUloReplyAuditCorrelation=revertGraph({...candidate},uloReplyAuditCorrelation.graphs[entry]);
+  const beforeGrokLicenseMetrics=revertGraph({...candidate},grokLicenseMetrics.graphs[entry]);
+  const beforeUloReplyAuditCorrelation=revertGraph({...beforeGrokLicenseMetrics},uloReplyAuditCorrelation.graphs[entry]);
   const beforeAutomationReliability=revertGraph({...beforeUloReplyAuditCorrelation},automationReliability.graphs[entry]);
   const beforeWalletWriteChurn=revertGraph({...beforeAutomationReliability},walletWriteChurn.graphs[entry]);
   const beforeEarlyMatchWriteChurn=revertGraph({...beforeWalletWriteChurn},earlyMatchWriteChurn.graphs[entry]);
@@ -1244,7 +1253,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(uloReplyAuditCorrelation.graphs[entry]??{})) {
    assert.ok(uloReplyAuditCorrelation.allowedPaths.includes(path),'the audit correlation ID stays within the audit log and ULO reply automation');
    assert.equal(expected[path]??null,change.before,'the audit correlation ID starts from the pinned source graph');
-   assert.equal(candidate[path]??null,change.after,'the audit correlation ID binds exact candidate bytes');
+   assert.equal(beforeGrokLicenseMetrics[path]??null,change.after,'the audit correlation ID binds exact candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(grokLicenseMetrics.graphs[entry]??{})) {
+   assert.ok(grokLicenseMetrics.allowedPaths.includes(path),'the license metrics route stays within the BFF, its module and the route registry');
+   assert.equal(expected[path]??null,change.before,'the license metrics route starts from the pinned source graph');
+   assert.equal(candidate[path]??null,change.after,'the license metrics route binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);
