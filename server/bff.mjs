@@ -129,6 +129,7 @@ import {
   GROK_STALE_REPORT_ROUTE,
   staleReportQueryShapeValid,
 } from "./grok-stale-lease-report.mjs";
+import { createGrokLicenseMetrics, GROK_LICENSE_METRICS_ROUTE, licenseMetricsQueryShapeValid } from "./grok-license-metrics.mjs";
 import {
   bulkStaleReportCsv,
   createGrokBulkStaleLeaseReport,
@@ -2485,6 +2486,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     authorizeAccount,
     config: grokBroadcastConfig,
   });
+  const grokLicenseMetrics = createGrokLicenseMetrics({
+    liveData,
+    requireTenantSession: walletSessions.requireTenantSession,
+    authorizeAccount,
+    config: grokBroadcastConfig,
+    // Read-only queue row lookup, used only to resolve a queueId to its license.
+    getQueueItem: uloReplyStore ? args => uloReplyStore.getQueue(args) : null,
+    now,
+  });
   const grokBulkStaleLeaseReport = createGrokBulkStaleLeaseReport({
     liveData,
     requireTenantSession: walletSessions.requireTenantSession,
@@ -3448,6 +3458,36 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           defaultCode: "GROK_STALE_REPORT_FAILED",
           internalCode: "GROK_STALE_REPORT_INTERNAL",
           logEvent: "grok_stale_report_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === GROK_LICENSE_METRICS_ROUTE) {
+      try {
+        if (req.method !== "GET") {
+          json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+          return;
+        }
+        if (!licenseMetricsQueryShapeValid(url.searchParams)) throw new ProviderError("GROK_LICENSE_METRICS_REQUEST_INVALID", 400);
+        await verifyAndClaimGrokRequest({
+          secret: grokBroadcastConfig.grokSecret,
+          timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+          signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+          method: "GET",
+          path: `${url.pathname}${url.search}`,
+          rawBody: "",
+        });
+        const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
+        const data = await grokLicenseMetrics.metrics({ tenantId, params: url.searchParams });
+        json(res, 200, data, requestId, allowedOrigin);
+      } catch (error) {
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "GROK_LICENSE_METRICS_FAILED",
+          internalCode: "GROK_LICENSE_METRICS_INTERNAL",
+          logEvent: "grok_license_metrics_route_error",
         });
         if (resolved.log) console.error(JSON.stringify(resolved.log));
         json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);

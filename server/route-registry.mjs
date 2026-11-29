@@ -120,6 +120,9 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   // uptime). Same signature, replay claim, and allowed tenant as the audience
   // route. Contract: docs/grok-stale-report.md.
   "/api/automation/grok-licenses/stale-report": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
+  // Read-only single-license recent uptime/earnings (7d/30d, daily, last
+  // check-in). Same signature, replay claim and tenant as the stale report.
+  "/api/automation/grok-licenses/metrics": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
   // Signed bulk stale-lease audit. POST checkpoints the read-only report in D1.
   "/api/automation/grok-licenses/bulk-stale-report": Object.freeze({ method: "POST", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),
   "/api/automation/grok-licenses/bulk-stale-report/status": Object.freeze({ method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false }),

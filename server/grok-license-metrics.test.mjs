@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createBffRequestHandler } from "./bff.mjs";
+import { grokBroadcastGlobalConfig } from "./grok-broadcast-automation.mjs";
+import { createGrokLicenseMetrics, GROK_LICENSE_METRICS_ROUTE } from "./grok-license-metrics.mjs";
+import { NODEHUB_LOCAL_ROUTES } from "./route-registry.mjs";
+import { runNodeHandler } from "./runtime/http-bridge.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
+import { signGrokBotRequest } from "./ulo-reply-hmac.mjs";
+
+// Synthetic fixtures only.
+const TENANT = `acct_${"m".repeat(32)}`;
+const SECRET = `synthetic-${"k".repeat(40)}`;
+const NOW = Date.parse("2026-11-28T12:00:00.000Z");
+const CONFIG = grokBroadcastGlobalConfig({ NODEHUB_GROK_BOT_HMAC_SECRET: SECRET, NODEHUB_GROK_BROADCAST_TENANT_ID: TENANT });
+const LICENSE = "0xlicense01";
+
+function day(offset) {
+  return new Date(NOW - offset * 86_400_000).toISOString().slice(0, 10);
+}
+
+function fixture({ history, queue = {}, conversations = {}, clock = { now: NOW }, config = CONFIG } = {}) {
+  const calls = [];
+  const liveData = {
+    async readAuthenticatedSource(_session, source, _pagination, extra) {
+      calls.push(source);
+      if (source === "licenses.ids") return [{ id: LICENSE, alias: "rig", isBound: true, isLeased: true }, { id: "0xother", alias: null, isBound: false, isLeased: false }];
+      if (source === "licenses.list") return [{ id: extra.licenseId, leaseFrom: "2026-01-01T00:00:00.000Z", leaseTo: null, validationLastSuccessAt: "2026-11-27T08:30:00.000Z", leaseId: "SYNTHLEASECODE" }];
+      if (source === "messaging.conversations") {
+        const row = conversations[extra.bindingConversationId];
+        return row ? [row] : [];
+      }
+      throw new Error(`unexpected source ${source}`);
+    },
+    async readLicenseDailyHistory(_session, { licenseId, startDate, endDate, verifiedMembership }) {
+      calls.push("statistics.license-daily");
+      assert.ok(verifiedMembership.some(row => row.id === licenseId));
+      assert.equal(endDate, day(0));
+      assert.equal(startDate, day(29));
+      return history ?? [];
+    },
+  };
+  const metrics = createGrokLicenseMetrics({
+    liveData,
+    requireTenantSession: async tenantId => ({ tenantId, subjectId: "uno-1" }),
+    authorizeAccount: () => {},
+    config,
+    getQueueItem: async ({ queueId }) => queue[queueId] ?? null,
+    now: () => clock.now,
+  });
+  return { metrics, calls, clock };
+}
+
+const run = (metrics, query) => metrics.metrics({ tenantId: TENANT, params: new URLSearchParams(`tenantId=${TENANT}&${query}`) });
+const row = (offset, uptime, amountMicros = "0") => ({ date: day(offset), uptime, amountMicros, allocationCount: 0, buckets: [] });
+
+test("returns 7d/30d uptime, daily series, check-in, status and earnings for one license", async () => {
+  const history = [row(0, 0.5, "10"), row(1, 1, "2000000"), row(2, 0, "0"), row(3, null, "5"), row(10, 0.2), row(20, 0.8)];
+  const { metrics, calls } = fixture({ history });
+  const out = await run(metrics, `licenseId=${LICENSE}`);
+  assert.equal(out.ok, true);
+  assert.equal(out.as_of, new Date(NOW).toISOString());
+  assert.equal(out.resolved_from, "licenseId");
+  const [item] = out.items;
+  assert.equal(item.license_id, LICENSE);
+  assert.deepEqual(item.status, { bound: true, leased: true, alias: "rig" });
+  assert.equal(item.last_checkin.at, "2026-11-27T08:30:00.000Z");
+  assert.equal(item.last_positive_uptime_date, day(0));
+  // 7d: observed 0.5, 1, 0 -> mean 0.5; the null day and 3 absent days are unknown.
+  assert.deepEqual(item.uptime.d7, { days: 7, uptime_pct: 50, days_observed: 3, days_with_positive_uptime: 2, days_unknown: 4, earnings_micros: "2000015" });
+  // 30d: 0.5, 1, 0, 0.2, 0.8 -> 2.5 / 5.
+  assert.equal(item.uptime.d30.uptime_pct, 50);
+  assert.equal(item.uptime.d30.days_observed, 5);
+  assert.equal(item.daily.length, 7);
+  assert.equal(item.daily.at(-1).date, day(0));
+  assert.equal(item.daily.at(-4).state, "unknown");
+  assert.equal(item.daily.at(-2).earnings_micros, "2000000");
+  assert.equal(out.window.days, 7);
+  assert.equal(JSON.stringify(out).includes("SYNTHLEASECODE"), false);
+  // One identity read, one inventory row, one history read.
+  assert.deepEqual(calls.sort(), ["licenses.ids", "licenses.list", "statistics.license-daily"]);
+});
+
+test("no data yields null uptime, not zero", async () => {
+  const { metrics } = fixture({ history: [] });
+  const out = await run(metrics, `licenseId=${LICENSE}&days=30`);
+  assert.equal(out.items[0].uptime.d7.uptime_pct, null);
+  assert.equal(out.items[0].uptime.d7.days_unknown, 7);
+  assert.equal(out.items[0].last_positive_uptime_date, null);
+  assert.equal(out.items[0].daily.length, 30);
+});
+
+test("short cache serves repeat reads without provider calls; fresh=1 and expiry bypass it", async () => {
+  const { metrics, calls, clock } = fixture({ history: [row(0, 1)] });
+  assert.equal((await run(metrics, `licenseId=${LICENSE}`)).cached, false);
+  const before = calls.length;
+  const second = await run(metrics, `licenseId=${LICENSE}&days=3`);
+  assert.equal(second.cached, true);
+  assert.equal(second.items[0].daily.length, 3);
+  assert.equal(calls.length, before);
+  assert.equal((await run(metrics, `licenseId=${LICENSE}&fresh=1`)).cached, false);
+  clock.now += 61_000;
+  const expired = await run(metrics, `licenseId=${LICENSE}`);
+  assert.equal(expired.cached, false);
+});
+
+test("resolves queueId and conversationId to the license", async () => {
+  const { metrics } = fixture({
+    history: [row(0, 1)],
+    queue: { q1: { queueId: "q1", licenseId: LICENSE }, q2: { queueId: "q2", licenseId: null } },
+    conversations: { c1: { id: "c1", licenseId: LICENSE, unoUserId: "uno-1" }, c2: { id: "c2", licenseId: LICENSE, unoUserId: "someone-else" } },
+  });
+  assert.equal((await run(metrics, "queueId=q1")).items[0].license_id, LICENSE);
+  assert.equal((await run(metrics, "conversationId=c1")).resolved_from, "conversationId");
+  await assert.rejects(run(metrics, "queueId=missing"), { code: "ULO_REPLY_QUEUE_NOT_FOUND", status: 404 });
+  await assert.rejects(run(metrics, "queueId=q2"), { code: "GROK_LICENSE_METRICS_LICENSE_UNRESOLVED", status: 404 });
+  await assert.rejects(run(metrics, "conversationId=nope"), { code: "ULO_REPLY_CONVERSATION_NOT_FOUND", status: 404 });
+  await assert.rejects(run(metrics, "conversationId=c2"), { code: "UPSTREAM_SUBJECT_MISMATCH" });
+});
+
+test("rejects bad selectors, days, flags, other tenants and licenses not on the account", async () => {
+  const { metrics } = fixture({ history: [] });
+  for (const query of ["", `licenseId=${LICENSE}&queueId=q1`, "licenseId=bad%20id", "licenseId="]) {
+    await assert.rejects(run(metrics, query), { code: "GROK_LICENSE_METRICS_SELECTOR_INVALID", status: 400 });
+  }
+  for (const days of ["0", "31", "abc", "-1", "2.5"]) {
+    await assert.rejects(run(metrics, `licenseId=${LICENSE}&days=${days}`), { code: "GROK_LICENSE_METRICS_DAYS_INVALID", status: 400 });
+  }
+  await assert.rejects(run(metrics, `licenseId=${LICENSE}&fresh=2`), { code: "GROK_LICENSE_METRICS_FLAG_INVALID", status: 400 });
+  await assert.rejects(run(metrics, "licenseId=0xnotmine"), { code: "LICENSE_NOT_AVAILABLE", status: 404 });
+  await assert.rejects(metrics.metrics({ tenantId: `acct_${"z".repeat(32)}`, params: new URLSearchParams(`licenseId=${LICENSE}`) }), { code: "GROK_BROADCAST_TENANT_FORBIDDEN", status: 403 });
+});
+
+test("route is registered read-only and signed requests are enforced", async t => {
+  const entry = NODEHUB_LOCAL_ROUTES[GROK_LICENSE_METRICS_ROUTE];
+  assert.deepEqual(entry, { method: "GET", readOnly: true, scope: "grok_hmac", humanApprovalRequired: false });
+
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  t.after(() => db.close());
+  const upstream = [];
+  const handler = createBffRequestHandler({
+    env: {
+      NODE_ENV: "development",
+      BFF_MODE: "live",
+      DB: db,
+      NODEHUB_STORAGE_KEY: "8b".repeat(32),
+      UNETWORK_ALLOWED_ORIGINS: "http://localhost:8787",
+      NODEHUB_GROK_BOT_HMAC_SECRET: SECRET,
+      NODEHUB_GROK_BROADCAST_TENANT_ID: TENANT,
+    },
+    upstreamFetch: async url => { upstream.push(String(url)); return Response.json({}); },
+  });
+  const path = `${GROK_LICENSE_METRICS_ROUTE}?tenantId=${TENANT}&licenseId=${LICENSE}`;
+  const unsigned = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers: { host: "localhost:8787" } }));
+  assert.equal(unsigned.status, 401);
+  const post = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { method: "POST", headers: { host: "localhost:8787" } }));
+  assert.equal(post.status, 405);
+
+  const timestamp = Date.now();
+  const headers = {
+    host: "localhost:8787",
+    "x-grok-timestamp": String(timestamp),
+    "x-grok-signature": signGrokBotRequest({ secret: SECRET, timestamp, method: "GET", path, rawBody: "" }),
+  };
+  const first = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers }));
+  assert.doesNotMatch((await first.json()).error?.code ?? "", /^ULO_REPLY_GROK_/);
+  const replay = await runNodeHandler(handler, new Request(`http://localhost:8787${path}`, { headers }));
+  assert.equal(replay.status, 409);
+  const unknown = await runNodeHandler(handler, new Request(`http://localhost:8787${path}&wallet=1`, { headers }));
+  assert.equal(unknown.status, 400);
+  assert.equal(upstream.length, 0);
+});
