@@ -10,7 +10,7 @@ import { createGrokLicenseMetrics, GROK_LICENSE_METRICS_ROUTE } from "./grok-lic
 import { NODEHUB_LOCAL_ROUTES } from "./route-registry.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
-import { readMigrations } from "./storage/migration-fixtures.mjs";
+import { readMigrationsExcluding } from "./test-fixtures/migrations-excluding.mjs";
 import { signGrokBotRequest } from "./ulo-reply-hmac.mjs";
 
 // Synthetic fixtures only.
@@ -147,7 +147,7 @@ test("route is registered read-only and signed requests are enforced", async t =
 
   const db = createSqliteD1();
   // Migration 0047 is never applied, even to this in-memory fixture.
-  db.exec(readMigrations().filter(migration => !migration.name.startsWith("0047")).map(migration => migration.sql).join("\n"));
+  db.exec(readMigrationsExcluding(["0047"]).map(migration => migration.sql).join("\n"));
   t.after(() => db.close());
   const upstream = [];
   const handler = createBffRequestHandler({
@@ -303,7 +303,7 @@ test("conversation selector returns documented 404s through the real provider ad
   await assert.rejects(run(build(() => [{ id: "thread-1", licenseId: "a", unoUserId: "someone" }]), q), { code: "UPSTREAM_SUBJECT_MISMATCH", status: 401 });
 });
 
-test("the real adapter is the single wallet check, and inventory failures map to 502 over HTTP", async () => {
+test("the real adapter is the single wallet check, and inventory failures map to 502 at the module level", async () => {
   const fixtureRows = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url), "utf8")).licenses.list;
   const owned = { ...fixtureRows[0], id: LICENSE, ownerWalletAddress: "0xABC", isBound: true, isLeased: true };
   let mode = "ok";
@@ -333,13 +333,18 @@ test("a signed 200 over the real BFF handler and a real wallet session carries C
   const origin = "http://localhost:5173";
   const db = createSqliteD1();
   // Migration 0047 is never applied, even to this in-memory fixture.
-  db.exec(readMigrations().filter(migration => !migration.name.startsWith("0047")).map(migration => migration.sql).join("\n"));
+  db.exec(readMigrationsExcluding(["0047"]).map(migration => migration.sql).join("\n"));
   t.after(() => db.close());
   const today = new Date().toISOString().slice(0, 10);
+  let inventoryMode = "ok";
   const upstreamFetch = async url => {
     const { pathname } = new URL(url);
     if (pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
     if (pathname === "/auth/v1/user") { const sub = `web3:ethereum:${account.address.toLowerCase()}`; return Response.json({ id: "uno-one", identities: [{ id: sub, user_id: "uno-one", provider: "web3", identity_data: { sub } }] }); }
+    if (pathname.endsWith("licenses_get_licenses")) {
+      if (inventoryMode === "timeout") throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
+      if (inventoryMode !== "ok") return Response.json({ message: "x" }, { status: Number(inventoryMode) });
+    }
     if (pathname.endsWith("licenses_get_licenses")) return Response.json([{ id: LICENSE, alias: "rig", ownerWalletAddress: account.address, isBound: true, isLeased: true, validationLastSuccessAt: "2026-11-27T08:30:00.000Z" }]);
     if (pathname.endsWith("statistics_license_daily")) return Response.json([{ date: today, uptime: 0.9, sumMicros: -17, allocationCount: 1, buckets: ["license_owner"] }]);
     throw new Error(`Unexpected network destination: ${pathname}`);
@@ -369,4 +374,32 @@ test("a signed 200 over the real BFF handler and a real wallet session carries C
   assert.equal(signed.headers.get("cache-control"), "no-store");
   assert.equal(body.items[0].license_id, LICENSE);
   assert.equal(body.items[0].daily[0].earnings_micros, "-17");
+
+  // Inventory failures through the signed BFF mapping: 401/429 keep their meaning, refusals and timeouts become 502.
+  const signedGet = async query => {
+    const failPath = `${GROK_LICENSE_METRICS_ROUTE}?tenantId=${tenantId}&licenseId=${LICENSE}&days=1&fresh=1${query}`;
+    const ts = Date.now();
+    const response = await runNodeHandler(handler, new Request(`http://localhost:8787${failPath}`, { headers: {
+      host: "localhost:8787",
+      "x-grok-timestamp": String(ts),
+      "x-grok-signature": signGrokBotRequest({ secret: SECRET, timestamp: ts, method: "GET", path: failPath, rawBody: "" }),
+    } }));
+    return { status: response.status, cacheControl: response.headers.get("cache-control"), body: await response.json() };
+  };
+  const failures = [];
+  for (const mode of ["timeout", "403", "500", "503", "401", "429"]) {
+    inventoryMode = mode;
+    failures.push([mode, await signedGet("")]);
+  }
+  for (const [mode, result] of failures) {
+    assert.equal(result.cacheControl, "no-store", mode);
+    if (mode === "401") assert.equal(result.status, 401, JSON.stringify(result.body));
+    else if (mode === "429") assert.equal(result.status, 429, JSON.stringify(result.body));
+    else {
+      assert.equal(result.status, 502, `${mode}: ${JSON.stringify(result.body)}`);
+      assert.equal(result.body.error?.code ?? result.body.code, "GROK_LICENSE_METRICS_INVENTORY_UNAVAILABLE", `${mode}: ${JSON.stringify(result.body)}`);
+    }
+  }
+  inventoryMode = "ok";
+  assert.equal((await signedGet("")).status, 200);
 });
