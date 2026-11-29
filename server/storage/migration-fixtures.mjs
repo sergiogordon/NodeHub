@@ -25,17 +25,7 @@ export function readMigrations() {
     .filter((entry) => entry.isFile() && entry.name.endsWith(".sql"))
     .map((entry) => entry.name)
     .sort()
-    .filter((name) => !skippedPrefixes().some((prefix) => name.startsWith(prefix)))
     .map((name) => ({ name, sql: readFileSync(new URL(name, MIGRATIONS_DIR), "utf8") }));
-}
-
-/**
- * Opt-in: NODEHUB_TEST_SKIP_MIGRATIONS="0047,0048" drops those migration files
- * from every fixture built here, so a run can guarantee a given migration is
- * never replayed, even into an in-memory database. Unset by default.
- */
-function skippedPrefixes() {
-  return (process.env.NODEHUB_TEST_SKIP_MIGRATIONS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
 }
 
 /** The same migrations as one multi-statement SQL string, in filename order. */
