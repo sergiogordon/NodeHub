@@ -31,8 +31,8 @@ POST /api/agent/v1/*  ->  server/agent/service.mjs      back in NodeHub
 
 A context is recognised by object identity in a private `WeakMap`, so nothing in a request can imitate one.
 
-The agent project holds no NodeHub credential and no database access. `scripts/agent-contract.test.mjs`
-fails if it gains an environment variable, a shell or web tool, or a tool without a tier.
+The agent project holds no NodeHub credential and no database access. In the `nodehub-agent` repository a
+contract test fails if the agent gains an environment variable, a shell or web tool, or a tool without a tier.
 
 ## Acting
 
@@ -219,5 +219,5 @@ The agent works while the owner has a live NodeHub session: 8 hours, or 30 days 
 
 ## Running it locally
 
-`node scripts/agent-local.mjs` runs both halves on synthetic data at `http://localhost:3100`. It sends no
-message and touches no uNetwork account. Model calls are real: pick a cheap one with `AGENT_LOCAL_MODEL`.
+The local harness that ran both halves on synthetic data moved out with the agent code. The NodeHub side is
+covered by `server/agent-bff.test.mjs` and `server/agent-lease-bff.test.mjs`, which use synthetic principals.
