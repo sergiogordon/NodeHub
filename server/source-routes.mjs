@@ -103,6 +103,18 @@ const rpcMutations = [
   ["sms.task.pause", "sms_task_pause"],
   ["sms.task.resume", "sms_task_resume"],
   ["user.contacts-save", "user_contacts_save"],
+  // Public portal bundle audit, 2026-11-28 (Verify run 46188580835). Protocol
+  // forwarding names. Even get_state/get_current are classed write-unknown
+  // because no request or effect capture exists. Inventory only: no adapter,
+  // enabled route, proxy or contract. Opt-in/pause/resume/accept/decline change
+  // account state and must never be called without a reviewed command adapter.
+  ["protocol-forwarding.get-state", "protocol_forwarding_get_state"],
+  ["protocol-forwarding.opt-in", "protocol_forwarding_opt_in"],
+  ["protocol-forwarding.pause", "protocol_forwarding_pause"],
+  ["protocol-forwarding.resume", "protocol_forwarding_resume"],
+  ["protocol-forwarding.get-current", "protocol_forwarding_get_current"],
+  ["protocol-forwarding.accept", "protocol_forwarding_accept"],
+  ["protocol-forwarding.decline", "protocol_forwarding_decline"],
 ];
 
 const functionReads = [
@@ -129,6 +141,9 @@ const functionMutations = [
   ["support.submit-ticket", "submit_support_ticket"],
   ["survey.task.start-session", "survey_task_start_session"],
   ["withdrawal.quote-bank", "withdrawal_quote_bank"],
+  // Public portal bundle audit, 2026-11-28. Inventory only; see rpcMutations.
+  ["protocol-forwarding.offer-share", "protocol_forwarding_offer_share"],
+  ["protocol-forwarding.report", "protocol_forwarding_report"],
 ];
 
 const sourceOnlyRoutes = Object.fromEntries([

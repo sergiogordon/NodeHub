@@ -1,0 +1,38 @@
+{
+  "baselineSource": "d03f7a2a638babae370a987fbcb353339e644614",
+  "purpose": "Source-only protocol_forwarding portal-name inventory entries in the source route table.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/source-routes.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/source-routes.mjs": {
+        "before": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5",
+        "after": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/source-routes.mjs": {
+        "before": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5",
+        "after": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/source-routes.mjs": {
+        "before": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5",
+        "after": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/source-routes.mjs": {
+        "before": "56ccabcc90c6e8b1769043e40c9e5b6ede82121e38c6a922ce37444602de00c5",
+        "after": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868"
+      }
+    }
+  }
+}
