@@ -55,6 +55,9 @@ const rpcReads = [
 // classify every new entry as write-unknown until request/effect captures exist.
 // They are inventory only: no adapter, enabled route or contract is added.
 const rpcMutations = [
+  // Bundle literals only. Neither call has a verified contract.
+  ["license.group-members.move", "license_group_members_move"],
+  ["statistics.license-uptime-7d", "statistics_license_uptime_7d"],
   // Public portal bundle audit, 2026-10-13. No live calls or authority inferred.
   ["invoice.profile-get", "invoice_profile_get"],
   ["invoice.profile-save", "invoice_profile_save"],

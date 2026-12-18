@@ -132,3 +132,24 @@ test("bundle audit accepts the protocol_forwarding names as registered source-on
     restore();
   }
 });
+
+test("bundle audit distinguishes message text from chunks and tracks new disabled calls", async () => {
+  const calls = [];
+  const restore = withFetch(async url => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path === "/settings") return new Response('<script src="/assets/app.js"></script>');
+    if (path === "/assets/app.js") return new Response('message.includes("Node.js"); import("./chunk.js");');
+    if (path === "/assets/chunk.js") return new Response('c.rpc("license_group_members_move"); c.rpc("statistics_license_uptime_7d");');
+    throw new Error("unexpected asset");
+  });
+  try {
+    const result = await runBundleAudit();
+    assert.deepEqual(calls, ["/settings", "/assets/app.js", "/assets/chunk.js"]);
+    assert.equal(result.complete, true);
+    assert.equal(result.rpcLiteralCount, 2);
+    assert.deepEqual(result.missingRpc, []);
+  } finally {
+    restore();
+  }
+});
