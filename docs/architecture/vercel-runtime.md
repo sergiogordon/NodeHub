@@ -59,7 +59,15 @@ message retention, 24 h by default; the application never asks for more than 360
 
 No cron-polled fallback was needed.
 
-### Request boundary
+### Review deployments
+
+On a Vercel preview without a storage key or Turso database, the API route
+serves the read-only synthetic demo at the deployment and branch URLs supplied
+by Vercel. Open **Explore the demo** to start and **Exit demo** to leave.
+Wallet sign-in, provider writes and the agent are unavailable. The demo uses
+no production bindings. All demo responses are private and uncached.
+
+### Production request boundary
 
 - Canonical host only: anything other than the host of `UNETWORK_ALLOWED_ORIGINS` (including
   `*.vercel.app` and preview hosts) gets 421, as on the Node and Worker profiles.
