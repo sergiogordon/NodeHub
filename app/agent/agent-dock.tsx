@@ -1,7 +1,7 @@
 "use client";
 
 import "./agent.css";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { usePathname } from "next/navigation";
 import { History, Maximize2, MessageSquareText, Minimize2, Minus, Plus, Settings2, Trash2, X } from "lucide-react";
 import { Button } from "../../src/components/ui/button";
@@ -9,8 +9,12 @@ import { subscribeSessionScope } from "../../src/lib/session-read-cache";
 import type { DashboardPage } from "../../src/lib/dashboard-pages";
 import { collapseWindow } from "../../src/lib/window-motion";
 import { pageForSection } from "../(workspace)/workspace-sections";
-import { AgentChat, type ChatActivity } from "./agent-chat";
+import { createStatusReader } from "./status-reader";
+import type { ChatActivity } from "./agent-chat";
 import { agentErrorText, endConversation, getAgentStatus, getConversations, setAgentModel, type AgentConversation, type AgentStatus } from "./api";
+
+const AgentChat = lazy(() => import("./agent-chat").then(module => ({ default: module.AgentChat })));
+const loadingChat = <p className="agent-muted agent-center" role="status">Loading the conversation…</p>;
 
 type Mode = "closed" | "open" | "expanded";
 type View = "chat" | "history" | "settings";
@@ -32,26 +36,18 @@ function writeSaved(ownerKey: string, value: Saved) {
 /** Decides whether this visitor has an agent, and remounts everything when the owner changes. */
 export function AgentDock() {
   const [status, setStatus] = useState<Available | null>(null);
-  const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    const current = ++generation.current;
-    try {
-      const next = await getAgentStatus();
-      if (current === generation.current) setStatus(next.available ? next : null);
-    } catch { if (current === generation.current) setStatus(value => value); }
-  }, []);
-  useEffect(() => subscribeSessionScope(scope => {
-    // Signed out, or another account: nothing of the previous owner stays on screen.
-    generation.current += 1;
-    setStatus(null);
-    if (scope !== null) void refresh();
-  }), [refresh]);
+  const [reader] = useState(() => createStatusReader(getAgentStatus, next => setStatus(next?.available ? next : null)));
   useEffect(() => {
-    const onVisible = () => { if (document.visibilityState === "visible" && generation.current > 0) void refresh(); };
+    const unsubscribe = subscribeSessionScope(reader.changeScope);
+    const onVisible = () => { if (document.visibilityState === "visible") reader.onVisible(); };
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [refresh]);
-  return status ? <OwnerDock key={status.ownerKey} status={status} onStatus={refresh} /> : null;
+    return () => {
+      unsubscribe();
+      reader.reset();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [reader]);
+  return status ? <OwnerDock key={status.ownerKey} status={status} onStatus={reader.refresh} /> : null;
 }
 
 function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Promise<void> }) {
@@ -181,7 +177,9 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
       </header>
       {/* Kept mounted while another view or the launcher is showing, so a reply keeps streaming. */}
       <div className="agent-view" hidden={view !== "chat"}>
-        {!chat.ready ? <p className="agent-muted agent-center" role="status">Loading the conversation…</p> : <AgentChat key={chat.id} sessionId={chat.sessionId} initialDraft={chat.draft} page={page} writes={status.writes} leaseReview={status.leaseReview === true} leaseRevoke={status.leaseRevoke === true} visible={isOpen && view === "chat"} greeting="What would you like to know?" onSession={onSession} onActivity={setActivity} onNewConversation={draft => openConversation(null, draft)} onTurnEnd={onTurnEnd} />}
+        {!chat.ready ? loadingChat : <Suspense fallback={loadingChat}>
+          <AgentChat key={chat.id} sessionId={chat.sessionId} initialDraft={chat.draft} page={page} writes={status.writes} leaseReview={status.leaseReview === true} leaseRevoke={status.leaseRevoke === true} visible={isOpen && view === "chat"} greeting="What would you like to know?" onSession={onSession} onActivity={setActivity} onNewConversation={draft => openConversation(null, draft)} onTurnEnd={onTurnEnd} />
+        </Suspense>}
       </div>
       {view === "history" && <HistoryView current={sessionId.current} onOpen={openConversation} onRemoved={id => { if (id === sessionId.current) openConversation(null); }} />}
       {view === "settings" && <SettingsView status={status} onStatus={onStatus} />}
