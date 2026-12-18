@@ -61,7 +61,7 @@ No cron-polled fallback was needed.
 
 ### Review deployments
 
-On a Vercel preview without a storage key or Turso database, the API route
+On a Vercel preview without a storage key, the API route
 serves the read-only synthetic demo at the deployment and branch URLs supplied
 by Vercel. Open **Explore the demo** to start and **Exit demo** to leave.
 Wallet sign-in, provider writes and the agent are unavailable. The demo uses

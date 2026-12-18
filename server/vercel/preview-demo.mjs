@@ -4,7 +4,7 @@ import { runNodeHandler } from "../runtime/http-bridge.mjs";
 // Only unprovisioned Vercel previews use the existing HTTPS public demo.
 // The deployment hostname is supplied by Vercel, never inferred from a client.
 export function createPreviewDemo(env) {
-  if (env.VERCEL_ENV !== "preview" || env.NODEHUB_STORAGE_KEY || env.NODEHUB_STORAGE_KEY_NEXT || env.TURSO_DATABASE_URL) return null;
+  if (env.VERCEL_ENV !== "preview" || env.NODEHUB_STORAGE_KEY || env.NODEHUB_STORAGE_KEY_NEXT) return null;
   const hosts = [env.VERCEL_URL, env.VERCEL_BRANCH_URL].filter(host => /^[a-z0-9-]+\.vercel\.app$/.test(host ?? ""));
   const reject = status => new Response(null, { status, headers: { "cache-control": "private, no-store" } });
   const offline = async () => { throw new Error("PREVIEW_PROVIDER_DISABLED"); };

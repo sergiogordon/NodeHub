@@ -6,13 +6,13 @@ const env = { VERCEL_ENV: "preview", VERCEL_URL: "nodehub-test.vercel.app" };
 const base = "https://" + env.VERCEL_URL;
 
 test("demo cannot replace production or a provisioned backend", () => {
-  for (const override of [{ VERCEL_ENV: "production" }, { VERCEL_ENV: "development" }, { TURSO_DATABASE_URL: "configured" }, { NODEHUB_STORAGE_KEY_NEXT: "configured" }]) {
+  for (const override of [{ VERCEL_ENV: "production" }, { VERCEL_ENV: "development" }, { NODEHUB_STORAGE_KEY: "configured" }, { NODEHUB_STORAGE_KEY_NEXT: "configured" }]) {
     assert.equal(createPreviewDemo({ ...env, ...override }), null);
   }
 });
 
 test("preview allows same-origin synthetic reads and demo exit only", async () => {
-  const handle = createPreviewDemo(env);
+  const handle = createPreviewDemo({ ...env, TURSO_DATABASE_URL: "https://unused.invalid" });
   const get = (path, options) => handle(new Request(base + path, options));
   assert.equal((await handle(new Request("https://other.vercel.app/api/session"))).status, 421);
   assert.equal((await get("/api/session", { headers: { host: "other.vercel.app" } })).status, 421);
