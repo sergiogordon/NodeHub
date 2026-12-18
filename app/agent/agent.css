@@ -1,7 +1,7 @@
 /* The NodeHub agent dock. Every value comes from the design tokens in src/index.css. */
 .agent-dock {
   --agent-gap: 20px;
-  --agent-z: 45; /* above the page and its drawers (40), below dialogs (50) and the cookie banner (60) */
+  --agent-z: 45; /* above the page and its drawers (40), below dialogs (50) */
   --agent-shadow: 0 18px 48px color-mix(in srgb, var(--text-strong) 18%, transparent), 0 2px 8px color-mix(in srgb, var(--text-strong) 8%, transparent);
   --agent-radius: 14px;
 }
@@ -10,8 +10,14 @@
 :root[data-agent-dock] .main-content { padding-bottom: 88px; }
 .agent-dock [hidden] { display: none !important; }
 
-.agent-launcher { position: fixed; z-index: var(--agent-z); right: max(var(--agent-gap), env(safe-area-inset-right)); bottom: max(var(--agent-gap), env(safe-area-inset-bottom)); display: inline-flex; align-items: center; gap: 10px; height: 48px; padding: 0 18px 0 15px; border: 1px solid var(--border-strong); border-radius: 24px; background: var(--nav-selected); color: var(--nav-selected-ink); font-size: var(--type-body); font-weight: 600; box-shadow: var(--agent-shadow); cursor: pointer; transition: transform .16s ease, box-shadow .16s ease; }
-body:has(.cookie-consent) .agent-launcher { bottom: calc(var(--agent-gap) + 108px); }
+.agent-launcher { position: fixed; z-index: var(--agent-z); right: max(var(--agent-gap), env(safe-area-inset-right)); display: inline-flex; align-items: center; gap: 10px; height: 48px; padding: 0 18px 0 15px; border: 1px solid var(--border-strong); border-radius: 24px; background: var(--nav-selected); color: var(--nav-selected-ink); font-size: var(--type-body); font-weight: 600; box-shadow: var(--agent-shadow); cursor: pointer; transition: transform .16s ease, box-shadow .16s ease; }
+.agent-launcher { bottom: min(calc(100dvh - 72px), calc(max(var(--agent-gap), env(safe-area-inset-bottom)) + var(--cookie-notice-inset, 0px))); }
+@media (min-width: 640px) {
+  .agent-dock .agent-panel {
+    bottom: calc(max(var(--agent-gap), env(safe-area-inset-bottom)) + var(--cookie-notice-inset, 0px));
+    max-height: calc(100dvh - 2 * var(--agent-gap) - var(--cookie-notice-inset, 0px));
+  }
+}
 .agent-launcher:hover { transform: translateY(-2px); }
 .agent-launcher:active { transform: translateY(0); }
 .agent-launcher:focus-visible, .agent-panel button:focus-visible, .agent-panel [tabindex]:focus-visible, .agent-panel label:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }

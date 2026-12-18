@@ -1,0 +1,43 @@
+{
+  "baselineSource": "470056c00fa383f70d5fb7f505280ccd3f3269ad",
+  "purpose": "Pin the disabled portal inventory and the isolated preview demo. Production bindings and migrations are unchanged.",
+  "productionPackageSeal": false,
+  "productionDeploymentVerified": false,
+  "productionMigrationApplied": false,
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/source-routes.mjs"
+  ],
+  "addedRuntimeFiles": [],
+  "addedMigrations": [],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/source-routes.mjs": {
+        "before": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868",
+        "after": "deb7ca5c335e8e4ae6f73ec53f100a20a051b5642c0f70a946bf363c0e5078f8"
+      },
+      "server/bff.mjs": {
+        "before": "2a7299deca94f3160a4fe400fa52d007c83e4855ac1fa9ec95f1475646a9dd18",
+        "after": "34e4ca627969b3d01d3d15fc923b5ec58161e6893034b30c8b563682382f69d1"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/source-routes.mjs": {
+        "before": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868",
+        "after": "deb7ca5c335e8e4ae6f73ec53f100a20a051b5642c0f70a946bf363c0e5078f8"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/source-routes.mjs": {
+        "before": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868",
+        "after": "deb7ca5c335e8e4ae6f73ec53f100a20a051b5642c0f70a946bf363c0e5078f8"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/source-routes.mjs": {
+        "before": "978fa3a339813027a9d6347507258019318833b0ffd1fcad00481c8e7a345868",
+        "after": "deb7ca5c335e8e4ae6f73ec53f100a20a051b5642c0f70a946bf363c0e5078f8"
+      }
+    }
+  }
+}

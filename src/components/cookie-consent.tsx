@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./cookie-consent.css";
 
 const CONSENT_STORAGE_KEY = "nodehub.cookie-notice.v1";
@@ -11,6 +11,7 @@ const CONSENT_STORAGE_KEY = "nodehub.cookie-notice.v1";
 const DISMISSED = "dismissed";
 
 export function CookieConsentBanner() {
+  const notice = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
   const [ready, setReady] = useState(false);
 
@@ -24,6 +25,24 @@ export function CookieConsentBanner() {
     setReady(true);
   }, []);
 
+  // The notice wraps as the viewport and text size change. Keep fixed
+  // workspace controls clear of its actual top edge until dismissal.
+  useEffect(() => {
+    const element = notice.current;
+    if (!visible || !ready || !element) return;
+    const update = () => {
+      const inset = element.offsetHeight + parseFloat(getComputedStyle(element).bottom);
+      document.documentElement.style.setProperty("--cookie-notice-inset", `${inset}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty("--cookie-notice-inset");
+    };
+  }, [ready, visible]);
+
   const acknowledge = () => {
     try {
       window.localStorage.setItem(CONSENT_STORAGE_KEY, DISMISSED);
@@ -35,7 +54,7 @@ export function CookieConsentBanner() {
 
   if (!ready || !visible) return null;
 
-  return <aside className="cookie-consent" data-cookie-notice="essential-only" aria-labelledby="cookie-consent-title" role="region">
+  return <aside ref={notice} className="cookie-consent" data-cookie-notice="essential-only" aria-labelledby="cookie-consent-title" role="region">
     <div className="cookie-consent-copy">
       <h2 id="cookie-consent-title">Cookie notice</h2>
       <p>NodeHub uses necessary cookies to keep sign-in and synthetic demo sessions secure. No advertising or optional tracking cookies are enabled in this deployment.</p>

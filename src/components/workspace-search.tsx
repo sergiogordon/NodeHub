@@ -1,6 +1,6 @@
 import { FileKey2, MoveUpRight, Search, X } from "lucide-react";
 import { useRef, useState } from "react";
-import { Command, CommandEmpty, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from "@ui-sdk/react/command";
+import { Command, CommandEmpty, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList, CommandStatus } from "@ui-sdk/react/command";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogShortcut, DialogTitle, DialogTrigger } from "@ui-sdk/react/dialog";
 import { createLicenseRouteRef, DASHBOARD_PAGES } from "../lib/navigation";
 import { useLicenseDirectorySearch } from "../lib/license-directory-search";
@@ -53,14 +53,16 @@ export default function WorkspaceSearch({ identity, revision, communityAvailable
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); changeOpen(false); }
     }}>
       <DialogTitle className="sr-only">Search NodeHub</DialogTitle>
-      <Command query={query} onQueryChange={setQuery} filter={false} autoHighlight>
+      <Command query={query} onQueryChange={setQuery} filter={false} status={waiting ? "loading" : unavailable ? "error" : "idle"} autoHighlight>
         <div className="workspace-search-field">
           <Search size={18} aria-hidden="true" />
           <CommandInput ref={input} aria-label="Search licenses and pages" placeholder="License alias, last 4, or page…" maxLength={120} />
           <DialogClose aria-label="Close search" render={<Button variant="ghost" size="icon" />}><X size={16} aria-hidden="true" /></DialogClose>
         </div>
-        {waiting && <p className="workspace-search-status" role="status">Searching licenses…</p>}
-        {unavailable && <p className="workspace-search-status" role="status">License search is temporarily unavailable.</p>}
+        <CommandStatus className={waiting || unavailable ? "workspace-search-status" : "sr-only"}>
+          {state => state.loading ? "Searching licenses…" : unavailable ? "License search is temporarily unavailable." :
+            state.count === 1 ? "1 result" : `${state.count} results`}
+        </CommandStatus>
         {!waiting && !unavailable && <CommandEmpty className="workspace-search-status">No matches. Try a license alias, its last four characters, or a page name.</CommandEmpty>}
         <CommandList className="workspace-search-results">
           {licenses.length > 0 && <CommandGroup>

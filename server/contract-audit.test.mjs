@@ -4,6 +4,14 @@ import { runContractAudit } from "./contract-audit.mjs";
 import { SOURCE_ONLY_UPSTREAM_ROUTES } from './source-routes.mjs';
 
 describe("contract registry audit", () => {
+  it("keeps the group move and uptime calls disabled until verified", () => {
+    for (const id of ["license.group-members.move", "statistics.license-uptime-7d"]) {
+      const route = SOURCE_ONLY_UPSTREAM_ROUTES[id];
+      assert.equal(route.enabled, false);
+      assert.equal(route.safety, "write-unknown");
+    }
+  });
+
   it("new invoice literals remain disabled and untrusted", () => {
     for (const id of ["invoice.profile-get", "invoice.profile-save", "invoice.for-withdrawal", "invoice.regenerate"]) {
       assert.equal(SOURCE_ONLY_UPSTREAM_ROUTES[id].enabled, false);

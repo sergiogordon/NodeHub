@@ -213,6 +213,14 @@ assert.deepEqual(grokLicenseMetrics.addedMigrations,[]);
 assert.equal(grokLicenseMetrics.productionPackageSeal,false);
 assert.equal(grokLicenseMetrics.productionDeploymentVerified,false);
 assert.equal(grokLicenseMetrics.productionMigrationApplied,false);
+const previewDemo=JSON.parse(readFileSync(new URL('../docs/context72-production/preview-demo-delta.json',import.meta.url)));
+assert.equal(previewDemo.baselineSource,'470056c00fa383f70d5fb7f505280ccd3f3269ad');
+assert.deepEqual(previewDemo.allowedPaths,['server/bff.mjs','server/source-routes.mjs']);
+assert.deepEqual(previewDemo.addedRuntimeFiles,[]);
+assert.deepEqual(previewDemo.addedMigrations,[]);
+assert.equal(previewDemo.productionPackageSeal,false);
+assert.equal(previewDemo.productionDeploymentVerified,false);
+assert.equal(previewDemo.productionMigrationApplied,false);
 const protocolForwarding=JSON.parse(readFileSync(new URL('../docs/context72-production/protocol-forwarding-source-routes-delta.json',import.meta.url)));
 assert.equal(protocolForwarding.baselineSource,'d03f7a2a638babae370a987fbcb353339e644614');
 assert.deepEqual(protocolForwarding.allowedPaths,['server/source-routes.mjs']);
@@ -270,7 +278,7 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),protocolForwarding.graphs[entry]),uloReplyAuditCorrelation.graphs[entry]),automationReliability.graphs[entry]),walletWriteChurn.graphs[entry]),earlyMatchWriteChurn.graphs[entry]),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),previewDemo.graphs[entry]),protocolForwarding.graphs[entry]),uloReplyAuditCorrelation.graphs[entry]),automationReliability.graphs[entry]),walletWriteChurn.graphs[entry]),earlyMatchWriteChurn.graphs[entry]),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1100,7 +1108,8 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.equal(change.after,graphBeforeBulkStaleReport(root,entry)[path]??null,'stale revoke binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
-  const candidate=localGraph(root,entry);
+  const previewCandidate=localGraph(root,entry);
+  const candidate=revertGraph({...previewCandidate},previewDemo.graphs[entry]);
   const beforeProtocolForwarding=revertGraph({...candidate},protocolForwarding.graphs[entry]);
   const beforeGrokLicenseMetrics=revertGraph({...beforeProtocolForwarding},grokLicenseMetrics.graphs[entry]);
   const beforeUloReplyAuditCorrelation=revertGraph({...beforeGrokLicenseMetrics},uloReplyAuditCorrelation.graphs[entry]);
@@ -1278,5 +1287,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(candidate,expected);
+  for(const [path,change] of Object.entries(previewDemo.graphs[entry]??{})) {
+   assert.ok(previewDemo.allowedPaths.includes(path));
+   assert.equal(expected[path],change.before);
+   assert.equal(previewCandidate[path],change.after);
+   expected[path]=change.after;
+  }
+  assert.deepEqual(previewCandidate,expected);
  });
 }

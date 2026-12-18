@@ -5,8 +5,9 @@
  * Next.js reads it statically from the route file. See docs/architecture/vercel-runtime.md.
  */
 import { entryPoints } from "./entry.mjs";
+import { createPreviewDemo } from "./preview-demo.mjs";
 
-const handle = (request) => entryPoints().bff(request);
+const handle = createPreviewDemo(process.env) ?? (request => entryPoints().bff(request));
 
 export const GET = handle;
 export const HEAD = handle;

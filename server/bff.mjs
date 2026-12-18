@@ -1494,6 +1494,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // Second, independent gate: even a misconfigured config object cannot
     // enable the demo session outside fixture mode.
     demoSessionEnabled: config.demoSessionEnabled === true && config.mode === "fixture",
+    // The isolated preview handler passes no production bindings and accepts
+    // only synthetic reads. It never enables wallet sign-in or live mode.
+    previewDemo: env.VERCEL_ENV === "preview" && config.mode === "fixture"
+      && config.previewDemo === true && allowedOrigins.every(origin => origin.startsWith("https://")),
     publicDemoEnabled: config.publicDemoEnabled === true
       && config.mode === "live"
       && allowedOrigins.every(origin => new URL(origin).protocol === "https:"),
@@ -2631,7 +2635,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const localDemoSession = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
       && (!requestOrigin || isLoopbackOrigin(requestOrigin));
-    let publicDemoSession = runtimeConfig.publicDemoEnabled
+    let publicDemoSession = (runtimeConfig.publicDemoEnabled || runtimeConfig.previewDemo)
       && hostOrigin
       && hasPublicDemoCookie(hostOrigin, req.headers.cookie);
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
@@ -2696,7 +2700,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
         return;
       }
-      const demoRouteEnabled = runtimeConfig.demoSessionEnabled || runtimeConfig.publicDemoEnabled;
+      const demoRouteEnabled = runtimeConfig.demoSessionEnabled || runtimeConfig.publicDemoEnabled || runtimeConfig.previewDemo;
       if (!demoRouteEnabled || !hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") {
         json(res, 404, errorBody("DEMO_MODE_DISABLED"), requestId, allowedOrigin);
         return;

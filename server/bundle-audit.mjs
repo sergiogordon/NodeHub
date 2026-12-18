@@ -33,7 +33,9 @@ function resolveAsset(candidate, baseUrl) {
 function discoverAssetUrls(source, baseUrl) {
   const candidates = [
     ...[...source.matchAll(/(?:src|href)=["']([^"']+\.js(?:\?[^"']*)?)["']/g)].map((match) => match[1]),
-    ...[...source.matchAll(/["'`]((?:\.\/)?[A-Za-z0-9_.-]+\.js)["'`]/g)].map((match) => match[1]),
+    // A string membership check (e.g. message.includes("Node.js")) is
+    // not an asset reference. Keep imports and chunk tables discoverable.
+    ...[...source.matchAll(/(?<!\.includes\(\s*)["'`]((?:\.\/)?[A-Za-z0-9_.-]+\.js)["'`]/g)].map((match) => match[1]),
   ];
   return unique(candidates.map((candidate) => resolveAsset(candidate, baseUrl)).filter(Boolean));
 }
