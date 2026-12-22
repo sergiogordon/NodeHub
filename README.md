@@ -4,6 +4,12 @@ NodeHub is an operator dashboard for Unetwork node licenses. An operator signs i
 
 Production: **https://manage.unetworknodes.io**. The landing page has an "Explore the demo" button that opens the dashboard on repository fixtures, with no wallet needed. Demo data is always labelled as demo data. The signed-in dashboard never shows synthetic balances, earnings or activity.
 
+## Try the agent
+
+Choose **Explore the demo**, then **Ask NodeHub** in the lower corner. On a phone, tap the chat icon. Ask about the active fleet or weekly rewards, then review a sample reply. Try both declining and simulating approval. The guided tour reads the same synthetic dashboard summary as the workspace. It never calls a model, sends messages or changes leases.
+
+Signed-in operators with agent access use the live Eve conversation in the same panel. See the [agent architecture](docs/architecture/eve-agent.md) for tools, approval and delivery.
+
 ## How it works
 
 ```
@@ -54,7 +60,7 @@ npm install
 **Next.js app on demo data** (the production framework with a fixture backend). Run these in order, the first in its own terminal:
 
 ```bash
-UNETWORK_ALLOWED_ORIGINS=http://localhost:3100 npm run dev:bff:demo
+UNETWORK_ALLOWED_ORIGINS=http://localhost:3100,http://127.0.0.1:8787 npm run dev:bff:demo
 ```
 
 ```bash
@@ -66,6 +72,8 @@ TZ=UTC NODEHUB_ORIGIN_URL=http://127.0.0.1:8787 NODEHUB_ORIGIN_SECRET=local-dev-
 ```
 
 Open http://localhost:3100. The local backend listens on port 8787; `NODEHUB_ORIGIN_URL` makes `proxy.ts` forward `/api` to it.
+
+With both servers running and Playwright Chromium installed, run `node scripts/agent-demo-browser.mjs` to check the tour at four screen widths. Set `CHROMIUM_PATH` to use a system Chromium executable.
 
 For hot reload use `npm run dev:next` (port 3000, add `http://localhost:3000` to `UNETWORK_ALLOWED_ORIGINS`).
 
