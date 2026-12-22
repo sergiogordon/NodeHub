@@ -18,9 +18,10 @@ import base from "./base.ts";
 export default defineAgent({
   ...base,
   model: mockModel(({ lastUserMessage, toolResults }) => {
-    if (lastUserMessage.includes("approval")) return "Sending requires approval.";
+    if (lastUserMessage.includes("approval")) return "YES";
     if (!toolResults.length) return { toolCalls: [{ name: "get_overview", input: {} }] };
-    return JSON.stringify(toolResults[0].output);
+    const result = toolResults[0].output;
+    return String(result?.data?.licenses?.total);
   }),
 });
 `);
