@@ -4,8 +4,12 @@ import { nodehubGateway } from "../lib/identity.ts";
 
 // localDev() only ever accepts a developer's own `eve dev` server; it lets
 // `eve eval` run. NodeHub refuses its identity, so it can reach no owner's data.
+const authenticateLocal = localDev();
 export default eveChannel({
-  auth: [nodehubGateway, localDev()],
+  auth: [nodehubGateway, async (request: Request) => {
+    const caller = await authenticateLocal(request);
+    return caller ? { ...caller, allowToolStubs: true } : null;
+  }],
   uploadPolicy: { maxBytes: 1, allowedMediaTypes: [] },
   onMessage(ctx) {
     const caller = ctx.eve.caller;

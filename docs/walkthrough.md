@@ -57,6 +57,8 @@ An operator's Unetwork account data lives at the Unetwork provider. NodeHub does
 | Background automation | `automation.scheduled()` and `automation.process()` at the end of `server/bff.mjs`, reached from `app/api/vercel/cron/` and `app/api/vercel/queue/`. |
 | The agent | `agent/agent.ts`, `agent/lib/tiers.ts`, `agent/lib/approval.ts` and `agent/instructions.md` in the private `sergiogordon/nodehub-agent` repository, and the server side in [`server/agent/`](../server/agent/). |
 
+The agent source snapshot under [agents/nodehub](../agents/nodehub) supports contract checks and a standalone evaluation job. Run `npm ci` and `npm run eval:offline` there. The [evaluation guide](../agents/nodehub/README.md) explains how the real-model and scripted runs differ.
+
 ### 6. How it is checked
 
 | File | What to notice |
