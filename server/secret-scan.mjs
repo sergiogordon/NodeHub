@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const roots = ["src", "dist"];
+const roots = ["src", "app", "dist", ".next/static"];
 const forbiddenPatterns = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/,
@@ -25,6 +25,9 @@ function filesUnder(root) {
   return files;
 }
 
+for (const root of roots) {
+  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Missing scan input " + root);
+}
 const matches = [];
 for (const file of roots.flatMap(filesUnder)) {
   const content = readFileSync(file, "utf8");

@@ -62,8 +62,8 @@ An operator's Unetwork account data lives at the Unetwork provider. NodeHub does
 | File | What to notice |
 | --- | --- |
 | [`package.json`](../package.json) | `npm run verify` chains lint, both builds, tests, and the audits. |
-| `server/contract-audit.mjs`, `server/secret-scan.mjs`, `server/client-artifact-audit.mjs`, `server/bundle-audit.mjs` | Repository-specific audits: API contracts, secrets in the tree, forbidden things in the client bundle, bundle size. |
-| [`.github/workflows/verify.yml`](../.github/workflows/verify.yml) | The same gate in CI, plus the agent package's typecheck and dependency audit. |
+| `server/contract-audit.mjs`, `server/secret-scan.mjs`, `server/client-artifact-audit.mjs`, `server/bundle-audit.mjs` | Repository-specific audits: API contracts, credential patterns in app, src and both browser builds, forbidden things in the client bundle, bundle size. |
+| [`.github/workflows/verify.yml`](../.github/workflows/verify.yml) | Builds Vite and Next.js, tests the backend and checks both browser bundles. The external bundle audit runs on pushes and full-ci requests. |
 | `scripts/next-static-shell.test.mjs` | Checks every prerendered shell against the CSP hash list after each build. |
 
 ## Decisions worth explaining

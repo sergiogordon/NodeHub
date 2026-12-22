@@ -1607,11 +1607,7 @@ test("ocr workflow keeps the fail-closed review architecture", () => {
   // Fail-closed plumbing stays in place on the review side.
   assert.match(reviewSection, /continue-on-error: true/);
   assert.match(reviewSection, /OCR_EXPECTED_HEAD: \$\{\{ steps\.range\.outputs\.expected_head \}\}/);
-  // A key that only exists as a repository (non-secret) variable needs an
-  // explicit opt-in, and the fallback must mask the value before exporting it.
-  assert.match(reviewSection, /OCR_ALLOW_VARIABLE_KEY: \$\{\{ vars\.OCR_ALLOW_VARIABLE_KEY \|\| 'false' \}\}/);
-  assert.match(reviewSection, /if \[ "\$\{OCR_ALLOW_VARIABLE_KEY\}" != "true" \]; then/);
-  assert.match(reviewSection, /add-mask::\$\{OPENCODE_GO_API_KEY_VAR\}/);
+  assert.doesNotMatch(reviewSection, /vars\.OPENCODE_GO_API_KEY|OCR_ALLOW_VARIABLE_KEY/);
   assert.match(reviewSection, /OCR_MERGE_GATE: \$\{\{ vars\.OCR_MERGE_GATE \|\| 'false' \}\}/);
   assert.match(reviewSection, /OCR_ALLOW_EMPTY_REVIEW: \$\{\{ vars\.OCR_ALLOW_EMPTY_REVIEW \|\| '' \}\}/);
   // The subscription is the only key the lane may accept.
@@ -1825,10 +1821,7 @@ test("ocr workflow keeps the key inside the single review step", () => {
   // The step carries its own gate and the whole key block.
   assert.match(ocrStep, /if: steps\.range\.outputs\.mode != 'none'/);
   assert.match(ocrStep, /OPENCODE_GO_API_KEY: \$\{\{ secrets\.OPENCODE_GO_API_KEY \}\}/);
-  assert.match(ocrStep, /OPENCODE_GO_API_KEY_VAR: \$\{\{ vars\.OPENCODE_GO_API_KEY \}\}/);
-  assert.match(ocrStep, /OCR_ALLOW_VARIABLE_KEY: \$\{\{ vars\.OCR_ALLOW_VARIABLE_KEY \|\| 'false' \}\}/);
-  assert.match(ocrStep, /if \[ "\$\{OCR_ALLOW_VARIABLE_KEY\}" != "true" \]; then/);
-  assert.match(ocrStep, /add-mask::\$\{OPENCODE_GO_API_KEY_VAR\}/);
+  assert.doesNotMatch(ocrStep, /vars\.OPENCODE_GO_API_KEY|OPENCODE_GO_API_KEY_VAR/);
   assert.match(ocrStep, /OPENCODE_GO_API_KEY is not set\./);
   assert.match(ocrStep, /npm run ocr:ci/);
 

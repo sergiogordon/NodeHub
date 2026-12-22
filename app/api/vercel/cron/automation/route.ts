@@ -1,4 +1,4 @@
-// Vercel Cron (*/15, vercel.json). Refuses anything without Bearer CRON_SECRET.
+// Vercel Cron runs every 15 minutes and requires the configured cron secret.
 import { connection } from "next/server";
 import * as cron from "../../../../../server/vercel/cron-route.mjs";
 

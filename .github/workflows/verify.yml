@@ -40,6 +40,7 @@ jobs:
           key: ${{ runner.os }}-node-npm-${{ hashFiles('package-lock.json') }}
       - run: npm run lint
       - run: npm run build
+      - run: npm run build:next
       - run: npm test
       - run: npm run cf:accept
       - run: npm run audit:contracts && npm run security:scan && npm run audit:client
