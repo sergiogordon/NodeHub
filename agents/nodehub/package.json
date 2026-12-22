@@ -10,7 +10,8 @@
     "build": "eve build",
     "dev": "eve dev",
     "typecheck": "tsc --noEmit",
-    "eval": "eve eval"
+    "eval": "eve eval",
+    "eval:offline": "node --experimental-transform-types --test scripts/policy.test.mjs && node scripts/offline.mjs"
   },
   "dependencies": {
     "@vercel/oidc": "4.0.9",
