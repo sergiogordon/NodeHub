@@ -30,6 +30,8 @@ try {
     assert.ok(await panel.evaluate(element => element.scrollWidth <= element.clientWidth));
     await page.keyboard.press("Escape");
     await button("Open the agent").waitFor();
+    await button("Exit demo session").click();
+    await page.locator(".agent-dock").waitFor({ state: "detached" });
     assert.deepEqual(agentCalls, []);
     await page.close();
     console.log(`Passed at ${width}px`);
