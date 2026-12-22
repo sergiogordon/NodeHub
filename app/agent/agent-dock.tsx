@@ -13,6 +13,7 @@ import { createStatusReader } from "./status-reader";
 import type { ChatActivity } from "./agent-chat";
 import { agentErrorText, endConversation, getAgentStatus, getConversations, setAgentModel, type AgentConversation, type AgentStatus } from "./api";
 
+const DemoChat = lazy(() => import("./demo-chat"));
 const AgentChat = lazy(() => import("./agent-chat").then(module => ({ default: module.AgentChat })));
 const loadingChat = <p className="agent-muted agent-center" role="status">Loading the conversation…</p>;
 
@@ -35,10 +36,15 @@ function writeSaved(ownerKey: string, value: Saved) {
 
 /** Decides whether this visitor has an agent, and remounts everything when the owner changes. */
 export function AgentDock() {
+  const [demo, setDemo] = useState(false);
   const [status, setStatus] = useState<Available | null>(null);
   const [reader] = useState(() => createStatusReader(getAgentStatus, next => setStatus(next?.available ? next : null)));
   useEffect(() => {
-    const unsubscribe = subscribeSessionScope(reader.changeScope);
+    const unsubscribe = subscribeSessionScope(scope => {
+      const synthetic = scope?.startsWith("demo:") === true;
+      setDemo(synthetic);
+      reader.changeScope(synthetic ? null : scope);
+    });
     const onVisible = () => { if (document.visibilityState === "visible") reader.onVisible(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -47,11 +53,13 @@ export function AgentDock() {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [reader]);
+  if (demo) return <OwnerDock key="demo" status={null} onStatus={reader.refresh} />;
   return status ? <OwnerDock key={status.ownerKey} status={status} onStatus={reader.refresh} /> : null;
 }
 
-function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Promise<void> }) {
-  const [saved] = useState(() => readSaved(status.ownerKey));
+function OwnerDock({ status, onStatus }: { status: Available | null; onStatus: () => Promise<void> }) {
+  const ownerKey = status?.ownerKey;
+  const [saved] = useState<Saved>(() => ownerKey ? readSaved(ownerKey) : { sessionId: null, mode: "closed" });
   const [mode, setMode] = useState<Mode>("closed");
   const [everOpened, setEverOpened] = useState(false);
   const [view, setView] = useState<View>("chat");
@@ -84,7 +92,7 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
     returnFocus.current = false;
     launcher.current?.focus({ preventScroll: true });
   }, [mode]);
-  useEffect(() => { writeSaved(status.ownerKey, { sessionId: sessionId.current, mode }); }, [mode, status.ownerKey]);
+  useEffect(() => { if (ownerKey) writeSaved(ownerKey, { sessionId: sessionId.current, mode }); }, [mode, ownerKey]);
   useEffect(() => {
     if (!everOpened || chat.ready) return;
     const controller = new AbortController();
@@ -132,15 +140,15 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
   const onSession = useCallback((id: string) => {
     if (sessionId.current === id) return;
     sessionId.current = id;
-    writeSaved(status.ownerKey, { sessionId: id, mode: lastOpen.current });
-  }, [status.ownerKey]);
+    if (ownerKey) writeSaved(ownerKey, { sessionId: id, mode: lastOpen.current });
+  }, [ownerKey]);
   const openConversation = useCallback((id: string | null, draft = "") => {
     sessionId.current = id;
     setActivity("idle");
     setChat(current => ({ id: current.id + 1, sessionId: id, ready: true, draft }));
     setView("chat");
-    writeSaved(status.ownerKey, { sessionId: id, mode: lastOpen.current });
-  }, [status.ownerKey]);
+    if (ownerKey) writeSaved(ownerKey, { sessionId: id, mode: lastOpen.current });
+  }, [ownerKey]);
   const onTurnEnd = useCallback(() => { void onStatus(); setUnseen(current => current || !panel.current || panel.current.hidden); }, [onStatus]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -157,7 +165,7 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
   };
 
   // After a reload the conversation is not loaded yet, but an approval may already be waiting in it.
-  const shown: ChatActivity | "unseen" = activity !== "idle" ? activity : !everOpened && status.waiting > 0 ? "approval" : unseen ? "unseen" : "idle";
+  const shown: ChatActivity | "unseen" = activity !== "idle" ? activity : !everOpened && (status?.waiting ?? 0) > 0 ? "approval" : unseen ? "unseen" : "idle";
   const label = shown === "approval" ? "Agent, needs your approval" : shown === "question" ? "Agent, has a question" : shown === "working" ? "Agent, working" : shown === "unseen" ? "Agent, new answer" : "Open the agent";
   return <div className="agent-dock">
     <button ref={launcher} type="button" className="agent-launcher" hidden={isOpen} aria-label={label} aria-expanded={isOpen} aria-keyshortcuts="Meta+J Control+J" title="Ask NodeHub (⌘J)" data-activity={shown} onClick={() => open()}>
@@ -165,8 +173,8 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
     </button>
     {everOpened && <section ref={panel} className="agent-panel" data-mode={mode} hidden={!isOpen} role="dialog" aria-modal={sheet || undefined} aria-label="NodeHub agent" onKeyDown={onKeyDown}>
       <header className="agent-header">
-        <h2>{view === "history" ? "Conversations" : view === "settings" ? "Agent settings" : "Ask NodeHub"}</h2>
-        {view === "chat" ? <>
+        <h2>{!status ? "Ask NodeHub · Demo" : view === "history" ? "Conversations" : view === "settings" ? "Agent settings" : "Ask NodeHub"}</h2>
+        {!status ? null : view === "chat" ? <>
           <Button size="icon" variant="ghost" aria-label="New conversation" title="New conversation" onClick={() => openConversation(null)}><Plus size={17} aria-hidden="true" /></Button>
           <Button size="icon" variant="ghost" aria-label="Conversations" title="Conversations" onClick={() => setView("history")}><History size={16} aria-hidden="true" /></Button>
           <Button size="icon" variant="ghost" aria-label="Agent settings" title="Settings" onClick={() => setView("settings")}><Settings2 size={16} aria-hidden="true" /></Button>
@@ -177,12 +185,12 @@ function OwnerDock({ status, onStatus }: { status: Available; onStatus: () => Pr
       </header>
       {/* Kept mounted while another view or the launcher is showing, so a reply keeps streaming. */}
       <div className="agent-view" hidden={view !== "chat"}>
-        {!chat.ready ? loadingChat : <Suspense fallback={loadingChat}>
+        {!status ? <Suspense fallback={loadingChat}><DemoChat visible={isOpen} /></Suspense> : !chat.ready ? loadingChat : <Suspense fallback={loadingChat}>
           <AgentChat key={chat.id} sessionId={chat.sessionId} initialDraft={chat.draft} page={page} writes={status.writes} leaseReview={status.leaseReview === true} leaseRevoke={status.leaseRevoke === true} visible={isOpen && view === "chat"} greeting="What would you like to know?" onSession={onSession} onActivity={setActivity} onNewConversation={draft => openConversation(null, draft)} onTurnEnd={onTurnEnd} />
         </Suspense>}
       </div>
-      {view === "history" && <HistoryView current={sessionId.current} onOpen={openConversation} onRemoved={id => { if (id === sessionId.current) openConversation(null); }} />}
-      {view === "settings" && <SettingsView status={status} onStatus={onStatus} />}
+      {status && view === "history" && <HistoryView current={sessionId.current} onOpen={openConversation} onRemoved={id => { if (id === sessionId.current) openConversation(null); }} />}
+      {status && view === "settings" && <SettingsView status={status} onStatus={onStatus} />}
     </section>}
   </div>;
 }
