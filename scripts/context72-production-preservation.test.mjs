@@ -278,7 +278,24 @@ assert.equal(post166.productionPackageSeal,false);
 assert.equal(post166.productionDeploymentVerified,false);
 assert.equal(post166.productionMigrationApplied,false);
 for(const migration of post166.addedMigrations) assert.equal(createHash('sha256').update(readFileSync(new URL('../'+migration.path,import.meta.url))).digest('hex'),migration.sha256);
-const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(localGraph(root,entry),previewDemo.graphs[entry]),protocolForwarding.graphs[entry]),uloReplyAuditCorrelation.graphs[entry]),automationReliability.graphs[entry]),walletWriteChurn.graphs[entry]),earlyMatchWriteChurn.graphs[entry]),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
+// Preserve the full historical checks against the exact pre-extraction graph.
+function beforeRouteSplit(root, entry) {
+  const graph = localGraph(root, entry);
+  if (!graph["server/bff.mjs"]) return graph;
+  const split = {
+    "server/bff.mjs": "8efef5e48870e5f53b197d86cce99b82a4157188ff6128db390f116bcd356e22",
+    "server/integration-token-route.mjs": "6a4e36a2c52bf6298e6af506ad6a35664fc1676b5096e02e761cce0459e68ca5",
+    "server/license-command-route.mjs": "4123acc77e55c72c118e0540da4f3cd46aeced30b9768a9ee207613da2a0e2e1",
+    "server/support-draft-route.mjs": "eafb4b93dfe4096dbd2db60486629cccac6d7f4fee6647ca6ae55f191b38d539"
+};
+  for (const [path, hash] of Object.entries(split)) {
+    assert.equal(graph[path], hash, path);
+    delete graph[path];
+  }
+  graph["server/bff.mjs"] = "34e4ca627969b3d01d3d15fc923b5ec58161e6893034b30c8b563682382f69d1";
+  return graph;
+}
+const graphBeforeBulkStaleReport=(root,entry)=>revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(revertGraph(beforeRouteSplit(root,entry),previewDemo.graphs[entry]),protocolForwarding.graphs[entry]),uloReplyAuditCorrelation.graphs[entry]),automationReliability.graphs[entry]),walletWriteChurn.graphs[entry]),earlyMatchWriteChurn.graphs[entry]),wp1QueueHardening.graphs[entry]),uloReplyBroadcastNotAReply.graphs[entry]),grokBroadcastConversationPaging.graphs[entry]),grokBroadcastLineBreaks.graphs[entry]),fixtureSupportRunLimits.graphs[entry]),replyChecks.graphs[entry]),leaseReviewStepLimit.graphs[entry]),leaseRefKeyring.graphs[entry]),agentLeaseReview.graphs[entry]),queuedReplyTarget.graphs[entry]),draftsGateway.graphs[entry]),nodehubAgent.graphs[entry]),demoBilling.graphs[entry]),grokHmacOverlap.graphs[entry]),vercelFunctions.graphs[entry]),storageRekey.graphs[entry]),guideUploadLimit.graphs[entry]),originProxy.graphs[entry]),widgetOverlap.graphs[entry]),bulkStaleReport.graphs[entry]);
 const graphBeforeStaleRevoke=(root,entry)=>revertGraph(graphBeforeBulkStaleReport(root,entry),staleRevoke.graphs[entry]);
 const graphBeforeStaleReport=(root,entry)=>revertGraph(graphBeforeStaleRevoke(root,entry),staleReport.graphs[entry]);
 const graphBeforePost166=(root,entry)=>revertGraph(graphBeforeStaleReport(root,entry),post166.graphs[entry]);
@@ -1108,7 +1125,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.equal(change.after,graphBeforeBulkStaleReport(root,entry)[path]??null,'stale revoke binds exact candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
-  const previewCandidate=localGraph(root,entry);
+  const previewCandidate=beforeRouteSplit(root,entry);
   const candidate=revertGraph({...previewCandidate},previewDemo.graphs[entry]);
   const beforeProtocolForwarding=revertGraph({...candidate},protocolForwarding.graphs[entry]);
   const beforeGrokLicenseMetrics=revertGraph({...beforeProtocolForwarding},grokLicenseMetrics.graphs[entry]);

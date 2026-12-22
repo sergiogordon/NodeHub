@@ -1410,13 +1410,7 @@ whole checklist is kept here so its status reads item by item.
    `wrangler.jsonc`, and every response echoes a `requestId`, visible in the
    `/api/health` body.
 7. Production authentication tested with a populated UNO account — **done.**
-   The operator's own wallet `0x15f859bf25f3911d80b45415c7b58bbe2ff32a51`, the
-   wallet that owns the 5,005-license index row, has `accounts` row
-   `acct_0a61587`, created `2026-09-15T07:14:11.852Z` in `nodehub-production`,
-   and its audit trail is `account_created` 1, `login_success` 1,
-   `session_refreshed` 3, `fleet_scan_started` 1 and `fleet_scan_completed` 1,
-   so a real sign-in and a real fleet scan against the populated account are
-   both recorded.
+   Sign-in and fleet scan were verified against a populated account. Keep identifying audit evidence in private operational records.
 8. Backups defined — **done for D1.** D1 Time Travel is available and reports
    a current bookmark
    `00000033-00000002-000050e7-23d5ad734ded05cd56689a62802a6395`, later than

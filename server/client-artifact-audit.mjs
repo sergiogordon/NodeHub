@@ -139,7 +139,10 @@ export function scanClientArtifacts({ sourceRoot = SOURCE_ROOT, distRoot = DIST_
 
 if (process.argv[1] && new URL(`file://${process.argv[1]}`).href === import.meta.url) {
   try {
-    const matches = scanClientArtifacts();
+    const matches = [
+      ...scanClientArtifacts(),
+      ...scanClientArtifacts({ sourceRoot: "app", distRoot: ".next/static" }),
+    ];
     if (matches.length > 0) {
       console.error(`Client artifact audit failed: ${matches.length} forbidden client pattern(s) found.`);
       for (const match of matches) console.error(`- ${match.code}: ${match.file}`);

@@ -1,3 +1,7 @@
+import { handleLicenseCommand } from "./license-command-route.mjs";
+import { handleIntegrationTokens } from "./integration-token-route.mjs";
+import { supportBrainEvidenceForTarget, supportBrainThreadInput, polishMessageAssistEnvelope, prepareInAppSupportReplyDraft } from "./support-draft-route.mjs";
+export { supportBrainEvidenceForTarget };
 import { verifyCCVAdmission, verifyCCVAdmissionWithLead, verifyCCVRevocation } from './license-pass-admission.mjs';
 import { licensePassAdminToolsEnabledFromEnv, refusePassExtension, updatePassAlias } from './license-pass-admin-tools.mjs';
 import { createAdminTermsCommands } from './license-pass-admin-terms.mjs';
@@ -97,10 +101,7 @@ import { createD1UloReplyStore } from "./storage/d1-ulo-reply-store.mjs";
 import { createD1GrokBroadcastStore } from "./storage/d1-grok-broadcast-store.mjs";
 import { createUloReplyDraftPreparer } from "./ulo-reply-brain.mjs";
 import {
-  applySupportReplyStyleToResult,
   createSupportReplyOpenAIProvider,
-  enrichSupportReplyBrainInput,
-  polishSupportReplyDraftText,
   supportReplyPolicyPackWithExtra,
   wrapBrainWithSupportReplyStyle,
 } from "./support-reply-draft.mjs";
@@ -712,79 +713,6 @@ function fixtureMessagingPreview(body, fixture = authenticatedFixture) {
     readbackRequired: true,
     liveAccepted: false,
   };
-}
-
-export function supportBrainEvidenceForTarget(target) {
-  const status = target?.status ?? {};
-  const eligibility = target?.eligibility ?? {};
-  return {
-    leaseState: status.isLeased === true ? "leased" : status.isLeased === false ? "not_leased" : undefined,
-    boundState: status.isBound === true ? "bound" : status.isBound === false ? "unbound" : undefined,
-    attestationState: status.attested === true ? "attested" : status.attested === false ? "not_attested" : undefined,
-    deviceState: status.deviceName ?? undefined,
-      // The current inventory projection supplies no uptime period. Do not
-      // turn that unwindowed value into a customer-facing measurement.
-      uptime: typeof status.uptime === "number" && target?.uptimeWindow ? status.uptime : undefined,
-      uptimeWindow: target?.uptimeWindow ?? undefined,
-      observedAt: target?.sourceObservedAt ?? null,
-      readAt: target?.readObservedAt ?? null,
-    lastCheckIn: status.lastCheckIn ?? undefined,
-    rewardWindows: target?.rewardWindows ?? undefined,
-    pendingRewards: target?.pendingRewards ?? undefined,
-    taskState: target?.taskState ?? undefined,
-    withdrawalStatus: target?.withdrawalStatus ?? undefined,
-    withdrawalReference: target?.withdrawalReference ?? undefined,
-    offerEligibility: target?.offerEligibility ?? undefined,
-      accountState: eligibility.isEligible === true ? "messaging_eligible" : eligibility.reason ?? "unknown",
-      onlineState: typeof status.isOnline === "boolean" ? status.isOnline : undefined,
-      providerFlag: typeof status.flagged === "boolean" ? status.flagged : undefined,
-      leaseWindow: target?.leaseStartAt && target?.leaseEndAt ? { startAt: target.leaseStartAt, endAt: target.leaseEndAt } : undefined,
-    leaseEndAt: target?.leaseEndAt ?? undefined,
-  };
-}
-
-function supportBrainThreadInput(session, target, conversation, { threadId = null, evidence = null } = {}) {
-  const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
-  return {
-    tenantId: session?.tenantId ?? session?.subjectId,
-    threadId: threadId ?? target?.conversationId ?? target?.licenseId,
-    conversationId: target?.conversationId ?? null,
-    licenseId: target?.licenseId ?? null,
-    participantIdentity: conversation?.conversation?.uloUserId ?? null,
-    messages,
-    evidence: evidence ?? supportBrainEvidenceForTarget(target),
-  };
-}
-
-function polishMessageAssistData(data) {
-  if (!data || typeof data.draft !== "string" || !data.draft.trim()) return data;
-  const draft = polishSupportReplyDraftText(data.draft, { trimSentences: false });
-  return draft === data.draft ? data : { ...data, draft };
-}
-
-function polishMessageAssistEnvelope(envelope) {
-  if (!envelope?.data) return envelope;
-  if (Array.isArray(envelope.data.items)) {
-    const items = envelope.data.items.map(item => polishMessageAssistData(item));
-    const changed = items.some((item, index) => item !== envelope.data.items[index]);
-    if (!changed) return envelope;
-    return { ...envelope, data: { ...envelope.data, items } };
-  }
-  const data = polishMessageAssistData(envelope.data);
-  if (data === envelope.data) return envelope;
-  return { ...envelope, data };
-}
-
-async function prepareInAppSupportReplyDraft(brain, session, target, conversation, { threadId, loadLicenseMetrics }) {
-  const baseInput = supportBrainThreadInput(session, target, conversation, { threadId });
-  const { input, styleContext } = await enrichSupportReplyBrainInput({
-    session,
-    target,
-    baseInput,
-    loadLicenseMetrics,
-  });
-  const result = await brain.prepare(input);
-  return applySupportReplyStyleToResult(result, styleContext);
 }
 
 function fixtureWithdrawals(fixture = authenticatedFixture) {
@@ -3674,74 +3602,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    if (ALIAS_ROUTES.has(url.pathname)) {
-      try {
-        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
-        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
-        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
-        if ([...url.searchParams.keys()].length) throw new ProviderError("ALIAS_REQUEST_INVALID", 400);
-        const body = await readJsonBody(req, 2048);
-        const result = await aliasCommands.run(url.pathname, sessionContext, body);
-        json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
-      } catch (error) {
-        json(res, error.status ?? 502, errorBody(error.code ?? "ALIAS_REQUEST_FAILED"), requestId, allowedOrigin);
-      }
-      return;
-    }
-
-    if (url.pathname === LICENSE_EVALUATE_ROUTE || LICENSE_GROUP_ROUTES.has(url.pathname)) {
-      try {
-        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
-        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
-        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
-        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_ACTION_REQUEST_INVALID", 400);
-        const body = await readJsonBody(req, 16384);
-        const result = url.pathname === LICENSE_EVALUATE_ROUTE
-          ? await licenseEvaluator.run(sessionContext, body)
-          : await licenseGroupCommands.run(url.pathname, sessionContext, body);
-        json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
-      } catch (error) {
-        json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_ACTION_REQUEST_FAILED"), requestId, allowedOrigin);
-      }
+    if (ALIAS_ROUTES.has(url.pathname) || url.pathname === LICENSE_EVALUATE_ROUTE || LICENSE_GROUP_ROUTES.has(url.pathname)) {
+      await handleLicenseCommand({
+        req, res, url, requestId, allowedOrigin, hostOrigin, requestOrigin, runtimeConfig,
+        aliasCommands, sessionContext, licenseEvaluator, licenseGroupCommands, readJsonBody, json, errorBody,
+      });
       return;
     }
 
     if (url.pathname === INTEGRATION_TOKENS_ROUTE || url.pathname === INTEGRATION_TOKENS_REVOKE_ROUTE) {
-      try {
-        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
-        if (fixtureRequest) {
-          if (url.pathname === INTEGRATION_TOKENS_ROUTE && req.method === "GET") {
-            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { tokens: [] } }, requestId, allowedOrigin);
-          } else if (req.method !== "POST") {
-            throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          } else {
-            throw new ProviderError("LIVE_MODE_REQUIRED", 503);
-          }
-          return;
-        }
-        const session = await walletSessions.requireSession(sessionContext);
-        if (typeof session?.tenantId !== "string" || !/^acct_[A-Za-z0-9_-]{32,64}$/.test(session.tenantId)) throw new ProviderError("SIGN_IN_REQUIRED", 401);
-        if (url.pathname === INTEGRATION_TOKENS_ROUTE && req.method === "GET") {
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { tokens: await earlyMatch.list(session.tenantId) } }, requestId, allowedOrigin);
-        } else if (req.method !== "POST") {
-          throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-        } else {
-          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
-          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
-          const body = await readJsonBody(req, 4096);
-          const data = url.pathname === INTEGRATION_TOKENS_REVOKE_ROUTE
-            ? await earlyMatch.revoke(session.tenantId, body?.id)
-            : await earlyMatch.create(session.tenantId, body?.label);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
-        }
-      } catch (error) {
-        const status = Number.isInteger(error?.status) ? error.status : 502;
-        const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : "INTEGRATION_TOKEN_REQUEST_FAILED";
-        if (status >= 500) console.error(JSON.stringify({ event: "integration_token_request_failed", code, status }));
-        json(res, status, errorBody(code), requestId, allowedOrigin);
-      }
+      await handleIntegrationTokens({
+        req, res, url, requestId, allowedOrigin, hostOrigin, requestOrigin, fixtureRequest,
+        walletSessions, sessionContext, earlyMatch, readJsonBody, json, errorBody,
+      });
       return;
     }
 

@@ -125,7 +125,7 @@ source-completeness, recovery and exact-target requirements.
 | Per-account Luna enabled/key/consent | Disabled by default; disable the verified CCV account during cutover, retain existing key/reservations. |
 | SUPPORT_KNOWLEDGE_TEXT_ONLY=1 | Keep set; binary uploads/processors and OCR stay off. Text review and deterministic preview work while account Luna is disabled. |
 | NODEHUB_COMMUNITY_REVIEW | Global review exposure; **leave absent** in this production pilot. Scoped configuration takes precedence even if this global flag is mistakenly set. |
-| NODEHUB_COMMUNITY_REVIEW_TENANT_ID | Exact review allowlist: production config contains only the parent-verified CCV tenant `acct_0a61587b405e4210b9fce96dbf3b498b`. No code-hardcoded identity. Empty, malformed, padded or multi-tenant values disable review and cannot fall back to global access. |
+| NODEHUB_COMMUNITY_REVIEW_TENANT_ID | Configure one verified tenant privately. Empty, malformed or multiple values disable review. |
 | NODEHUB_COMMUNITY_DEFAULT_TENANT_ID | Production config names the same verified tenant for logical default inclusion of all enrolled ULOs. This policy default does not grant review access or execute planning. |
 | COMMUNITY_BACKGROUND_ACCEPTED / COMMUNITY_DELIVERY_ACCEPTED | Both false in reviewed source; flags, QA approval, billing changes or upgraded hosting cannot activate them. |
 
