@@ -18,7 +18,7 @@ test("matcher covers /api, /widget.js and documents, never build output or publi
   assert.deepEqual(config.matcher.slice(0, 2), ["/api/:path*", "/widget.js"]);
   const documents = new RegExp(`^${config.matcher[2]}$`);
   for (const path of ["/", "/privacy", "/terms", "/nope"]) assert.ok(documents.test(path), path);
-  for (const path of ["/_next/static/chunks/a.js", "/api/x", "/assets/landing/a.webp", "/docs/license-pass", "/widget.js", "/robots.txt", "/icon.svg"]) assert.ok(!documents.test(path), path);
+  for (const path of ["/_next/static/chunks/a.js", "/api/x", "/.well-known/workflow/v1/flow", "/assets/landing/a.webp", "/docs/license-pass", "/widget.js", "/robots.txt", "/icon.svg"]) assert.ok(!documents.test(path), path);
   assert.equal(handle(req("/privacy"), ENV), undefined);
   assert.equal(handle(req("/assets/a.js"), ENV), undefined);
   assert.equal(handle(req("/apixyz"), ENV), undefined);

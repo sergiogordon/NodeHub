@@ -28,7 +28,11 @@
   font-size: var(--community-text-size);
   overflow-wrap: anywhere;
 }
-.community-review-list > .community-review-item { display: grid; }
+.community-review-list > .community-review-item {
+  display: grid;
+  align-items: stretch;
+  justify-content: stretch;
+}
 
 .community-manager {
   --community-touch-target: 2.75rem;
@@ -125,7 +129,8 @@
 .community-note {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--community-field-gap) var(--community-gap);
   padding-left: var(--community-gap);
   border-left: 2px solid var(--border);
@@ -166,3 +171,129 @@
   .community-fields-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .community-readonly > * + * { margin-top: 1.25rem; }
+
+/* Inline draft editor, lint warnings, campaigns, and integrations. */
+.community-inbound-preview {
+  padding: var(--community-field-gap) var(--community-gap);
+  border-left: 2px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--community-text-size);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.community-lint-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem;
+  align-items: center;
+}
+.community-draft-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--community-field-gap);
+  font-size: var(--type-caption);
+  color: var(--text-muted);
+}
+.community-campaign-card {
+  display: grid;
+  gap: var(--community-field-gap);
+  padding-block: var(--community-gap);
+  border-top: 1px solid var(--border);
+}
+.community-integrations-grid {
+  display: grid;
+  gap: 1.25rem;
+}
+@media (min-width: 64rem) {
+  .community-integrations-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+/* Phase 5: Analytics strip, searchable ULO directory, and 3-tier autonomy controls. */
+.community-analytics-panel {
+  display: grid;
+  gap: var(--community-gap);
+  padding: var(--community-gap);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.community-analytics-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--community-field-gap);
+}
+.community-analytics-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--community-gap);
+}
+@media (min-width: 48rem) {
+  .community-analytics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 80rem) {
+  .community-analytics-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.community-metric-card {
+  display: grid;
+  gap: .25rem;
+  padding: var(--community-gap);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.community-metric-label {
+  font-size: var(--type-caption);
+  color: var(--text-muted);
+}
+.community-metric-value {
+  font-size: 1.125rem;
+  font-weight: 650;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+.community-metric-sub {
+  font-size: var(--type-caption);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.community-directory-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--community-gap);
+}
+.community-directory-search input[type="search"] {
+  flex: 1 1 16rem;
+  min-width: 0;
+  min-height: var(--community-touch-target);
+}
+.community-directory-note-form {
+  display: grid;
+  gap: var(--community-field-gap);
+}
+@media (min-width: 48rem) {
+  .community-directory-note-form {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+    align-items: end;
+  }
+}
+.community-autonomy-callout {
+  padding: var(--community-gap);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  color: var(--text-strong);
+  font-size: var(--community-text-size);
+  line-height: 1.5;
+}

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server/production.mjs",
-    "lint": "eslint src server scripts app proxy.ts next.config.ts",
+    "lint": "eslint --no-error-on-unmatched-pattern src server scripts app workflows proxy.ts next.config.ts",
     "typecheck": "tsc --noEmit",
     "dev": "vite",
     "dev:bff": "node server/index.mjs",
@@ -59,6 +59,7 @@
     "test:libsql": "node --experimental-strip-types --test --test-concurrency=1 server/storage/libsql-d1-suites.serial.mjs"
   },
   "dependencies": {
+    "@ai-sdk/workflow": "^2.0.115",
     "@libsql/client": "^0.18.0",
     "@libsql/hrana-client": "^0.10.0",
     "@radix-ui/react-slot": "^1.2.3",
@@ -82,6 +83,7 @@
     "tailwind-merge": "^2.6.0",
     "unpdf": "1.8.1",
     "viem": "^2.56.3",
+    "workflow": "^5.8.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
