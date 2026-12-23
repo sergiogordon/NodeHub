@@ -1,0 +1,26 @@
+# manage.unetwork.io research — 15 November 2026
+
+**Status: partial, with controlled live tests and a pre-existing lease replacement.** After the user relaxed the exact inactivity requirement, three unleased licenses were used for individual and two-item bulk lease creation; all three test leases were revoked. The changed alias and per-license setting were restored. At the user’s later explicit request, the previously bound test-device lease was also revoked and a new code created. Complete page and API coverage, full-page redacted evidence, and an end-to-end stack review remain outstanding. This is not yet a complete provider contract. See `open-questions.md` and `live-tests.md` for the remaining proof needed.
+
+## Findings
+
+1. The portal showed 5,005 licenses: 3,669 leased, 3,332 bound, 1,336 available to lease, and 337 leased but not bound. These are distinct counts from a point-in-time view.
+2. A list value of 0.00% did not mean zero over 30 days: one item had 66.03% in its 30-day detail. The client also fills missing daily records with zero; another 0.00% item explicitly had no uptime data.
+3. An Awaiting Claim item had a lease window already running. A lease view briefly displayed “No active lease” before its active lease read completed. Wait for the settled response.
+4. The individual generation form has share, duration, minimum uptime and marketplace controls. Current client code saves defaults first, then creates the lease. The displayed submitted share is the UNO share despite a nearby ULO label. For one wallet-inherited license, the form displayed 2 months / 30% / hidden while its Settings tab showed 12 months / 55% / visible.
+5. A two-license bulk creation returned success for both intended IDs; both test leases were individually revoked and subsequent reads returned null. Mixed-success behavior remains unknown.
+6. The individual revoke dialog says the action permanently ends the license from the current holder and requires an irreversible-action checkbox. One unclaimed test revoke returned success and fresh lease reads remained null through roughly 15½ minutes. A separate pre-existing bound test lease was revoked and reissued immediately with a different code; old-code rejection and notification remain unverified.
+7. Select All offers the current page or all pages. With a Not Leased / Not Flagged filter, the list showed 354 while the all-page menu showed 351. A comparison of all four list pages with the returned all-ID set found that all 351 selected IDs were in the list, while three listed IDs were omitted. All three were unflagged and retained expired lease-holder records; one had a device. One omitted item could not be individually selected, while a neighboring item could. The server-side reason is unconfirmed. With Not Flagged alone, the list showed 4,830 while the all-page option offered 5,005; a later sample found all 20 flagged rows in the 5,005-ID selection source. The reads were sequential; the full flagged population was not compared.
+8. An already-open second tab retained its old filter until reload. The original filter was restored after the check.
+9. Incentive records carry amount in micros and availability timestamps. One UTC midnight record displayed on the preceding local date; the uptime history's date-only formatter can likewise display the preceding date in this timezone.
+10. Withdrawals offered crypto and bank, while PayPal was temporarily unavailable. The sampled Ethereum USDC form showed a 5 UP minimum and an approximate 1 UP fee; bank validation showed a 200 UP minimum. No withdrawal was submitted.
+
+## Priority risks
+
+- **False dormancy:** missing uptime is rendered as zero, and the validation timestamp is not a proven last-active timestamp. The user waived the exact 30-day requirement; the test license had no available uptime history, so its dormancy was not established.
+- **False revoke confirmation:** merged NodeHub PR #169 can treat an omitted lease end with false or unknown leased status as ended. A synthetic check confirms the code path; an actual incomplete provider response has not been observed. See `gap-analysis.md`.
+- **Unknown code lifetime:** code invalidation, expiry, redemption, notification and reuse effects have not been validated live. Do not assume a successful response or elapsed window proves the old credential is unusable.
+- **Terms and partial issuance:** the portal generation form can diverge from inherited wallet settings, and saving defaults happens before lease creation, so a failure can leave defaults changed without a generated lease.
+- **Bulk scope and release coordination:** list and all-ID filters differ; NodeHub #169 is merged but CCV companion #125 was open when checked. Repository and PR state do not prove deployment, migration or flag status.
+
+The evidence folder contains cropped screenshots and type-only or redacted request/response summaries. The dashboard capture is a visible viewport; internally scrolling content is not a full history capture. This research is shared for review in a GitHub pull request. It remains partial: see the completion audit and open questions before implementing or treating any unverified behavior as a provider guarantee.

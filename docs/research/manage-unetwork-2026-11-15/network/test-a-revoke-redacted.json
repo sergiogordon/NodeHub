@@ -1,0 +1,10 @@
+{
+  "time": "2026-11-15T20:37:17.341Z",
+  "path": "/rest/v1/rpc/licenses_end_license_lease",
+  "method": "POST",
+  "request": {
+    "licenseId": "<REDACTED:license>"
+  },
+  "status": 200,
+  "response": true
+}

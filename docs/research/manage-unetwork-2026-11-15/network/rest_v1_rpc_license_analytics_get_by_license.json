@@ -1,0 +1,17 @@
+{
+  "path": "/rest/v1/rpc/license_analytics_get_by_license",
+  "method": "POST",
+  "status": 200,
+  "request": {
+    "licenseId": "<REDACTED:license_id>",
+    "startDate": "2025-01-01",
+    "endDate": "2030-01-01"
+  },
+  "responseShape": [
+    {
+      "date": "string",
+      "uptime": "number"
+    }
+  ],
+  "note": "A different selected license returned an empty array."
+}

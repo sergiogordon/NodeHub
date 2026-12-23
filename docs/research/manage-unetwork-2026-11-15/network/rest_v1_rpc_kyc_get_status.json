@@ -1,0 +1,37 @@
+{
+  "path": "/rest/v1/rpc/kyc_get_status",
+  "method": "POST",
+  "requestShape": {},
+  "status": 200,
+  "responseShape": {
+    "status": "string",
+    "failedAttempts": "number",
+    "failureReason": "null",
+    "country": "null",
+    "verificationUrl": "null",
+    "startedAt": "string",
+    "resolvedAt": "string",
+    "identityVerified": "boolean",
+    "addressVerified": "boolean",
+    "nextScope": "null",
+    "residenceCountry": "string",
+    "verifiedAddress": {
+      "city": "string",
+      "state": "string",
+      "postal": "string",
+      "street": "string",
+      "country": "string",
+      "building": "string"
+    },
+    "verifiedName": "string",
+    "gateBlocked": "boolean",
+    "gateEnabled": "boolean",
+    "lifetimeMicros": "number",
+    "thresholdMicros": "number",
+    "verificationType": "string",
+    "provider": "string",
+    "verified": "boolean",
+    "reverifyBy": "null",
+    "reverifyReason": "null"
+  }
+}

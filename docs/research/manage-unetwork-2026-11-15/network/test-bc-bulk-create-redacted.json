@@ -1,0 +1,31 @@
+{
+  "path": "/rest/v1/rpc/licenses_bulk_create_license_leases",
+  "request": {
+    "license_ids": [
+      "0x13…4746",
+      "0x14…ed3f"
+    ],
+    "sharePercentage": 45,
+    "minUptimePercentage": 50,
+    "durationMonths": 12,
+    "leaseDefaultSharePercentage": 45,
+    "leaseDefaultMinUptimePercentage": 50,
+    "leaseDefaultDurationMonths": 12,
+    "marketplaceOn": false
+  },
+  "status": 200,
+  "response": [
+    {
+      "error": null,
+      "success": true,
+      "lease_id": "<REDACTED:lease_code>",
+      "license_id": "0x13…4746"
+    },
+    {
+      "error": null,
+      "success": true,
+      "lease_id": "<REDACTED:lease_code>",
+      "license_id": "0x14…ed3f"
+    }
+  ]
+}

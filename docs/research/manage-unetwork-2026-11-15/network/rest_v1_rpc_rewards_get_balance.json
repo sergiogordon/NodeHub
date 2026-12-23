@@ -1,0 +1,6 @@
+{
+  "path": "/rest/v1/rpc/rewards_get_balance",
+  "method": "POST",
+  "status": 200,
+  "responseShape": "number"
+}

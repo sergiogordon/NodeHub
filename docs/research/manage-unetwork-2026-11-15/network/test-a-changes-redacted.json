@@ -1,0 +1,27 @@
+[
+  {
+    "path": "/rest/v1/rpc/licenses_save_license_settings",
+    "method": "POST",
+    "request": {
+      "leaseDefaultDurationMonths": 12,
+      "leaseDefaultMinUptimePercentage": 51,
+      "leaseDefaultSharePercentage": 45,
+      "licenseId": "<REDACTED:license>",
+      "marketplaceOn": false
+    },
+    "status": 200,
+    "response": {
+      "unavailable": true
+    }
+  },
+  {
+    "path": "/rest/v1/rpc/licenses_update_license_alias",
+    "method": "POST",
+    "request": {
+      "alias": "codex-test-20261115",
+      "licenseId": "<REDACTED:license>"
+    },
+    "status": 200,
+    "response": true
+  }
+]

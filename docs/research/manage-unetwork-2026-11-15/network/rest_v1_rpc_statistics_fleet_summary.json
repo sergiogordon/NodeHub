@@ -1,0 +1,24 @@
+{
+  "path": "/rest/v1/rpc/statistics_fleet_summary",
+  "method": "POST",
+  "requestShape": {},
+  "status": 200,
+  "responseShape": [
+    {
+      "totalLicenses": "number",
+      "leasedLicenses": "number",
+      "availableToLease": "number",
+      "leased24h": "number",
+      "boundLicenses": "number",
+      "leasedNotBonded": "number",
+      "flaggedLicenses": "number",
+      "ups24hMicros": "number",
+      "ups7dMicros": "number",
+      "ups30dMicros": "number",
+      "avgUptime": "number",
+      "bestUptime": "number",
+      "worstUptime": "number"
+    }
+  ],
+  "arrayCount": 1
+}

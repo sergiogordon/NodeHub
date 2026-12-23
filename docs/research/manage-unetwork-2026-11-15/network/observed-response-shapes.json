@@ -1,0 +1,327 @@
+[
+  {
+    "path": "/functions/v1/license_groups_get_all",
+    "method": "POST",
+    "requestShape": null,
+    "status": 200,
+    "responseShape": [
+      {
+        "id": "string",
+        "name": "string",
+        "createdAt": "string",
+        "updatedAt": "string",
+        "licenseCount": "number",
+        "licenseIds": [
+          "string"
+        ],
+        "licenses": [
+          {
+            "id": "string",
+            "nodeId": "string",
+            "ownerWalletAddress": "string",
+            "alias": "string",
+            "deviceId": "string",
+            "deviceName": "string",
+            "activationStartAt": "null",
+            "activationEndAt": "null",
+            "activationBy": "null",
+            "activationPostponedMs": "null",
+            "leaseUserId": "string",
+            "leaseSharePercentage": "number",
+            "leaseMinUptimePercentage": "number",
+            "leaseFrom": "string",
+            "leaseTo": "string",
+            "validationLastSuccessAt": "string",
+            "uptime": "number",
+            "settings": "object",
+            "attestationTier": "null",
+            "attested": "null",
+            "chainId": "number",
+            "inTransit": "boolean",
+            "flagged": "boolean",
+            "flagReason": "null",
+            "flagAnswer": "null",
+            "flaggedAt": "null",
+            "extensionRequestId": "null",
+            "extensionRequestedBy": "null",
+            "extensionDurationMonths": "null",
+            "extensionRequestedAt": "null",
+            "totalCount": "number",
+            "isOnline": "boolean"
+          }
+        ]
+      }
+    ],
+    "arrayCount": 4
+  },
+  {
+    "path": "/functions/v1/licenses_get_licenses",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/licenses_get_all_ids",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/messaging_contact_eligibility_get",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/messaging_conversation_get_for_lease",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/rewards_get_allocations_summary",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/license_analytics_get_by_license",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/licenses_get_license_settings",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/get_lease_id_by_license",
+    "error": "body unavailable"
+  },
+  {
+    "path": "/rest/v1/rpc/kyc_get_status",
+    "method": "POST",
+    "requestShape": {},
+    "status": 200,
+    "responseShape": {
+      "status": "string",
+      "failedAttempts": "number",
+      "failureReason": "null",
+      "country": "null",
+      "verificationUrl": "null",
+      "startedAt": "string",
+      "resolvedAt": "string",
+      "identityVerified": "boolean",
+      "addressVerified": "boolean",
+      "nextScope": "null",
+      "residenceCountry": "string",
+      "verifiedAddress": {
+        "city": "string",
+        "state": "string",
+        "postal": "string",
+        "street": "string",
+        "country": "string",
+        "building": "string"
+      },
+      "verifiedName": "string",
+      "gateBlocked": "boolean",
+      "gateEnabled": "boolean",
+      "lifetimeMicros": "number",
+      "thresholdMicros": "number",
+      "verificationType": "string",
+      "provider": "string",
+      "verified": "boolean",
+      "reverifyBy": "null",
+      "reverifyReason": "null"
+    }
+  },
+  {
+    "path": "/rest/v1/rpc/messaging_conversations_list",
+    "method": "POST",
+    "requestShape": {},
+    "status": 200,
+    "responseShape": [
+      {
+        "id": "string",
+        "leaseId": "string",
+        "unoUserId": "string",
+        "uloUserId": "string",
+        "createdAt": "string",
+        "updatedAt": "string",
+        "unoBlockedAt": "null",
+        "uloBlockedAt": "null",
+        "isArchived": "boolean",
+        "lastMessageBody": "string",
+        "lastMessageAt": "string",
+        "lastMessageSenderUserId": "string",
+        "leaseStartAt": "string",
+        "leaseEndAt": "string",
+        "licenseId": "string",
+        "licenseAlias": "null",
+        "unreadCount": "number"
+      }
+    ],
+    "arrayCount": 3988
+  },
+  {
+    "path": "/rest/v1/rpc/wallet_settings_get",
+    "method": "POST",
+    "requestShape": {},
+    "status": 200,
+    "responseShape": [
+      {
+        "walletAddress": "string",
+        "licenseLeaseDefaultSharePercentage": "number",
+        "licenseLeaseDefaultDurationMonths": "number",
+        "licenseLeaseDefaultMinUptimePercentage": "number",
+        "licenseMarketplaceOn": "boolean"
+      }
+    ],
+    "arrayCount": 1
+  },
+  {
+    "path": "/rest/v1/rpc/statistics_incentives_daily",
+    "method": "POST",
+    "requestShape": {
+      "scope": "string"
+    },
+    "status": 200,
+    "responseShape": [
+      {
+        "date": "string",
+        "bucket": "string",
+        "sumMicros": "number",
+        "allocationCount": "number"
+      }
+    ],
+    "arrayCount": 559
+  },
+  {
+    "path": "/rest/v1/rpc/rewards_get_balance",
+    "method": "POST",
+    "requestShape": {},
+    "status": 200,
+    "responseShape": "number"
+  },
+  {
+    "path": "/rest/v1/rpc/statistics_incentives_by_hour",
+    "method": "POST",
+    "requestShape": {
+      "startDate": "string",
+      "endDate": "string",
+      "scope": "string"
+    },
+    "status": 200,
+    "responseShape": [
+      {
+        "hourUtc": "number",
+        "sumMicros": "number",
+        "allocationCount": "number"
+      }
+    ],
+    "arrayCount": 24
+  },
+  {
+    "path": "/rest/v1/rpc/statistics_withdrawals_summary",
+    "method": "POST",
+    "requestShape": {},
+    "status": 200,
+    "responseShape": [
+      {
+        "totalWithdrawnMicros": "number",
+        "withdrawalCount": "number",
+        "avgWithdrawalMicros": "number",
+        "pendingMicros": "number",
+        "pendingCount": "number",
+        "lastWithdrawalAt": "string",
+        "lastWithdrawalMicros": "number"
+      }
+    ],
+    "arrayCount": 1
+  },
+  {
+    "path": "/rest/v1/rpc/rewards_get_withdrawals",
+    "method": "POST",
+    "requestShape": {
+      "isCompleted": "boolean",
+      "skip": "number",
+      "take": "number"
+    },
+    "status": 200,
+    "responseShape": [
+      {
+        "id": "string",
+        "externalId": "null",
+        "userId": "string",
+        "request": {
+          "type": "string",
+          "chain": "string",
+          "quote": {
+            "id": "string",
+            "asset": "string",
+            "expiresAt": "number",
+            "assetAmount": "string",
+            "exchangeFeeMicros": "number",
+            "originalAmountMicros": "number"
+          },
+          "walletAddress": "string"
+        },
+        "settlement": {
+          "asset": "string",
+          "status": "string",
+          "assetAmount": "string"
+        },
+        "completedAt": "string",
+        "failedAt": "null",
+        "createdAt": "string",
+        "amountMicros": "number",
+        "bypassedMinimum": "boolean"
+      }
+    ],
+    "arrayCount": 9
+  },
+  {
+    "path": "/rest/v1/rpc/statistics_fleet_summary",
+    "method": "POST",
+    "requestShape": {},
+    "status": 200,
+    "responseShape": [
+      {
+        "totalLicenses": "number",
+        "leasedLicenses": "number",
+        "availableToLease": "number",
+        "leased24h": "number",
+        "boundLicenses": "number",
+        "leasedNotBonded": "number",
+        "flaggedLicenses": "number",
+        "ups24hMicros": "number",
+        "ups7dMicros": "number",
+        "ups30dMicros": "number",
+        "avgUptime": "number",
+        "bestUptime": "number",
+        "worstUptime": "number"
+      }
+    ],
+    "arrayCount": 1
+  },
+  {
+    "path": "/rest/v1/rpc/statistics_license_performance",
+    "method": "POST",
+    "requestShape": {
+      "sort": "string",
+      "dir": "string",
+      "ungrouped": "boolean",
+      "pageLimit": "number",
+      "pageOffset": "number"
+    },
+    "status": 200,
+    "responseShape": [
+      {
+        "licenseId": "string",
+        "alias": "null",
+        "nodeId": "string",
+        "groups": [
+          "string"
+        ],
+        "leased": "boolean",
+        "bound": "boolean",
+        "flagged": "boolean",
+        "uptime7d": "null",
+        "ups24hMicros": "number",
+        "ups7dMicros": "number",
+        "ups30dMicros": "number",
+        "upsAllMicros": "number",
+        "totalCount": "number"
+      }
+    ],
+    "arrayCount": 25
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "path": "/rest/v1/rpc/get_lease_id_by_license",
+  "method": "POST",
+  "request": {
+    "licenseid": "<REDACTED:license_id>"
+  },
+  "response": {
+    "endAt": "string",
+    "startAt": "string",
+    "leaseCode": "string",
+    "sharePercentage": "number",
+    "minUptimePercentage": "number"
+  },
+  "note": "Types only; credential and identifier values omitted. Source: one existing unclaimed lease."
+}

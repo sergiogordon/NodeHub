@@ -1,0 +1,32 @@
+{
+  "path": "/rest/v1/rpc/statistics_license_performance",
+  "method": "POST",
+  "requestShape": {
+    "sort": "string",
+    "dir": "string",
+    "ungrouped": "boolean",
+    "pageLimit": "number",
+    "pageOffset": "number"
+  },
+  "status": 200,
+  "responseShape": [
+    {
+      "licenseId": "string",
+      "alias": "null",
+      "nodeId": "string",
+      "groups": [
+        "string"
+      ],
+      "leased": "boolean",
+      "bound": "boolean",
+      "flagged": "boolean",
+      "uptime7d": "null",
+      "ups24hMicros": "number",
+      "ups7dMicros": "number",
+      "ups30dMicros": "number",
+      "upsAllMicros": "number",
+      "totalCount": "number"
+    }
+  ],
+  "arrayCount": 25
+}

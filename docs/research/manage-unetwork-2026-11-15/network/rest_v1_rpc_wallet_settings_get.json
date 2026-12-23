@@ -1,0 +1,16 @@
+{
+  "path": "/rest/v1/rpc/wallet_settings_get",
+  "method": "POST",
+  "requestShape": {},
+  "status": 200,
+  "responseShape": [
+    {
+      "walletAddress": "string",
+      "licenseLeaseDefaultSharePercentage": "number",
+      "licenseLeaseDefaultDurationMonths": "number",
+      "licenseLeaseDefaultMinUptimePercentage": "number",
+      "licenseMarketplaceOn": "boolean"
+    }
+  ],
+  "arrayCount": 1
+}
