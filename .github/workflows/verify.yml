@@ -57,7 +57,19 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm run build:next
-      - run: npm test
+      - name: Run BFF and libSQL tests
+        run: |
+          npm run test:bff &
+          bff_pid=$!
+          npm run test:libsql &
+          libsql_pid=$!
+          status=0
+          wait "$bff_pid" || status=1
+          wait "$libsql_pid" || status=1
+          exit "$status"
+      - run: npm run test:ci
+      - run: npm run test:messages:provider
+      - run: npm run test:settings:account
       - run: npm run cf:accept
       - run: npm run audit:contracts && npm run security:scan && npm run audit:client
       - run: npm run audit:bundle

@@ -78,5 +78,12 @@ test("the separate required Verify workflow remains PR and main scoped", () => {
   assert.match(verify, /^on:\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {4}paths-ignore: \['docs\/\*\*', '\*\*\/\*\.md'\]\n {2}push:\n {4}branches: \[main\]/m);
   assert.match(verify, /github\.event\.pull_request\.draft == false/);
   assert.match(verify, /npm run lint/);
-  assert.match(verify, /npm test/);
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const commands = [...verify.matchAll(/^ +(?:- run: )?(npm run test:[\w:-]+)(?: &)?$/gm)];
+  assert.deepEqual(commands.map(match => match[1]), scripts.test.split(" && "));
+  for (const suite of ["bff", "libsql"]) {
+    assert.ok(verify.includes(`npm run test:${suite} &\n          ${suite}_pid=$!`));
+    assert.ok(verify.includes(`wait "$${suite}_pid" || status=1`));
+  }
+  assert.ok(verify.includes('exit "$status"'));
 });
