@@ -27,7 +27,11 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run eval:offline
-  verify:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [build, database]
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -50,14 +54,18 @@ jobs:
       - run: npm ci
         id: npm-ci
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0 pinned
-        if: ${{ !cancelled() && steps.npm-ci.outcome == 'success' && steps.npm-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && matrix.lane == 'build' && steps.npm-ci.outcome == 'success' && steps.npm-cache.outputs.cache-hit != 'true' }}
         with:
           path: ~/.npm
           key: ${{ runner.os }}-node-npm-${{ hashFiles('package-lock.json') }}
       - run: npm run lint
+        if: matrix.lane == 'build'
       - run: npm run build
+        if: matrix.lane == 'build'
       - run: npm run build:next
+        if: matrix.lane == 'build'
       - name: Run BFF and libSQL tests
+        if: matrix.lane == 'database'
         run: |
           npm run test:bff &
           bff_pid=$!
@@ -68,11 +76,27 @@ jobs:
           wait "$libsql_pid" || status=1
           exit "$status"
       - run: npm run test:ci
+        if: matrix.lane == 'build'
       - run: npm run test:messages:provider
+        if: matrix.lane == 'build'
       - run: npm run test:settings:account
+        if: matrix.lane == 'build'
       - run: npm run cf:accept
+        if: matrix.lane == 'build'
       - run: npm run audit:contracts && npm run security:scan && npm run audit:client
+        if: matrix.lane == 'build'
       - run: npm run audit:bundle
-        if: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        if: ${{ matrix.lane == 'build' && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
       # Build and test tools execute in CI too; audit the full installed tree.
       - run: npm audit --omit=dev --audit-level=high
+        if: matrix.lane == 'build'
+
+  verify:
+    needs: [checks, agent-evals]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all verification jobs to pass
+        run: |
+          [[ "${{ needs.checks.result == 'success' && needs.agent-evals.result == 'success' }}" == "true" ]]

@@ -86,4 +86,9 @@ test("the separate required Verify workflow remains PR and main scoped", () => {
     assert.ok(verify.includes(`wait "$${suite}_pid" || status=1`));
   }
   assert.ok(verify.includes('exit "$status"'));
+  assert.match(verify, /fail-fast: false\n +matrix:\n +lane: \[build, database\]/);
+  assert.match(verify, /  verify:\n    needs: \[checks, agent-evals\]\n    if: always\(\)/);
+  for (const job of ["checks", "agent-evals"]) {
+    assert.ok(verify.includes(`needs.${job}.result == 'success'`));
+  }
 });
