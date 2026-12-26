@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { hasCredentialStorage, scanClientArtifacts } from "./client-artifact-audit.mjs";
+import { hasCredentialStorage, scanClientArtifacts } from "../server/client-artifact-audit.mjs";
 
 describe("client artifact boundary", () => {
   it("keeps browser credential primitives and direct upstream calls out of source and dist", () => {
